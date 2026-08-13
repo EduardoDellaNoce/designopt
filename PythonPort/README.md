@@ -69,10 +69,15 @@ headless rendering or embedding; workbook support is installed with the
 From this directory:
 
 ```shell
-python -m pip install -e .
-python -m pytest -q
-ruff check src tests examples tutorials
-mypy src
+uv sync --locked --all-extras
+uv run pytest -q --cov=designopt --cov=transparent_optimization
+uv run ruff check src tests examples tutorials
+uv run mypy src
 ```
+
+`uv.lock` pins the complete development and optional dependency graph. The
+GitLab pipeline repeats these checks on Python 3.12, 3.13, and 3.14, enforces
+at least 80% statement coverage, and verifies the built wheel. Plain `pip`
+installation remains supported for library users.
 
 The source tree is licensed under MIT OR Apache-2.0.

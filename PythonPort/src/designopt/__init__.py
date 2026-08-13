@@ -18,6 +18,9 @@ from designopt.core import (
     SurrogateMapping,
     SurrogateMappingOutput,
 )
+from designopt.solution_spaces import (
+    sso_stochastic_options,
+)
 
 __all__: list[str] = [
     "BottomUpMapping",
@@ -32,6 +35,7 @@ __all__: list[str] = [
     "MappingResult",
     "SurrogateMapping",
     "SurrogateMappingOutput",
+    "sso_stochastic_options",
 ]
 
 __version__: str = "0.1.0.dev0"

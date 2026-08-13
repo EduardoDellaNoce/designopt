@@ -9,10 +9,11 @@ state.
 Add focused tests for every behavior change. From `PythonPort` run:
 
 ```shell
-python -m unittest discover -s tests -v
-python -m compileall -q src examples tutorials tests
-ruff check src tests examples tutorials
-mypy src
+uv sync --locked --all-extras
+uv run pytest -q --cov=designopt --cov=transparent_optimization
+uv run python -m compileall -q src examples tutorials tests
+uv run ruff check src tests examples tutorials
+uv run mypy src
 ```
 
 Plot tests must select a noninteractive Matplotlib backend and close figures.

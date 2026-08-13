@@ -180,8 +180,13 @@ class GeneticIteration(PopulationIteration):
 
     fitness: FloatArray
     parent_indices: IntArray
+    crossover_factors: FloatArray
+    crossover_is_offspring: BoolArray
     offspring: FloatArray
+    mutation_factors: FloatArray
+    mutation_is_mutated: BoolArray
     mutated: FloatArray
+    survivor_is_new: BoolArray
     population_age: IntArray
 
 

@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from inspect import Parameter, signature
 
 import numpy as np
 from numpy.random import Generator, default_rng
@@ -30,10 +31,10 @@ from transparent_optimization.results import (
 )
 
 IndexArray = NDArray[np.int64]
-FitnessFunction = Callable[[FloatArray], FloatArray]
-SelectionFunction = Callable[[FloatArray, Generator], IndexArray]
-CrossoverFunction = Callable[[FloatArray, FloatArray, Generator], tuple[FloatArray, FloatArray]]
-MutationFunction = Callable[[FloatArray, FloatArray, FloatArray, Generator], FloatArray]
+FitnessFunction = Callable[..., FloatArray]
+SelectionFunction = Callable[..., IndexArray]
+CrossoverFunction = Callable[..., tuple[FloatArray, FloatArray]]
+MutationFunction = Callable[..., FloatArray]
 PopulationSampler = Callable[
     [OptimizationProblem, int, Generator, Mapping[str, object]], FloatArray
 ]
@@ -52,33 +53,76 @@ def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArr
 
 
 def inverse_fitness(objectives: object) -> FloatArray:
-    """Map objectives to positive inverse-shifted fitness."""
+    """Return the reciprocal of each objective value."""
 
     values = np.asarray(objectives, dtype=np.float64).reshape(-1)
-    shifted = values - np.min(values) + np.finfo(np.float64).eps
-    return 1.0 / shifted
+    return 1.0 / values
 
 
 def roulette_wheel_selection(
-    fitness: FloatArray, generator: Generator, *, number_of_couples: int | None = None
+    fitness: FloatArray,
+    generator: Generator,
+    *,
+    number_of_couples: int | float | None = None,
 ) -> IndexArray:
-    """Select parent-index pairs with replacement in proportion to fitness."""
+    """Select fitness-weighted pairs with distinct parents within each pair."""
 
-    values = np.asarray(fitness, dtype=np.float64).reshape(-1)
-    if values.size < 2 or np.any(values < 0.0) or not np.all(np.isfinite(values)):
-        raise ValueError("fitness must contain at least two finite nonnegative values.")
-    couples = values.size // 2 if number_of_couples is None else number_of_couples
-    if couples < 1:
-        raise ValueError("number_of_couples must be positive.")
-    probabilities = values / np.sum(values) if np.sum(values) > 0.0 else None
-    return generator.choice(values.size, size=(couples, 2), replace=True, p=probabilities)
+    raw_values = np.asarray(fitness)
+    is_vector = raw_values.ndim <= 1 or (
+        raw_values.ndim == 2 and 1 in raw_values.shape
+    )
+    if (
+        not np.issubdtype(raw_values.dtype, np.number)
+        or np.issubdtype(raw_values.dtype, np.complexfloating)
+        or not is_vector
+    ):
+        raise ValueError("fitness must be a finite real numeric vector.")
+    values = np.asarray(raw_values, dtype=np.float64).reshape(-1)
+    if not np.all(np.isfinite(values)):
+        raise ValueError("fitness must be a finite real numeric vector.")
+    if np.any(values < 0.0):
+        raise ValueError("fitness values must be nonnegative.")
+    total_fitness = float(np.sum(values))
+    if total_fitness <= 0.0:
+        raise ValueError("the sum of fitness values must be positive.")
+    couples = (
+        values.size // 2
+        if number_of_couples is None
+        else _number_of_couples(number_of_couples)
+    )
+    if couples > 0 and values.size < 2:
+        raise ValueError("at least two individuals are required to form a pair.")
+
+    probabilities = values / total_fitness
+    first_parents = generator.choice(values.size, size=couples, replace=True, p=probabilities)
+    pairs = np.empty((couples, 2), dtype=np.int64)
+    pairs[:, 0] = first_parents
+    for row, first_parent in enumerate(first_parents):
+        second_probabilities = probabilities.copy()
+        second_probabilities[first_parent] = 0.0
+        second_total = float(np.sum(second_probabilities))
+        if second_total <= 0.0:
+            second_probabilities = np.ones(values.size, dtype=np.float64)
+            second_probabilities[first_parent] = 0.0
+            second_total = float(np.sum(second_probabilities))
+        pairs[row, 1] = generator.choice(
+            values.size,
+            p=second_probabilities / second_total,
+        )
+    return pairs
 
 
 def arithmetic_crossover(
-    parent_one: FloatArray, parent_two: FloatArray, generator: Generator
+    parent_one: FloatArray,
+    parent_two: FloatArray,
+    generator: Generator,
+    *,
+    fitness_one: FloatArray | None = None,
+    fitness_two: FloatArray | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Create two convex-combination children for every parent pair."""
 
+    del fitness_one, fitness_two
     factor = generator.random((parent_one.shape[0], 1))
     return (
         factor * parent_one + (1.0 - factor) * parent_two,
@@ -90,27 +134,34 @@ def heuristic_crossover(
     parent_one: FloatArray,
     parent_two: FloatArray,
     generator: Generator,
-    fitness_one: FloatArray | None = None,
-    fitness_two: FloatArray | None = None,
+    *,
+    fitness_one: FloatArray,
+    fitness_two: FloatArray,
 ) -> tuple[FloatArray, FloatArray]:
-    """Extrapolate from the worse parent towards the fitter parent."""
+    """Preserve the fitter parent and extrapolate away from the worse parent."""
 
-    if fitness_one is None or fitness_two is None:
-        return arithmetic_crossover(parent_one, parent_two, generator)
-    one_better = np.asarray(fitness_one).reshape(-1, 1) >= np.asarray(fitness_two).reshape(-1, 1)
-    better = np.where(one_better, parent_one, parent_two)
-    worse = np.where(one_better, parent_two, parent_one)
+    two_better = np.asarray(fitness_two).reshape(-1, 1) >= np.asarray(
+        fitness_one
+    ).reshape(-1, 1)
+    better = np.where(two_better, parent_two, parent_one)
+    worse = np.where(two_better, parent_one, parent_two)
     factor = generator.random((parent_one.shape[0], 1))
-    child_one = better + factor * (better - worse)
-    child_two = better + generator.random((parent_one.shape[0], 1)) * (better - worse)
+    child_one = better.copy()
+    child_two = better + factor * (better - worse)
     return child_one, child_two
 
 
 def variable_exchange_crossover(
-    parent_one: FloatArray, parent_two: FloatArray, generator: Generator
+    parent_one: FloatArray,
+    parent_two: FloatArray,
+    generator: Generator,
+    *,
+    fitness_one: FloatArray | None = None,
+    fitness_two: FloatArray | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Exchange randomly selected variables between paired parents."""
 
+    del fitness_one, fitness_two
     use_one = generator.random(parent_one.shape) < 0.5
     return np.where(use_one, parent_one, parent_two), np.where(use_one, parent_two, parent_one)
 
@@ -150,8 +201,12 @@ def genetic_algorithm(
     options: GeneticAlgorithmOptions | None = None,
     fitness_function: FitnessFunction = normalized_fitness,
     selection_function: SelectionFunction = roulette_wheel_selection,
-    crossover_function: CrossoverFunction = arithmetic_crossover,
+    crossover_function: CrossoverFunction = heuristic_crossover,
     mutation_function: MutationFunction = uniform_mutation,
+    fitness_options: Mapping[str, object] | None = None,
+    selection_options: Mapping[str, object] | None = None,
+    crossover_options: Mapping[str, object] | None = None,
+    mutation_options: Mapping[str, object] | None = None,
     sampling_function: PopulationSampler | None = None,
     sampling_options: Mapping[str, object] | None = None,
     convergence_function: PopulationConvergence | None = None,
@@ -161,6 +216,10 @@ def genetic_algorithm(
 
     options = GeneticAlgorithmOptions() if options is None else options
     generator = _generator(options.generator)
+    fitness_arguments = _callback_arguments(fitness_options, "fitness_options")
+    selection_arguments = _callback_arguments(selection_options, "selection_options")
+    crossover_arguments = _callback_arguments(crossover_options, "crossover_options")
+    mutation_arguments = _callback_arguments(mutation_options, "mutation_options")
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     population = _initialize_population(
         problem,
@@ -182,21 +241,26 @@ def genetic_algorithm(
     history: list[GeneticIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     for iteration in range(1, options.max_iterations + 1):
-        fitness = fitness_function(values)
-        parent_indices = np.asarray(selection_function(fitness, generator), dtype=np.int64)
-        couple_count = parent_indices.shape[0]
-        required = options.population_size
-        if couple_count * 2 < required:
-            repeats = int(np.ceil(required / (2 * max(1, couple_count))))
-            parent_indices = np.tile(parent_indices, (repeats, 1))
-        parent_indices = parent_indices[: int(np.ceil(required / 2))]
-        perform = generator.random(parent_indices.shape[0]) < options.crossover_rate
+        fitness = np.asarray(
+            fitness_function(values, **fitness_arguments), dtype=np.float64
+        ).reshape(-1)
+        parent_indices = np.asarray(
+            selection_function(fitness, generator, **selection_arguments), dtype=np.int64
+        )
+        crossover_factors = generator.random((parent_indices.shape[0],))
+        perform = crossover_factors < options.crossover_rate
         offspring = population.copy()
         changed = np.zeros(options.population_size, dtype=bool)
         if np.any(perform):
             selected = parent_indices[perform]
-            child_one, child_two = crossover_function(
-                population[selected[:, 0]], population[selected[:, 1]], generator
+            child_one, child_two = _call_crossover(
+                crossover_function,
+                population[selected[:, 0]],
+                fitness[selected[:, 0]],
+                population[selected[:, 1]],
+                fitness[selected[:, 1]],
+                generator,
+                crossover_arguments,
             )
             child_rows = np.flatnonzero(np.repeat(perform, 2))
             combined = np.empty((2 * np.count_nonzero(perform), population.shape[1]))
@@ -205,11 +269,17 @@ def genetic_algorithm(
             child_rows = child_rows[child_rows < options.population_size]
             offspring[child_rows] = combined[: child_rows.size]
             changed[child_rows] = True
+        is_offspring = changed.copy()
         offspring = problem.project(offspring)
-        mutate = generator.random(options.population_size) < options.mutation_rate
+        mutation_factors = generator.random((options.population_size,))
+        mutate = mutation_factors < options.mutation_rate
         mutated = offspring.copy()
         mutated[mutate] = mutation_function(
-            offspring[mutate], problem.bounds.lower, problem.bounds.upper, generator
+            offspring[mutate],
+            problem.bounds.lower,
+            problem.bounds.upper,
+            generator,
+            **mutation_arguments,
         )
         mutated = problem.project(mutated)
         changed |= mutate
@@ -238,8 +308,13 @@ def genetic_algorithm(
                 best_fun=best_fun,
                 fitness=np.asarray(fitness, dtype=np.float64).copy(),
                 parent_indices=parent_indices.copy(),
+                crossover_factors=crossover_factors.copy(),
+                crossover_is_offspring=is_offspring,
                 offspring=offspring.copy(),
+                mutation_factors=mutation_factors.copy(),
+                mutation_is_mutated=mutate.copy(),
                 mutated=mutated.copy(),
+                survivor_is_new=use_new.copy(),
                 population_age=ages.copy(),
                 population=population.copy(),
                 population_objectives=values.copy(),
@@ -471,6 +546,59 @@ def particle_swarm(
 
 def _generator(value: Generator | None) -> Generator:
     return default_rng() if value is None else value
+
+
+def _number_of_couples(value: int | float) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float, np.integer, np.floating))
+        or isinstance(value, (complex, np.complexfloating))
+        or not np.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError("number_of_couples must be a finite nonnegative real scalar.")
+    return int(np.floor(value))
+
+
+def _callback_arguments(
+    value: Mapping[str, object] | None, name: str
+) -> dict[str, object]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{name} must be a mapping when supplied.")
+    if any(not isinstance(key, str) for key in value):
+        raise TypeError(f"{name} keys must be strings.")
+    return dict(value)
+
+
+def _call_crossover(
+    crossover_function: CrossoverFunction,
+    parent_one: FloatArray,
+    fitness_one: FloatArray,
+    parent_two: FloatArray,
+    fitness_two: FloatArray,
+    generator: Generator,
+    crossover_options: Mapping[str, object],
+) -> tuple[FloatArray, FloatArray]:
+    arguments = dict(crossover_options)
+    for name, value in (("fitness_one", fitness_one), ("fitness_two", fitness_two)):
+        if name in arguments:
+            raise ValueError(f"crossover_options cannot override the reserved {name!r} value.")
+        if _accepts_keyword(crossover_function, name):
+            arguments[name] = value
+    return crossover_function(parent_one, parent_two, generator, **arguments)
+
+
+def _accepts_keyword(function: Callable[..., object], name: str) -> bool:
+    try:
+        parameters = signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+    if any(parameter.kind is Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        return True
+    parameter = parameters.get(name)
+    return parameter is not None and parameter.kind is not Parameter.POSITIONAL_ONLY
 
 
 def _initialize_population(

@@ -6,13 +6,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Protocol, runtime_checkable
 
 import numpy as np
 from scipy.optimize import Bounds, minimize
+from scipy.spatial.distance import cdist
 
 from designopt.core import BottomUpMapping, CallableMapping, MappingResult, SurrogateMapping
 from designopt.core import deficit_to_label_score as deficit_to_label_score
@@ -382,21 +383,99 @@ def score_threshold_decision(
     *,
     performance_threshold: float | tuple[float, float] | None = None,
     physical_threshold: float | tuple[float, float] | None = None,
+    performance_lower_threshold: float | None = None,
+    performance_upper_threshold: float | None = None,
+    physical_lower_threshold: float | None = None,
+    physical_upper_threshold: float | None = None,
+    performance_deficit_weight: object | None = None,
+    physical_deficit_weight: object | None = None,
 ) -> BoolArray:
+    """Mark rows whose weighted aggregate scores lie in uncertainty bands.
+
+    A scalar threshold denotes the symmetric interval ``[-value, value]``.
+    Explicit lower or upper bounds override the corresponding side of that
+    interval.
+    """
+
     uncertain = np.zeros(evaluation.performance_deficit.shape[0], dtype=bool)
-    for deficit, threshold in (
-        (evaluation.performance_deficit, performance_threshold),
-        (evaluation.physical_feasibility_deficit, physical_threshold),
+    for name, deficit, threshold, lower_override, upper_override, weight in (
+        (
+            "performance",
+            evaluation.performance_deficit,
+            performance_threshold,
+            performance_lower_threshold,
+            performance_upper_threshold,
+            performance_deficit_weight,
+        ),
+        (
+            "physical feasibility",
+            evaluation.physical_feasibility_deficit,
+            physical_threshold,
+            physical_lower_threshold,
+            physical_upper_threshold,
+            physical_deficit_weight,
+        ),
     ):
-        if threshold is None or deficit.shape[1] == 0:
+        score_weight = 1.0 if weight is None else weight
+        _validate_deficit_weight(score_weight, deficit.shape[1], name)
+        enabled = threshold is not None or lower_override is not None or upper_override is not None
+        if not enabled:
             continue
-        _, score = deficit_to_label_score(deficit)
-        if isinstance(threshold, tuple):
-            lower, upper = threshold
-        else:
-            lower, upper = -threshold, threshold
+        if deficit.shape[1] == 0:
+            raise ValueError(f"{name} thresholds require at least one deficit column")
+        lower, upper = _score_threshold_bounds(
+            threshold,
+            lower_override,
+            upper_override,
+            name,
+        )
+        _, score = deficit_to_label_score(deficit, score_weight)
         uncertain |= (score >= lower) & (score <= upper)
     return uncertain
+
+
+def _score_threshold_bounds(
+    threshold: float | tuple[float, float] | None,
+    lower_override: float | None,
+    upper_override: float | None,
+    name: str,
+) -> tuple[float, float]:
+    lower = -np.inf
+    upper = np.inf
+    if threshold is not None:
+        values = np.asarray(threshold, dtype=np.float64).reshape(-1)
+        if values.size == 1:
+            if np.isnan(values[0]) or values[0] < 0.0:
+                raise ValueError(f"{name} scalar threshold must be nonnegative and not NaN")
+            lower, upper = -float(values[0]), float(values[0])
+        elif values.size == 2:
+            if np.any(np.isnan(values)) or values[0] > values[1]:
+                raise ValueError(f"{name} threshold lower bound must not exceed its upper bound")
+            lower, upper = float(values[0]), float(values[1])
+        else:
+            raise ValueError(f"{name} threshold must be a scalar or lower/upper pair")
+    if lower_override is not None:
+        lower = _finite_or_infinite_scalar(lower_override, f"{name} lower threshold")
+    if upper_override is not None:
+        upper = _finite_or_infinite_scalar(upper_override, f"{name} upper threshold")
+    if lower > upper:
+        raise ValueError(f"{name} threshold lower bound must not exceed its upper bound")
+    return lower, upper
+
+
+def _finite_or_infinite_scalar(value: object, name: str) -> float:
+    array = np.asarray(value, dtype=np.float64)
+    if array.ndim != 0 or np.isnan(array):
+        raise ValueError(f"{name} must be a real scalar without NaN")
+    return float(array)
+
+
+def _validate_deficit_weight(weight: object, width: int, name: str) -> None:
+    values = np.asarray(weight, dtype=np.float64).reshape(-1)
+    if values.size not in {1, width} or np.any(~np.isfinite(values)) or np.any(values <= 0.0):
+        raise ValueError(
+            f"{name} deficit weights must be positive, finite, and scalar or match its columns"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -416,6 +495,7 @@ class CompensationOptimizer(Protocol):
         initial_design: FloatArray,
         lower_bound: FloatArray,
         upper_bound: FloatArray,
+        **options: object,
     ) -> CompensationOptimizationStep: ...
 
 
@@ -443,6 +523,9 @@ def scipy_compensation_optimizer(
     initial_design: FloatArray,
     lower_bound: FloatArray,
     upper_bound: FloatArray,
+    *,
+    method: str = "SLSQP",
+    minimize_options: Mapping[str, object] | None = None,
 ) -> CompensationOptimizationStep:
     """Bounded SLSQP compensation optimizer with physical deficits as constraints."""
 
@@ -473,34 +556,68 @@ def scipy_compensation_optimizer(
     optimized = minimize(
         objective,
         initial_design,
-        method="SLSQP",
+        method=method,
         bounds=Bounds(lower_bound, upper_bound),
         constraints=constraints,
+        options=dict(minimize_options or {}),
     )
     design = np.asarray(optimized.x, dtype=float)
     final_evaluation, score = evaluated(design)
     return CompensationOptimizationStep(design, final_evaluation, score, optimized)
 
 
-def _minimum_distance_path(samples: FloatArray) -> tuple[np.ndarray, FloatArray]:
-    """Stable nearest-neighbour path used to improve B-space warm starts."""
+def _minimum_distance_path(
+    samples: FloatArray,
+    *,
+    number_initial_points: int | None = 1,
+    normalize_dimensions: bool = True,
+    metric: str | Callable[[np.ndarray, np.ndarray], float] = "euclidean",
+    distance_options: Mapping[str, object] | None = None,
+) -> tuple[np.ndarray, FloatArray]:
+    """Choose the nearest-neighbour path with the smallest maximum segment."""
 
     number_samples = samples.shape[0]
     if number_samples == 0:
         return np.empty(0, dtype=int), np.empty(0, dtype=float)
-    remaining = set(range(1, number_samples))
-    order = [0]
-    distances = [0.0]
-    while remaining:
-        current = order[-1]
-        candidate = min(
-            remaining,
-            key=lambda index: (float(np.linalg.norm(samples[index] - samples[current])), index),
-        )
-        distances.append(float(np.linalg.norm(samples[candidate] - samples[current])))
-        order.append(candidate)
-        remaining.remove(candidate)
-    return np.asarray(order, dtype=int), np.asarray(distances, dtype=float)
+    if number_initial_points is None:
+        number_initial_points = number_samples
+    if (
+        isinstance(number_initial_points, bool)
+        or not isinstance(number_initial_points, int)
+        or number_initial_points <= 0
+    ):
+        raise ValueError("a_space_order_passes must be a positive integer or None")
+    number_initial_points = min(number_initial_points, number_samples)
+    points = np.asarray(samples, dtype=np.float64)
+    if normalize_dimensions and points.shape[1]:
+        span = np.ptp(points, axis=0)
+        span[span <= 0.0] = 1.0
+        points = (points - np.min(points, axis=0)) / span
+    distances_all = cdist(points, points, metric=metric, **dict(distance_options or {}))
+    best_order: list[int] | None = None
+    best_distances: list[float] | None = None
+    shortest_maximum = np.inf
+    for initial in range(number_initial_points):
+        remaining = set(range(number_samples))
+        remaining.remove(initial)
+        order = [initial]
+        distances = [0.0]
+        while remaining:
+            current = order[-1]
+            candidate = min(
+                remaining,
+                key=lambda index: (float(distances_all[current, index]), index),
+            )
+            distances.append(float(distances_all[current, candidate]))
+            order.append(candidate)
+            remaining.remove(candidate)
+        maximum = max(distances)
+        if maximum < shortest_maximum:
+            best_order = order
+            best_distances = distances
+            shortest_maximum = maximum
+    assert best_order is not None and best_distances is not None
+    return np.asarray(best_order, dtype=int), np.asarray(best_distances, dtype=float)
 
 
 @dataclass(slots=True)
@@ -517,7 +634,12 @@ class CompensationEvaluator:
     design_space_lower: FloatArray
     design_space_upper: FloatArray
     b_space_initial_design: FloatArray | None = None
-    optimizer: CompensationOptimizer = scipy_compensation_optimizer
+    optimizer: Callable[..., CompensationOptimizationStep] = scipy_compensation_optimizer
+    optimizer_options: Mapping[str, object] = field(default_factory=dict)
+    a_space_order_passes: int | None = 1
+    a_space_normalize_dimensions: bool = True
+    a_space_distance_metric: str | Callable[[np.ndarray, np.ndarray], float] = "euclidean"
+    a_space_distance_options: Mapping[str, object] = field(default_factory=dict)
     accept_full_space_sample: bool = False
     use_closest_evaluated: bool = True
     use_sample_current: bool = True
@@ -567,6 +689,19 @@ class CompensationEvaluator:
             self.additional_initial_designs = additional.copy()
         if self.maximum_optimizations is not None and self.maximum_optimizations < 0:
             raise ValueError("maximum_optimizations must be nonnegative")
+        if self.maximum_closest_evaluated is not None and self.maximum_closest_evaluated < 0:
+            raise ValueError("maximum_closest_evaluated must be nonnegative")
+        if (
+            self.a_space_order_passes is not None
+            and (
+                isinstance(self.a_space_order_passes, bool)
+                or not isinstance(self.a_space_order_passes, int)
+                or self.a_space_order_passes <= 0
+            )
+        ):
+            raise ValueError("a_space_order_passes must be a positive integer or None")
+        self.optimizer_options = dict(self.optimizer_options)
+        self.a_space_distance_options = dict(self.a_space_distance_options)
 
     @property
     def a_space_lower_bound(self) -> FloatArray:
@@ -623,7 +758,13 @@ class CompensationEvaluator:
                 CompensationEvaluationOutput(np.empty(0, dtype=int), np.empty(0), ()),
             )
 
-        path_order, path_distance = _minimum_distance_path(a_samples)
+        path_order, path_distance = _minimum_distance_path(
+            a_samples,
+            number_initial_points=self.a_space_order_passes,
+            normalize_dimensions=self.a_space_normalize_dimensions,
+            metric=self.a_space_distance_metric,
+            distance_options=self.a_space_distance_options,
+        )
         performance_rows: list[FloatArray | None] = [None] * a_samples.shape[0]
         physical_rows: list[FloatArray | None] = [None] * a_samples.shape[0]
         sample_results: list[CompensationSampleResult | None] = [None] * a_samples.shape[0]
@@ -638,7 +779,12 @@ class CompensationEvaluator:
             a_current = a_samples[original_index]
             starts: list[FloatArray] = []
             if self.use_closest_evaluated and cached.shape[0]:
-                distances = np.linalg.norm(cached[:, self._a_indices] - a_current, axis=1)
+                distances = cdist(
+                    a_current[None, :],
+                    cached[:, self._a_indices],
+                    metric=self.a_space_distance_metric,
+                    **dict(self.a_space_distance_options),
+                )[0]
                 indices = np.argsort(distances, kind="stable")
                 if self.maximum_closest_evaluated is not None:
                     indices = indices[: self.maximum_closest_evaluated]
@@ -696,6 +842,7 @@ class CompensationEvaluator:
                         initial_candidate.design,
                         self.b_space_lower_bound,
                         self.b_space_upper_bound,
+                        **dict(self.optimizer_options),
                     )
                     if optimized.design.shape != (self._b_indices.size,):
                         raise ValueError(

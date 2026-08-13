@@ -60,6 +60,7 @@ from designopt.solution_spaces import (
     sample_all_feasible,
     sample_individual_feasible,
     sample_set_hit_and_run,
+    score_threshold_decision,
     trim_box,
     trim_components,
     trimming_order,
@@ -309,6 +310,45 @@ class WorkflowTests(unittest.TestCase):
         output = evaluator.evaluate(np.array([[0.0, 0.0], [1.0, 1.0]]))
         np.testing.assert_allclose(output.performance_deficit[:, 0], [-0.5, -2.0])
 
+    def test_multifidelity_threshold_weights_and_independent_bounds(self) -> None:
+        """Threshold decisions honor weights and one-sided bound overrides."""
+
+        evaluation = EvaluationData(
+            np.array([[0.1, 0.1], [-0.3, -0.3], [0.8, 0.8]]),
+            np.array([[-2.0], [0.0], [2.0]]),
+        )
+        unweighted = score_threshold_decision(evaluation, performance_threshold=0.2)
+        weighted = score_threshold_decision(
+            evaluation,
+            performance_threshold=0.2,
+            performance_deficit_weight=[10.0, 1.0],
+        )
+        one_sided = score_threshold_decision(
+            evaluation,
+            physical_lower_threshold=-0.1,
+            physical_upper_threshold=0.1,
+        )
+        np.testing.assert_array_equal(unweighted, [True, False, False])
+        np.testing.assert_array_equal(weighted, [False, False, False])
+        np.testing.assert_array_equal(one_sided, [False, True, False])
+
+    def test_multifidelity_threshold_rejects_invalid_contracts(self) -> None:
+        """Negative, reversed, missing-column, and mis-sized options fail early."""
+
+        evaluation = EvaluationData(np.zeros((2, 1)), np.empty((2, 0)))
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            score_threshold_decision(evaluation, performance_threshold=-1.0)
+        with self.assertRaisesRegex(ValueError, "must not exceed"):
+            score_threshold_decision(evaluation, performance_threshold=(2.0, 1.0))
+        with self.assertRaisesRegex(ValueError, "at least one deficit"):
+            score_threshold_decision(evaluation, physical_threshold=0.1)
+        with self.assertRaisesRegex(ValueError, "weights"):
+            score_threshold_decision(
+                evaluation,
+                performance_threshold=0.1,
+                performance_deficit_weight=[1.0, 2.0],
+            )
+
     def test_compensation_orders_and_optimizes_b_space(self) -> None:
         class FullEvaluator:
             def evaluate(self, samples: np.ndarray) -> EvaluationData:
@@ -362,6 +402,72 @@ class WorkflowTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             evaluator.evaluate(np.zeros((1, 2)))
+
+    def test_compensation_binds_optimizer_options(self) -> None:
+        """Optimizer keyword options are explicit and preserved in the rich trace."""
+
+        class FullEvaluator:
+            def evaluate(self, samples: np.ndarray) -> EvaluationData:
+                return EvaluationData(
+                    (samples[:, 1] - 0.25)[:, None],
+                    np.empty((samples.shape[0], 0)),
+                    samples.copy(),
+                )
+
+        calls: list[int] = []
+
+        def optimizer(
+            evaluate_b_space: Callable[[NDArray[np.float64]], EvaluationData],
+            initial_design: NDArray[np.float64],
+            lower_bound: NDArray[np.float64],
+            upper_bound: NDArray[np.float64],
+            *,
+            marker: int,
+        ) -> CompensationOptimizationStep:
+            del initial_design, lower_bound, upper_bound
+            calls.append(marker)
+            design = np.array([0.25])
+            evaluated = evaluate_b_space(design)
+            return CompensationOptimizationStep(design, evaluated, -0.0, marker)
+
+        evaluator = CompensationEvaluator(
+            FullEvaluator(),
+            np.array([True, False]),
+            np.zeros(2),
+            np.ones(2),
+            b_space_initial_design=np.array([0.8]),
+            optimizer=optimizer,
+            optimizer_options={"marker": 31},
+            use_b_space_center=False,
+            skip_optimization_if_feasible=False,
+            maximum_optimizations=1,
+        )
+        result = evaluator.evaluate(np.array([[0.5]]))
+        self.assertEqual(calls, [31])
+        assert isinstance(result.metadata, CompensationEvaluationOutput)
+        self.assertEqual(result.metadata.samples[0].optimizer_outputs, (31,))
+
+    def test_compensation_path_search_honors_passes_and_distance_options(self) -> None:
+        """Multiple starting-point passes reduce the worst path segment."""
+
+        from designopt.solution_spaces.evaluation import _minimum_distance_path
+
+        samples = np.array([[8.0, 7.0], [9.0, 1.0], [8.0, 0.0], [5.0, 2.0], [2.0, 6.0]])
+        one_order, one_distance = _minimum_distance_path(
+            samples,
+            number_initial_points=1,
+            normalize_dimensions=False,
+        )
+        all_order, all_distance = _minimum_distance_path(
+            samples,
+            number_initial_points=None,
+            normalize_dimensions=False,
+            metric="minkowski",
+            distance_options={"p": 2.0},
+        )
+        np.testing.assert_array_equal(one_order, [0, 3, 2, 1, 4])
+        np.testing.assert_array_equal(all_order, [1, 2, 3, 4, 0])
+        self.assertLess(np.max(all_distance), np.max(one_distance))
 
 
 class UtilityTests(unittest.TestCase):

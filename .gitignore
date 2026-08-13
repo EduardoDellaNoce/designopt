@@ -11,7 +11,9 @@ __pycache__/
 .ruff_cache/
 .uv-cache/
 .mplconfig/
+.mpl-cache/
 .coverage
+coverage.xml
 .venv/
 build/
 dist/

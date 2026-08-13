@@ -113,6 +113,43 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertEqual(data.points_evaluated.shape, (6, 3))
         np.testing.assert_allclose(data.points_evaluated[:, 1], 0.25)
 
+    def test_grid_single_output_constraint_has_empty_equality_channel(self) -> None:
+        """A conventional inequality-only constraint remains plottable."""
+
+        grid, data = compute_design_space_grid_value(
+            lambda samples, *, limit: samples[:, 0] - limit,
+            Box(np.array([0.0]), np.array([1.0])),
+            number_points=3,
+            is_constraint_function=True,
+            constraint_options={"limit": 0.5},
+        )
+        self.assertIsInstance(grid, tuple)
+        assert isinstance(grid, tuple)
+        self.assertEqual(grid[0].shape, (3, 2))
+        self.assertEqual(grid[1].shape, (3, 1))
+        np.testing.assert_allclose(grid[0][:, 1], [-0.5, 0.0, 0.5])
+        assert data.secondary_function_values is not None
+        self.assertEqual(data.secondary_function_values.shape, (3, 0))
+
+    def test_grid_objective_binds_options_and_preserves_metadata(self) -> None:
+        """Objective callback options and evaluation metadata are retained."""
+
+        marker = {"source": "objective"}
+
+        def objective(samples: np.ndarray, *, scale: float) -> tuple[np.ndarray, object]:
+            return scale * samples[:, 0] ** 2, marker
+
+        grid, data = compute_design_space_grid_value(
+            objective,
+            Box(np.array([0.0]), np.array([2.0])),
+            number_points=3,
+            is_objective_function=True,
+            objective_options={"scale": 2.0},
+        )
+        assert isinstance(grid, np.ndarray)
+        np.testing.assert_allclose(grid[:, 1], [0.0, 2.0, 8.0])
+        self.assertIs(data.evaluation_data, marker)
+
     def test_geometry_and_truss_plotters_return_owned_artists(self) -> None:
         """Plotting helpers add artists only to the supplied axes."""
 

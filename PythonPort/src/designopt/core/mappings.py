@@ -104,6 +104,20 @@ class CallableMapping:
     feasibility_parameters: object | None = None
     feasibility_parameter_mode: str | None = None
 
+    def __post_init__(self) -> None:
+        """Validate callbacks and call modes at the construction boundary."""
+
+        if not callable(self.system_function):
+            raise TypeError("system_function must be callable")
+        if self.feasibility_function is not None and not callable(self.feasibility_function):
+            raise TypeError("feasibility_function must be callable when supplied")
+        _validate_parameter_mode(self.parameter_mode, "parameter_mode")
+        if self.feasibility_parameter_mode is not None:
+            _validate_parameter_mode(
+                self.feasibility_parameter_mode,
+                "feasibility_parameter_mode",
+            )
+
     def response(self, design_sample: FloatArray) -> MappingResult:
         samples = as_samples(design_sample)
         system_value = self._invoke(self.system_function, samples)
@@ -182,7 +196,10 @@ def _coerce_feasibility_result(
 def _repeat_default(value: object | None, n_sample: int, name: str) -> FloatArray | None:
     if value is None or np.asarray(value).size == 0:
         return None
-    row = np.asarray(value, dtype=np.float64).reshape(1, -1)
+    unconverted = np.asarray(value)
+    if np.iscomplexobj(unconverted):
+        raise ValueError(f"{name} must contain real values")
+    row = np.asarray(unconverted, dtype=np.float64).reshape(1, -1)
     if np.any(~np.isfinite(row)):
         raise ValueError(f"{name} must contain only finite values")
     return np.repeat(row, n_sample, axis=0)
@@ -194,7 +211,7 @@ def _invoke_with_parameters(
     parameters: object,
     parameter_mode: str,
 ) -> object:
-    mode = parameter_mode.casefold()
+    mode = _validate_parameter_mode(parameter_mode, "parameter_mode")
     if mode == "omit":
         return function(samples)
     if mode == "single":
@@ -204,12 +221,21 @@ def _invoke_with_parameters(
             return function(samples)
         if isinstance(parameters, Mapping):
             return function(samples, **dict(parameters))
-        if isinstance(parameters, Sequence) and not isinstance(
-            parameters, (str, bytes, bytearray)
-        ):
+        if isinstance(parameters, Sequence) and not isinstance(parameters, (str, bytes, bytearray)):
             return function(samples, *parameters)
         raise TypeError("expanded parameters must be a mapping or non-string sequence")
-    raise ValueError("parameter_mode must be 'single', 'expand', or 'omit'")
+    raise AssertionError("validated parameter modes are exhaustive")
+
+
+def _validate_parameter_mode(value: object, name: str) -> str:
+    """Return a normalized supported callable-parameter mode."""
+
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be text")
+    mode = value.casefold()
+    if mode not in {"single", "expand", "omit"}:
+        raise ValueError(f"{name} must be 'single', 'expand', or 'omit'")
+    return mode
 
 
 def _coerce_optional_measure(value: object, n_sample: int, name: str) -> FloatArray | None:
@@ -222,7 +248,10 @@ def _coerce_optional_measure(value: object, n_sample: int, name: str) -> FloatAr
 
 
 def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
-    array = np.asarray(value, dtype=np.float64)
+    unconverted = np.asarray(value)
+    if np.iscomplexobj(unconverted):
+        raise ValueError(f"{name} must contain real values")
+    array = np.asarray(unconverted, dtype=np.float64)
     if array.ndim == 0:
         if n_sample != 1:
             raise ValueError(f"{name} scalar is only valid for one design sample")
@@ -315,9 +344,13 @@ class FixedVariableMapping:
     fixed_values: object
 
     def __post_init__(self) -> None:
-        if self.n_dimension <= 0:
-            raise ValueError("n_dimension must be positive")
-        indices = np.asarray(self.fixed_indices, dtype=np.int64).reshape(-1)
+        if (
+            isinstance(self.n_dimension, (bool, np.bool_))
+            or not isinstance(self.n_dimension, (int, np.integer))
+            or self.n_dimension <= 0
+        ):
+            raise ValueError("n_dimension must be a positive integer")
+        indices = _index_vector(self.fixed_indices, "fixed_indices")
         values = as_vector(self.fixed_values, name="fixed_values", size=indices.size)
         if np.any(indices < 0) or np.any(indices >= self.n_dimension):
             raise ValueError("fixed indices are outside the full design dimension")
@@ -394,7 +427,7 @@ class FixedVariableMapping:
         forward[self.free_indices] = np.arange(self.free_indices.size, dtype=np.int64)
         transformed_components: list[IntArray] = []
         for component in component_indices:
-            indices = np.asarray(component, dtype=np.int64).reshape(-1)
+            indices = _index_vector(component, "component_indices")
             if np.any(indices < 0) or np.any(indices >= self.n_dimension):
                 raise ValueError("component indices are outside the full design dimension")
             converted = forward[indices]
@@ -405,6 +438,22 @@ class FixedVariableMapping:
             reduced(initial_design, "initial_design"),
             tuple(transformed_components),
         )
+
+
+def _index_vector(value: object, name: str) -> IntArray:
+    """Validate one vector of zero-based integer indices without truncation."""
+
+    array = np.asarray(value)
+    if (
+        np.iscomplexobj(array)
+        or array.dtype == np.bool_
+        or not np.issubdtype(array.dtype, np.number)
+        or array.ndim > 1
+        or np.any(~np.isfinite(array))
+        or np.any(array != np.trunc(array))
+    ):
+        raise ValueError(f"{name} must contain finite integer indices")
+    return np.asarray(array, dtype=np.int64).reshape(-1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -538,9 +587,7 @@ class ContinuousVariableMapping:
             parameter_points,
             fixed_points,
             interpolator_factory,
-            {"extrapolate": True}
-            if interpolation_options is None
-            else interpolation_options,
+            {"extrapolate": True} if interpolation_options is None else interpolation_options,
         )
         expanded_bounds = np.repeat(value_bounds, stencil_count, axis=1)
         expanded_initial = np.repeat(initial, stencil_count)

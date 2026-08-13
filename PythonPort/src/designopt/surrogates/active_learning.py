@@ -6,14 +6,23 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import copy
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from designopt.surrogates.models import Prediction, SurrogateModel
+from designopt.core import BottomUpMapping, MappingResult
+from designopt.geometry import Box
+from designopt.surrogates.models import (
+    GaussianProcessSurrogate,
+    Prediction,
+    SurrogateModel,
+)
 
 FloatArray = NDArray[np.float64]
 MeasureFunction = Callable[[FloatArray], FloatArray]
@@ -23,6 +32,68 @@ SamplingFunction = Callable[
     [FloatArray, FloatArray, int, np.random.Generator],
     FloatArray,
 ]
+
+
+class BoxSamplingFunction(Protocol):
+    """Generate sample-major points in an axis-aligned design box."""
+
+    def __call__(
+        self,
+        design_space: Box,
+        number_samples: int,
+        rng: np.random.Generator,
+    ) -> FloatArray: ...
+
+
+class UncertaintyOptimizer(Protocol):
+    """Refine batch starts to maximize a scalar acquisition function."""
+
+    def __call__(
+        self,
+        acquisition: Callable[[FloatArray], FloatArray],
+        design_space: Box,
+        starts: FloatArray,
+        rng: np.random.Generator,
+    ) -> FloatArray: ...
+
+
+def uniform_design_box_sampler(
+    design_space: Box,
+    number_samples: int,
+    rng: np.random.Generator,
+) -> FloatArray:
+    """Draw uniformly distributed designs from ``design_space``."""
+
+    return uniform_box_sampler(
+        design_space.lower,
+        design_space.upper,
+        number_samples,
+        rng,
+    )
+
+
+def scipy_uncertainty_optimizer(
+    acquisition: Callable[[FloatArray], FloatArray],
+    design_space: Box,
+    starts: FloatArray,
+    rng: np.random.Generator,
+) -> FloatArray:
+    """Maximize an acquisition independently from every supplied start."""
+
+    del rng
+    optimized = np.empty_like(starts)
+    bounds = list(zip(design_space.lower, design_space.upper, strict=True))
+    for index, start in enumerate(starts):
+
+        def objective(point: FloatArray) -> float:
+            value = np.asarray(acquisition(point[None, :]), dtype=float).reshape(-1)
+            if value.shape != (1,) or not np.isfinite(value[0]):
+                raise ValueError("acquisition must return one finite value per design")
+            return -float(value[0])
+
+        result = minimize(objective, start, method="L-BFGS-B", bounds=bounds)
+        optimized[index] = np.asarray(result.x, dtype=float)
+    return optimized
 
 
 def uniform_box_sampler(
@@ -101,15 +172,9 @@ def gaussian_misclassification_probability(
     if np.any(lower > upper):
         raise ValueError("lower limits must not exceed upper limits")
     safe_deviation = np.maximum(deviation, np.finfo(float).tiny)
-    probability_inside = np.ones_like(mean)
-    finite_lower = np.isfinite(lower)
-    finite_upper = np.isfinite(upper)
-    probability_inside[:, finite_lower] *= ndtr(
-        (mean[:, finite_lower] - lower[finite_lower]) / safe_deviation[:, finite_lower]
-    )
-    probability_inside[:, finite_upper] *= ndtr(
-        (upper[finite_upper] - mean[:, finite_upper]) / safe_deviation[:, finite_upper]
-    )
+    lower_z = (lower[None, :] - mean) / safe_deviation
+    upper_z = (upper[None, :] - mean) / safe_deviation
+    probability_inside = ndtr(upper_z) - ndtr(lower_z)
     predicted_inside = np.all((mean >= lower) & (mean <= upper), axis=1)
     all_inside_probability = np.prod(probability_inside, axis=1)
     return np.where(predicted_inside, 1 - all_inside_probability, all_inside_probability)
@@ -212,3 +277,324 @@ def train_active(
         y = np.vstack((y, measured))
         model = model_factory().fit(x, y)
     return ActiveLearningResult(model, x, y, tuple(records))
+
+
+@dataclass(frozen=True, slots=True)
+class BottomUpEvaluation:
+    """Validated outputs from one bottom-up mapping evaluation."""
+
+    performance: FloatArray | None
+    physical_feasibility: FloatArray | None
+    metadata: object | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BayesianUncertaintyOptions:
+    """Configuration retained with a Bayesian active-learning result."""
+
+    iterations: int = 30
+    number_initial_evaluations: int = 10
+    measure_choice: str | int = "performance"
+    initial_region_growth: float = 0.1
+    batch_size: int = 10
+
+    def __post_init__(self) -> None:
+        for name, value, allow_zero in (
+            ("iterations", self.iterations, True),
+            ("number_initial_evaluations", self.number_initial_evaluations, False),
+            ("batch_size", self.batch_size, False),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < int(not allow_zero)
+            ):
+                qualifier = "nonnegative" if allow_zero else "positive"
+                raise ValueError(f"{name} must be a {qualifier} integer")
+        if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
+            raise ValueError("initial_region_growth must be nonnegative and finite")
+        _use_performance(self.measure_choice)
+
+
+@dataclass(frozen=True, slots=True)
+class BayesianMeasureSelection:
+    """Optimization starts and final selection for one output measure."""
+
+    measure_index: int
+    starts: FloatArray
+    optimized_designs: FloatArray
+    acquisition: FloatArray
+    selected_design: FloatArray
+
+
+@dataclass(frozen=True, slots=True)
+class BayesianUncertaintyIteration:
+    """One multi-output Bayesian uncertainty-training iteration."""
+
+    iteration: int
+    model_before_update: SurrogateModel
+    selections: tuple[BayesianMeasureSelection, ...]
+    evaluated_designs: FloatArray
+    performance: FloatArray | None
+    physical_feasibility: FloatArray | None
+    mapping_metadata: object | None
+
+
+@dataclass(frozen=True, slots=True)
+class BayesianUncertaintyResult:
+    """Final Gaussian-process model and a reproducible training trace."""
+
+    model: SurrogateModel
+    design_samples: FloatArray
+    measures: FloatArray
+    initial_designs: FloatArray
+    initial_performance: FloatArray | None
+    initial_physical_feasibility: FloatArray | None
+    design_space: Box
+    options: BayesianUncertaintyOptions
+    initial_rng_state: Mapping[str, Any]
+    iterations: tuple[BayesianUncertaintyIteration, ...]
+
+
+def _use_performance(measure_choice: str | int) -> bool:
+    """Resolve a measure selector: True selects performance, False physical feasibility."""
+
+    if isinstance(measure_choice, bool):
+        raise ValueError("measure_choice must select performance or physical feasibility")
+    if isinstance(measure_choice, (int, np.integer)):
+        if int(measure_choice) not in (1, 2):
+            raise ValueError("numeric measure_choice must be one or two")
+        return int(measure_choice) == 1
+    normalized = str(measure_choice).casefold().replace("-", "").replace("_", "")
+    if normalized in {"performance", "solution"}:
+        return True
+    if normalized == "physicalfeasibility":
+        return False
+    raise ValueError("measure_choice must be 'performance' or 'physical-feasibility'")
+
+
+def _as_optional_measure(value: object, rows: int, name: str) -> FloatArray | None:
+    if value is None:
+        return None
+    array = np.asarray(value, dtype=float)
+    if array.ndim == 1:
+        array = array[:, None]
+    if array.ndim != 2 or array.shape[0] != rows or np.any(~np.isfinite(array)):
+        raise ValueError(f"{name} must be a finite sample-major matrix")
+    return array
+
+
+def _evaluate_bottom_up(
+    mapping: BottomUpMapping | Callable[[FloatArray], object],
+    designs: FloatArray,
+) -> BottomUpEvaluation:
+    """Normalize native mapping objects and lightweight callable fixtures."""
+
+    raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
+    performance_value: object
+    physical_value: object
+    metadata: object
+    if isinstance(raw, MappingResult):
+        performance_value = raw.performance
+        physical_value = raw.physical_feasibility
+        metadata = raw.metadata
+    elif isinstance(raw, tuple):
+        if len(raw) not in (2, 3):
+            raise ValueError("bottom-up mapping tuples must contain two or three values")
+        performance_value, physical_value = raw[:2]
+        metadata = raw[2] if len(raw) == 3 else None
+    else:
+        performance_value, physical_value, metadata = raw, None, None
+    return BottomUpEvaluation(
+        _as_optional_measure(performance_value, designs.shape[0], "performance"),
+        _as_optional_measure(physical_value, designs.shape[0], "physical_feasibility"),
+        metadata,
+    )
+
+
+def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
+    chosen = evaluation.performance if use_performance else evaluation.physical_feasibility
+    if chosen is None:
+        name = "performance" if use_performance else "physical-feasibility"
+        raise ValueError(f"bottom-up mapping did not return the selected {name} measures")
+    return chosen
+
+
+def _validate_box_sample(
+    sample: object,
+    design_space: Box,
+    *,
+    expected_rows: int | None = None,
+) -> FloatArray:
+    designs = np.asarray(sample, dtype=float)
+    if (
+        designs.ndim != 2
+        or designs.shape[1] != design_space.dimension
+        or designs.shape[0] == 0
+        or (expected_rows is not None and designs.shape[0] != expected_rows)
+        or np.any(~np.isfinite(designs))
+        or not np.all(design_space.classify(designs)[0])
+    ):
+        raise ValueError("sampling function returned invalid or out-of-bounds designs")
+    return designs
+
+
+def _stable_unique_rows(values: FloatArray) -> FloatArray:
+    _, indices = np.unique(values, axis=0, return_index=True)
+    return values[np.sort(indices)]
+
+
+def _model_training_data(model: SurrogateModel) -> tuple[FloatArray, FloatArray]:
+    designs = model.design_samples
+    measures = model.measures
+    if designs is None or measures is None:
+        raise ValueError("initial_model must contain fitted training data")
+    x = np.asarray(designs, dtype=float)
+    y = np.asarray(measures, dtype=float)
+    if y.ndim == 1:
+        y = y[:, None]
+    if (
+        x.ndim != 2
+        or x.shape[0] == 0
+        or y.ndim != 2
+        or y.shape[0] != x.shape[0]
+        or np.any(~np.isfinite(x))
+        or np.any(~np.isfinite(y))
+    ):
+        raise ValueError("initial_model training data must be finite aligned matrices")
+    return x.copy(), y.copy()
+
+
+def train_bayesian_uncertainty(
+    bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
+    design_space: Box,
+    *,
+    iterations: int = 30,
+    number_initial_evaluations: int = 10,
+    measure_choice: str | int = "performance",
+    initial_model: SurrogateModel | None = None,
+    model_factory: ModelFactory = GaussianProcessSurrogate,
+    initial_region: Box | None = None,
+    initial_region_growth: float = 0.1,
+    batch_size: int = 10,
+    initial_sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    optimizer: UncertaintyOptimizer = scipy_uncertainty_optimizer,
+    rng: np.random.Generator | None = None,
+) -> BayesianUncertaintyResult:
+    """Train one uncertainty-seeking Gaussian-process model for all measures.
+
+    One independently optimized design is proposed per model output on every
+    iteration. Callbacks are native Python callables.
+    """
+
+    options = BayesianUncertaintyOptions(
+        iterations,
+        number_initial_evaluations,
+        measure_choice,
+        initial_region_growth,
+        batch_size,
+    )
+    generator = np.random.default_rng() if rng is None else rng
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    use_performance = _use_performance(measure_choice)
+    if initial_region is not None:
+        if initial_region.dimension != design_space.dimension:
+            raise ValueError("initial_region and design_space dimensions must match")
+        region = initial_region.grown(design_space, initial_region_growth)
+    else:
+        region = design_space
+
+    initial_designs = np.empty((0, design_space.dimension), dtype=float)
+    initial_evaluation = BottomUpEvaluation(None, None)
+    if initial_model is None:
+        initial_designs = _stable_unique_rows(
+            _validate_box_sample(
+                initial_sampling_function(region, number_initial_evaluations, generator),
+                region,
+                expected_rows=number_initial_evaluations,
+            )
+        )
+        initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
+        measures = _chosen_measure(initial_evaluation, use_performance)
+        model = model_factory().fit(initial_designs, measures)
+        designs = initial_designs.copy()
+    else:
+        model = initial_model
+        designs, measures = _model_training_data(model)
+        if designs.shape[1] != design_space.dimension:
+            raise ValueError("initial_model design dimension does not match design_space")
+
+    records: list[BayesianUncertaintyIteration] = []
+    for iteration in range(1, iterations + 1):
+        selections: list[BayesianMeasureSelection] = []
+        proposed = np.empty((measures.shape[1], design_space.dimension), dtype=float)
+        for measure_index in range(measures.shape[1]):
+            starts = _validate_box_sample(
+                sampling_function(design_space, batch_size, generator),
+                design_space,
+                expected_rows=batch_size,
+            )
+
+            def acquisition(
+                candidates: FloatArray,
+                index: int = measure_index,
+                current_model: SurrogateModel = model,
+            ) -> FloatArray:
+                prediction = current_model.predict(candidates)
+                if prediction.standard_deviation is None:
+                    raise ValueError("Bayesian uncertainty training requires model uncertainty")
+                return prediction.standard_deviation[:, index]
+
+            optimized = _validate_box_sample(
+                optimizer(acquisition, design_space, starts, generator),
+                design_space,
+                expected_rows=batch_size,
+            )
+            acquisition_values = np.asarray(acquisition(optimized), dtype=float).reshape(-1)
+            if (
+                acquisition_values.shape != (batch_size,)
+                or np.any(~np.isfinite(acquisition_values))
+            ):
+                raise ValueError("optimizer produced invalid acquisition values")
+            selected_index = int(np.argmax(acquisition_values))
+            proposed[measure_index] = optimized[selected_index]
+            selections.append(
+                BayesianMeasureSelection(
+                    measure_index,
+                    starts.copy(),
+                    optimized.copy(),
+                    acquisition_values.copy(),
+                    optimized[selected_index].copy(),
+                )
+            )
+        proposed = _stable_unique_rows(proposed)
+        evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed)
+        evaluated_measure = _chosen_measure(evaluation, use_performance)
+        model_before = copy.deepcopy(model)
+        model = model.update(proposed, evaluated_measure)
+        designs, measures = _model_training_data(model)
+        records.append(
+            BayesianUncertaintyIteration(
+                iteration,
+                model_before,
+                tuple(selections),
+                proposed.copy(),
+                evaluation.performance,
+                evaluation.physical_feasibility,
+                evaluation.metadata,
+            )
+        )
+
+    return BayesianUncertaintyResult(
+        model,
+        designs,
+        measures,
+        initial_designs,
+        initial_evaluation.performance,
+        initial_evaluation.physical_feasibility,
+        design_space,
+        options,
+        initial_rng_state,
+        tuple(records),
+    )

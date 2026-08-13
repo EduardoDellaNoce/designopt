@@ -173,6 +173,9 @@ class ProjectQualityTests(unittest.TestCase):
 
     def test_runtime_imports_stay_within_the_dependency_policy(self) -> None:
         allowed = {
+            # Matplotlib requires Pillow and the GIF writer uses its public
+            # save options directly to set the frame delay and the loop count.
+            "PIL",
             "cmocean",
             "matplotlib",
             "mpl_toolkits",
@@ -202,6 +205,7 @@ class ProjectQualityTests(unittest.TestCase):
             "pathlib",
             "re",
             "shutil",
+            "sys",
             "time",
             "typing",
             "warnings",
@@ -229,7 +233,8 @@ class ProjectQualityTests(unittest.TestCase):
             project = tomllib.load(stream)["project"]
         self.assertEqual(project["name"], "designopt")
         self.assertEqual(project["authors"], [{"name": "Eduardo Rodrigues Della Noce"}])
-        self.assertEqual(project["license"], {"text": "MIT OR Apache-2.0"})
+        self.assertEqual(project["license"], "MIT OR Apache-2.0")
+        self.assertEqual(project["license-files"], ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"])
         dependencies = tuple(project["dependencies"])
         self.assertEqual(len(dependencies), 3)
         self.assertEqual(

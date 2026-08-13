@@ -47,6 +47,25 @@ class BoxRegion:
         return np.all((designs >= self.lower_bounds) & (designs <= self.upper_bounds), axis=1)
 
 
+@dataclass(frozen=True)
+class SampledIntervalRegion:
+    """Analytical interval with a wider search envelope and active samples."""
+
+    lower_bounds: NDArray[np.float64]
+    upper_bounds: NDArray[np.float64]
+    feasible_lower: float
+    feasible_upper: float
+    active_design: NDArray[np.float64]
+
+    def classify(
+        self, designs: NDArray[np.float64]
+    ) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
+        """Return exact continuous interval membership scores."""
+
+        score = np.maximum(self.feasible_lower - designs[:, 0], designs[:, 0] - self.feasible_upper)
+        return score <= 0.0, score
+
+
 def midpoint_optimizer(
     objective: Callable[[NDArray[np.float64]], float],
     initial_design: NDArray[np.float64],
@@ -112,6 +131,85 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertTrue(result.feasible)
         assert result.design is not None
         self.assertTrue(0.5 <= result.design[0] <= 1.0)
+
+    def test_common_design_uses_active_samples_and_can_stop_before_optimization(self) -> None:
+        """The pooled minimax sample honors the early-stop option."""
+
+        regions = (
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])
+            ),
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
+            ),
+        )
+
+        def unexpected_optimizer(*args: object, **kwargs: object) -> OptimizationResult:
+            raise AssertionError("score optimization should have been skipped")
+
+        result = find_common_design(
+            regions,
+            stop_when_existing_feasible=True,
+            score_optimizer=unexpected_optimizer,
+        )
+        self.assertTrue(result.feasible)
+        np.testing.assert_allclose(result.design, [0.75])
+        self.assertEqual(result.evaluations, 1)
+
+    def test_common_design_binds_optimizer_score_and_constraint_options(self) -> None:
+        """Injected callbacks receive keyword options and the best sample start."""
+
+        regions = (
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])
+            ),
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
+            ),
+        )
+        calls: list[int] = []
+
+        def optimizer(
+            objective: Callable[[NDArray[np.float64]], float],
+            initial_design: NDArray[np.float64],
+            lower_bounds: NDArray[np.float64],
+            upper_bounds: NDArray[np.float64],
+            constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+            *,
+            marker: int,
+        ) -> OptimizationResult:
+            calls.append(marker)
+            np.testing.assert_allclose(initial_design, [0.75])
+            np.testing.assert_allclose([lower_bounds, upper_bounds], [[0.0], [2.0]])
+            assert constraint is not None
+            self.assertLessEqual(constraint(initial_design)[0], 0.0)
+            return OptimizationResult(initial_design, objective(initial_design), "injected")
+
+        result = find_common_design(
+            regions,
+            score_optimizer=optimizer,
+            score_optimizer_options={"marker": 17},
+            constraint_function=lambda design, *, limit: design - limit,
+            constraint_options={"limit": 1.0},
+            use_variant_score=False,
+        )
+        self.assertTrue(result.feasible)
+        self.assertEqual(calls, [17])
+
+    def test_common_design_can_disable_both_search_stages(self) -> None:
+        """Disabling score search retains the best infeasible existing sample."""
+
+        regions = (
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([3.0]), 0.0, 0.5, np.array([[0.25]])
+            ),
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([3.0]), 2.5, 3.0, np.empty((0, 1))
+            ),
+        )
+        result = find_common_design(regions, check_score_optimization=False)
+        self.assertFalse(result.feasible)
+        np.testing.assert_allclose(result.design, [0.25])
 
 
 class ProductFamilyOptimizationTests(unittest.TestCase):

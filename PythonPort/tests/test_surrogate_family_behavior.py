@@ -96,6 +96,12 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             gaussian_misclassification_acquisition(prediction, lower, upper, np.inf),
             0.2,
         )
+        two_sided = gaussian_misclassification_probability(
+            Prediction(np.array([[0.0], [2.0]]), np.ones((2, 1))),
+            np.array([-1.0]),
+            np.array([1.0]),
+        )
+        np.testing.assert_allclose(two_sided, [0.31731050786291415, 0.15730535589982697])
 
     def test_data_cross_validation_and_section_plots(self) -> None:
         """All data and surrogate plot functions create complete figures."""

@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,6 +19,38 @@ from typing import TextIO
 import numpy as np
 
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
+
+
+class _TeeTextIO:
+    """Write text to the active console stream and a run archive."""
+
+    def __init__(self, console: TextIO, archive: TextIO) -> None:
+        self._console = console
+        self._archive = archive
+
+    @property
+    def encoding(self) -> str | None:
+        """Return the console encoding when one is available."""
+
+        return self._console.encoding
+
+    def write(self, text: str) -> int:
+        """Write one string to both owned destinations."""
+
+        console_count = self._console.write(text)
+        self._archive.write(text)
+        return console_count
+
+    def flush(self) -> None:
+        """Flush both destinations."""
+
+        self._console.flush()
+        self._archive.flush()
+
+    def isatty(self) -> bool:
+        """Preserve the terminal property of the original console."""
+
+        return self._console.isatty()
 
 
 def get_date_time(include_milliseconds: bool = False) -> str:
@@ -113,7 +146,7 @@ class ConsoleLogging:
 
 @dataclass(slots=True)
 class RunArchive:
-    """Context manager for a unique results folder and scoped log handler."""
+    """Context manager for a unique results folder and scoped console diary."""
 
     folder_name: str
     root: Path = field(default_factory=Path.cwd)
@@ -123,23 +156,41 @@ class RunArchive:
     start_logging: bool = True
     path: Path | None = field(init=False, default=None)
     _handler: logging.FileHandler | None = field(init=False, default=None, repr=False)
+    _console_stream: TextIO | None = field(init=False, default=None, repr=False)
+    _stdout_previous: TextIO | None = field(init=False, default=None, repr=False)
+    _stderr_previous: TextIO | None = field(init=False, default=None, repr=False)
 
     def __enter__(self) -> RunArchive:
         self.path = create_run_directory(self.root, self.folder_name)
         if self.archive_files:
             archive_files(self.path, self.archive_files, (self.root, *self.search_folders))
         if self.start_logging:
-            handler = logging.FileHandler(self.path / "Console Output.txt", encoding="utf-8")
+            console_path = self.path / "Console Output.txt"
+            handler = logging.FileHandler(console_path, encoding="utf-8")
             handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
             self.logger.addHandler(handler)
             self._handler = handler
+            self._console_stream = console_path.open("a", encoding="utf-8", buffering=1)
+            self._stdout_previous = sys.stdout
+            self._stderr_previous = sys.stderr
+            sys.stdout = _TeeTextIO(sys.stdout, self._console_stream)
+            sys.stderr = _TeeTextIO(sys.stderr, self._console_stream)
         return self
 
     def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
+        if self._stdout_previous is not None:
+            sys.stdout = self._stdout_previous
+            self._stdout_previous = None
+        if self._stderr_previous is not None:
+            sys.stderr = self._stderr_previous
+            self._stderr_previous = None
         if self._handler is not None:
             self.logger.removeHandler(self._handler)
             self._handler.close()
             self._handler = None
+        if self._console_stream is not None:
+            self._console_stream.close()
+            self._console_stream = None
 
 
 def save_diary_files(
@@ -153,8 +204,10 @@ def save_diary_files(
 ) -> RunArchive:
     """Create a configured scoped run archive.
 
-    Use the returned object as a context manager. The context then bounds the
-    result-folder and console-log lifetime, and handler ownership stays explicit.
+    Use the returned object as a context manager. This gives Python callers the
+    result-folder and console-diary lifetime of the ``with`` block while
+    keeping stream and handler ownership explicit. Standard output, standard error,
+    and records sent to the configured logger are retained until the context exits.
     """
 
     return RunArchive(

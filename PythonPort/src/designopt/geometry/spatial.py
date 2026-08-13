@@ -30,15 +30,22 @@ class DesignSpaceGridData:
 
 
 def compute_design_space_grid_value(
-    function: Callable[[FloatArray], object],
+    function: Callable[..., object],
     design_space: Box,
     *,
     number_points: int | Sequence[int] = 100,
     fixed_variables: object | None = None,
     is_objective_function: bool = False,
     is_constraint_function: bool = False,
+    objective_options: Mapping[str, object] | None = None,
+    constraint_options: Mapping[str, object] | None = None,
 ) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
-    """Evaluate a callable on a structured one-, two-, or three-dimensional grid."""
+    """Evaluate a callable on a structured one-, two-, or three-dimensional grid.
+
+    Objective and constraint option mappings are expanded as keyword arguments.
+    A single-output constraint is interpreted as inequalities with an empty
+    equality channel.
+    """
 
     fixed = (
         np.full(design_space.dimension, np.nan)
@@ -69,7 +76,8 @@ def compute_design_space_grid_value(
     free_points = np.column_stack([grid.reshape(-1) for grid in grids])
     points = np.tile(fixed, (free_points.shape[0], 1))
     points[:, free] = free_points
-    raw = function(points)
+    callback_options = objective_options if is_objective_function else constraint_options
+    raw = function(points, **dict(callback_options or {}))
     metadata: object | None = None
     secondary: FloatArray | None = None
     if isinstance(raw, tuple):
@@ -84,12 +92,16 @@ def compute_design_space_grid_value(
     else:
         primary_raw = raw
     primary = _grid_values(primary_raw, points.shape[0], "function values")
-    if primary.shape[1] != 1 or (secondary is not None and secondary.shape[1] != 1):
+    if primary.shape[1] != 1 or (
+        secondary is not None and secondary.shape[1] not in {0, 1}
+    ):
         raise ValueError("grid visualization requires scalar primary and secondary outputs")
 
     def full_grid(values: FloatArray) -> FloatArray:
         grid_shape = grids[0].shape
         coordinates = [grid.reshape(grid_shape) for grid in grids]
+        if values.shape[1] == 0:
+            return np.stack(coordinates, axis=-1)
         return np.stack((*coordinates, values[:, 0].reshape(grid_shape)), axis=-1)
 
     primary_grid = full_grid(primary)
@@ -99,7 +111,6 @@ def compute_design_space_grid_value(
     else:
         if secondary is None:
             secondary = np.empty((points.shape[0], 0), dtype=np.float64)
-            raise ValueError("constraint grid function must return inequality and equality outputs")
         result = primary_grid, full_grid(secondary)
     return result, DesignSpaceGridData(points, primary, secondary, metadata)
 

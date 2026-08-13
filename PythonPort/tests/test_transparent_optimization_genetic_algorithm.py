@@ -1,0 +1,395 @@
+"""Behavioral tests for the native genetic-algorithm implementation.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import unittest
+from collections.abc import Mapping
+
+import numpy as np
+from numpy.random import Generator, default_rng
+from numpy.testing import assert_allclose, assert_array_equal
+
+from transparent_optimization import (
+    GeneticAlgorithmOptions,
+    GeneticIteration,
+    OptimizationProblem,
+    arithmetic_crossover,
+    boundary_mutation,
+    genetic_algorithm,
+    heuristic_crossover,
+    inverse_fitness,
+    normalized_fitness,
+    roulette_wheel_selection,
+    uniform_mutation,
+    variable_exchange_crossover,
+)
+
+
+def _problem() -> OptimizationProblem:
+    """Return a bounded scalar minimization problem with known ordering."""
+
+    return OptimizationProblem.from_bounds(
+        objective=lambda points: points[:, 0] ** 2,
+        initial_design=np.array([[0.5]]),
+        lower=np.array([0.0]),
+        upper=np.array([1.0]),
+    )
+
+
+def _fixed_sampler(
+    _problem_value: OptimizationProblem,
+    size: int,
+    _generator: Generator,
+    _options: Mapping[str, object],
+) -> np.ndarray:
+    """Return a deterministic population for operator-contract tests."""
+
+    population = np.array([[0.1], [0.9], [0.2], [0.8]])
+    return population[:size].copy()
+
+
+def _fixed_selection(fitness: np.ndarray, _generator: Generator) -> np.ndarray:
+    """Pair adjacent members of a four-member population."""
+
+    if fitness.shape != (4,):
+        raise AssertionError("the deterministic selection expects four fitness values")
+    return np.array([[0, 1], [2, 3]], dtype=np.int64)
+
+
+def _never_converged(
+    _values: np.ndarray,
+    _tolerance: float,
+    _iteration: int,
+    _options: Mapping[str, object],
+) -> bool:
+    """Keep a test optimizer running until its iteration budget is exhausted."""
+
+    return False
+
+
+class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
+    """Check the behavior of the genetic-algorithm leaf operators."""
+
+    def test_fitness_transforms_apply_reciprocals_and_normalized_exponents(self) -> None:
+        """Inverse is literal reciprocal and normalized fitness supports its exponent."""
+
+        assert_allclose(inverse_fitness(np.array([2.0, 4.0, 1.0])), [0.5, 0.25, 1.0])
+        assert_allclose(
+            normalized_fitness(np.array([2.0, 4.0, 1.0])),
+            [2.0 / 3.0, 0.0, 1.0],
+        )
+        assert_allclose(normalized_fitness(np.array([3.0, 3.0])), [1.0, 1.0])
+        assert_allclose(
+            normalized_fitness(np.array([2.0, 4.0, 1.0]), exponent=2.0),
+            np.array([2.0 / 3.0, 0.0, 1.0]) ** 2,
+        )
+
+    def test_crossover_operators_preserve_parent_sum_bounds_and_exchange_values(self) -> None:
+        """Arithmetic, heuristic, and variable exchange retain their defining invariants."""
+
+        parent_one = np.array([[1.0, 2.0], [4.0, 5.0], [7.0, 8.0]])
+        parent_two = np.array([[10.0, 20.0], [40.0, 50.0], [70.0, 80.0]])
+        fitness_one = np.array([1.0, 3.0, 2.0])
+        fitness_two = np.array([2.0, 1.0, 2.0])
+
+        arithmetic_one, arithmetic_two = arithmetic_crossover(
+            parent_one,
+            parent_two,
+            default_rng(17),
+            fitness_one=fitness_one,
+            fitness_two=fitness_two,
+        )
+        assert_allclose(arithmetic_one + arithmetic_two, parent_one + parent_two)
+
+        expected_better = np.vstack((parent_two[0], parent_one[1], parent_two[2]))
+        expected_worse = np.vstack((parent_one[0], parent_two[1], parent_one[2]))
+        expected_generator = default_rng(18)
+        factor = expected_generator.random((3, 1))
+        heuristic_one, heuristic_two = heuristic_crossover(
+            parent_one,
+            parent_two,
+            default_rng(18),
+            fitness_one=fitness_one,
+            fitness_two=fitness_two,
+        )
+        assert_array_equal(heuristic_one, expected_better)
+        assert_allclose(
+            heuristic_two,
+            expected_better + factor * (expected_better - expected_worse),
+        )
+
+        exchange_one, exchange_two = variable_exchange_crossover(
+            parent_one,
+            parent_two,
+            default_rng(19),
+            fitness_one=fitness_one,
+            fitness_two=fitness_two,
+        )
+        self.assertTrue(
+            np.all((exchange_one == parent_one) | (exchange_one == parent_two))
+        )
+        self.assertTrue(
+            np.all((exchange_two == parent_one) | (exchange_two == parent_two))
+        )
+
+    def test_mutations_and_selection_respect_bounds_and_parent_distinctness(self) -> None:
+        """Mutations stay bounded and roulette pairs never repeat one parent."""
+
+        parents = np.array([[1.0, 12.0], [3.0, 14.0], [5.0, 16.0]])
+        lower = np.array([0.0, 10.0])
+        upper = np.array([9.0, 20.0])
+        uniform = uniform_mutation(parents, lower, upper, default_rng(21))
+        self.assertTrue(np.all(uniform >= lower) and np.all(uniform <= upper))
+        boundary = boundary_mutation(parents, lower, upper, default_rng(22))
+        assert_array_equal(np.sum(boundary != parents, axis=1), np.ones(3, dtype=np.int64))
+
+        selection = roulette_wheel_selection(
+            np.array([1.0, 2.0, 3.0]),
+            default_rng(23),
+            number_of_couples=5.9,
+        )
+        self.assertEqual(selection.shape, (5, 2))
+        self.assertTrue(np.all(selection[:, 0] != selection[:, 1]))
+        self.assertEqual(
+            roulette_wheel_selection(
+                np.array([1.0]), default_rng(24), number_of_couples=0
+            ).shape,
+            (0, 2),
+        )
+
+    def test_selection_rejects_invalid_fitness_and_couple_counts(self) -> None:
+        """Nonvectors, nonfinite values, negatives, zero totals, and bad counts fail."""
+
+        invalid_fitness = (
+            np.array([[1.0, 2.0], [3.0, 4.0]]),
+            np.array([1.0, np.nan]),
+            np.array([1.0 + 1.0j, 2.0]),
+            np.array([1.0, -1.0]),
+            np.array([0.0, 0.0]),
+        )
+        for values in invalid_fitness:
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                roulette_wheel_selection(values, default_rng(25))
+        with self.assertRaises(ValueError):
+            roulette_wheel_selection(
+                np.array([1.0]), default_rng(26), number_of_couples=1
+            )
+        for count in (-1, np.nan, np.inf, 1.0 + 1.0j):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                roulette_wheel_selection(
+                    np.array([1.0, 2.0]),
+                    default_rng(27),
+                    number_of_couples=count,  # type: ignore[arg-type]
+                )
+
+    def test_explicit_generators_reproduce_every_stochastic_operator(self) -> None:
+        """Equal independent generators reproduce draws without ambient RNG state."""
+
+        fitness = np.array([1.0, 2.0, 3.0, 4.0])
+        first = roulette_wheel_selection(
+            fitness, default_rng(53), number_of_couples=6
+        )
+        second = roulette_wheel_selection(
+            fitness, default_rng(53), number_of_couples=6
+        )
+        third = roulette_wheel_selection(
+            fitness, default_rng(54), number_of_couples=6
+        )
+        assert_array_equal(first, second)
+        self.assertFalse(np.array_equal(first, third))
+
+
+class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
+    """Verify genetic-algorithm defaults, options, and retained decisions."""
+
+    def test_default_crossover_preserves_the_fitter_parent(self) -> None:
+        """The optimizer defaults to fitness-aware heuristic crossover."""
+
+        result = genetic_algorithm(
+            _problem(),
+            options=GeneticAlgorithmOptions(
+                max_iterations=1,
+                population_size=4,
+                crossover_rate=1.0,
+                mutation_rate=0.0,
+                generator=default_rng(31),
+            ),
+            sampling_function=_fixed_sampler,
+            selection_function=_fixed_selection,
+            convergence_function=_never_converged,
+        )
+        iteration = result.history[0]
+        self.assertIsInstance(iteration, GeneticIteration)
+        if not isinstance(iteration, GeneticIteration):
+            self.fail("the GA must retain GeneticIteration records")
+        assert_array_equal(iteration.offspring[[0, 2]], np.array([[0.1], [0.2]]))
+        assert_array_equal(iteration.crossover_is_offspring, np.ones(4, dtype=np.bool_))
+        assert_array_equal(iteration.mutation_is_mutated, np.zeros(4, dtype=np.bool_))
+        self.assertEqual(iteration.crossover_factors.shape, (2,))
+        self.assertEqual(iteration.mutation_factors.shape, (4,))
+        self.assertEqual(iteration.survivor_is_new.shape, (4,))
+
+    def test_callback_option_mappings_bind_all_four_operator_payloads(self) -> None:
+        """Fitness, selection, crossover, and mutation receive independent keyword payloads."""
+
+        observed: dict[str, object] = {}
+
+        def fitness_callback(values: np.ndarray, *, exponent: float) -> np.ndarray:
+            observed["fitness"] = exponent
+            return normalized_fitness(values, exponent=exponent)
+
+        def selection_callback(
+            fitness: np.ndarray,
+            _generator: Generator,
+            *,
+            pairs: int,
+        ) -> np.ndarray:
+            observed["selection"] = pairs
+            self.assertEqual(fitness.shape, (4,))
+            return np.array([[0, 1], [2, 3]], dtype=np.int64)[:pairs]
+
+        def crossover_callback(
+            parent_one: np.ndarray,
+            parent_two: np.ndarray,
+            _generator: Generator,
+            *,
+            fitness_one: np.ndarray,
+            fitness_two: np.ndarray,
+            blend: float,
+        ) -> tuple[np.ndarray, np.ndarray]:
+            observed["crossover"] = blend
+            observed["fitness_one"] = fitness_one.copy()
+            observed["fitness_two"] = fitness_two.copy()
+            return (
+                blend * parent_one + (1.0 - blend) * parent_two,
+                blend * parent_two + (1.0 - blend) * parent_one,
+            )
+
+        def mutation_callback(
+            parents: np.ndarray,
+            _lower: np.ndarray,
+            _upper: np.ndarray,
+            _generator: Generator,
+            *,
+            replacement: float,
+        ) -> np.ndarray:
+            observed["mutation"] = replacement
+            return np.full_like(parents, replacement)
+
+        result = genetic_algorithm(
+            _problem(),
+            options=GeneticAlgorithmOptions(
+                max_iterations=1,
+                population_size=4,
+                crossover_rate=1.0,
+                mutation_rate=1.0,
+                generator=default_rng(32),
+            ),
+            fitness_function=fitness_callback,
+            fitness_options={"exponent": 2.0},
+            selection_function=selection_callback,
+            selection_options={"pairs": 2},
+            crossover_function=crossover_callback,
+            crossover_options={"blend": 0.25},
+            mutation_function=mutation_callback,
+            mutation_options={"replacement": 0.4},
+            sampling_function=_fixed_sampler,
+            convergence_function=_never_converged,
+        )
+        self.assertEqual(observed["fitness"], 2.0)
+        self.assertEqual(observed["selection"], 2)
+        self.assertEqual(observed["crossover"], 0.25)
+        self.assertEqual(observed["mutation"], 0.4)
+        expected_fitness = normalized_fitness(
+            result.initial_population_objectives, exponent=2.0
+        )
+        assert_array_equal(observed["fitness_one"], expected_fitness[[0, 2]])
+        assert_array_equal(observed["fitness_two"], expected_fitness[[1, 3]])
+        assert_array_equal(result.history[0].mutated, np.full((4, 1), 0.4))
+
+    def test_legacy_three_argument_custom_crossover_remains_supported(self) -> None:
+        """Existing Python callbacks need not opt into the new fitness context."""
+
+        observed = False
+
+        def legacy_crossover(
+            parent_one: np.ndarray,
+            parent_two: np.ndarray,
+            _generator: Generator,
+        ) -> tuple[np.ndarray, np.ndarray]:
+            nonlocal observed
+            observed = True
+            return parent_one.copy(), parent_two.copy()
+
+        genetic_algorithm(
+            _problem(),
+            options=GeneticAlgorithmOptions(
+                max_iterations=1,
+                population_size=4,
+                mutation_rate=0.0,
+                generator=default_rng(33),
+            ),
+            selection_function=_fixed_selection,
+            crossover_function=legacy_crossover,
+            sampling_function=_fixed_sampler,
+            convergence_function=_never_converged,
+        )
+        self.assertTrue(observed)
+
+    def test_callback_option_payloads_require_string_keyed_mappings(self) -> None:
+        """Invalid payload containers fail before any optimizer iteration is started."""
+
+        with self.assertRaises(TypeError):
+            genetic_algorithm(_problem(), fitness_options=42)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            genetic_algorithm(
+                _problem(),
+                selection_options={1: "invalid"},  # type: ignore[dict-item]
+            )
+
+    def test_zero_variation_rates_skip_empty_objective_evaluations(self) -> None:
+        """An unchanged population is not sent through the objective again."""
+
+        calls: list[int] = []
+
+        def objective(points: np.ndarray) -> np.ndarray:
+            if points.shape[0] == 0:
+                raise AssertionError("the objective must not receive empty batches")
+            calls.append(points.shape[0])
+            return points[:, 0] ** 2
+
+        problem = OptimizationProblem.from_bounds(
+            objective,
+            np.array([[0.5]]),
+            np.array([0.0]),
+            np.array([1.0]),
+        )
+        result = genetic_algorithm(
+            problem,
+            options=GeneticAlgorithmOptions(
+                max_iterations=2,
+                population_size=4,
+                crossover_rate=0.0,
+                mutation_rate=0.0,
+                generator=default_rng(34),
+            ),
+            sampling_function=_fixed_sampler,
+            convergence_function=_never_converged,
+        )
+        self.assertEqual(calls, [4])
+        for iteration in result.history:
+            assert_array_equal(
+                iteration.crossover_is_offspring, np.zeros(4, dtype=np.bool_)
+            )
+            assert_array_equal(
+                iteration.mutation_is_mutated, np.zeros(4, dtype=np.bool_)
+            )
+            assert_array_equal(iteration.population, result.initial_population)
+
+
+if __name__ == "__main__":
+    unittest.main()

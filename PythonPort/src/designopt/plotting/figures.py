@@ -6,12 +6,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from math import atan2, degrees, hypot
 from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
-from matplotlib.animation import FuncAnimation, PillowWriter
+from matplotlib.animation import FFMpegWriter, FuncAnimation, writers
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure, SubFigure
@@ -41,6 +42,8 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
     redrawing the owning canvas is the deterministic headless-safe equivalent.
     """
 
+    if not isinstance(graphics_object, (Artist, Axes, Figure)):
+        raise TypeError("graphics_object must be a Matplotlib artist, axes, or figure")
     owner: Figure | SubFigure | None
     if isinstance(graphics_object, Figure):
         owner = graphics_object
@@ -56,6 +59,7 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
 def format_figure_text(
     figure: Figure,
     *,
+    interpreter: str = "latex",
     text_font_size: float = 11.0,
     axes_font_size: float = 11.0,
     label_font_size: float = 13.0,
@@ -70,9 +74,13 @@ def format_figure_text(
     )
     if np.any(~np.isfinite(sizes)) or np.any(sizes <= 0):
         raise ValueError("font sizes must be finite and positive")
+    normalized_interpreter = interpreter.casefold()
+    if normalized_interpreter not in {"latex", "tex", "none"}:
+        raise ValueError("interpreter must be 'latex', 'tex', or 'none'")
 
     def apply(text: Text, size: float) -> None:
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
+        text.set_parse_math(normalized_interpreter != "none")
 
     for text in figure.findobj(match=Text):
         apply(text, text_font_size)
@@ -103,7 +111,7 @@ def legend_valid(
     pairs = [
         (handle, label)
         for handle, label in zip(handles, labels, strict=True)
-        if handle is not None and label
+        if handle is not None and handle.figure is not None and label
     ]
     if not pairs:
         return None
@@ -116,6 +124,7 @@ def set_figure_size(
     size: Sequence[float],
     *,
     units: str = "inches",
+    position: Sequence[float] | None = None,
 ) -> Figure:
     """Set figure width and height using inches, centimetres, millimetres, or pixels."""
 
@@ -134,7 +143,38 @@ def set_figure_size(
     else:
         raise ValueError("unsupported figure-size units")
     figure.set_size_inches(float(inches[0]), float(inches[1]), forward=True)
+    if position is not None:
+        _set_figure_position(figure, position, units)
     return figure
+
+
+def _set_figure_position(
+    figure: Figure,
+    position: Sequence[float],
+    units: str,
+) -> None:
+    """Move a GUI window when its Matplotlib backend exposes that operation."""
+
+    location = np.asarray(position, dtype=float).reshape(-1)
+    if location.size != 2 or np.any(~np.isfinite(location)):
+        raise ValueError("position must contain two finite values")
+    unit = units.casefold()
+    if unit in {"inch", "inches", "in"}:
+        pixels = location * figure.dpi
+    elif unit in {"centimeter", "centimeters", "centimetre", "centimetres", "cm"}:
+        pixels = location / 2.54 * figure.dpi
+    elif unit in {"millimeter", "millimeters", "millimetre", "millimetres", "mm"}:
+        pixels = location / 25.4 * figure.dpi
+    elif unit in {"pixel", "pixels", "px"}:
+        pixels = location
+    else:
+        raise ValueError("unsupported figure-position units")
+    window = getattr(figure.canvas.manager, "window", None)
+    if window is not None:
+        if hasattr(window, "move"):
+            window.move(round(float(pixels[0])), round(float(pixels[1])))
+        elif hasattr(window, "wm_geometry"):
+            window.wm_geometry(f"+{round(float(pixels[0]))}+{round(float(pixels[1]))}")
 
 
 def save_figure(
@@ -144,16 +184,19 @@ def save_figure(
     formats: Iterable[str] = ("png",),
     dpi: int = 150,
     transparent: bool = False,
+    savefig_options: Mapping[str, object] | None = None,
 ) -> tuple[Path, ...]:
     """Save a figure in explicit portable formats and return created paths."""
     destination = Path(path)
     supported = {"png", "pdf", "svg", "eps", "jpg", "jpeg", "tif", "tiff"}
-    normalized = tuple(item.lower().lstrip(".") for item in formats)
+    format_values = (formats,) if isinstance(formats, str) else tuple(formats)
+    normalized = tuple(item.lower().lstrip(".") for item in format_values)
     invalid = set(normalized) - supported
     if invalid:
         raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     created: list[Path] = []
+    options = dict(savefig_options or {})
     for format_name in normalized:
         output = destination.with_suffix(f".{format_name}")
         figure.savefig(
@@ -162,6 +205,7 @@ def save_figure(
             dpi=dpi,
             transparent=transparent,
             bbox_inches="tight",
+            **options,
         )
         created.append(output)
     return tuple(created)
@@ -173,27 +217,125 @@ def save_print_figure(
     *,
     units: str = "centimeters",
     size: Sequence[float] | None = None,
+    position: Sequence[float] | None = None,
     color: object = "white",
+    renderer: str | None = None,
+    paper_type: str = "A4",
+    paper_position_mode: str = "manual",
+    paper_orientation: str = "current",
     print_format: Iterable[str] = ("png",),
     resolution: int | None = None,
     content_type: str = "auto",
     page_layout: str = "figure",
+    eps_level: int = 3,
+    eps_preview: bool = True,
+    eps_bounding_box: str = "tight",
+    eps_color_space: str = "rgb",
+    figure_options: Mapping[str, object] | None = None,
 ) -> tuple[Path, ...]:
-    """Export a figure with portable size, format, resolution, and layout options."""
+    """Save a figure with portable print controls.
+
+    Paper, renderer, and EPS choices are validated even when a Matplotlib
+    backend has no corresponding mutable figure property. Native formats are
+    used; reopenable figure files and EMF serialization are intentionally not created.
+    """
 
     if size is not None:
-        set_figure_size(figure, size, units=units)
-    if content_type.casefold() not in {"auto", "image", "vector"}:
+        set_figure_size(figure, size, units=units, position=position)
+    elif position is not None:
+        _set_figure_position(figure, position, units)
+    normalized_content = content_type.casefold()
+    if normalized_content not in {"auto", "image", "vector"}:
         raise ValueError("content_type must be 'auto', 'image', or 'vector'")
-    if page_layout.casefold() not in {"figure", "full-page"}:
-        raise ValueError("page_layout must be 'figure' or 'full-page'")
-    figure.set_facecolor(cast(Any, color))
-    return save_figure(
-        figure,
-        filename,
-        formats=print_format,
-        dpi=round(figure.dpi) if resolution is None else resolution,
+    normalized_layout = page_layout.casefold().replace("full-page", "fillpage")
+    if normalized_layout not in {"figure", "bestfit", "fillpage"}:
+        raise ValueError("page_layout must be 'figure', 'bestfit', or 'fillpage'")
+    normalized_orientation = paper_orientation.casefold()
+    if normalized_orientation not in {"current", "portrait", "landscape"}:
+        raise ValueError("paper_orientation must be 'current', 'portrait', or 'landscape'")
+    if paper_position_mode.casefold() not in {"manual", "auto"}:
+        raise ValueError("paper_position_mode must be 'manual' or 'auto'")
+    if not isinstance(paper_type, str) or not paper_type:
+        raise ValueError("paper_type must be nonempty text")
+    if renderer is not None:
+        normalized_renderer = renderer.casefold()
+        if normalized_renderer not in {"auto", "agg", "opengl", "painters"}:
+            raise ValueError("renderer is not supported")
+        if normalized_content != "auto":
+            raise ValueError("renderer and a non-auto content_type cannot be combined")
+    if resolution is not None and (
+        isinstance(resolution, bool) or not isinstance(resolution, int) or resolution < 0
+    ):
+        raise ValueError("resolution must be a nonnegative integer or None")
+    if eps_level not in {2, 3}:
+        raise ValueError("eps_level must be 2 or 3")
+    if not isinstance(eps_preview, bool):
+        raise TypeError("eps_preview must be boolean")
+    normalized_bbox = eps_bounding_box.casefold()
+    if normalized_bbox not in {"tight", "loose"}:
+        raise ValueError("eps_bounding_box must be 'tight' or 'loose'")
+    normalized_color_space = eps_color_space.casefold()
+    if normalized_color_space not in {"rgb", "cmyk"}:
+        raise ValueError("eps_color_space must be 'rgb' or 'cmyk'")
+
+    aliases = {
+        "jpeg": "jpg",
+        "tiff": "tif",
+        "tiff-compressed": "tif-compressed",
+    }
+    print_values = (print_format,) if isinstance(print_format, str) else tuple(print_format)
+    requested = tuple(
+        aliases.get(str(item).casefold().lstrip("."), str(item).casefold())
+        for item in print_values
     )
+    supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "eps-b&w", "svg"}
+    invalid = set(requested) - supported
+    if invalid:
+        raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
+    requested = tuple(dict.fromkeys(requested))
+    if normalized_layout != "figure" and "pdf" not in requested:
+        raise ValueError("page_layout bestfit and fillpage require PDF output")
+    has_eps = bool({"eps", "eps-b&w"}.intersection(requested))
+    eps_changed = (
+        eps_level != 3
+        or not eps_preview
+        or normalized_bbox != "tight"
+        or normalized_color_space != "rgb"
+    )
+    if eps_changed and not has_eps:
+        raise ValueError("EPS-specific options require EPS output")
+    if normalized_color_space == "cmyk" and "eps-b&w" in requested:
+        raise ValueError("CMYK cannot be combined with black-and-white EPS output")
+    if not requested:
+        raise ValueError("at least one print format is required")
+
+    figure.set_facecolor(cast(Any, color))
+    if figure_options:
+        figure.set(**cast(dict[str, Any], dict(figure_options)))
+    destination = Path(filename)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    dpi = round(figure.dpi) if resolution in {None, 0} else resolution
+    created: list[Path] = []
+    for requested_format in requested:
+        output_format = (
+            "tiff" if requested_format in {"tif", "tif-compressed"} else requested_format
+        )
+        output_format = "eps" if requested_format == "eps-b&w" else output_format
+        suffix = ".tif" if requested_format in {"tif", "tif-compressed"} else f".{output_format}"
+        output = destination.with_suffix(suffix)
+        save_options: dict[str, object] = {
+            "format": output_format,
+            "dpi": dpi,
+            "bbox_inches": normalized_bbox if output_format == "eps" else "tight",
+        }
+        if requested_format == "tif-compressed":
+            save_options["pil_kwargs"] = {"compression": "tiff_lzw"}
+        if output_format == "eps" and normalized_orientation != "current":
+            save_options["orientation"] = normalized_orientation
+            save_options["papertype"] = paper_type.casefold()
+        figure.savefig(output, **cast(dict[str, Any], save_options))
+        created.append(output)
+    return tuple(created)
 
 
 def save_gif_video_3d_azimuth_rotation(
@@ -201,33 +343,163 @@ def save_gif_video_3d_azimuth_rotation(
     filename: str | Path,
     *,
     axes: Axes3D | None = None,
+    initial_azimuth: float | None = None,
+    camera_position: Sequence[float] | None = None,
     duration: float = 5.0,
     frames_per_second: float = 30.0,
     maximum_frame_count: int = 10_000,
     elevation: float | None = None,
-) -> Path:
-    """Save a full-azimuth rotation of a 3-D axes as an animated GIF."""
+    save_gif: bool = True,
+    gif_writer_options: Mapping[str, object] | Sequence[object] | None = None,
+    save_video: bool = True,
+    video_writer_profile: str = "Motion JPEG 2000",
+    video_writer_options: Mapping[str, object] | Sequence[object] | None = None,
+) -> Path | tuple[Path, ...]:
+    """Save a full-azimuth rotation as an animated GIF, video, or both."""
 
-    if duration <= 0 or frames_per_second <= 0 or maximum_frame_count < 1:
+    if not save_gif and not save_video:
+        raise ValueError("at least one of save_gif and save_video must be true")
+    if not isinstance(save_gif, bool) or not isinstance(save_video, bool):
+        raise TypeError("save_gif and save_video must be boolean")
+    if (
+        not np.isfinite(duration)
+        or not np.isfinite(frames_per_second)
+        or duration <= 0
+        or frames_per_second <= 0
+        or isinstance(maximum_frame_count, bool)
+        or not isinstance(maximum_frame_count, int)
+        or maximum_frame_count < 1
+    ):
         raise ValueError("duration, frame rate, and maximum frame count must be positive")
+    requested_frames = duration * frames_per_second
+    frame_count = round(requested_frames)
+    if not np.isfinite(requested_frames) or not 1 <= frame_count <= maximum_frame_count:
+        raise ValueError("rounded frame count must be between one and maximum_frame_count")
+    for value, name in ((initial_azimuth, "initial_azimuth"), (elevation, "elevation")):
+        if value is not None and not np.isfinite(value):
+            raise ValueError(f"{name} must be finite or None")
+    gif_options = _option_mapping(gif_writer_options, "gif_writer_options")
+    video_options = _option_mapping(video_writer_options, "video_writer_options")
     selected = axes
     if selected is None:
         selected = next((item for item in figure.axes if isinstance(item, Axes3D)), None)
     if selected is None:
         raise ValueError("figure does not contain a 3-D axes")
-    frame_count = min(maximum_frame_count, max(1, round(duration * frames_per_second)))
     original_elevation, original_azimuth = selected.elev, selected.azim
+    start_azimuth = original_azimuth if initial_azimuth is None else initial_azimuth
     target_elevation = original_elevation if elevation is None else elevation
+    if camera_position is not None:
+        camera = np.asarray(camera_position, dtype=float).reshape(-1)
+        if camera.size != 3 or np.any(~np.isfinite(camera)) or np.all(camera == 0):
+            raise ValueError("camera_position must contain three finite, nonzero coordinates")
+        start_azimuth = degrees(atan2(float(camera[1]), float(camera[0])))
+        target_elevation = degrees(
+            atan2(float(camera[2]), hypot(float(camera[0]), float(camera[1])))
+        )
 
     def update(frame: int) -> tuple[()]:
-        selected.view_init(target_elevation, original_azimuth + 360 * frame / frame_count)
+        selected.view_init(target_elevation, start_azimuth + 360 * frame / frame_count)
         return ()
 
-    output = Path(filename).with_suffix(".gif")
-    output.parent.mkdir(parents=True, exist_ok=True)
+    destination = Path(filename)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     animation = FuncAnimation(figure, update, frames=frame_count, blit=False)
+    created: list[Path] = []
     try:
-        animation.save(output, writer=PillowWriter(fps=max(1, round(frames_per_second))))
+        if save_gif:
+            from PIL import Image
+
+            frames: list[Image.Image] = []
+            for frame in range(frame_count):
+                update(frame)
+                figure.canvas.draw()
+                canvas = cast(Any, figure.canvas)
+                frames.append(Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()))
+            output = destination.with_suffix(".gif")
+            pillow_options = {str(name).casefold(): value for name, value in gif_options.items()}
+            loop_value = pillow_options.pop("loopcount", pillow_options.pop("loop", 0))
+            if loop_value == np.inf:
+                loop_value = 0
+            if not isinstance(loop_value, (int, float, np.integer, np.floating)):
+                raise TypeError("GIF loop count must be numeric")
+            delay = pillow_options.pop(
+                "delaytime", pillow_options.pop("duration", round(1000 / frames_per_second))
+            )
+            if not isinstance(delay, (int, float, np.integer, np.floating)):
+                raise TypeError("GIF frame delay must be numeric")
+            if isinstance(delay, float) and delay <= 10:
+                delay = round(delay * 1000)
+            frames[0].save(
+                output,
+                save_all=True,
+                append_images=frames[1:],
+                duration=delay,
+                loop=int(loop_value),
+                **cast(dict[str, Any], pillow_options),
+            )
+            created.append(output)
+        if save_video:
+            if not writers.is_available("ffmpeg"):
+                raise RuntimeError(
+                    "video export requires an FFmpeg executable available to Matplotlib"
+                )
+            profiles = {
+                "mpeg-4": (".mp4", "h264"),
+                "motion jpeg avi": (".avi", "mjpeg"),
+                "motion jpeg 2000": (".mj2", "jpeg2000"),
+                "uncompressed avi": (".avi", "rawvideo"),
+                "archival": (".avi", "ffv1"),
+            }
+            profile = video_writer_profile.casefold()
+            if profile not in profiles:
+                raise ValueError(f"unsupported video_writer_profile {video_writer_profile!r}")
+            extension, default_codec = profiles[profile]
+            codec = str(video_options.pop("codec", default_codec))
+            bitrate_value = video_options.pop("bitrate", -1)
+            if not isinstance(bitrate_value, (int, np.integer)):
+                raise TypeError("video bitrate must be an integer")
+            bitrate = int(bitrate_value)
+            metadata = cast(dict[str, str] | None, video_options.pop("metadata", None))
+            extra_args = cast(list[str] | None, video_options.pop("extra_args", None))
+            dpi_value = video_options.pop("dpi", None)
+            if dpi_value is not None and not isinstance(
+                dpi_value, (int, float, np.integer, np.floating)
+            ):
+                raise TypeError("video dpi must be numeric or None")
+            dpi = None if dpi_value is None else float(dpi_value)
+            if video_options:
+                raise ValueError(f"unsupported video_writer_options: {sorted(video_options)}")
+            video_output = destination.with_suffix(extension)
+            writer = FFMpegWriter(
+                fps=round(frames_per_second),
+                codec=codec,
+                bitrate=bitrate,
+                metadata=metadata,
+                extra_args=extra_args,
+            )
+            animation.save(video_output, writer=writer, dpi=dpi)
+            created.append(video_output)
     finally:
         selected.view_init(original_elevation, original_azimuth)
-    return output
+    return created[0] if len(created) == 1 else tuple(created)
+
+
+def _option_mapping(
+    value: Mapping[str, object] | Sequence[object] | None,
+    name: str,
+) -> dict[str, object]:
+    """Normalize option mappings and ordered name/value sequences."""
+
+    if value is None:
+        return {}
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        items = tuple(value)
+        if len(items) % 2 or not all(isinstance(item, str) for item in items[::2]):
+            raise ValueError(f"{name} must contain name/value pairs")
+        return {
+            cast(str, key): option
+            for key, option in zip(items[::2], items[1::2], strict=True)
+        }
+    raise TypeError(f"{name} must be a mapping or name/value sequence")

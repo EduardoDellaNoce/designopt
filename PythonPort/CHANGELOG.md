@@ -24,5 +24,20 @@
 - Added cached exhaustive/metaheuristic product-family search, top-down active
   learning, native cascade-forward networks, optional SVM classification,
   workbook ingestion, and 2-D/3-D classifier-boundary visualization.
+- Completed product-family common-design and grouping options, including
+  automatic region-sample pooling, minimax ranking, cumulative scoring,
+  physical constraints, injected optimizers, and deterministic fallback.
+- Completed Bayesian-uncertainty and iterative SVM active-learning workflows,
+  all six regional samplers, acquisition controls, resumption, deduplication,
+  retraining, uncertainty-score search, and detailed immutable traces.
+- Matched genetic-algorithm parent selection, heuristic crossover,
+  inverse-fitness, callback-option, child-retention, RNG-consumption, and trace
+  behavior.
+- Expanded multifidelity thresholds/weights, compensation path and optimizer
+  controls, region-grid callback options, figure export/animation controls,
+  and run-archive console capture.
 - Added nine Python tutorials, vectorized benchmark functions, automated
   behavioral tests, and executable architecture/typing/license checks.
+- Added two executable examples, a locked optional/development dependency
+  graph, GitLab validation on Python 3.12--3.14, an 80% coverage gate, wheel
+  verification.

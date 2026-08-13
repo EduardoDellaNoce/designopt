@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
@@ -79,6 +79,32 @@ class CommonDesignFinder(Protocol):
 
     def __call__(self, regions: Sequence[CandidateRegion]) -> CommonDesignResult:
         """Find one design shared by all supplied regions."""
+
+
+@dataclass(frozen=True, slots=True)
+class CommonDesignOptions:
+    """Complete native-Python configuration for a shared-design search."""
+
+    known_designs: FloatArray | None = None
+    score_function: ScoreFunction | None = None
+    check_existing_samples: bool = True
+    stop_when_existing_feasible: bool = False
+    check_score_optimization: bool = True
+    score_optimizer: Callable[..., OptimizationResult] | None = None
+    score_optimizer_options: Mapping[str, object] | None = None
+    use_variant_score: bool = True
+    constraint_function: Callable[..., object] | None = None
+    constraint_options: Mapping[str, object] | None = None
+    rng: np.random.Generator | None = None
+    maximum_iterations: int = 100
+
+    def bind(self) -> CommonDesignFinder:
+        """Bind these options into a finder accepted by every grouping workflow."""
+
+        def finder(regions: Sequence[CandidateRegion]) -> CommonDesignResult:
+            return _find_common_design_with_options(regions, self)
+
+        return finder
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,15 +215,40 @@ def find_common_design(
     *,
     known_designs: FloatArray | None = None,
     score_function: ScoreFunction | None = None,
+    check_existing_samples: bool = True,
+    stop_when_existing_feasible: bool = False,
+    check_score_optimization: bool = True,
+    score_optimizer: Callable[..., OptimizationResult] | None = None,
+    score_optimizer_options: Mapping[str, object] | None = None,
+    use_variant_score: bool = True,
+    constraint_function: Callable[..., object] | None = None,
+    constraint_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
     maximum_iterations: int = 100,
 ) -> CommonDesignResult:
-    """Find a point contained in all regions, testing known points first."""
+    """Find a point contained in all regions.
+
+    Existing active/definition samples are pooled and ranked by their worst
+    region score before the optional continuous score search.  Callback option
+    mappings are expanded as keyword arguments.
+    """
+
+    if not regions:
+        return CommonDesignResult(False, None, np.inf, 0)
+    _validate_regions(regions)
+    if (
+        isinstance(maximum_iterations, bool)
+        or not isinstance(maximum_iterations, int)
+        or maximum_iterations <= 0
+    ):
+        raise ValueError("maximum_iterations must be a positive integer")
     bounds = common_bounds(regions)
     if bounds is None:
         return CommonDesignResult(False, None, np.inf, 0)
     lower, upper = bounds
     evaluations = 0
+    best_design: FloatArray | None = None
+    best_score = np.inf
 
     def feasibility(designs: FloatArray) -> NDArray[np.bool_]:
         matrix = np.atleast_2d(np.asarray(designs, dtype=np.float64))
@@ -206,49 +257,132 @@ def find_common_design(
             axis=1,
         )
 
+    candidate_parts: list[FloatArray] = []
     if known_designs is not None:
-        candidates = np.atleast_2d(np.asarray(known_designs, dtype=np.float64))
-        inside_bounds = np.all((candidates >= lower) & (candidates <= upper), axis=1)
-        candidates = candidates[inside_bounds]
+        candidate_parts.append(_candidate_matrix(known_designs, lower.size, "known_designs"))
+    if check_existing_samples:
+        candidate_parts.extend(
+            samples
+            for region in regions
+            if (samples := _region_existing_samples(region, lower.size)).shape[0]
+        )
+    if candidate_parts:
+        candidates = np.vstack(candidate_parts)
         if candidates.size:
-            accepted = feasibility(candidates)
+            scores = np.max(
+                np.column_stack(
+                    [_region_classification(region, candidates)[1] for region in regions]
+                ),
+                axis=1,
+            )
             evaluations += candidates.shape[0]
-            if np.any(accepted):
-                first_accepted = candidates[np.flatnonzero(accepted)[0]].copy()
-                return CommonDesignResult(True, first_accepted, -1.0, evaluations, lower, upper)
-    midpoint = (lower + upper) / 2
-    evaluations += 1
-    if feasibility(midpoint)[0]:
-        return CommonDesignResult(True, midpoint, -1.0, evaluations, lower, upper)
+            best_index = int(np.argmin(scores))
+            best_design = candidates[best_index].copy()
+            best_score = float(scores[best_index])
+            existing_feasible = bool(feasibility(best_design)[0])
+            if existing_feasible and stop_when_existing_feasible:
+                return CommonDesignResult(
+                    True,
+                    best_design,
+                    best_score,
+                    evaluations,
+                    lower,
+                    upper,
+                )
+
+    if not check_score_optimization:
+        feasible = best_design is not None and bool(feasibility(best_design)[0])
+        return CommonDesignResult(
+            feasible,
+            best_design,
+            best_score,
+            evaluations,
+            lower,
+            upper,
+        )
+
+    initial_design = (lower + upper) / 2 if best_design is None else np.clip(
+        best_design, lower, upper
+    )
 
     if score_function is None:
 
         def objective(design: FloatArray) -> float:
             nonlocal evaluations
             evaluations += 1
-            return 0.0 if feasibility(design)[0] else 1.0
+            return float(
+                component_cumulative_score(
+                    np.atleast_2d(design),
+                    regions,
+                    use_variant_score=use_variant_score,
+                )[0]
+            )
     else:
 
         def objective(design: FloatArray) -> float:
             nonlocal evaluations
             evaluations += 1
             values = np.asarray(score_function(np.atleast_2d(design)), dtype=np.float64)
-            return float(np.max(values))
+            flattened = values.reshape(-1)
+            if flattened.size != 1 or not np.all(np.isfinite(flattened)):
+                raise ValueError("score_function must return one finite score per design")
+            return float(flattened[0])
 
-    seed = int((rng if rng is not None else np.random.default_rng()).integers(0, 2**32 - 1))
-    solution = differential_evolution(
-        objective,
-        list(zip(lower, upper, strict=True)),
-        maxiter=maximum_iterations,
-        polish=True,
-        seed=seed,
+    constraint_kwargs = dict(constraint_options or {})
+
+    def constraint(design: FloatArray) -> FloatArray:
+        if constraint_function is None:
+            return np.empty(0, dtype=np.float64)
+        return _constraint_values(constraint_function(design, **constraint_kwargs))
+
+    if score_optimizer is None:
+        generator = rng if rng is not None else np.random.default_rng(0)
+        optimizer_kwargs = dict(score_optimizer_options or {})
+        optimizer_kwargs.setdefault("maxiter", maximum_iterations)
+        optimizer_kwargs.setdefault("polish", True)
+        optimizer_kwargs.setdefault(
+            "seed", int(generator.integers(0, np.iinfo(np.uint32).max))
+        )
+
+        def penalized_objective(design: FloatArray) -> float:
+            value = objective(design)
+            violations = constraint(design)
+            if violations.size:
+                value += 1e6 * float(np.sum(np.maximum(violations, 0.0) ** 2))
+            return value
+
+        solution = differential_evolution(
+            penalized_objective,
+            list(zip(lower, upper, strict=True)),
+            **optimizer_kwargs,
+        )
+        optimized_design = np.asarray(solution.x, dtype=np.float64)
+        optimized_score = objective(optimized_design)
+    else:
+        optimization = score_optimizer(
+            objective,
+            initial_design,
+            lower,
+            upper,
+            constraint if constraint_function is not None else None,
+            **dict(score_optimizer_options or {}),
+        )
+        if optimization.design is None:
+            optimized_design = initial_design.copy()
+            optimized_score = float(optimization.cost)
+        else:
+            optimized_design = optimization.design.copy()
+            optimized_score = float(optimization.cost)
+
+    feasible = bool(
+        feasibility(optimized_design)[0]
+        and optimized_score <= 0.0
+        and np.all(constraint(optimized_design) <= 0.0)
     )
-    feasible = bool(feasibility(solution.x)[0])
-    design = solution.x.copy() if feasible else None
     return CommonDesignResult(
         feasible,
-        design,
-        float(solution.fun),
+        optimized_design,
+        optimized_score,
         evaluations,
         lower,
         upper,
@@ -456,6 +590,7 @@ def score_compatible_groups(
     regions: Sequence[CandidateRegion],
     *,
     common_design_finder: CommonDesignFinder | None = None,
+    common_design_options: CommonDesignOptions | None = None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
     cache: SearchCache | None = None,
     rng: np.random.Generator | None = None,
@@ -463,9 +598,22 @@ def score_compatible_groups(
     """Greedily choose the largest feasible remaining shared subset.
 
     This method does not use the worst-member deletion rule of the score heuristic,
-    which can discard a useful member.  Equal-size feasible
-    subsets are ordered lexicographically for reproducibility.
+    which can discard a useful member. Equal-size feasible
+    subsets are ordered lexicographically for reproducibility. Inner searches
+    can be configured with ``common_design_options`` or replaced entirely by
+    ``common_design_finder``.
     """
+
+    if common_design_finder is not None and common_design_options is not None:
+        raise ValueError("provide common_design_finder or common_design_options, not both")
+    if score_function_factory is not None and common_design_options is not None:
+        raise ValueError(
+            "score_function_factory cannot be combined with common_design_options; "
+            "put a fixed score_function in the option mapping instead"
+        )
+    configured_finder = common_design_finder
+    if common_design_options is not None:
+        configured_finder = common_design_options.bind()
 
     if not regions:
         working_cache = cache if cache is not None else SearchCache()
@@ -489,7 +637,7 @@ def score_compatible_groups(
                     regions,
                     members,
                     working_cache,
-                    common_design_finder,
+                    configured_finder,
                     score_function_factory,
                     generator,
                 )
@@ -1052,15 +1200,33 @@ def _result_bounds(
     return bounds
 
 
+def _find_common_design_with_options(
+    regions: Sequence[CandidateRegion],
+    options: CommonDesignOptions,
+) -> CommonDesignResult:
+    return find_common_design(
+        regions,
+        known_designs=options.known_designs,
+        score_function=options.score_function,
+        check_existing_samples=options.check_existing_samples,
+        stop_when_existing_feasible=options.stop_when_existing_feasible,
+        check_score_optimization=options.check_score_optimization,
+        score_optimizer=options.score_optimizer,
+        score_optimizer_options=options.score_optimizer_options,
+        use_variant_score=options.use_variant_score,
+        constraint_function=options.constraint_function,
+        constraint_options=options.constraint_options,
+        rng=options.rng,
+        maximum_iterations=options.maximum_iterations,
+    )
+
+
 def _region_classification(
     region: CandidateRegion,
     designs: FloatArray,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
     candidate: Any = region
-    if hasattr(candidate, "contains"):
-        inside = np.asarray(candidate.contains(designs), dtype=np.bool_).reshape(-1)
-        score = np.where(inside, -1.0, 1.0)
-    elif hasattr(candidate, "classify"):
+    if hasattr(candidate, "classify"):
         result = candidate.classify(designs)
         if hasattr(result, "is_inside") and hasattr(result, "score"):
             inside = np.asarray(result.is_inside, dtype=np.bool_).reshape(-1)
@@ -1070,11 +1236,73 @@ def _region_classification(
             score = np.asarray(result[1], dtype=np.float64).reshape(-1)
         else:
             raise TypeError("region classify() must return membership and score")
+    elif hasattr(candidate, "contains"):
+        inside = np.asarray(candidate.contains(designs), dtype=np.bool_).reshape(-1)
+        lower, upper = _region_bounds(region)
+        scale = np.maximum(upper - lower, np.finfo(np.float64).eps)
+        envelope_score = np.max(
+            np.maximum((lower - designs) / scale, (designs - upper) / scale),
+            axis=1,
+        )
+        score = np.where(inside, np.minimum(envelope_score, 0.0), np.maximum(envelope_score, 1.0))
     else:
         raise TypeError("candidate regions must expose contains() or classify()")
     if inside.shape != (designs.shape[0],) or score.shape != inside.shape:
         raise ValueError("candidate region returned invalid classification arrays")
     return inside, score
+
+
+def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
+    candidates = np.asarray(value, dtype=np.float64)
+    if candidates.size == 0:
+        return np.empty((0, dimension), dtype=np.float64)
+    if candidates.ndim == 1:
+        candidates = candidates[None, :]
+    if (
+        candidates.ndim != 2
+        or candidates.shape[1] != dimension
+        or np.any(~np.isfinite(candidates))
+    ):
+        raise ValueError(f"{name} must be a finite sample-major matrix")
+    return candidates
+
+
+def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatArray:
+    """Return active rows, falling back to an exposed definition."""
+
+    candidate: Any = region
+    active = getattr(candidate, "active_design", None)
+    if callable(active):
+        active = active()
+    if active is not None:
+        samples = _candidate_matrix(active, dimension, "region active_design")
+        if samples.shape[0]:
+            return samples
+
+    definition = getattr(candidate, "definition", None)
+    if definition is not None and hasattr(definition, "samples") and hasattr(
+        definition, "is_inside"
+    ):
+        samples = _candidate_matrix(definition.samples, dimension, "region definition samples")
+        inside = np.asarray(definition.is_inside, dtype=np.bool_).reshape(-1)
+        if inside.shape != (samples.shape[0],):
+            raise ValueError("region definition labels must match its samples")
+        return samples[inside]
+    return np.empty((0, dimension), dtype=np.float64)
+
+
+def _constraint_values(value: object) -> FloatArray:
+    if isinstance(value, tuple):
+        if len(value) != 2:
+            raise ValueError("constraint tuple must contain inequality and equality values")
+        inequality = np.asarray(value[0], dtype=np.float64).reshape(-1)
+        equality = np.asarray(value[1], dtype=np.float64).reshape(-1)
+        result = np.concatenate((inequality, np.abs(equality) - 1e-8))
+    else:
+        result = np.asarray(value, dtype=np.float64).reshape(-1)
+    if np.any(~np.isfinite(result)):
+        raise ValueError("constraint_function must return finite values")
+    return result
 
 
 def _region_bounds(region: CandidateRegion) -> tuple[FloatArray, FloatArray]:

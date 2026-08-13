@@ -28,6 +28,7 @@ def random_sample(
 ) -> FloatArray:
     """Uniformly sample a box, optionally with batched rejection."""
 
+    _validate_box_dimension(design_box)
     _validate_count(n_sample, allow_zero=True)
     _validate_iterations(max_iterations)
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
@@ -63,6 +64,7 @@ def latin_hypercube_sample(
     settings are exposed directly as keyword options.
     """
 
+    _validate_box_dimension(design_box)
     _validate_count(n_sample, allow_zero=True)
     _validate_iterations(max_iterations)
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
@@ -102,7 +104,10 @@ def full_factorial_sample(design_box: Box, n_sample: int, *, condensed: bool = F
     followed by column-major flattening.
     """
 
+    _validate_box_dimension(design_box)
     _validate_count(n_sample, allow_zero=False)
+    if not isinstance(condensed, bool):
+        raise ValueError("condensed must be boolean")
     level = round(n_sample ** (1.0 / design_box.dimension))
     if level**design_box.dimension != n_sample:
         raise ValueError("n_sample must be an exact integer power of the dimension")
@@ -163,7 +168,11 @@ class HitAndRunOptions:
             (self.ball_walk_update_frequency, "ball_walk_update_frequency", False),
             (self.line_search_iterations, "line_search_iterations", False),
         ):
-            if not isinstance(value, int) or value < (0 if allow_zero else 1):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, np.integer))
+                or value < (0 if allow_zero else 1)
+            ):
                 raise ValueError(f"{name} has an invalid value")
         if self.thinning_criterion.casefold() not in {"last", "max-distance"}:
             raise ValueError("thinning_criterion must be 'last' or 'max-distance'")
@@ -181,14 +190,23 @@ class HitAndRunOptions:
             self.thinning_distance_options, Mapping
         ):
             raise ValueError("thinning_distance_options must be a mapping")
-        probabilities = (
-            self.ball_walk_probability,
+        if (
+            not np.isfinite(self.ball_walk_probability)
+            or self.ball_walk_probability < 0.0
+            or self.ball_walk_probability > 1.0
+        ):
+            raise ValueError("ball_walk_probability must lie in [0, 1]")
+        acceptance_ratios = (
             self.ball_walk_minimum_acceptance_ratio,
             self.ball_walk_maximum_acceptance_ratio,
             self.ball_walk_target_acceptance_ratio,
         )
-        if any(not np.isfinite(value) or value < 0.0 or value > 1.0 for value in probabilities):
-            raise ValueError("ball-walk probabilities and ratios must lie in [0, 1]")
+        if any(
+            not np.isfinite(value) or value <= 0.0 or value > 1.0 for value in acceptance_ratios
+        ):
+            raise ValueError("ball-walk acceptance ratios must lie in (0, 1]")
+        if self.ball_walk_minimum_acceptance_ratio > self.ball_walk_maximum_acceptance_ratio:
+            raise ValueError("minimum acceptance ratio must not exceed maximum acceptance ratio")
         radii = (
             self.ball_walk_minimum_radius_factor,
             self.ball_walk_initial_radius_factor,
@@ -200,6 +218,8 @@ class HitAndRunOptions:
             raise ValueError("radius factors must be positive and minimum <= initial <= maximum")
         if self.ball_walk_radius_update_factor <= 1.0:
             raise ValueError("ball_walk_radius_update_factor must exceed one")
+        if not isinstance(self.ball_walk_ensure_in_box, bool):
+            raise ValueError("ball_walk_ensure_in_box must be boolean")
 
 
 def point_hit_and_run_sample(
@@ -212,6 +232,7 @@ def point_hit_and_run_sample(
 ) -> FloatArray:
     """Sample a feasible region with hybrid hit-and-run and adaptive ball walk."""
 
+    _validate_box_dimension(design_box)
     _validate_count(n_sample, allow_zero=True)
     if n_sample == 0:
         return np.empty((0, design_box.dimension), dtype=np.float64)
@@ -300,9 +321,7 @@ def _initial_point(
     options: HitAndRunOptions,
 ) -> FloatArray:
     initial = (
-        (box.lower + box.upper) / 2.0
-        if options.initial_point is None
-        else options.initial_point
+        (box.lower + box.upper) / 2.0 if options.initial_point is None else options.initial_point
     )
     if initial.size != box.dimension:
         raise ValueError("initial_point width must match the design box")
@@ -368,6 +387,15 @@ def _validate_count(value: int, *, allow_zero: bool) -> None:
 def _validate_iterations(value: int) -> None:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ValueError("max_iterations must be a positive integer")
+
+
+def _validate_box_dimension(design_box: Box) -> None:
+    """Reject the dimensionless box accepted by the generic geometry type."""
+
+    if not isinstance(design_box, Box):
+        raise TypeError("design_box must be a Box")
+    if design_box.dimension == 0:
+        raise ValueError("design_box must contain at least one design variable")
 
 
 __all__: list[str] = [

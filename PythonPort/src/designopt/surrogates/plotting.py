@@ -7,12 +7,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
 from designopt.surrogates.models import SurrogateModel
+from designopt.surrogates.top_down import TopDownActiveLearningResult
 from designopt.surrogates.validation import CrossValidationResult
 
 
@@ -165,3 +167,113 @@ def plot_surrogate_sections(
                 axis.set_ylabel(measure_name)
             axis.grid(True, alpha=0.2)
     return figure
+
+
+def plot_top_down_iteration_progress(
+    result: TopDownActiveLearningResult,
+    *,
+    interpolation_points: int = 50,
+    training_options: dict[str, object] | None = None,
+    evaluated_options: dict[str, object] | None = None,
+    lower_boundary_options: dict[str, object] | None = None,
+    upper_boundary_options: dict[str, object] | None = None,
+) -> tuple[Figure, ...]:
+    """Plot every measure/iteration boundary from top-down active learning.
+
+    Two-dimensional models use prediction contours. Three-dimensional models
+    show near-boundary prediction points and keep the
+    per-measure, per-iteration figure contract without relying on proprietary
+    model plotting methods.
+    """
+
+    if (
+        isinstance(interpolation_points, bool)
+        or not isinstance(interpolation_points, int)
+        or interpolation_points < 2
+    ):
+        raise ValueError("interpolation_points must be an integer of at least two")
+    if result.design_space is None:
+        raise ValueError("result does not contain its design space")
+    dimension = result.design_space.dimension
+    if dimension not in (2, 3):
+        raise ValueError("top-down progress plots require two or three design variables")
+    training_style: dict[str, object] = {
+        "s": 28,
+        "facecolors": "none",
+        "edgecolors": "0.5",
+    }
+    training_style.update(training_options or {})
+    evaluated_style: dict[str, object] = {"s": 18, "color": "black"}
+    evaluated_style.update(evaluated_options or {})
+    lower_style: dict[str, object] = {"colors": "red", "alpha": 0.45}
+    lower_style.update(lower_boundary_options or {})
+    upper_style: dict[str, object] = {"colors": "blue", "alpha": 0.45}
+    upper_style.update(upper_boundary_options or {})
+    coordinates = [
+        np.linspace(lower, upper, interpolation_points)
+        for lower, upper in zip(
+            result.design_space.lower,
+            result.design_space.upper,
+            strict=True,
+        )
+    ]
+    mesh = np.meshgrid(*coordinates, indexing="xy")
+    query = np.column_stack([coordinate.reshape(-1) for coordinate in mesh])
+    figures: list[Figure] = []
+    for measure_index in range(result.measures.shape[1]):
+        for record in result.iterations:
+            model = record.model_before_update
+            if model is None or model.design_samples is None:
+                continue
+            prediction = model.predict(query).mean[:, measure_index]
+            figure = plt.figure(layout="constrained")
+            if dimension == 2:
+                axis = figure.add_subplot(111)
+                plot_axis = cast(Any, axis)
+                surface = prediction.reshape(mesh[0].shape)
+                lower_limit = result.lower_limits[measure_index]
+                upper_limit = result.upper_limits[measure_index]
+                if np.isfinite(lower_limit) and np.min(surface) <= lower_limit <= np.max(surface):
+                    plot_axis.contour(
+                        mesh[0], mesh[1], surface, levels=[lower_limit], **lower_style
+                    )
+                if np.isfinite(upper_limit) and np.min(surface) <= upper_limit <= np.max(surface):
+                    plot_axis.contour(
+                        mesh[0], mesh[1], surface, levels=[upper_limit], **upper_style
+                    )
+                plot_axis.scatter(
+                    model.design_samples[:, 0],
+                    model.design_samples[:, 1],
+                    **training_style,
+                )
+                plot_axis.scatter(
+                    record.selected_designs[:, 0],
+                    record.selected_designs[:, 1],
+                    **evaluated_style,
+                )
+                axis.set_xlabel("x_1")
+                axis.set_ylabel("x_2")
+            else:
+                axis = figure.add_subplot(111, projection="3d")
+                plot_axis = cast(Any, axis)
+                plot_axis.scatter(
+                    model.design_samples[:, 0],
+                    model.design_samples[:, 1],
+                    model.design_samples[:, 2],
+                    **training_style,
+                )
+                plot_axis.scatter(
+                    record.selected_designs[:, 0],
+                    record.selected_designs[:, 1],
+                    record.selected_designs[:, 2],
+                    **evaluated_style,
+                )
+                axis.set_xlabel("x_1")
+                axis.set_ylabel("x_2")
+                axis.set_zlabel("x_3")
+            axis.grid(True, alpha=0.2)
+            axis.set_title(
+                f"Iteration {record.iteration}; Measure {measure_index + 1}"
+            )
+            figures.append(figure)
+    return tuple(figures)

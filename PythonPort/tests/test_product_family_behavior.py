@@ -17,6 +17,7 @@ from designopt.product_family import (
     AssignmentScheme,
     CliqueSearchOptions,
     CliqueSelectionMethod,
+    CommonDesignOptions,
     RandomGroupingOptions,
     assignment_schemes_from_commonality,
     canonicalize_assignment_with_arrays,
@@ -152,6 +153,25 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         for result in (clique, random, score):
             self.assertEqual(result.assignment.number_of_groups, 2)
             self.assertEqual(len(result.designs), 2)
+
+    def test_score_grouping_exposes_inner_common_design_options(self) -> None:
+        """The improved subset search can configure its common-design checks."""
+
+        regions = (
+            ScoredBoxRegion(np.array([0.0]), np.array([1.0])),
+            ScoredBoxRegion(np.array([0.25]), np.array([1.25])),
+            ScoredBoxRegion(np.array([2.0]), np.array([3.0])),
+        )
+        result = score_compatible_groups(
+            regions,
+            common_design_options=CommonDesignOptions(
+                known_designs=np.array([[0.5], [2.5]]),
+                check_existing_samples=False,
+                check_score_optimization=False,
+            ),
+        )
+        self.assertEqual(result.assignment.groups, (0, 0, 1))
+        np.testing.assert_allclose(result.designs, [[0.5], [2.5]])
 
     def test_clique_option_thresholds_are_validated(self) -> None:
         """Automatic method thresholds cannot be reversed."""

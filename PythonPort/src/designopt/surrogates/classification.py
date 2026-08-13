@@ -6,12 +6,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import copy
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
+
+from designopt.core import BottomUpMapping
+from designopt.geometry import Box
+from designopt.surrogates.active_learning import (
+    BottomUpEvaluation,
+    BoxSamplingFunction,
+    _chosen_measure,
+    _evaluate_bottom_up,
+    _stable_unique_rows,
+    _use_performance,
+    _validate_box_sample,
+    uniform_design_box_sampler,
+)
 
 type FloatArray = NDArray[np.float64]
 type BoolArray = NDArray[np.bool_]
@@ -39,6 +53,18 @@ class ClassificationModel(Protocol):
     def labels(self) -> BoolArray: ...
 
     def predict(self, designs: FloatArray) -> ClassificationPrediction: ...
+
+
+class ClassificationTrainer(Protocol):
+    """Train a classifier while retaining one- and two-class options."""
+
+    def __call__(
+        self,
+        design_samples: FloatArray,
+        labels: BoolArray,
+        two_class_options: Mapping[str, object] | None,
+        one_class_options: Mapping[str, object] | None,
+    ) -> ClassificationModel: ...
 
 
 @dataclass(slots=True)
@@ -116,3 +142,306 @@ def train_svm_classifier(
         options.update(cast(dict[str, Any], dict(two_class_options)))
     estimator = SVC(**options).fit(samples, target)
     return SklearnSvmClassifier(estimator, samples.copy(), target.copy())
+
+
+def _default_classifier_trainer(
+    design_samples: FloatArray,
+    labels: BoolArray,
+    two_class_options: Mapping[str, object] | None,
+    one_class_options: Mapping[str, object] | None,
+) -> ClassificationModel:
+    return train_svm_classifier(
+        design_samples,
+        labels,
+        two_class_options=two_class_options,
+        one_class_options=one_class_options,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SvmActiveLearningOptions:
+    """Configuration retained with an SVM active-learning result."""
+
+    iterations: int = 30
+    number_initial_evaluations: int = 10
+    measure_choice: str | int = "performance"
+    initial_region_growth: float = 0.1
+    candidate_count: int = 1_000
+    number_new_samples_per_iteration: int = 1
+    duplicate_retry_multiplier: int = 10
+
+    def __post_init__(self) -> None:
+        for name, value, allow_zero in (
+            ("iterations", self.iterations, True),
+            ("number_initial_evaluations", self.number_initial_evaluations, False),
+            ("candidate_count", self.candidate_count, False),
+            (
+                "number_new_samples_per_iteration",
+                self.number_new_samples_per_iteration,
+                False,
+            ),
+            ("duplicate_retry_multiplier", self.duplicate_retry_multiplier, False),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < int(not allow_zero)
+            ):
+                qualifier = "nonnegative" if allow_zero else "positive"
+                raise ValueError(f"{name} must be a {qualifier} integer")
+        if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
+            raise ValueError("initial_region_growth must be nonnegative and finite")
+        _use_performance(self.measure_choice)
+
+
+@dataclass(frozen=True, slots=True)
+class SvmActiveLearningIteration:
+    """One boundary-uncertainty selection and optional model update."""
+
+    iteration: int
+    model_before_update: ClassificationModel
+    candidate_designs: FloatArray
+    candidate_uncertainty: FloatArray
+    evaluated_designs: FloatArray
+    performance: FloatArray | None
+    physical_feasibility: FloatArray | None
+    labels: BoolArray
+    mapping_metadata: object | None
+    used_duplicate_retry: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SvmActiveLearningResult:
+    """Final classifier, accumulated labels, and complete iteration trace."""
+
+    model: ClassificationModel
+    design_samples: FloatArray
+    labels: BoolArray
+    performance_measures: FloatArray | None
+    physical_feasibility_measures: FloatArray | None
+    lower_limits: FloatArray
+    upper_limits: FloatArray
+    initial_designs: FloatArray
+    initial_evaluation: BottomUpEvaluation
+    options: SvmActiveLearningOptions
+    initial_rng_state: Mapping[str, Any]
+    iterations: tuple[SvmActiveLearningIteration, ...]
+
+
+def classify_designs(
+    measures: FloatArray,
+    lower_limits: object = -np.inf,
+    upper_limits: object = np.inf,
+) -> BoolArray:
+    """Classify rows that lie inclusively within every measure limit."""
+
+    values = np.asarray(measures, dtype=float)
+    if values.ndim == 1:
+        values = values[:, None]
+    if values.ndim != 2 or np.any(~np.isfinite(values)):
+        raise ValueError("measures must be a finite sample-major matrix")
+    lower = np.broadcast_to(np.asarray(lower_limits, dtype=float), (values.shape[1],)).copy()
+    upper = np.broadcast_to(np.asarray(upper_limits, dtype=float), (values.shape[1],)).copy()
+    lower[np.isnan(lower)] = -np.inf
+    upper[np.isnan(upper)] = np.inf
+    if np.any(lower > upper):
+        raise ValueError("lower_limits must not exceed upper_limits")
+    return np.asarray(np.all((values >= lower) & (values <= upper), axis=1), dtype=bool)
+
+
+def _append_optional(
+    current: FloatArray | None,
+    new: FloatArray | None,
+) -> FloatArray | None:
+    if current is None or new is None:
+        return None
+    return np.vstack((current, new))
+
+
+def _is_existing(candidates: FloatArray, training: FloatArray) -> BoolArray:
+    return np.asarray(
+        [np.any(np.all(training == candidate, axis=1)) for candidate in candidates],
+        dtype=bool,
+    )
+
+
+def train_svm_active(
+    bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
+    design_space: Box,
+    lower_limits: object = -np.inf,
+    upper_limits: object = 0.0,
+    *,
+    iterations: int = 30,
+    number_initial_evaluations: int = 10,
+    measure_choice: str | int = "performance",
+    initial_model: ClassificationModel | None = None,
+    classifier_trainer: ClassificationTrainer = _default_classifier_trainer,
+    two_class_options: Mapping[str, object] | None = None,
+    one_class_options: Mapping[str, object] | None = None,
+    initial_region: Box | None = None,
+    initial_region_growth: float = 0.1,
+    candidate_count: int = 1_000,
+    number_new_samples_per_iteration: int = 1,
+    initial_sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    duplicate_retry_multiplier: int = 10,
+    rng: np.random.Generator | None = None,
+) -> SvmActiveLearningResult:
+    """Train a classifier by repeatedly sampling nearest its decision boundary.
+
+    The default trainer uses the optional scikit-learn extra. Supplying a
+    ``classifier_trainer`` keeps the complete workflow dependency-neutral.
+    """
+
+    options = SvmActiveLearningOptions(
+        iterations,
+        number_initial_evaluations,
+        measure_choice,
+        initial_region_growth,
+        candidate_count,
+        number_new_samples_per_iteration,
+        duplicate_retry_multiplier,
+    )
+    generator = np.random.default_rng() if rng is None else rng
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    use_performance = _use_performance(measure_choice)
+    lower_limit_value = -np.inf if lower_limits is None else lower_limits
+    upper_limit_value = 0.0 if upper_limits is None else upper_limits
+    initial_designs = np.empty((0, design_space.dimension), dtype=float)
+    initial_evaluation = BottomUpEvaluation(None, None)
+    all_performance: FloatArray | None = None
+    all_physical: FloatArray | None = None
+
+    if initial_model is None:
+        region = design_space if initial_region is None else initial_region.grown(
+            design_space, initial_region_growth
+        )
+        initial_designs = _stable_unique_rows(
+            _validate_box_sample(
+                initial_sampling_function(region, number_initial_evaluations, generator),
+                region,
+                expected_rows=number_initial_evaluations,
+            )
+        )
+        initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
+        selected_measures = _chosen_measure(initial_evaluation, use_performance)
+        lower = np.broadcast_to(
+            np.asarray(lower_limit_value, dtype=float), selected_measures.shape[1]
+        )
+        upper = np.broadcast_to(
+            np.asarray(upper_limit_value, dtype=float), selected_measures.shape[1]
+        )
+        lower = np.where(np.isnan(lower), -np.inf, lower).astype(float, copy=True)
+        upper = np.where(np.isnan(upper), np.inf, upper).astype(float, copy=True)
+        labels = classify_designs(selected_measures, lower, upper)
+        designs = initial_designs.copy()
+        model = classifier_trainer(
+            designs,
+            labels,
+            two_class_options,
+            one_class_options,
+        )
+        all_performance = initial_evaluation.performance
+        all_physical = initial_evaluation.physical_feasibility
+    else:
+        model = initial_model
+        designs = np.asarray(model.design_samples, dtype=float)
+        labels = np.asarray(model.labels, dtype=bool).reshape(-1)
+        if (
+            designs.ndim != 2
+            or designs.shape[0] == 0
+            or designs.shape[1] != design_space.dimension
+            or labels.shape != (designs.shape[0],)
+            or np.any(~np.isfinite(designs))
+        ):
+            raise ValueError("initial_model must contain valid aligned training data")
+        requested_columns = max(
+            np.asarray(lower_limit_value).size,
+            np.asarray(upper_limit_value).size,
+            1,
+        )
+        lower = np.broadcast_to(np.asarray(lower_limit_value, dtype=float), requested_columns)
+        upper = np.broadcast_to(np.asarray(upper_limit_value, dtype=float), requested_columns)
+        lower = np.where(np.isnan(lower), -np.inf, lower).astype(float, copy=True)
+        upper = np.where(np.isnan(upper), np.inf, upper).astype(float, copy=True)
+    if np.any(lower > upper):
+        raise ValueError("lower_limits must not exceed upper_limits")
+
+    records: list[SvmActiveLearningIteration] = []
+    for iteration in range(1, iterations + 1):
+        candidates = _validate_box_sample(
+            sampling_function(design_space, candidate_count, generator),
+            design_space,
+            expected_rows=candidate_count,
+        )
+        prediction = model.predict(candidates)
+        uncertainty = np.abs(prediction.boundary_distance)
+        order = np.argsort(uncertainty, kind="stable")
+        selected = candidates[order[: min(number_new_samples_per_iteration, candidate_count)]]
+        selected = _stable_unique_rows(selected)
+        selected = selected[~_is_existing(selected, designs)]
+        used_retry = False
+        if selected.shape[0] == 0:
+            used_retry = True
+            retry_count = candidate_count * duplicate_retry_multiplier
+            candidates = _validate_box_sample(
+                sampling_function(design_space, retry_count, generator),
+                design_space,
+                expected_rows=retry_count,
+            )
+            prediction = model.predict(candidates)
+            uncertainty = np.abs(prediction.boundary_distance)
+            for index in np.argsort(uncertainty, kind="stable"):
+                candidate = candidates[index : index + 1]
+                if not _is_existing(candidate, designs)[0]:
+                    selected = candidate
+                    break
+
+        model_before = copy.deepcopy(model)
+        evaluation = BottomUpEvaluation(None, None)
+        new_labels = np.empty(0, dtype=bool)
+        if selected.shape[0]:
+            evaluation = _evaluate_bottom_up(bottom_up_mapping, selected)
+            selected_measures = _chosen_measure(evaluation, use_performance)
+            if selected_measures.shape[1] != lower.size:
+                raise ValueError("evaluated measure count does not match the supplied limits")
+            new_labels = classify_designs(selected_measures, lower, upper)
+            designs = np.vstack((designs, selected))
+            labels = np.concatenate((labels, new_labels))
+            all_performance = _append_optional(all_performance, evaluation.performance)
+            all_physical = _append_optional(all_physical, evaluation.physical_feasibility)
+            model = classifier_trainer(
+                designs,
+                labels,
+                two_class_options,
+                one_class_options,
+            )
+        records.append(
+            SvmActiveLearningIteration(
+                iteration,
+                model_before,
+                candidates.copy(),
+                uncertainty.copy(),
+                selected.copy(),
+                evaluation.performance,
+                evaluation.physical_feasibility,
+                new_labels.copy(),
+                evaluation.metadata,
+                used_retry,
+            )
+        )
+
+    return SvmActiveLearningResult(
+        model,
+        designs.copy(),
+        labels.copy(),
+        None if all_performance is None else all_performance.copy(),
+        None if all_physical is None else all_physical.copy(),
+        lower.copy(),
+        upper.copy(),
+        initial_designs,
+        initial_evaluation,
+        options,
+        initial_rng_state,
+        tuple(records),
+    )

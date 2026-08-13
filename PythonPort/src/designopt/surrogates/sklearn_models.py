@@ -20,6 +20,8 @@ FloatArray = NDArray[np.float64]
 class _AdaptiveStepwiseRegressor:
     """Sequential linear selector that also supports one-dimensional data."""
 
+    _estimator_type = "regressor"
+
     def __init__(
         self,
         number_features: int | float | Literal["auto"] = "auto",
@@ -48,11 +50,25 @@ class _AdaptiveStepwiseRegressor:
         }
 
     def __sklearn_tags__(self) -> object:
-        """Expose estimator tags without importing sklearn at module import."""
+        """Expose estimator tags without importing scikit-learn eagerly."""
 
-        from sklearn.utils._tags import default_tags
+        from sklearn.base import BaseEstimator
 
-        return default_tags(self)
+        base_tags = getattr(BaseEstimator, "__sklearn_tags__", None)
+        if base_tags is None:  # pragma: no cover - scikit-learn before 1.6
+            return {"requires_y": True}
+        tags: Any = base_tags(self)
+        from sklearn.utils import RegressorTags
+
+        tags.estimator_type = "regressor"
+        tags.regressor_tags = RegressorTags()
+        tags.target_tags.required = True
+        return tags
+
+    def _more_tags(self) -> dict[str, bool]:
+        """Declare the legacy scikit-learn requirement for a target array."""
+
+        return {"requires_y": True}
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit direct or sequentially selected linear regression."""

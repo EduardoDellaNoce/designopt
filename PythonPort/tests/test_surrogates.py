@@ -169,7 +169,9 @@ class SurrogateTests(unittest.TestCase):
             [record.mode for record in result.iterations],
             [CandidateMode.LIMIT, CandidateMode.EXPLORATION],
         )
-        self.assertEqual(len(optimizer_calls), 2)
+        # Limits are sampled on every iteration; exploration is supplemental
+        # and covers both the feasible and above-upper regions on cadence.
+        self.assertEqual(len(optimizer_calls), 4)
         self.assertGreaterEqual(result.design_samples.shape[0], 4)
 
     def test_uncertainty_threshold_finds_first_observed_misclassification(self) -> None:

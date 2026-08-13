@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import logging
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -244,11 +245,20 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertNotEqual(first, second)
             logger = logging.getLogger("sso-test-run-archive")
             logger.setLevel(logging.INFO)
+            original_stdout = sys.stdout
+            original_stderr = sys.stderr
             with RunArchive("logged", root=root, logger=logger) as archive:
                 logger.info("recorded")
+                print("standard output marker")
+                print("standard error marker", file=sys.stderr)
                 path = archive.path
+            self.assertIs(sys.stdout, original_stdout)
+            self.assertIs(sys.stderr, original_stderr)
             assert path is not None
-            self.assertIn("recorded", (path / "Console Output.txt").read_text(encoding="utf-8"))
+            diary = (path / "Console Output.txt").read_text(encoding="utf-8")
+            self.assertIn("recorded", diary)
+            self.assertIn("standard output marker", diary)
+            self.assertIn("standard error marker", diary)
             with self.assertRaises(ValueError):
                 create_run_directory(root, "../escape")
 
