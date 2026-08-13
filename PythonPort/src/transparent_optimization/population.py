@@ -1,0 +1,502 @@
+"""Inspectable genetic, differential-evolution, and particle-swarm methods.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
+import numpy as np
+from numpy.random import Generator, default_rng
+from numpy.typing import NDArray
+
+from transparent_optimization.evaluation import ObjectiveEvaluator
+from transparent_optimization.options import (
+    DifferentialEvolutionOptions,
+    GeneticAlgorithmOptions,
+    ParticleSwarmOptions,
+)
+from transparent_optimization.problem import FloatArray, OptimizationProblem
+from transparent_optimization.results import (
+    DifferentialEvolutionIteration,
+    EvaluationCounts,
+    GeneticIteration,
+    IterationRecord,
+    OptimizationStatus,
+    ParticleSwarmIteration,
+    PopulationOptimizationResult,
+)
+
+IndexArray = NDArray[np.int64]
+FitnessFunction = Callable[[FloatArray], FloatArray]
+SelectionFunction = Callable[[FloatArray, Generator], IndexArray]
+CrossoverFunction = Callable[[FloatArray, FloatArray, Generator], tuple[FloatArray, FloatArray]]
+MutationFunction = Callable[[FloatArray, FloatArray, FloatArray, Generator], FloatArray]
+
+
+def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArray:
+    """Map minimization objectives to nonnegative roulette-wheel fitness."""
+
+    values = np.asarray(objectives, dtype=np.float64).reshape(-1)
+    spread = float(np.max(values) - np.min(values))
+    if spread <= np.finfo(np.float64).eps:
+        return np.ones_like(values)
+    fitness = (np.max(values) - values) / spread
+    return np.maximum(fitness, 0.0) ** exponent
+
+
+def inverse_fitness(objectives: object) -> FloatArray:
+    """Map objectives to positive inverse-shifted fitness."""
+
+    values = np.asarray(objectives, dtype=np.float64).reshape(-1)
+    shifted = values - np.min(values) + np.finfo(np.float64).eps
+    return 1.0 / shifted
+
+
+def roulette_wheel_selection(
+    fitness: FloatArray, generator: Generator, *, number_of_couples: int | None = None
+) -> IndexArray:
+    """Select parent-index pairs with replacement in proportion to fitness."""
+
+    values = np.asarray(fitness, dtype=np.float64).reshape(-1)
+    if values.size < 2 or np.any(values < 0.0) or not np.all(np.isfinite(values)):
+        raise ValueError("fitness must contain at least two finite nonnegative values.")
+    couples = values.size // 2 if number_of_couples is None else number_of_couples
+    if couples < 1:
+        raise ValueError("number_of_couples must be positive.")
+    probabilities = values / np.sum(values) if np.sum(values) > 0.0 else None
+    return generator.choice(values.size, size=(couples, 2), replace=True, p=probabilities)
+
+
+def arithmetic_crossover(
+    parent_one: FloatArray, parent_two: FloatArray, generator: Generator
+) -> tuple[FloatArray, FloatArray]:
+    """Create two convex-combination children for every parent pair."""
+
+    factor = generator.random((parent_one.shape[0], 1))
+    return (
+        factor * parent_one + (1.0 - factor) * parent_two,
+        factor * parent_two + (1.0 - factor) * parent_one,
+    )
+
+
+def heuristic_crossover(
+    parent_one: FloatArray,
+    parent_two: FloatArray,
+    generator: Generator,
+    fitness_one: FloatArray | None = None,
+    fitness_two: FloatArray | None = None,
+) -> tuple[FloatArray, FloatArray]:
+    """Extrapolate from the worse parent towards the fitter parent."""
+
+    if fitness_one is None or fitness_two is None:
+        return arithmetic_crossover(parent_one, parent_two, generator)
+    one_better = np.asarray(fitness_one).reshape(-1, 1) >= np.asarray(fitness_two).reshape(-1, 1)
+    better = np.where(one_better, parent_one, parent_two)
+    worse = np.where(one_better, parent_two, parent_one)
+    factor = generator.random((parent_one.shape[0], 1))
+    child_one = better + factor * (better - worse)
+    child_two = better + generator.random((parent_one.shape[0], 1)) * (better - worse)
+    return child_one, child_two
+
+
+def variable_exchange_crossover(
+    parent_one: FloatArray, parent_two: FloatArray, generator: Generator
+) -> tuple[FloatArray, FloatArray]:
+    """Exchange randomly selected variables between paired parents."""
+
+    use_one = generator.random(parent_one.shape) < 0.5
+    return np.where(use_one, parent_one, parent_two), np.where(use_one, parent_two, parent_one)
+
+
+def uniform_mutation(
+    parents: FloatArray, lower: FloatArray, upper: FloatArray, generator: Generator
+) -> FloatArray:
+    """Replace one random variable in each parent by a uniform bounded value."""
+
+    children = parents.copy()
+    if children.shape[0] == 0:
+        return children
+    indices = generator.integers(0, children.shape[1], size=children.shape[0])
+    rows = np.arange(children.shape[0])
+    children[rows, indices] = generator.uniform(lower[indices], upper[indices])
+    return children
+
+
+def boundary_mutation(
+    parents: FloatArray, lower: FloatArray, upper: FloatArray, generator: Generator
+) -> FloatArray:
+    """Move one random variable of each parent to either bound."""
+
+    children = parents.copy()
+    if children.shape[0] == 0:
+        return children
+    indices = generator.integers(0, children.shape[1], size=children.shape[0])
+    rows = np.arange(children.shape[0])
+    select_upper = generator.random(children.shape[0]) < 0.5
+    children[rows, indices] = np.where(select_upper, upper[indices], lower[indices])
+    return children
+
+
+def genetic_algorithm(
+    problem: OptimizationProblem,
+    *,
+    options: GeneticAlgorithmOptions | None = None,
+    fitness_function: FitnessFunction = normalized_fitness,
+    selection_function: SelectionFunction = roulette_wheel_selection,
+    crossover_function: CrossoverFunction = arithmetic_crossover,
+    mutation_function: MutationFunction = uniform_mutation,
+) -> PopulationOptimizationResult:
+    """Minimize a bounded problem with an elitist, age-aware genetic algorithm."""
+
+    options = GeneticAlgorithmOptions() if options is None else options
+    generator = _generator(options.generator)
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    population = _initialize_population(problem, options.population_size, generator)
+    initial_population = population.copy()
+    values, initial_evaluations = evaluator.evaluate(population)
+    evaluations = list(initial_evaluations)
+    initial_values = values.copy()
+    ages = np.ones(options.population_size, dtype=np.int64)
+    best_index = int(np.argmin(values))
+    best_x = population[best_index].copy()
+    best_fun = float(values[best_index])
+    initial_x = best_x.copy()
+    initial_fun = best_fun
+    history: list[GeneticIteration] = []
+    status = OptimizationStatus.MAX_ITERATIONS
+    for iteration in range(1, options.max_iterations + 1):
+        fitness = fitness_function(values)
+        parent_indices = np.asarray(selection_function(fitness, generator), dtype=np.int64)
+        couple_count = parent_indices.shape[0]
+        required = options.population_size
+        if couple_count * 2 < required:
+            repeats = int(np.ceil(required / (2 * max(1, couple_count))))
+            parent_indices = np.tile(parent_indices, (repeats, 1))
+        parent_indices = parent_indices[: int(np.ceil(required / 2))]
+        perform = generator.random(parent_indices.shape[0]) < options.crossover_rate
+        offspring = population.copy()
+        changed = np.zeros(options.population_size, dtype=bool)
+        if np.any(perform):
+            selected = parent_indices[perform]
+            child_one, child_two = crossover_function(
+                population[selected[:, 0]], population[selected[:, 1]], generator
+            )
+            child_rows = np.flatnonzero(np.repeat(perform, 2))
+            combined = np.empty((2 * np.count_nonzero(perform), population.shape[1]))
+            combined[0::2] = child_one
+            combined[1::2] = child_two
+            child_rows = child_rows[child_rows < options.population_size]
+            offspring[child_rows] = combined[: child_rows.size]
+            changed[child_rows] = True
+        offspring = np.clip(offspring, problem.bounds.lower, problem.bounds.upper)
+        mutate = generator.random(options.population_size) < options.mutation_rate
+        mutated = offspring.copy()
+        mutated[mutate] = mutation_function(
+            offspring[mutate], problem.bounds.lower, problem.bounds.upper, generator
+        )
+        mutated = np.clip(mutated, problem.bounds.lower, problem.bounds.upper)
+        changed |= mutate
+        candidate_values = values.copy()
+        candidate_records = list(evaluations)
+        if np.any(changed):
+            new_values, new_records = evaluator.evaluate(mutated[changed])
+            candidate_values[changed] = new_values
+            for index, record in zip(np.flatnonzero(changed), new_records, strict=True):
+                candidate_records[int(index)] = record
+        ages += 1
+        use_new = (candidate_values < values) | (ages > options.maximum_population_age)
+        population[use_new] = mutated[use_new]
+        values[use_new] = candidate_values[use_new]
+        ages[use_new] = 1
+        for index in np.flatnonzero(use_new):
+            evaluations[int(index)] = candidate_records[int(index)]
+        generation_best = int(np.argmin(values))
+        if values[generation_best] < best_fun:
+            best_fun = float(values[generation_best])
+            best_x = population[generation_best].copy()
+        history.append(
+            GeneticIteration(
+                iteration=iteration,
+                best_x=best_x.copy(),
+                best_fun=best_fun,
+                fitness=np.asarray(fitness, dtype=np.float64).copy(),
+                parent_indices=parent_indices.copy(),
+                offspring=offspring.copy(),
+                mutated=mutated.copy(),
+                population_age=ages.copy(),
+                population=population.copy(),
+                population_objectives=values.copy(),
+            )
+        )
+        if options.stop_callback is not None and options.stop_callback(history[-1]):
+            status = OptimizationStatus.STOPPED
+            break
+        if _population_converged(values, options.population_tolerance):
+            status = OptimizationStatus.CONVERGED
+            break
+    return _population_result(
+        problem,
+        best_x,
+        best_fun,
+        status,
+        evaluator,
+        initial_x,
+        initial_fun,
+        history,
+        initial_population,
+        initial_values,
+        population,
+        values,
+    )
+
+
+def differential_evolution(
+    problem: OptimizationProblem,
+    *,
+    options: DifferentialEvolutionOptions | None = None,
+) -> PopulationOptimizationResult:
+    """Minimize a bounded problem with differential evolution."""
+
+    options = DifferentialEvolutionOptions() if options is None else options
+    generator = _generator(options.generator)
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    population = _initialize_population(problem, options.population_size, generator)
+    initial_population = population.copy()
+    values, _ = evaluator.evaluate(population)
+    initial_values = values.copy()
+    best_index = int(np.argmin(values))
+    best_x, best_fun = population[best_index].copy(), float(values[best_index])
+    initial_x, initial_fun = best_x.copy(), best_fun
+    history: list[DifferentialEvolutionIteration] = []
+    status = OptimizationStatus.MAX_ITERATIONS
+    for iteration in range(1, options.max_iterations + 1):
+        donor_indices = np.empty((options.population_size, 3), dtype=np.int64)
+        for row in range(options.population_size):
+            donor_indices[row] = generator.choice(options.population_size, size=3, replace=False)
+        initial = population[donor_indices[:, 0]]
+        direction = population[donor_indices[:, 1]] - population[donor_indices[:, 2]]
+        maximum = problem.bounds.maximum_step(initial, direction)
+        factors = np.minimum(maximum, options.mutation_factor)
+        donors = np.clip(
+            initial + factors[:, None] * direction,
+            problem.bounds.lower,
+            problem.bounds.upper,
+        )
+        use_donor = generator.random(options.population_size) <= options.crossover_probability
+        trials = np.where(use_donor[:, None], donors, population)
+        trial_values = values.copy()
+        if np.any(use_donor):
+            trial_values[use_donor], _ = evaluator.evaluate(trials[use_donor])
+        accepted = trial_values < values
+        population[accepted] = trials[accepted]
+        values[accepted] = trial_values[accepted]
+        best_index = int(np.argmin(values))
+        best_x, best_fun = population[best_index].copy(), float(values[best_index])
+        history.append(
+            DifferentialEvolutionIteration(
+                iteration=iteration,
+                best_x=best_x.copy(),
+                best_fun=best_fun,
+                population=population.copy(),
+                population_objectives=values.copy(),
+                donor_indices=donor_indices.copy(),
+                donor_vectors=donors.copy(),
+                trial_vectors=trials.copy(),
+                accepted=accepted.copy(),
+            )
+        )
+        if options.stop_callback is not None and options.stop_callback(history[-1]):
+            status = OptimizationStatus.STOPPED
+            break
+        if _population_converged(values, options.population_tolerance):
+            status = OptimizationStatus.CONVERGED
+            break
+    return _population_result(
+        problem,
+        best_x,
+        best_fun,
+        status,
+        evaluator,
+        initial_x,
+        initial_fun,
+        history,
+        initial_population,
+        initial_values,
+        population,
+        values,
+    )
+
+
+def particle_swarm(
+    problem: OptimizationProblem,
+    *,
+    options: ParticleSwarmOptions | None = None,
+) -> PopulationOptimizationResult:
+    """Minimize a bounded problem using particle swarm optimization."""
+
+    options = ParticleSwarmOptions() if options is None else options
+    generator = _generator(options.generator)
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    population = _initialize_population(problem, options.population_size, generator)
+    initial_population = population.copy()
+    values, _ = evaluator.evaluate(population)
+    initial_values = values.copy()
+    personal_best = population.copy()
+    personal_values = values.copy()
+    best_index = int(np.argmin(personal_values))
+    best_x, best_fun = personal_best[best_index].copy(), float(personal_values[best_index])
+    initial_x, initial_fun = best_x.copy(), best_fun
+    velocity_lower, velocity_upper = _velocity_bounds(options.velocity_bounds, problem)
+    velocities = generator.uniform(velocity_lower, velocity_upper, size=population.shape)
+    history: list[ParticleSwarmIteration] = []
+    status = OptimizationStatus.MAX_ITERATIONS
+    for iteration in range(1, options.max_iterations + 1):
+        if options.randomize_coefficients:
+            cognitive = generator.uniform(
+                -options.cognitive, options.cognitive, (options.population_size, 1)
+            )
+            social = generator.uniform(
+                -options.social, options.social, (options.population_size, 1)
+            )
+        else:
+            cognitive = np.full((options.population_size, 1), options.cognitive)
+            social = np.full((options.population_size, 1), options.social)
+        inertia = np.full((options.population_size, 1), options.inertia)
+        if options.normalize_coefficients:
+            norm = np.sqrt(inertia**2 + cognitive**2 + social**2)
+            norm[norm == 0.0] = 1.0
+            inertia, cognitive, social = inertia / norm, cognitive / norm, social / norm
+        velocities = (
+            inertia * velocities
+            + cognitive * (personal_best - population)
+            + social * (best_x - population)
+        )
+        velocities = np.clip(velocities, velocity_lower, velocity_upper)
+        maximum = problem.bounds.maximum_step(population, velocities)
+        velocities *= np.minimum(maximum, 1.0)[:, None]
+        population += velocities
+        values, _ = evaluator.evaluate(population)
+        improved = values < personal_values
+        personal_best[improved] = population[improved]
+        personal_values[improved] = values[improved]
+        best_index = int(np.argmin(personal_values))
+        best_x, best_fun = personal_best[best_index].copy(), float(personal_values[best_index])
+        history.append(
+            ParticleSwarmIteration(
+                iteration=iteration,
+                best_x=best_x.copy(),
+                best_fun=best_fun,
+                population=population.copy(),
+                population_objectives=values.copy(),
+                velocities=velocities.copy(),
+                personal_best=personal_best.copy(),
+                personal_best_objectives=personal_values.copy(),
+                improved=improved.copy(),
+            )
+        )
+        if options.stop_callback is not None and options.stop_callback(history[-1]):
+            status = OptimizationStatus.STOPPED
+            break
+        if _population_converged(values, options.population_tolerance):
+            status = OptimizationStatus.CONVERGED
+            break
+    return _population_result(
+        problem,
+        best_x,
+        best_fun,
+        status,
+        evaluator,
+        initial_x,
+        initial_fun,
+        history,
+        initial_population,
+        initial_values,
+        population,
+        values,
+    )
+
+
+def _generator(value: Generator | None) -> Generator:
+    return default_rng() if value is None else value
+
+
+def _initialize_population(
+    problem: OptimizationProblem, population_size: int, generator: Generator
+) -> FloatArray:
+    if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
+        np.isfinite(problem.bounds.upper)
+    ):
+        raise ValueError("population optimization requires finite bounds.")
+    if problem.initial_design.shape[0] > population_size:
+        raise ValueError("the initial population cannot exceed population_size.")
+    remaining = population_size - problem.initial_design.shape[0]
+    random_points = generator.uniform(
+        problem.bounds.lower, problem.bounds.upper, size=(remaining, problem.bounds.dimension)
+    )
+    return np.vstack((problem.initial_design, random_points))
+
+
+def _population_converged(values: FloatArray, tolerance: float) -> bool:
+    return float(np.max(values) - np.min(values)) <= tolerance
+
+
+def _velocity_bounds(
+    value: FloatArray | float, problem: OptimizationProblem
+) -> tuple[FloatArray, FloatArray]:
+    array = np.asarray(value, dtype=np.float64)
+    if array.ndim == 0:
+        magnitude = np.full(problem.bounds.dimension, abs(float(array)))
+        return -magnitude, magnitude
+    if array.shape == (problem.bounds.dimension,):
+        magnitude = np.abs(array)
+        return -magnitude, magnitude
+    if array.shape == (2, problem.bounds.dimension) and np.all(array[0] <= array[1]):
+        return array[0].copy(), array[1].copy()
+    raise ValueError("velocity_bounds must be scalar, dimension-vector, or 2-by-dimension.")
+
+
+def _population_result(
+    problem: OptimizationProblem,
+    best_x: FloatArray,
+    best_fun: float,
+    status: OptimizationStatus,
+    evaluator: ObjectiveEvaluator,
+    initial_x: FloatArray,
+    initial_fun: float,
+    history: Sequence[IterationRecord],
+    initial_population: FloatArray,
+    initial_values: FloatArray,
+    final_population: FloatArray,
+    final_values: FloatArray,
+) -> PopulationOptimizationResult:
+    return PopulationOptimizationResult(
+        problem=problem,
+        x=best_x.copy(),
+        fun=best_fun,
+        status=status,
+        success=status is OptimizationStatus.CONVERGED,
+        message=(
+            "Population objective range is within tolerance."
+            if status is OptimizationStatus.CONVERGED
+            else (
+                "Stopped by callback."
+                if status is OptimizationStatus.STOPPED
+                else "Maximum iterations reached."
+            )
+        ),
+        n_iterations=len(history),
+        counts=EvaluationCounts(
+            objective=evaluator.objective_evaluations,
+            constraints=evaluator.constraint_evaluations,
+        ),
+        initial_x=initial_x,
+        initial_fun=initial_fun,
+        history=tuple(history),
+        initial_population=initial_population.copy(),
+        initial_population_objectives=initial_values.copy(),
+        final_population=final_population.copy(),
+        final_population_objectives=final_values.copy(),
+    )

@@ -1,0 +1,270 @@
+"""Objective scalarization, constraint handling, penalties, and evaluation counting.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from transparent_optimization.problem import (
+    ConstraintValues,
+    FloatArray,
+    OptimizationProblem,
+    as_points,
+)
+from transparent_optimization.results import ObjectiveEvaluation
+
+type Scalarizer = Callable[[FloatArray], FloatArray]
+type PenaltyFunction = Callable[[FloatArray], FloatArray]
+
+
+@dataclass(frozen=True, slots=True)
+class ScalarizationOptions:
+    """Weights and target values for reducing vector objectives."""
+
+    weights: FloatArray | None = None
+    normalization: FloatArray | None = None
+    nominal: FloatArray | None = None
+    lower: FloatArray | None = None
+    upper: FloatArray | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationOptions:
+    """Policies for converting raw objective and constraint values to a merit value."""
+
+    scalarizer: Scalarizer | None = None
+    penalty_constant: float = 0.0
+    inequality_penalty: PenaltyFunction | None = None
+    equality_penalty: PenaltyFunction | None = None
+    inequality_barrier: PenaltyFunction | None = None
+    inequality_lagrange: FloatArray | float = 0.0
+    equality_lagrange: FloatArray | float = 0.0
+    inequality_merit_weight: FloatArray | float = 0.0
+    equality_merit_weight: FloatArray | float = 0.0
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.penalty_constant) or self.penalty_constant < 0.0:
+            raise ValueError("penalty_constant must be finite and nonnegative.")
+
+
+def squared_inequality_penalty(values: FloatArray) -> FloatArray:
+    """Element-wise quadratic penalty for positive inequality residuals."""
+
+    return np.maximum(values, 0.0) ** 2
+
+
+def squared_equality_penalty(values: FloatArray) -> FloatArray:
+    """Element-wise quadratic penalty for equality residuals."""
+
+    return values**2
+
+
+def logarithmic_barrier(values: FloatArray) -> FloatArray:
+    """Element-wise logarithmic barrier, infinite outside strict feasibility."""
+
+    result = np.full(values.shape, np.inf, dtype=np.float64)
+    feasible = values < 0.0
+    result[feasible] = -np.log(-values[feasible])
+    return result
+
+
+def inverse_barrier(values: FloatArray) -> FloatArray:
+    """Element-wise inverse barrier, infinite outside strict feasibility."""
+
+    result = np.full(values.shape, np.inf, dtype=np.float64)
+    feasible = values < 0.0
+    result[feasible] = -1.0 / values[feasible]
+    return result
+
+
+def objective_base_terms(
+    values: FloatArray, options: ScalarizationOptions | None = None
+) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+    """Return weighted raw, nominal, lower, and upper objective terms."""
+
+    options = ScalarizationOptions() if options is None else options
+    base = np.asarray(values, dtype=np.float64)
+    if base.ndim == 1:
+        base = base.reshape(-1, 1)
+    objective_count = base.shape[1]
+    weights = _vector_option(options.weights, objective_count, 1.0)
+    normalization = _vector_option(options.normalization, objective_count, 1.0)
+    if np.any(normalization == 0.0):
+        raise ValueError("normalization factors must be nonzero.")
+    nominal = _vector_option(options.nominal, objective_count, np.nan)
+    lower = _vector_option(options.lower, objective_count, np.nan)
+    upper = _vector_option(options.upper, objective_count, np.nan)
+    raw = weights * base / normalization
+    nominal_term = weights * np.abs(base - nominal) / normalization
+    lower_term = weights * np.maximum(lower - base, 0.0) / normalization
+    upper_term = weights * np.maximum(base - upper, 0.0) / normalization
+    lower_term[:, np.isnan(lower)] = np.nan
+    upper_term[:, np.isnan(upper)] = np.nan
+    return raw, nominal_term, lower_term, upper_term
+
+
+def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = None) -> FloatArray:
+    """Reduce objectives through a weighted linear sum of applicable terms."""
+
+    effective_options = ScalarizationOptions() if options is None else options
+    terms = _select_objective_terms(values, effective_options)
+    return np.sum(terms, axis=1)
+
+
+def scalarize_quadratic(
+    values: FloatArray, options: ScalarizationOptions | None = None
+) -> FloatArray:
+    """Reduce objectives through a weighted quadratic aggregation."""
+
+    effective_options = ScalarizationOptions() if options is None else options
+    terms = _select_objective_terms(values, effective_options)
+    return np.sum(terms**2, axis=1)
+
+
+def scalarize_worst_case(
+    values: FloatArray, options: ScalarizationOptions | None = None
+) -> FloatArray:
+    """Reduce objectives to the greatest applicable weighted term."""
+
+    effective_options = ScalarizationOptions() if options is None else options
+    terms = _select_objective_terms(values, effective_options)
+    return np.max(terms, axis=1)
+
+
+def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -> FloatArray:
+    raw, nominal, lower, upper = objective_base_terms(values, options)
+    both = lower + upper
+    terms = raw.copy()
+    has_nominal = ~np.isnan(nominal)
+    terms[has_nominal] = nominal[has_nominal]
+    has_both = ~np.isnan(both)
+    terms[has_both] = both[has_both]
+    only_lower = np.isnan(upper) & ~np.isnan(lower)
+    only_upper = np.isnan(lower) & ~np.isnan(upper)
+    terms[only_lower] = lower[only_lower]
+    terms[only_upper] = upper[only_upper]
+    return terms
+
+
+def _vector_option(value: FloatArray | None, size: int, default: float) -> FloatArray:
+    if value is None:
+        return np.full(size, default, dtype=np.float64)
+    array = np.asarray(value, dtype=np.float64).reshape(-1)
+    if array.size == 1:
+        return np.full(size, float(array[0]), dtype=np.float64)
+    if array.size != size:
+        raise ValueError(f"option has {array.size} values, expected {size}.")
+    return array
+
+
+class ObjectiveEvaluator:
+    """Evaluate a problem consistently while recording evaluation counts."""
+
+    def __init__(
+        self, problem: OptimizationProblem, options: EvaluationOptions | None = None
+    ) -> None:
+        self.problem = problem
+        self.options = EvaluationOptions() if options is None else options
+        self.objective_evaluations = 0
+        self.constraint_evaluations = 0
+
+    def evaluate(self, points: object) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
+        """Evaluate one or more points and return scalar merits and records."""
+
+        samples = as_points(points, dimension=self.problem.bounds.dimension)
+        base = np.asarray(self.problem.objective(samples), dtype=np.float64)
+        if base.ndim == 0:
+            if samples.shape[0] != 1:
+                raise ValueError("objective returned one scalar for multiple samples.")
+            base = base.reshape(1, 1)
+        elif base.ndim == 1:
+            if base.size == samples.shape[0]:
+                base = base.reshape(-1, 1)
+            elif samples.shape[0] == 1:
+                base = base.reshape(1, -1)
+            else:
+                raise ValueError("objective returned an incompatible vector.")
+        if base.ndim != 2 or base.shape[0] != samples.shape[0]:
+            raise ValueError("objective must return one row per sample.")
+        if not np.all(np.isfinite(base)):
+            raise ValueError("objective returned non-finite values.")
+        self.objective_evaluations += samples.shape[0]
+        if base.shape[1] == 1:
+            unconstrained = base[:, 0].copy()
+        elif self.options.scalarizer is None:
+            unconstrained = scalarize_linear(base)
+        else:
+            unconstrained = np.asarray(self.options.scalarizer(base), dtype=np.float64).reshape(-1)
+        if unconstrained.shape != (samples.shape[0],) or not np.all(np.isfinite(unconstrained)):
+            raise ValueError("scalarizer must return one finite scalar per sample.")
+
+        constraints = ConstraintValues.empty(samples.shape[0])
+        if self.problem.constraints is not None:
+            constraints = self.problem.constraints.evaluate(samples)
+            self.constraint_evaluations += samples.shape[0]
+
+        inequality_policy = self.options.inequality_penalty or squared_inequality_penalty
+        equality_policy = self.options.equality_penalty or squared_equality_penalty
+        inequality_penalty_values = inequality_policy(constraints.inequality)
+        equality_penalty_values = equality_policy(constraints.equality)
+        barrier_values = np.zeros_like(constraints.inequality)
+        if self.options.inequality_penalty is None and self.options.inequality_barrier is not None:
+            inequality_penalty_values = np.zeros_like(constraints.inequality)
+            barrier_values = self.options.inequality_barrier(constraints.inequality)
+
+        inequality_penalty = np.sum(inequality_penalty_values, axis=1)
+        equality_penalty = np.sum(equality_penalty_values, axis=1)
+        barrier = np.sum(barrier_values, axis=1)
+        objective = unconstrained.copy()
+        if constraints.inequality.shape[1]:
+            objective += np.sum(
+                np.asarray(self.options.inequality_lagrange) * constraints.inequality, axis=1
+            )
+            objective += np.sum(
+                np.asarray(self.options.inequality_merit_weight)
+                * np.maximum(constraints.inequality, 0.0),
+                axis=1,
+            )
+        if constraints.equality.shape[1]:
+            objective += np.sum(
+                np.asarray(self.options.equality_lagrange) * constraints.equality, axis=1
+            )
+            objective += np.sum(
+                np.asarray(self.options.equality_merit_weight) * np.abs(constraints.equality),
+                axis=1,
+            )
+        if self.options.penalty_constant > 0.0:
+            objective += self.options.penalty_constant * barrier
+            objective += (inequality_penalty + equality_penalty) / self.options.penalty_constant
+
+        records = tuple(
+            ObjectiveEvaluation(
+                point=samples[index].copy(),
+                base_objectives=base[index].copy(),
+                unconstrained_objective=float(unconstrained[index]),
+                objective=float(objective[index]),
+                constraints=ConstraintValues(
+                    constraints.inequality[index : index + 1],
+                    constraints.equality[index : index + 1],
+                ),
+                inequality_penalty=float(inequality_penalty[index]),
+                equality_penalty=float(equality_penalty[index]),
+                barrier=float(barrier[index]),
+            )
+            for index in range(samples.shape[0])
+        )
+        return objective, records
+
+    def scalar(self, point: object) -> float:
+        """Evaluate a single point and return its scalar merit."""
+
+        values, _ = self.evaluate(point)
+        if values.size != 1:
+            raise ValueError("scalar evaluation requires exactly one point.")
+        return float(values[0])

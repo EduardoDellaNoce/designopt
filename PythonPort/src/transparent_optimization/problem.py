@@ -1,0 +1,296 @@
+"""Typed optimization problem definitions.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+import numpy as np
+from numpy.typing import NDArray
+
+type FloatArray = NDArray[np.float64]
+type BoolArray = NDArray[np.bool_]
+type IntArray = NDArray[np.int64]
+
+
+@runtime_checkable
+class ObjectiveFunction(Protocol):
+    """A scalar or vectorized sample-major objective function."""
+
+    def __call__(self, points: FloatArray, /) -> FloatArray | float: ...
+
+
+@runtime_checkable
+class ConstraintFunction(Protocol):
+    """A scalar or vectorized constraint function."""
+
+    def __call__(self, points: FloatArray, /) -> FloatArray | float: ...
+
+
+@runtime_checkable
+class CombinedConstraintFunction(Protocol):
+    """A callback returning inequality and equality residuals."""
+
+    def __call__(self, points: FloatArray, /) -> tuple[FloatArray | float, FloatArray | float]: ...
+
+
+def as_float_array(value: object, *, ndim: int | None = None, name: str = "value") -> FloatArray:
+    """Convert a numeric value to a finite float array and validate its rank."""
+
+    array = np.asarray(value, dtype=np.float64)
+    if ndim is not None and array.ndim != ndim:
+        raise ValueError(f"{name} must have {ndim} dimensions; got shape {array.shape}.")
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} must contain only finite values.")
+    return array
+
+
+def as_points(value: object, *, dimension: int | None = None, name: str = "points") -> FloatArray:
+    """Return a sample-major two-dimensional point array."""
+
+    points = np.asarray(value, dtype=np.float64)
+    if points.ndim == 1:
+        points = points.reshape(1, -1)
+    if points.ndim != 2:
+        raise ValueError(f"{name} must be a vector or a sample-major matrix.")
+    if dimension is not None and points.shape[1] != dimension:
+        raise ValueError(f"{name} has dimension {points.shape[1]}, expected {dimension}.")
+    if not np.all(np.isfinite(points)):
+        raise ValueError(f"{name} must contain only finite values.")
+    return points
+
+
+@dataclass(frozen=True, slots=True)
+class Bounds:
+    """Closed lower and upper bounds for a design vector."""
+
+    lower: FloatArray
+    upper: FloatArray
+
+    def __post_init__(self) -> None:
+        lower = np.asarray(self.lower, dtype=np.float64).reshape(-1)
+        upper = np.asarray(self.upper, dtype=np.float64).reshape(-1)
+        if lower.shape != upper.shape:
+            raise ValueError("lower and upper bounds must have identical shapes.")
+        if lower.size == 0:
+            raise ValueError("bounds must contain at least one design variable.")
+        if np.any(np.isnan(lower)) or np.any(np.isnan(upper)):
+            raise ValueError("bounds must not contain NaN values.")
+        if np.any(np.isposinf(lower)) or np.any(np.isneginf(upper)):
+            raise ValueError("lower bounds cannot be +inf and upper bounds cannot be -inf.")
+        if np.any(lower > upper):
+            raise ValueError("every lower bound must be less than or equal to its upper bound.")
+        object.__setattr__(self, "lower", lower.copy())
+        object.__setattr__(self, "upper", upper.copy())
+
+    @property
+    def dimension(self) -> int:
+        """Number of design variables."""
+
+        return int(self.lower.size)
+
+    @property
+    def width(self) -> FloatArray:
+        """Per-variable design-space widths."""
+
+        return self.upper - self.lower
+
+    def clip(self, points: object) -> FloatArray:
+        """Clip one or more points to the bounds."""
+
+        values = as_points(points, dimension=self.dimension)
+        return np.clip(values, self.lower, self.upper)
+
+    def contains(self, points: object, *, tolerance: float = 0.0) -> BoolArray:
+        """Return one containment flag per supplied point."""
+
+        values = as_points(points, dimension=self.dimension)
+        return np.all(
+            (values >= self.lower - tolerance) & (values <= self.upper + tolerance), axis=1
+        )
+
+    def maximum_step(self, points: object, directions: object) -> FloatArray:
+        """Largest nonnegative step along each direction that remains bounded."""
+
+        x = as_points(points, dimension=self.dimension)
+        direction = as_points(directions, dimension=self.dimension, name="directions")
+        if x.shape[0] != direction.shape[0]:
+            if x.shape[0] == 1:
+                x = np.repeat(x, direction.shape[0], axis=0)
+            elif direction.shape[0] == 1:
+                direction = np.repeat(direction, x.shape[0], axis=0)
+            else:
+                raise ValueError("points and directions must have compatible sample counts.")
+        limits = np.full_like(direction, np.inf)
+        positive = direction > 0.0
+        negative = direction < 0.0
+        limits[positive] = np.broadcast_to(self.upper, x.shape)[positive] - x[positive]
+        limits[positive] /= direction[positive]
+        limits[negative] = np.broadcast_to(self.lower, x.shape)[negative] - x[negative]
+        limits[negative] /= direction[negative]
+        result = np.min(limits, axis=1)
+        result[np.all(direction == 0.0, axis=1)] = 0.0
+        return np.maximum(result, 0.0)
+
+
+@dataclass(frozen=True, slots=True)
+class ConstraintValues:
+    """Sample-major inequality and equality residuals."""
+
+    inequality: FloatArray
+    equality: FloatArray
+
+    @classmethod
+    def empty(cls, sample_count: int) -> ConstraintValues:
+        """Construct empty constraint values for a sample batch."""
+
+        return cls(
+            inequality=np.empty((sample_count, 0), dtype=np.float64),
+            equality=np.empty((sample_count, 0), dtype=np.float64),
+        )
+
+    def __post_init__(self) -> None:
+        inequality = np.asarray(self.inequality, dtype=np.float64)
+        equality = np.asarray(self.equality, dtype=np.float64)
+        if inequality.ndim == 1:
+            inequality = inequality.reshape(-1, 1)
+        if equality.ndim == 1:
+            equality = equality.reshape(-1, 1)
+        if inequality.ndim != 2 or equality.ndim != 2:
+            raise ValueError("constraint residuals must be sample-major matrices.")
+        if inequality.shape[0] != equality.shape[0]:
+            raise ValueError("inequality and equality residuals must share a sample count.")
+        if not np.all(np.isfinite(inequality)) or not np.all(np.isfinite(equality)):
+            raise ValueError("constraint residuals must be finite.")
+        object.__setattr__(self, "inequality", inequality.copy())
+        object.__setattr__(self, "equality", equality.copy())
+
+    @property
+    def sample_count(self) -> int:
+        """Number of evaluated samples."""
+
+        return int(self.inequality.shape[0])
+
+    def feasible(self, tolerance: float = 1e-6) -> BoolArray:
+        """Return feasibility flags under the standard residual convention."""
+
+        inequality_ok = np.all(self.inequality <= tolerance, axis=1)
+        equality_ok = np.all(np.abs(self.equality) <= tolerance, axis=1)
+        return inequality_ok & equality_ok
+
+    def violation(self, tolerance: float = 0.0) -> FloatArray:
+        """Return a nonnegative aggregate violation for each sample."""
+
+        inequality = np.sum(np.maximum(self.inequality - tolerance, 0.0), axis=1)
+        equality = np.sum(np.maximum(np.abs(self.equality) - tolerance, 0.0), axis=1)
+        return np.asarray(inequality + equality, dtype=np.float64)
+
+
+@dataclass(frozen=True, slots=True)
+class NonlinearConstraints:
+    """Explicit callbacks for nonlinear inequality and equality residuals."""
+
+    inequality: ConstraintFunction | None = None
+    equality: ConstraintFunction | None = None
+    combined: CombinedConstraintFunction | None = None
+    tolerance: float = 1e-6
+
+    def __post_init__(self) -> None:
+        if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
+            raise ValueError("constraint tolerance must be finite and nonnegative.")
+        if self.combined is not None and (self.inequality is not None or self.equality is not None):
+            raise ValueError("combined constraints cannot be mixed with separate callbacks.")
+
+    def evaluate(self, points: object) -> ConstraintValues:
+        """Evaluate constraints and normalize their sample-major layout."""
+
+        samples = as_points(points)
+        sample_count = samples.shape[0]
+        if self.combined is not None:
+            inequality_raw, equality_raw = self.combined(samples)
+        else:
+            inequality_raw = (
+                np.empty((sample_count, 0), dtype=np.float64)
+                if self.inequality is None
+                else self.inequality(samples)
+            )
+            equality_raw = (
+                np.empty((sample_count, 0), dtype=np.float64)
+                if self.equality is None
+                else self.equality(samples)
+            )
+        inequality = _normalize_constraint_output(
+            inequality_raw, sample_count=sample_count, name="inequality"
+        )
+        equality = _normalize_constraint_output(
+            equality_raw, sample_count=sample_count, name="equality"
+        )
+        return ConstraintValues(inequality=inequality, equality=equality)
+
+
+def _normalize_constraint_output(
+    value: FloatArray | float, *, sample_count: int, name: str
+) -> FloatArray:
+    array = np.asarray(value, dtype=np.float64)
+    if array.size == 0:
+        return np.empty((sample_count, 0), dtype=np.float64)
+    if array.ndim == 0:
+        if sample_count != 1:
+            raise ValueError(f"{name} constraint returned one value for {sample_count} samples.")
+        array = array.reshape(1, 1)
+    elif array.ndim == 1:
+        if array.size == sample_count:
+            array = array.reshape(sample_count, 1)
+        elif sample_count == 1:
+            array = array.reshape(1, -1)
+        else:
+            raise ValueError(f"{name} constraint returned an incompatible vector.")
+    if array.ndim != 2 or array.shape[0] != sample_count:
+        raise ValueError(f"{name} constraint must return one row per sample.")
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} constraint returned non-finite values.")
+    return array
+
+
+@dataclass(frozen=True, slots=True)
+class OptimizationProblem:
+    """A bounded callable optimization problem."""
+
+    objective: ObjectiveFunction
+    initial_design: FloatArray
+    bounds: Bounds
+    constraints: NonlinearConstraints | None = None
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        initial = as_points(
+            self.initial_design, dimension=self.bounds.dimension, name="initial_design"
+        )
+        if not np.all(self.bounds.contains(initial)):
+            raise ValueError("initial_design must lie inside the supplied bounds.")
+        object.__setattr__(self, "initial_design", initial.copy())
+
+    @classmethod
+    def from_bounds(
+        cls,
+        objective: ObjectiveFunction,
+        initial_design: object,
+        lower: object,
+        upper: object,
+        *,
+        constraints: NonlinearConstraints | None = None,
+        name: str | None = None,
+    ) -> OptimizationProblem:
+        """Construct a problem from separate lower and upper vectors."""
+
+        return cls(
+            objective=objective,
+            initial_design=np.asarray(initial_design, dtype=np.float64),
+            bounds=Bounds(np.asarray(lower, dtype=np.float64), np.asarray(upper, dtype=np.float64)),
+            constraints=constraints,
+            name=name,
+        )

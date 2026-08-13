@@ -43,6 +43,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 designopt = ["py.typed"]
+transparent_optimization = ["py.typed"]
 
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
@@ -52,7 +53,7 @@ testpaths = ["tests"]
 python_version = "3.12"
 strict = true
 warn_unreachable = true
-packages = ["designopt"]
+packages = ["designopt", "transparent_optimization"]
 disable_error_code = ["import-untyped", "import-not-found"]
 
 [tool.ruff]
