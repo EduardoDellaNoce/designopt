@@ -1,0 +1,22 @@
+# SPECIFIC
+# Results Folders
+RESULTS/
+# Local JUnit and coverage reports from run_local_quality_checks
+artifacts/
+
+# Python Cache from Python Loading Module
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.uv-cache/
+.mplconfig/
+.coverage
+.venv/
+build/
+dist/
+*.egg-info/
+
+# Cursor / VSCode rules
+.cursor/
+.vscode/

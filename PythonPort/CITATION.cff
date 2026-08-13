@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, cite the archived release used in your work and this software record."
+title: "DesignOpt for Python"
+type: software
+authors:
+  - family-names: "Rodrigues Della Noce"
+    given-names: "Eduardo"
+version: "0.1.0-dev"
+license:
+  - MIT
+  - Apache-2.0
+keywords:
+  - solution-space optimization
+  - engineering design
+  - transparent optimization
+  - surrogate modeling
+  - Python
+
