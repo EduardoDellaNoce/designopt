@@ -1,0 +1,176 @@
+"""Tests for optional workbook ingestion and classifier boundary plots.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from collections.abc import Iterable, Sequence
+from types import ModuleType
+from unittest.mock import patch
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.collections import Collection
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from numpy.testing import assert_allclose
+
+from designopt.io import read_workbook_model_data
+from designopt.plotting import (
+    plot_classifier_decision_boundary_2d,
+    plot_classifier_decision_boundary_3d,
+)
+
+
+class _FakeWorksheet:
+    def __init__(self, rows: Sequence[Sequence[object]]) -> None:
+        self._rows = rows
+
+    def iter_rows(self, *, values_only: bool) -> Iterable[Sequence[object]]:
+        if not values_only:
+            raise AssertionError("the loader must request scalar values")
+        return iter(self._rows)
+
+
+class _FakeWorkbook:
+    def __init__(self, worksheets: Sequence[_FakeWorksheet]) -> None:
+        self.worksheets = worksheets
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _openpyxl_module(workbook: _FakeWorkbook) -> ModuleType:
+    module = ModuleType("openpyxl")
+
+    def load_workbook(**options: object) -> _FakeWorkbook:
+        self_options = options
+        if not self_options.get("read_only") or not self_options.get("data_only"):
+            raise AssertionError("the loader must request read-only cached values")
+        return workbook
+
+    module.__dict__["load_workbook"] = load_workbook
+    return module
+
+
+class _PlanarClassifier:
+    def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
+        return np.sum(design_samples, axis=1) - design_samples.shape[1] / 2.0
+
+
+class WorkbookDataTests(unittest.TestCase):
+    """Exercise one/two-sheet selection and columnwise conversion."""
+
+    def test_one_sheet_uses_zero_based_quantity_columns(self) -> None:
+        workbook = _FakeWorkbook(
+            [_FakeWorksheet((("A", "B", "C"), (1, "3", True), (2, "bad", False)))]
+        )
+        module = _openpyxl_module(workbook)
+        with patch.dict(sys.modules, {"openpyxl": module}):
+            data = read_workbook_model_data("unused.xlsx", quantity_columns=(1,))
+        assert_allclose(data.design_samples, [[1.0, 1.0], [2.0, 0.0]])
+        assert_allclose(data.measure_samples[0], [3.0])
+        self.assertTrue(np.isnan(data.measure_samples[1, 0]))
+        self.assertEqual(data.design_variable_names, ("A", "C"))
+        self.assertEqual(data.measure_names, ("B",))
+        self.assertTrue(workbook.closed)
+
+    def test_two_sheets_are_design_then_measure(self) -> None:
+        workbook = _FakeWorkbook(
+            [
+                _FakeWorksheet((("x", "y"), (1, 2), (3, 4))),
+                _FakeWorksheet((("response",), (5,), (6,))),
+            ]
+        )
+        module = _openpyxl_module(workbook)
+        with patch.dict(sys.modules, {"openpyxl": module}):
+            data = read_workbook_model_data("unused.xlsx")
+        assert_allclose(data.design_samples, [[1, 2], [3, 4]])
+        assert_allclose(data.measure_samples, [[5], [6]])
+        self.assertEqual(data.design_variable_names, ("x", "y"))
+        self.assertEqual(data.measure_names, ("response",))
+
+    def test_quantity_columns_preserve_requested_order(self) -> None:
+        workbook = _FakeWorkbook(
+            [_FakeWorksheet((("A", "B", "C"), (1, 2, 3), (4, 5, 6)))]
+        )
+        module = _openpyxl_module(workbook)
+        with patch.dict(sys.modules, {"openpyxl": module}):
+            data = read_workbook_model_data("unused.xlsx", quantity_columns=(2, 0))
+        assert_allclose(data.design_samples, [[2], [5]])
+        assert_allclose(data.measure_samples, [[3, 1], [6, 4]])
+        self.assertEqual(data.design_variable_names, ("B",))
+        self.assertEqual(data.measure_names, ("C", "A"))
+
+    def test_quantity_validation_precedes_optional_import(self) -> None:
+        with self.assertRaises(ValueError):
+            read_workbook_model_data("unused.xlsx", quantity_columns=(1, 1))
+
+    def test_three_sheets_are_rejected_and_closed(self) -> None:
+        workbook = _FakeWorkbook([_FakeWorksheet(()) for _ in range(3)])
+        module = _openpyxl_module(workbook)
+        with patch.dict(sys.modules, {"openpyxl": module}), self.assertRaises(ValueError):
+            read_workbook_model_data("unused.xlsx")
+        self.assertTrue(workbook.closed)
+
+
+class ClassifierPlotTests(unittest.TestCase):
+    """Exercise protocol-only two- and three-dimensional boundaries."""
+
+    def test_two_dimensional_boundary_returns_configured_artists(self) -> None:
+        self.addCleanup(plt.close, "all")
+        _, axes = plt.subplots()
+        artists = plot_classifier_decision_boundary_2d(
+            axes,
+            _PlanarClassifier(),
+            [[0.0, 0.0], [1.0, 1.0]],
+            resolution=31,
+            colors=[(0.2, 0.4, 0.6)],
+            linewidths=2.0,
+        )
+        self.assertGreaterEqual(len(artists), 1)
+        self.assertTrue(all(isinstance(artist, Collection) for artist in artists))
+
+    def test_three_dimensional_boundary_returns_surface_collection(self) -> None:
+        self.addCleanup(plt.close, "all")
+        figure = plt.figure()
+        axes = figure.add_subplot(projection="3d")
+        surface = plot_classifier_decision_boundary_3d(
+            axes,
+            _PlanarClassifier(),
+            [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
+            resolution=9,
+            facecolor=(0.3, 0.5, 0.7),
+            alpha=0.25,
+            edgecolor="none",
+        )
+        self.assertIsInstance(surface, Poly3DCollection)
+        self.assertIn(surface, axes.collections)
+        figure.canvas.draw()
+        self.assertGreater(len(surface.get_paths()), 0)
+        self.assertEqual(axes.elev, 30.0)
+        self.assertEqual(axes.azim, -37.5)
+
+    def test_bad_score_shape_is_rejected(self) -> None:
+        self.addCleanup(plt.close, "all")
+
+        class BadClassifier:
+            def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
+                return np.ones((design_samples.shape[0] - 1, 1))
+
+        _, axes = plt.subplots()
+        with self.assertRaises(ValueError):
+            plot_classifier_decision_boundary_2d(
+                axes, BadClassifier(), [[0.0, 0.0], [1.0, 1.0]], resolution=5
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

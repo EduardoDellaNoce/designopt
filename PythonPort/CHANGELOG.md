@@ -14,8 +14,9 @@
 - Added native two-phase simplex pivot traces, uniform early-stop callbacks,
   and optional Gaussian-process hyperparameter fitting.
 - Added lean core geometry, sampling, numerical analysis, surrogate,
-  product-family, truss, parsing, and run-archive utilities.
+  product-family, truss, parsing, plotting, and run-archive utilities.
 - Added cached exhaustive/metaheuristic product-family search, top-down active
-  learning, optional SVM classification, and workbook ingestion.
+  learning, optional SVM classification, workbook ingestion, and 2-D/3-D
+  classifier-boundary visualization.
 - Added automated behavioral tests and executable architecture/typing/license
   checks.
