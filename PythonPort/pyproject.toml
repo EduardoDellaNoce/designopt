@@ -37,6 +37,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+designopt = ["py.typed"]
+
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
 testpaths = ["tests"]
@@ -45,6 +48,7 @@ testpaths = ["tests"]
 python_version = "3.12"
 strict = true
 warn_unreachable = true
+packages = ["designopt"]
 disable_error_code = ["import-untyped", "import-not-found"]
 
 [tool.ruff]
