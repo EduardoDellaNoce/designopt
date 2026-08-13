@@ -1,4 +1,4 @@
-# DesignOpt
+# DesignOpt for Python
 
 This directory is an idiomatic Python implementation of solution space
 optimization (SSO). The public APIs use Python
@@ -43,7 +43,7 @@ From this directory:
 ```shell
 python -m pip install -e .
 python -m unittest discover -s tests -v
-ruff check src tests
+ruff check src tests examples tutorials
 mypy src
 ```
 

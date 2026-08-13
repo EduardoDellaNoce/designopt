@@ -10,8 +10,8 @@ Add focused tests for every behavior change. From `PythonPort` run:
 
 ```shell
 python -m unittest discover -s tests -v
-python -m compileall -q src tests
-ruff check src tests
+python -m compileall -q src examples tutorials tests
+ruff check src tests examples tutorials
 mypy src
 ```
 

@@ -18,5 +18,5 @@
 - Added cached exhaustive/metaheuristic product-family search, top-down active
   learning, optional SVM classification, workbook ingestion, and 2-D/3-D
   classifier-boundary visualization.
-- Added automated behavioral tests and executable architecture/typing/license
-  checks.
+- Added nine Python tutorials, vectorized benchmark functions, automated
+  behavioral tests, and executable architecture/typing/license checks.
