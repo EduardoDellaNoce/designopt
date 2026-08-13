@@ -1,0 +1,281 @@
+"""Interval and box commonality for product families.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+
+from designopt.product_family.common import (
+    AssignmentScheme,
+    all_assignment_schemes,
+    all_commonality_patterns,
+    canonicalize_assignment,
+)
+from designopt.product_family.search import (
+    BoundedOptimizer,
+    BoxExhaustiveResult,
+    ExhaustiveFamilyResult,
+    FamilyCostFunction,
+    FamilyOptimizationCandidate,
+    OptimizationResult,
+    SearchDiagnostics,
+    VariantConstraint,
+    scipy_bounded_optimizer,
+)
+
+BoolArray = NDArray[np.bool_]
+FloatArray = NDArray[np.float64]
+
+
+@dataclass(frozen=True, slots=True)
+class IntervalGrouping:
+    assignment: AssignmentScheme
+    bounds: FloatArray
+
+
+@dataclass(frozen=True, slots=True)
+class BoxCommonality:
+    patterns: BoolArray
+    lower_bounds: FloatArray
+    upper_bounds: FloatArray
+
+
+def interval_commonality(
+    intervals: FloatArray,
+    patterns: BoolArray | None = None,
+) -> tuple[BoolArray, FloatArray]:
+    """Evaluate nonempty sharing patterns against interval intersections."""
+    values = np.asarray(intervals, dtype=np.float64)
+    if values.ndim != 2 or values.shape[0] != 2 or np.any(values[0] > values[1]):
+        raise ValueError("intervals must have shape (2, n_variants) and ordered bounds")
+    query = (
+        all_commonality_patterns(values.shape[1])
+        if patterns is None
+        else np.asarray(patterns, bool)
+    )
+    if query.ndim != 2 or query.shape[1] != values.shape[1] or np.any(np.sum(query, axis=1) == 0):
+        raise ValueError("patterns must be nonempty binary rows matching the variants")
+    intersections = np.full((query.shape[0], 2), np.nan)
+    valid = np.zeros(query.shape[0], dtype=np.bool_)
+    order = np.argsort(np.sum(query, axis=1), kind="stable")
+    failed: list[BoolArray] = []
+    for row in order:
+        pattern = query[row]
+        if any(np.all(previous <= pattern) for previous in failed):
+            continue
+        lower = float(np.max(values[0, pattern]))
+        upper = float(np.min(values[1, pattern]))
+        if lower <= upper:
+            valid[row] = True
+            intersections[row] = (lower, upper)
+        else:
+            failed.append(pattern.copy())
+    return valid, intersections
+
+
+def group_intervals(intervals: FloatArray) -> IntervalGrouping:
+    """Greedily find the minimum stabbing-point grouping for intervals."""
+    values = np.asarray(intervals, dtype=np.float64)
+    if values.ndim != 2 or values.shape[0] != 2 or np.any(values[0] > values[1]):
+        raise ValueError("intervals must have shape (2, n_variants) and ordered bounds")
+    remaining = np.arange(values.shape[1])
+    groups = np.full(values.shape[1], -1, dtype=np.int64)
+    bounds: list[tuple[float, float]] = []
+    current = 0
+    while remaining.size:
+        lower = float(np.max(values[0, remaining]))
+        selected = values[1, remaining] >= lower
+        upper = float(np.min(values[1, remaining[selected]]))
+        groups[remaining[selected]] = current
+        bounds.append((lower, upper))
+        remaining = remaining[~selected]
+        current += 1
+    assignment = canonicalize_assignment(groups)
+    return IntervalGrouping(assignment, np.asarray(bounds, dtype=np.float64).T)
+
+
+def box_commonality(
+    boxes: FloatArray,
+    component_indices: tuple[tuple[int, ...], ...] | None = None,
+    patterns: BoolArray | None = None,
+) -> tuple[BoxCommonality, ...]:
+    """Find patterns whose boxes intersect for every variable of a component."""
+    values = np.asarray(boxes, dtype=np.float64)
+    if values.ndim != 3 or values.shape[0] != 2 or np.any(values[0] > values[1]):
+        raise ValueError("boxes must have shape (2, n_dimensions, n_variants)")
+    components = component_indices or tuple((index,) for index in range(values.shape[1]))
+    query = (
+        all_commonality_patterns(values.shape[2])
+        if patterns is None
+        else np.asarray(patterns, bool)
+    )
+    output: list[BoxCommonality] = []
+    for component in components:
+        if not component or any(index < 0 or index >= values.shape[1] for index in component):
+            raise ValueError("component indices must be nonempty and in range")
+        lowers = np.full((query.shape[0], len(component)), np.nan)
+        uppers = np.full_like(lowers, np.nan)
+        valid = np.ones(query.shape[0], dtype=np.bool_)
+        for local, dimension in enumerate(component):
+            interval_valid, intersections = interval_commonality(values[:, dimension, :], query)
+            valid &= interval_valid
+            lowers[:, local] = intersections[:, 0]
+            uppers[:, local] = intersections[:, 1]
+        output.append(BoxCommonality(query[valid].copy(), lowers[valid], uppers[valid]))
+    return tuple(output)
+
+
+def optimize_box_product_family_exhaustive(
+    cost_function: FamilyCostFunction,
+    boxes: object,
+    *,
+    optimizer: BoundedOptimizer = scipy_bounded_optimizer,
+    component_indices: tuple[tuple[int, ...], ...] | None = None,
+    assignment_schemes_by_component: Sequence[Sequence[AssignmentScheme]] | None = None,
+    constraint_function: VariantConstraint | None = None,
+) -> BoxExhaustiveResult:
+    """Optimize every assignment scheme independently for each box component.
+
+    ``boxes`` has shape ``(2, n_dimensions, n_product_variants)``. Each
+    component selects one or more dimensions, and each assignment membership
+    contributes one flattened common-intersection design block.
+    """
+
+    values = np.asarray(boxes, dtype=np.float64)
+    if (
+        values.ndim != 3
+        or values.shape[0] != 2
+        or not np.all(np.isfinite(values))
+        or np.any(values[0] > values[1])
+    ):
+        raise ValueError("boxes must contain finite ordered (2, dimension, variant) bounds")
+    if values.shape[2] == 0:
+        raise ValueError("at least one product variant is required")
+    components = component_indices or tuple((index,) for index in range(values.shape[1]))
+    _validate_components(components, values.shape[1])
+    if assignment_schemes_by_component is None:
+        shared_schemes = all_assignment_schemes(values.shape[2])
+        schemes_by_component = tuple(shared_schemes for _ in components)
+    else:
+        schemes_by_component = tuple(tuple(schemes) for schemes in assignment_schemes_by_component)
+        if len(schemes_by_component) != len(components):
+            raise ValueError("assignment scheme lists must match the number of components")
+
+    component_results: list[ExhaustiveFamilyResult] = []
+    for component, schemes in zip(components, schemes_by_component, strict=True):
+        diagnostics = SearchDiagnostics()
+        candidates: list[FamilyOptimizationCandidate] = []
+        for assignment in schemes:
+            if len(assignment.groups) != values.shape[2]:
+                raise ValueError("assignment width must match the number of product variants")
+            diagnostics.assignment_evaluations += 1
+            bounds = _box_assignment_bounds(values, component, assignment)
+            if bounds is None:
+                optimization = OptimizationResult(None, np.inf)
+            else:
+                lower, upper = bounds
+                initial = np.asarray((lower + upper) / 2.0, dtype=np.float64)
+
+                def objective(
+                    design: FloatArray,
+                    current_assignment: AssignmentScheme = assignment,
+                ) -> float:
+                    return float(cost_function(design, current_assignment))
+
+                constraint = _box_constraint(
+                    assignment,
+                    len(component),
+                    constraint_function,
+                )
+                optimization = optimizer(objective, initial, lower, upper, constraint)
+                optimization = _validate_box_optimization(
+                    optimization,
+                    lower,
+                    upper,
+                    constraint,
+                )
+            candidates.append(FamilyOptimizationCandidate(assignment, optimization))
+        component_results.append(
+            ExhaustiveFamilyResult(tuple(candidates), diagnostics.snapshot())
+        )
+    return BoxExhaustiveResult(tuple(component_results))
+
+
+def _box_assignment_bounds(
+    boxes: FloatArray,
+    component: tuple[int, ...],
+    assignment: AssignmentScheme,
+) -> tuple[FloatArray, FloatArray] | None:
+    lower_parts: list[FloatArray] = []
+    upper_parts: list[FloatArray] = []
+    dimensions = np.asarray(component, dtype=np.int64)
+    for members in assignment.memberships:
+        variants = np.asarray(members, dtype=np.int64)
+        lower = np.max(boxes[0, dimensions][:, variants], axis=1)
+        upper = np.min(boxes[1, dimensions][:, variants], axis=1)
+        if np.any(lower > upper):
+            return None
+        lower_parts.append(np.asarray(lower, dtype=np.float64))
+        upper_parts.append(np.asarray(upper, dtype=np.float64))
+    return np.concatenate(lower_parts), np.concatenate(upper_parts)
+
+
+def _box_constraint(
+    assignment: AssignmentScheme,
+    dimension: int,
+    constraint_function: VariantConstraint | None,
+) -> Callable[[FloatArray], FloatArray] | None:
+    if constraint_function is None:
+        return None
+
+    def evaluate(design: FloatArray) -> FloatArray:
+        values = np.asarray(design, dtype=np.float64).reshape(-1)
+        expected = dimension * assignment.number_of_groups
+        if values.size != expected:
+            raise ValueError("design width does not match assignment component variants")
+        parts = [
+            np.asarray(
+                constraint_function(values[group * dimension : (group + 1) * dimension]),
+                dtype=np.float64,
+            ).reshape(-1)
+            for group in range(assignment.number_of_groups)
+        ]
+        return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)
+
+    return evaluate
+
+
+def _validate_box_optimization(
+    result: OptimizationResult,
+    lower_bounds: FloatArray,
+    upper_bounds: FloatArray,
+    constraint: Callable[[FloatArray], FloatArray] | None,
+) -> OptimizationResult:
+    if result.design is None:
+        return result
+    design = result.design
+    if design.size != lower_bounds.size:
+        raise ValueError("optimizer design width does not match the box subproblem")
+    feasible = bool(
+        np.all(design >= lower_bounds - 1e-10)
+        and np.all(design <= upper_bounds + 1e-10)
+        and (constraint is None or np.all(constraint(design) <= 1e-8))
+    )
+    return result if feasible else OptimizationResult(None, np.inf, result.output)
+
+
+def _validate_components(components: tuple[tuple[int, ...], ...], dimension: int) -> None:
+    for component in components:
+        if (
+            not component
+            or len(set(component)) != len(component)
+            or any(index < 0 or index >= dimension for index in component)
+        ):
+            raise ValueError("component indices must be unique, nonempty, and in range")

@@ -5,9 +5,21 @@ optimization (SSO). The public APIs use Python
 naming, typed dataclasses, explicit protocols, sample-major NumPy arrays, and
 injected random-number generators.
 
-The required dependencies are NumPy, SciPy, and Matplotlib. Pydantic is
-intentionally not used: these are internal, trusted scientific objects, for
-which validated dataclasses provide a clearer and lighter contract.
+The project has two deliberately separate namespaces:
+
+- `designopt` finds and studies feasible *regions* for engineering design,
+  including box and component solution spaces, evaluators, surrogate models,
+  product-family methods, and engineering utilities.
+- `transparent_optimization` finds individual optima. Its intentionally small
+  algorithms retain complete typed traces so that their behavior can be
+  inspected and visualized consistently. It has no dependency on
+  `designopt`, allowing it to become an independent project later.
+
+The required dependencies are NumPy, SciPy, and Matplotlib. Scikit-learn is an
+optional extra for specialized surrogate models; openpyxl is an optional extra
+for Excel input. Pydantic is intentionally not used: these are internal,
+trusted scientific objects, for which validated dataclasses provide a clearer
+and lighter contract.
 
 ## Array conventions
 
@@ -19,9 +31,10 @@ not silently transpose column vectors, and stochastic APIs accept an explicit
 
 ## Installation
 
-Python 3.12 or newer is required. Install the core with `pip install .`. The
-default installation has only NumPy, SciPy, and Matplotlib as runtime
-dependencies.
+Python 3.12 or newer is required. Install the core with `pip install .`, or
+use `pip install ".[surrogates]"` for scikit-learn model adapters and
+`pip install ".[excel]"` for workbook ingestion. The default installation has
+only NumPy, SciPy, and Matplotlib as runtime dependencies.
 
 ## Development
 

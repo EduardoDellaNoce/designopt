@@ -7,13 +7,15 @@
 - Added typed, sample-major dataclasses for records and typed result traces for
   solver returns.
 - Added explicit random-generator injection throughout stochastic workflows.
+- Added solution-space evaluation, box and component optimization,
+  candidate regions, batch studies, and headless X-Ray state.
 - Added local, population, constrained, algebraic, sampling, and
   Bayesian point optimizers with common plotting contracts.
 - Added native two-phase simplex pivot traces, uniform early-stop callbacks,
   and optional Gaussian-process hyperparameter fitting.
-- Added lean core geometry, sampling, numerical analysis, surrogate, truss,
-  parsing, and run-archive utilities.
-- Added top-down active learning, optional SVM classification, and workbook
-  ingestion.
+- Added lean core geometry, sampling, numerical analysis, surrogate,
+  product-family, truss, parsing, and run-archive utilities.
+- Added cached exhaustive/metaheuristic product-family search, top-down active
+  learning, optional SVM classification, and workbook ingestion.
 - Added automated behavioral tests and executable architecture/typing/license
   checks.
