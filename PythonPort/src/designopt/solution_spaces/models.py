@@ -7,15 +7,16 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core import DesignEvaluation as DesignEvaluation
 from designopt.core import RequirementSpace as RequirementSpace
+from designopt.core._arrays import read_only_array
 from designopt.geometry import Box as Box
 
 if TYPE_CHECKING:
@@ -34,6 +35,29 @@ type BoolArray = NDArray[np.bool_]
 type IntArray = NDArray[np.int_]
 type Schedule = int | tuple[int, ...]
 _LOGGING_LEVELS = ("all", "trace", "debug", "info", "warn", "error", "off")
+
+
+def _immutable_array_value(value: object) -> object:
+    """Copy array payloads recursively while preserving typed tuple structure."""
+
+    if isinstance(value, np.ndarray):
+        return read_only_array(value)
+    if isinstance(value, tuple):
+        return tuple(_immutable_array_value(item) for item in value)
+    return value
+
+
+class _ImmutableArrayRecord:
+    """Provide true array immutability to frozen solution-space result records."""
+
+    __slots__ = ()
+
+    def __post_init__(self) -> None:
+        for record_field in fields(cast(Any, self)):
+            value = getattr(self, record_field.name)
+            immutable = _immutable_array_value(value)
+            if immutable is not value:
+                object.__setattr__(self, record_field.name, immutable)
 
 
 def _coerce_enum[EnumT: StrEnum](
@@ -200,7 +224,7 @@ EvaluationData = DesignEvaluation
 
 
 @dataclass(frozen=True, slots=True)
-class DesignLabels:
+class DesignLabels(_ImmutableArrayRecord):
     """Aligned performance, feasibility, requirement-space, and score arrays."""
 
     score: FloatArray
@@ -229,7 +253,7 @@ class IterationTimings:
 
 
 @dataclass(frozen=True, slots=True)
-class SsoIterationRecord:
+class SsoIterationRecord(_ImmutableArrayRecord):
     """Common retained state and metrics for one stochastic SSO iteration."""
 
     phase: OptimizationPhase
@@ -246,6 +270,12 @@ class SsoIterationRecord:
     evaluated_samples: FloatArray | None = None
     evaluation: EvaluationData | None = None
     labels: DesignLabels | None = None
+    evaluation_output: object | None = None
+    design_score: FloatArray | None = None
+    is_good_performance: BoolArray | None = None
+    is_physically_feasible: BoolArray | None = None
+    is_acceptable: BoolArray | None = None
+    is_useful: BoolArray | None = None
     timings: IterationTimings = field(default_factory=IterationTimings)
 
 
@@ -279,7 +309,7 @@ class ComponentIterationRecord(SsoIterationRecord):
 
 
 @dataclass(frozen=True, slots=True)
-class SsoOptimizationResult:
+class SsoOptimizationResult(_ImmutableArrayRecord):
     """Common reproducible inputs, random state, options, and iteration trace."""
 
     initial_design: object
@@ -337,6 +367,16 @@ class CommonSsoOptions:
     trimming_order: TrimmingOrderMode = TrimmingOrderMode.LOW_TO_HIGH
     growth_adaptation: GrowthAdaptationStrategy | None = None
     trimming_orderer: TrimmingOrderStrategy | None = None
+    # Independent retention controls.  The four grouped
+    # fields below remain as backwards-compatible Python conveniences; a
+    # grouped field enables its corresponding independent controls.
+    save_evaluated_samples: bool = False
+    save_evaluation_output: bool = False
+    save_design_score: bool = False
+    save_is_good_performance: bool = False
+    save_is_physically_feasible: bool = False
+    save_is_acceptable: bool = False
+    save_is_useful: bool = False
     save_samples: bool = False
     save_evaluation: bool = False
     save_labels: bool = False
@@ -414,6 +454,13 @@ class CommonSsoOptions:
             "do_not_adapt_on_full_purity",
             "fixed_exploration_iterations",
             "fixed_consolidation_iterations",
+            "save_evaluated_samples",
+            "save_evaluation_output",
+            "save_design_score",
+            "save_is_good_performance",
+            "save_is_physically_feasible",
+            "save_is_acceptable",
+            "save_is_useful",
             "save_samples",
             "save_evaluation",
             "save_labels",
@@ -545,6 +592,8 @@ class BoxSsoOptions(CommonSsoOptions):
     measure: Callable[[Box, float], float] | None = None
     sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
     trimmer: BoxTrimmingStrategy | None = None
+    save_candidate_box_before_trim: bool = False
+    save_candidate_box_after_trim: bool = False
 
     def __post_init__(self) -> None:
         super(BoxSsoOptions, self).__post_init__()
@@ -555,6 +604,12 @@ class BoxSsoOptions(CommonSsoOptions):
         )
         if not 0 <= self.trimming_slack <= 1:
             raise ValueError("trimming_slack must lie in [0, 1]")
+        for name in (
+            "save_candidate_box_before_trim",
+            "save_candidate_box_after_trim",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -573,6 +628,10 @@ class ComponentSsoOptions(CommonSsoOptions):
     shape_type_consolidation: ShapeType = ShapeType.SIMPLE
     reuse_previous_samples: bool = False
     save_padding_samples: bool = False
+    save_sampling_box_before_trim: bool = False
+    save_sampling_box_after_trim: bool = False
+    save_candidate_regions_before_trim: bool = False
+    save_candidate_regions_after_trim: bool = False
     trimming_slack: float = 0.5
     trimming_passes: TrimmingPasses = TrimmingPasses.REDUCED
     candidate_sampler: ComponentSamplingStrategy | None = None
@@ -608,6 +667,10 @@ class ComponentSsoOptions(CommonSsoOptions):
             "shape_samples_useful_consolidation",
             "reuse_previous_samples",
             "save_padding_samples",
+            "save_sampling_box_before_trim",
+            "save_sampling_box_after_trim",
+            "save_candidate_regions_before_trim",
+            "save_candidate_regions_after_trim",
             "prune_redundant_cuts",
             "detailed_planar_redundancy",
         ):

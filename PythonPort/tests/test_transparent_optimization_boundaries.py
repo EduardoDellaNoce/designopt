@@ -93,6 +93,23 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises((TypeError, ValueError)):
                 invalid()
 
+    def test_explicit_sampling_points_are_evaluated_without_projection(self) -> None:
+        """Explicit sampling points bypass sampling and bound projection."""
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: (points[:, 0] - 2.0) ** 2,
+            np.array([0.5]),
+            np.array([0.0]),
+            np.array([1.0]),
+        )
+        result = sampling_optimization(
+            problem,
+            options=SamplingOptions(points=np.array([[2.0], [0.0]])),
+        )
+        assert_allclose(result.evaluated_points[:, 0], [2.0, 0.0])
+        assert_allclose(result.x, [2.0])
+        self.assertEqual(result.fun, 0.0)
+
     def test_bayesian_zero_iterations_callbacks_updates_and_infeasible_fallback(self) -> None:
         """Bayesian callbacks retain phases and constrained fallback semantics."""
 

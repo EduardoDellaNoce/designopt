@@ -359,7 +359,7 @@ class XRayController:
             else:
                 quantity = self.domain.quantities_of_interest[int(index)]
                 color = quantity.violation_color
-                label = quantity.violation_text
+                label = wrap_text_to_limit(quantity.violation_text, 36)
             defaults = {"c": [color], "s": 9, "label": label}
             style = cast(
                 dict[str, Any],
@@ -602,3 +602,31 @@ def create_xray_gui(
 def _variable_label(name: str | None, unit: str) -> str:
     label = "" if name is None else name
     return f"{label} [{unit}]" if unit else label
+
+
+def wrap_text_to_limit(text: str, character_limit: int) -> str:
+    """Wrap text at spaces without splitting words.
+
+    ``character_limit`` is a preferred width: a word longer than the limit
+    remains intact on its own line.
+    """
+
+    if (
+        isinstance(character_limit, bool)
+        or not isinstance(character_limit, (int, np.integer))
+        or int(character_limit) < 1
+    ):
+        raise ValueError("character_limit must be a positive integer")
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if not text:
+        return text
+    words = text.split(" ")
+    lines = [words[0]]
+    for word in words[1:]:
+        proposed = f"{lines[-1]} {word}"
+        if len(proposed) <= int(character_limit):
+            lines[-1] = proposed
+        else:
+            lines.append(word)
+    return "\n".join(lines)

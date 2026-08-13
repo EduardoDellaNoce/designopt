@@ -177,6 +177,13 @@ class RandomGroupingOptions:
                 raise ValueError(f"{name} must be a positive integer")
 
 
+class ScoreGroupingMethod(StrEnum):
+    """Algorithms available for score-guided component grouping."""
+
+    EXHAUSTIVE = "exhaustive"
+    WORST_INCOMPATIBLE_REMOVAL = "worst-incompatible-removal"
+
+
 @dataclass(frozen=True, slots=True)
 class CommonalityValidationResult:
     """Feasible and explicitly failed partial commonality patterns."""
@@ -622,19 +629,53 @@ def random_compatible_groups(
 def score_compatible_groups(
     regions: Sequence[CandidateRegion],
     *,
+    method: ScoreGroupingMethod = ScoreGroupingMethod.EXHAUSTIVE,
     common_design_finder: CommonDesignFinder | None = None,
     common_design_options: CommonDesignOptions | None = None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
     cache: SearchCache | None = None,
     rng: np.random.Generator | None = None,
 ) -> CliqueGroupingResult:
-    """Greedily choose the largest feasible remaining shared subset.
+    """Group compatible variants using a selected score-guided algorithm.
 
-    This method does not use the worst-member deletion rule of the score heuristic,
-    which can discard a useful member. Equal-size feasible
-    subsets are ordered lexicographically for reproducibility. Inner searches
-    can be configured with ``common_design_options`` or replaced entirely by
-    ``common_design_finder``.
+    The native exhaustive subset search remains the reliable default.  Select
+    :attr:`ScoreGroupingMethod.WORST_INCOMPATIBLE_REMOVAL` for the heuristic that
+    removes the worst incompatible variant after each failed search.
+    """
+
+    try:
+        selected_method = ScoreGroupingMethod(method)
+    except ValueError as error:
+        raise ValueError(f"unsupported score grouping method: {method!r}") from error
+    grouping_function = (
+        exhaustive_score_compatible_groups
+        if selected_method is ScoreGroupingMethod.EXHAUSTIVE
+        else worst_incompatible_score_groups
+    )
+    return grouping_function(
+        regions,
+        common_design_finder=common_design_finder,
+        common_design_options=common_design_options,
+        score_function_factory=score_function_factory,
+        cache=cache,
+        rng=rng,
+    )
+
+
+def exhaustive_score_compatible_groups(
+    regions: Sequence[CandidateRegion],
+    *,
+    common_design_finder: CommonDesignFinder | None = None,
+    common_design_options: CommonDesignOptions | None = None,
+    score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
+    cache: SearchCache | None = None,
+    rng: np.random.Generator | None = None,
+) -> CliqueGroupingResult:
+    """Choose the largest feasible remaining shared subset exhaustively.
+
+    Equal-size feasible subsets are ordered lexicographically for
+    reproducibility.  This is the improved native algorithm and avoids the
+    documented unreliable worst-member deletion rule of the score heuristic.
     """
 
     if common_design_finder is not None and common_design_options is not None:
@@ -680,6 +721,108 @@ def score_compatible_groups(
             if selected is not None:
                 break
         assert selected is not None and common is not None and common.design is not None
+        group = len(designs)
+        groups[list(selected)] = group
+        designs.append(common.design)
+        bounds.append(_result_bounds(common, [regions[index] for index in selected]))
+        remaining.difference_update(selected)
+    return CliqueGroupingResult(
+        canonicalize_assignment(groups),
+        tuple(designs),
+        tuple(bounds),
+        working_cache,
+        working_cache.diagnostics.snapshot(),
+    )
+
+
+def worst_incompatible_score_groups(
+    regions: Sequence[CandidateRegion],
+    *,
+    common_design_finder: CommonDesignFinder | None = None,
+    common_design_options: CommonDesignOptions | None = None,
+    score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
+    cache: SearchCache | None = None,
+    rng: np.random.Generator | None = None,
+) -> CliqueGroupingResult:
+    """Run the worst-member score heuristic with explicit native options.
+
+    Every pass first attempts to share a component among all remaining
+    product variants.  When that search is infeasible, the candidate-region
+    score at the optimizer's best point is computed separately and the worst
+    incompatible product variant is removed before retrying.  Optimizer,
+    cumulative-score, constraint, and RNG settings are forwarded through
+    ``common_design_options`` without being collapsed.
+
+    This removal heuristic is unreliable.  It uses local search results, proves
+    no optimality, and can give incorrect or suboptimal groupings.  Prefer
+    :func:`exhaustive_score_compatible_groups`.
+    """
+
+    if common_design_finder is not None and common_design_options is not None:
+        raise ValueError("provide common_design_finder or common_design_options, not both")
+    if score_function_factory is not None and common_design_options is not None:
+        raise ValueError(
+            "score_function_factory cannot be combined with common_design_options; "
+            "put a fixed score_function in the option mapping instead"
+        )
+    configured_finder = (
+        common_design_options.bind()
+        if common_design_options is not None
+        else common_design_finder
+    )
+    if not regions:
+        working_cache = cache if cache is not None else SearchCache()
+        return CliqueGroupingResult(
+            AssignmentScheme(()), (), (), working_cache, working_cache.diagnostics.snapshot()
+        )
+    _validate_regions(regions)
+    working_cache = cache if cache is not None else SearchCache()
+    generator = rng if rng is not None else np.random.default_rng(0)
+    remaining = set(range(len(regions)))
+    groups = np.full(len(regions), -1, dtype=np.int64)
+    designs: list[FloatArray] = []
+    bounds: list[tuple[FloatArray, FloatArray]] = []
+    while remaining:
+        selected = tuple(sorted(remaining))
+        common: CommonDesignResult | None = None
+        while selected:
+            common = _evaluate_common_pattern(
+                regions,
+                selected,
+                working_cache,
+                configured_finder,
+                score_function_factory,
+                generator,
+            )
+            if common.feasible and common.design is not None:
+                break
+            if len(selected) == 1:
+                lower, upper = _region_bounds(regions[selected[0]])
+                design = (
+                    common.design.copy()
+                    if common.design is not None
+                    else (lower + upper) / 2.0
+                )
+                common = CommonDesignResult(True, design, 0.0, common.evaluations, lower, upper)
+                working_cache.diagnostics.singleton_fallbacks += 1
+                break
+            if common.design is None:
+                lower, upper = all_inclusive_bounds([regions[index] for index in selected])
+                best_design = (lower + upper) / 2.0
+            else:
+                best_design = common.design
+            individual_scores = np.asarray(
+                [
+                    _region_classification(
+                        region=regions[index], designs=best_design[None, :]
+                    )[1][0]
+                    for index in selected
+                ],
+                dtype=np.float64,
+            )
+            worst_position = int(np.argmax(individual_scores))
+            selected = selected[:worst_position] + selected[worst_position + 1 :]
+        assert selected and common is not None and common.design is not None
         group = len(designs)
         groups[list(selected)] = group
         designs.append(common.design)

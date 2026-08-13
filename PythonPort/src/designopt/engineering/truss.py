@@ -31,18 +31,11 @@ class TrussModel:
         positions = as_samples(self.node_positions, name="node_positions")
         if positions.shape[0] == 0 or positions.shape[1] == 0:
             raise ValueError("node_positions must be nonempty")
-        connectivity = np.asarray(self.connectivity)
-        if np.iscomplexobj(connectivity) or connectivity.ndim != 2 or connectivity.shape[1] != 2:
-            raise ValueError("connectivity must be an n_element-by-2 integer matrix")
-        indices = np.asarray(connectivity, dtype=np.int64)
-        if (
-            not np.array_equal(indices, connectivity)
-            or np.any(indices < 0)
-            or np.any(indices >= positions.shape[0])
-        ):
-            raise ValueError("connectivity must use valid zero-based integer node indices")
-        if np.any(indices[:, 0] == indices[:, 1]):
-            raise ValueError("an element must connect two distinct nodes")
+        indices = _validate_connectivity(
+            self.connectivity,
+            positions.shape[0],
+            require_distinct_nodes=True,
+        )
         n_element = indices.shape[0]
         areas = _element_values(self.cross_section_areas, n_element, "cross_section_areas")
         moduli = _element_values(self.young_moduli, n_element, "young_moduli")
@@ -166,14 +159,11 @@ def truss_strain(
     displacements = as_samples(node_displacements, name="node_displacements")
     if displacements.shape != positions.shape:
         raise ValueError("node_displacements must have the same shape as node_positions")
-    indices = np.asarray(connectivity, dtype=np.int64)
-    if (
-        indices.ndim != 2
-        or indices.shape[1] != 2
-        or np.any(indices < 0)
-        or np.any(indices >= positions.shape[0])
-    ):
-        raise ValueError("connectivity must contain valid zero-based node pairs")
+    indices = _validate_connectivity(
+        connectivity,
+        positions.shape[0],
+        require_distinct_nodes=False,
+    )
     undeformed_vector = positions[indices[:, 1]] - positions[indices[:, 0]]
     undeformed_length = np.linalg.norm(undeformed_vector, axis=1)
     if np.any(undeformed_length == 0.0):
@@ -204,3 +194,29 @@ def _element_values(value: object, count: int, name: str) -> FloatArray:
     if array.size != count or np.any(~np.isfinite(array)) or np.any(array <= 0.0):
         raise ValueError(f"{name} must contain one positive finite value per element")
     return array
+
+
+def _validate_connectivity(
+    connectivity: object,
+    node_count: int,
+    *,
+    require_distinct_nodes: bool,
+) -> IntArray:
+    """Return finite zero-based integer node pairs without lossy casting."""
+
+    raw = np.asarray(connectivity)
+    if (
+        raw.ndim != 2
+        or raw.shape[1] != 2
+        or not np.issubdtype(raw.dtype, np.number)
+        or np.iscomplexobj(raw)
+        or not np.all(np.isfinite(raw))
+        or not np.all(raw == np.trunc(raw))
+    ):
+        raise ValueError("connectivity must be an n_element-by-2 finite integer matrix")
+    indices = raw.astype(np.int64, copy=False)
+    if np.any(indices < 0) or np.any(indices >= node_count):
+        raise ValueError("connectivity must use valid zero-based integer node indices")
+    if require_distinct_nodes and np.any(indices[:, 0] == indices[:, 1]):
+        raise ValueError("an element must connect two distinct nodes")
+    return np.asarray(indices, dtype=np.int64)

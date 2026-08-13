@@ -864,10 +864,13 @@ def _component_trim_pass(
                 excluded_inside = int(np.count_nonzero(inside & ~viable))
                 excluded_removed = int(np.count_nonzero(~inside & ~viable))
                 nonexcluded_inside = int(np.count_nonzero(inside)) - excluded_inside
+                proposal_measure = _numeric_region_measure(proposal)
                 total_measure = float(
                     np.prod(
                         [
-                            proposal.measure if index == component else item.measure
+                            proposal_measure
+                            if index == component
+                            else _numeric_region_measure(item)
                             for index, item in enumerate(current)
                         ]
                     )
@@ -879,7 +882,7 @@ def _component_trim_pass(
                     excluded_inside,
                     excluded_removed,
                     nonexcluded_inside,
-                    proposal.measure,
+                    proposal_measure,
                     total_measure,
                 )
                 ranking = _strategy_ranking(cut_cost, diagnostic, "cut_cost")
@@ -915,11 +918,11 @@ def _component_trim_pass(
     ranking = (
         int(np.count_nonzero(combined_inside & viable)),
         int(np.count_nonzero(~combined_inside & ~viable)),
-        float(np.prod([region.measure for region in current])),
+        float(np.prod([_numeric_region_measure(region) for region in current])),
     )
     candidate = ComponentTrimResult(
         tuple(current),
-        np.asarray([region.measure for region in current], dtype=float),
+        np.asarray([_numeric_region_measure(region) for region in current], dtype=float),
         tuple(selected_cuts),
         tuple(selected_diagnostics),
     )
@@ -1065,18 +1068,15 @@ def _combined_sampling_box(
     return Box(lower, upper)
 
 
+def _numeric_region_measure(region: CandidateRegion) -> float:
+    """Return a numeric optimization measure for generated or unconstrained regions."""
+
+    measure = region.measure
+    return region.sampling_box.measure if measure is None else measure
+
+
 def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
-    values: list[float] = []
-    for region in regions:
-        unconstrained = (
-            isinstance(region, PlanarRegion)
-            and not region.cuts
-            and region.definition is None
-        )
-        values.append(
-            float(np.prod(region.sampling_box.lengths)) if unconstrained else region.measure
-        )
-    return np.asarray(values, dtype=float)
+    return np.asarray([_numeric_region_measure(region) for region in regions], dtype=float)
 
 
 def _region_shape_points(region: CandidateRegion) -> FloatArray:
@@ -1095,7 +1095,11 @@ def _region_shape_points(region: CandidateRegion) -> FloatArray:
             else np.empty((0, region.bounds.dimension), dtype=float)
         )
     if isinstance(region, ConvexHullRegion):
-        return region.vertices.copy()
+        return (
+            region.vertices.copy()
+            if region.vertices is not None
+            else np.empty((0, region.bounds.dimension), dtype=float)
+        )
     if isinstance(region, CombinedRegion):
         return np.vstack((region.sampling_box.lower, region.sampling_box.upper))
     active = np.asarray(region.active_design, dtype=float)
@@ -1365,6 +1369,20 @@ def optimize_components(
             acceptable_count = int(np.count_nonzero(labels.is_acceptable))
             useful_count = int(np.count_nonzero(labels.is_useful))
             joint_count = int(np.count_nonzero(labels.is_acceptable_and_useful))
+            if config.allows_logging("debug"):
+                _LOGGER.debug(
+                    "component SSO %s iteration %d counts: samples=%d padding=%d "
+                    "good=%d physically_feasible=%d acceptable=%d useful=%d joint=%d",
+                    phase.value,
+                    iteration + 1,
+                    requested,
+                    padding.shape[0],
+                    int(np.count_nonzero(labels.is_good_performance)),
+                    int(np.count_nonzero(labels.is_physically_feasible)),
+                    acceptable_count,
+                    useful_count,
+                    joint_count,
+                )
             rollback = (
                 phase is OptimizationPhase.EXPLORATION
                 and (
@@ -1375,6 +1393,13 @@ def optimize_components(
                 )
             )
             invalid_sample = phase is OptimizationPhase.CONSOLIDATION and joint_count == 0
+            if (rollback or invalid_sample) and config.allows_logging("warn"):
+                _LOGGER.warning(
+                    "component SSO %s iteration %d kept the prior regions because "
+                    "the sample was unsuitable for trimming",
+                    phase.value,
+                    iteration + 1,
+                )
             purity_satisfied = (
                 phase is OptimizationPhase.CONSOLIDATION
                 and purity >= config.consolidation_purity
@@ -1546,9 +1571,43 @@ def optimize_components(
                     measure_before_trim=float(np.prod(before_measure)),
                     measure_after_trim=float(np.prod(after_measure)),
                     purity=purity,
-                    evaluated_samples=samples.copy() if config.save_samples else None,
+                    evaluated_samples=(
+                        samples.copy()
+                        if config.save_evaluated_samples or config.save_samples
+                        else None
+                    ),
                     evaluation=evaluation_data if config.save_evaluation else None,
                     labels=labels if config.save_labels else None,
+                    evaluation_output=(
+                        evaluation_data.metadata
+                        if config.save_evaluation_output or config.save_evaluation
+                        else None
+                    ),
+                    design_score=(
+                        labels.score.copy()
+                        if config.save_design_score or config.save_labels
+                        else None
+                    ),
+                    is_good_performance=(
+                        labels.is_good_performance.copy()
+                        if config.save_is_good_performance or config.save_labels
+                        else None
+                    ),
+                    is_physically_feasible=(
+                        labels.is_physically_feasible.copy()
+                        if config.save_is_physically_feasible or config.save_labels
+                        else None
+                    ),
+                    is_acceptable=(
+                        labels.is_acceptable.copy()
+                        if config.save_is_acceptable or config.save_labels
+                        else None
+                    ),
+                    is_useful=(
+                        labels.is_useful.copy()
+                        if config.save_is_useful or config.save_labels
+                        else None
+                    ),
                     timings=IterationTimings(
                         adapt_growth_rate=adapt_time,
                         grow=grow_time,
@@ -1562,13 +1621,29 @@ def optimize_components(
                     component_measure_after_trim=after_measure,
                     padding_samples=(
                         padding_used.copy()
-                        if config.save_padding_samples and config.use_padding
+                        if config.save_padding_samples
                         else None
                     ),
-                    sampling_box_before_trim=before_box if config.save_spaces else None,
-                    sampling_box_after_trim=after_box if config.save_spaces else None,
-                    candidate_regions_before_trim=before_regions if config.save_spaces else None,
-                    candidate_regions_after_trim=after_regions if config.save_spaces else None,
+                    sampling_box_before_trim=(
+                        before_box
+                        if config.save_sampling_box_before_trim or config.save_spaces
+                        else None
+                    ),
+                    sampling_box_after_trim=(
+                        after_box
+                        if config.save_sampling_box_after_trim or config.save_spaces
+                        else None
+                    ),
+                    candidate_regions_before_trim=(
+                        before_regions
+                        if config.save_candidate_regions_before_trim or config.save_spaces
+                        else None
+                    ),
+                    candidate_regions_after_trim=(
+                        after_regions
+                        if config.save_candidate_regions_after_trim or config.save_spaces
+                        else None
+                    ),
                     trimming_diagnostics=trimming_diagnostics,
                     number_padding_samples_generated=padding.shape[0],
                     number_padding_samples_used=padding_used.shape[0],

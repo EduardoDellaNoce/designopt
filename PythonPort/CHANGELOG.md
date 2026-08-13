@@ -38,6 +38,13 @@
   and run-archive console capture.
 - Added nine Python tutorials, vectorized benchmark functions, automated
   behavioral tests, and executable architecture/typing/license checks.
-- Added two executable examples, a locked optional/development dependency
-  graph, GitLab validation on Python 3.12--3.14, an 80% coverage gate, wheel
+- Added executable examples, a locked optional/development dependency
+  graph, GitLab validation on Python 3.12--3.14, a 75% branch-coverage gate, wheel
   verification.
+- Completed all 50 benchmark functions and added engineering,
+  quadrotor, truss-design, and consolidated point-optimization applications.
+- Added exact line-search/Pareto behavior, complete result/progress plotting,
+  full truss visualization options, independent SSO trace retention,
+  compensation retention controls, candidate lifecycle semantics,
+  product-family multi-component/Bell/heuristic behavior, and low-level
+  callback option forwarding.

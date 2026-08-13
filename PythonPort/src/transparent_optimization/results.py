@@ -6,9 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 import numpy as np
 
@@ -19,6 +19,31 @@ from transparent_optimization.problem import (
     IntArray,
     OptimizationProblem,
 )
+
+
+def _read_only_value(value: object) -> object:
+    """Copy arrays into read-only storage and recurse through tuple traces."""
+
+    if isinstance(value, np.ndarray):
+        array = np.array(value, copy=True)
+        array.setflags(write=False)
+        return array
+    if isinstance(value, tuple):
+        return tuple(_read_only_value(item) for item in value)
+    return value
+
+
+class _ImmutableArrayRecord:
+    """Make NumPy payloads match the immutability promised by frozen records."""
+
+    __slots__ = ()
+
+    def __post_init__(self) -> None:
+        for record_field in fields(cast(Any, self)):
+            value = getattr(self, record_field.name)
+            immutable = _read_only_value(value)
+            if immutable is not value:
+                object.__setattr__(self, record_field.name, immutable)
 
 
 class OptimizationStatus(StrEnum):
@@ -37,7 +62,7 @@ class OptimizationStatus(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class EvaluationCounts:
+class EvaluationCounts(_ImmutableArrayRecord):
     """Counts of evaluations performed by a solver."""
 
     objective: int = 0
@@ -48,7 +73,7 @@ class EvaluationCounts:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObjectiveEvaluation:
+class ObjectiveEvaluation(_ImmutableArrayRecord):
     """Detailed evaluation information for a single point."""
 
     point: FloatArray
@@ -62,19 +87,19 @@ class ObjectiveEvaluation:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class LineSearchIteration:
+class LineSearchIteration(_ImmutableArrayRecord):
     """One objective evaluation made by a line search."""
 
     iteration: int
     search_type: str
     step_size: float
     point: FloatArray
-    objective: float
+    objective: float | None
     working_interval: tuple[float, float]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class LineSearchResult:
+class LineSearchResult(_ImmutableArrayRecord):
     """Accepted line-search step and its complete evaluation trace."""
 
     step_size: float
@@ -83,7 +108,7 @@ class LineSearchResult:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class IterationRecord:
+class IterationRecord(_ImmutableArrayRecord):
     """Common point-and-objective trace record."""
 
     iteration: int
@@ -113,7 +138,7 @@ class PatternSearchIteration(IterationRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ParetoIteration:
+class ParetoIteration(_ImmutableArrayRecord):
     """One multiobjective population and its current nondominated archive."""
 
     iteration: int
@@ -242,7 +267,7 @@ class BayesianIteration(IterationRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class OptimizationResult:
+class OptimizationResult(_ImmutableArrayRecord):
     """Base result shared by every optimizer and generic plotter."""
 
     problem: OptimizationProblem
@@ -364,7 +389,7 @@ class BayesianOptimizationResult(OptimizationResult):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class MultiobjectiveOptimizationResult:
+class MultiobjectiveOptimizationResult(_ImmutableArrayRecord):
     """Nondominated feasible archive returned by a multiobjective solver."""
 
     problem: OptimizationProblem
@@ -378,9 +403,14 @@ class MultiobjectiveOptimizationResult:
     final_population: FloatArray
     final_population_objectives: FloatArray
     final_population_constraints: ConstraintValues
+    initial_feasible_design: FloatArray = field(
+        default_factory=lambda: np.empty((0, 0), dtype=np.float64)
+    )
     history: tuple[ParetoIteration, ...] = field(default_factory=tuple)
     objective_log: object | None = None
     constraint_log: object | None = None
+    constraint_violation_feasible: float | None = None
+    feasibility_result: OptimizationResult | None = None
 
     @property
     def x(self) -> FloatArray:

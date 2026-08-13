@@ -12,15 +12,24 @@ import numpy as np
 from numpy.typing import NDArray
 
 BoolArray = NDArray[np.bool_]
+FloatArray = NDArray[np.float64]
+
+
+def _is_binary_array(array: np.ndarray) -> bool:
+    return bool(
+        array.dtype == np.bool_
+        or (
+            np.issubdtype(array.dtype, np.number)
+            and not np.iscomplexobj(array)
+            and np.all(np.isfinite(array))
+            and np.all((array == 0) | (array == 1))
+        )
+    )
 
 
 def _labels(value: object, name: str) -> BoolArray:
     array = np.asarray(value)
-    if array.ndim != 1:
-        array = array.reshape(-1)
-    if array.dtype == np.bool_:
-        return array.copy()
-    if not np.issubdtype(array.dtype, np.number) or not np.all(np.isin(array, (0, 1))):
+    if not _is_binary_array(array):
         raise ValueError(f"{name} must contain only boolean or binary labels")
     return array.astype(np.bool_)
 
@@ -116,4 +125,73 @@ def classification_metrics(expected: object, predicted: object) -> Classificatio
         false_positive_rate,
         false_negative_rate,
         matthews,
+    )
+
+
+def classification_evaluation_metrics(
+    false_positive: object,
+    false_negative: object,
+    true_positive: object,
+    true_negative: object,
+) -> tuple[
+    FloatArray | float,
+    FloatArray | float,
+    FloatArray | float,
+    FloatArray | float,
+    FloatArray | float,
+]:
+    """Compute classification metrics from counts or membership arrays.
+
+    Four scalar nonnegative counts produce scalar metrics. Four identically
+    shaped binary arrays are reduced along their first axis, preserving one
+    metric value per remaining test column.
+    """
+
+    raw = tuple(
+        np.asarray(value)
+        for value in (false_positive, false_negative, true_positive, true_negative)
+    )
+    scalar = tuple(value.ndim == 0 for value in raw)
+    if all(scalar):
+        counts: list[float] = []
+        for value in raw:
+            if (
+                not (value.dtype == np.bool_ or np.issubdtype(value.dtype, np.number))
+                or np.iscomplexobj(value)
+                or not bool(np.isfinite(value))
+                or float(value) < 0.0
+            ):
+                raise ValueError("scalar counts must be finite, real, and nonnegative")
+            counts.append(float(value))
+        fp, fn, tp, tn = (np.asarray(value, dtype=np.float64) for value in counts)
+    elif any(scalar):
+        raise ValueError("inputs must all be scalar counts or all be binary arrays")
+    else:
+        shape = raw[0].shape
+        if any(value.shape != shape for value in raw[1:]):
+            raise ValueError("binary membership arrays must have identical shapes")
+        if any(not _is_binary_array(value) for value in raw):
+            raise ValueError("membership arrays must contain only binary values")
+        fp, fn, tp, tn = (np.sum(value, axis=0, dtype=np.float64) for value in raw)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        accuracy = (tn + tp) / (fp + fn + tp + tn)
+        precision = tp / (tp + fp)
+        recall = tp / (tp + fn)
+        specificity = tn / (tn + fp)
+        f1_score = 2.0 * tp / (2.0 * tp + fp + fn)
+    if all(scalar):
+        return (
+            float(accuracy),
+            float(precision),
+            float(recall),
+            float(specificity),
+            float(f1_score),
+        )
+    return (
+        np.asarray(accuracy, dtype=np.float64),
+        np.asarray(precision, dtype=np.float64),
+        np.asarray(recall, dtype=np.float64),
+        np.asarray(specificity, dtype=np.float64),
+        np.asarray(f1_score, dtype=np.float64),
     )

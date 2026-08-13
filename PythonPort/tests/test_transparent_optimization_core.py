@@ -29,6 +29,7 @@ from transparent_optimization import (
     finite_difference_jacobian,
     golden_section_search,
     logarithmic_barrier,
+    objective_base_terms,
     probability_of_improvement,
     scalarize_linear,
 )
@@ -84,6 +85,29 @@ class ProblemModelTests(unittest.TestCase):
         self.assertAlmostEqual(records[1].inequality_penalty, 0.25)
         self.assertEqual(evaluator.objective_evaluations, 2)
         self.assertEqual(evaluator.constraint_evaluations, 2)
+
+    def test_objective_meta_terms_derive_limit_normalization(self) -> None:
+        """Only limit penalties are normalized, with the limit-span fallback order."""
+
+        values = np.array([[2.0, 5.0], [4.0, 1.0]])
+        options = ScalarizationOptions(
+            weights=np.array([2.0, 1.0]),
+            nominal=np.array([3.0, 2.0]),
+            lower=np.array([1.0, 0.0]),
+            upper=np.array([5.0, 4.0]),
+        )
+        raw, nominal, lower, upper = objective_base_terms(values, options)
+        assert_allclose(raw, [[4.0, 5.0], [8.0, 1.0]])
+        assert_allclose(nominal, [[2.0, 3.0], [2.0, 1.0]])
+        assert_allclose(lower, np.zeros((2, 2)))
+        assert_allclose(upper, [[0.0, 0.25], [0.0, 0.0]])
+        assert_allclose(
+            scalarize_linear(
+                values,
+                ScalarizationOptions(lower=np.array([1.0, 0.0]), upper=np.array([5.0, 4.0])),
+            ),
+            [0.25, 0.0],
+        )
 
     def test_log_barrier_marks_boundary_and_infeasible_values(self) -> None:
         """The strict logarithmic barrier is infinite at and beyond zero."""

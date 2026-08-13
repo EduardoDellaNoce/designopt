@@ -18,11 +18,19 @@ from transparent_optimization.results import LineSearchIteration, LineSearchResu
 
 @dataclass(frozen=True, slots=True)
 class GoldenSectionOptions:
-    """Golden-section search controls."""
+    """Bracketing, golden-section, and final interpolation controls.
 
-    max_iterations: int = 30
-    tolerance: float = 1e-6
+    ``tolerance`` retains the original Python keyword.  The explicit
+    ``sectioning_relative_tolerance`` takes precedence when supplied.  New
+    code should use the more descriptive field.
+    """
+
+    max_iterations: int = 20
+    tolerance: float = 1e-1
     evaluate_final_step: bool = True
+    initial_step_relative_factor: float = 1e-2
+    bracketing_update_factor: float = 2.0
+    sectioning_relative_tolerance: float | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.max_iterations, bool) or not isinstance(
@@ -35,6 +43,31 @@ class GoldenSectionOptions:
             raise ValueError("tolerance must be finite and positive.")
         if not isinstance(self.evaluate_final_step, bool):
             raise TypeError("evaluate_final_step must be a boolean.")
+        if (
+            self.initial_step_relative_factor <= 0.0
+            or self.initial_step_relative_factor > 1.0
+            or not np.isfinite(self.initial_step_relative_factor)
+        ):
+            raise ValueError("initial_step_relative_factor must lie in (0, 1].")
+        if self.bracketing_update_factor <= 1.0 or not np.isfinite(self.bracketing_update_factor):
+            raise ValueError("bracketing_update_factor must be finite and greater than one.")
+        if self.sectioning_relative_tolerance is not None and (
+            self.sectioning_relative_tolerance <= 0.0
+            or not np.isfinite(self.sectioning_relative_tolerance)
+        ):
+            raise ValueError(
+                "sectioning_relative_tolerance must be finite and positive when supplied."
+            )
+
+    @property
+    def effective_sectioning_tolerance(self) -> float:
+        """Return the explicit tolerance or the legacy alias when supplied."""
+
+        return (
+            self.tolerance
+            if self.sectioning_relative_tolerance is None
+            else self.sectioning_relative_tolerance
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,14 +99,27 @@ def golden_section_search(
     *,
     options: GoldenSectionOptions | None = None,
 ) -> LineSearchResult:
-    """Minimize a scalar objective along a bounded nonnegative line."""
+    """Minimize a scalar objective along a bounded nonnegative line.
+
+    The search first expands or contracts an initial trial step until it
+    brackets a local minimum, sections that bracket with the golden ratio,
+    and finally uses a guarded quadratic interpolation.  The trace retains
+    every objective call and labels all three phases.
+    """
 
     options = GoldenSectionOptions() if options is None else options
     start = np.asarray(starting_point, dtype=np.float64).reshape(-1)
     search_direction = np.asarray(direction, dtype=np.float64).reshape(-1)
-    if maximum_step < 0.0 or not np.isfinite(maximum_step):
+    if start.size != search_direction.size:
+        raise ValueError("starting_point and direction must have the same size.")
+    if not np.all(np.isfinite(start)) or not np.all(np.isfinite(search_direction)):
+        raise ValueError("starting_point and direction must contain only finite values.")
+    if isinstance(maximum_step, (bool, np.bool_)):
+        raise TypeError("maximum_step must be a real scalar.")
+    maximum = float(maximum_step)
+    if maximum < 0.0 or not np.isfinite(maximum):
         raise ValueError("maximum_step must be finite and nonnegative.")
-    if maximum_step == 0.0 or np.linalg.norm(search_direction) == 0.0:
+    if maximum == 0.0 or np.linalg.norm(search_direction) == 0.0:
         value = float(objective(start))
         record = LineSearchIteration(
             iteration=0,
@@ -85,80 +131,211 @@ def golden_section_search(
         )
         return LineSearchResult(step_size=0.0, iterations=(record,), converged=True)
 
-    ratio = (np.sqrt(5.0) - 1.0) / 2.0
+    sectioning_ratio = 2.0 - (1.0 + np.sqrt(5.0)) / 2.0
     left = 0.0
-    right = float(maximum_step)
-    x_left = right - ratio * (right - left)
-    x_right = left + ratio * (right - left)
-    f_left = float(objective(start + x_left * search_direction))
-    f_right = float(objective(start + x_right * search_direction))
-    records: list[LineSearchIteration] = []
+    right = options.initial_step_relative_factor * maximum
+    f_left = float(objective(start))
+    f_right = float(objective(start + right * search_direction))
+    records = [
+        _line_search_record(0, "bracketing", left, start, search_direction, f_left, left, right),
+        _line_search_record(0, "bracketing", right, start, search_direction, f_right, left, right),
+    ]
+
+    initial_step_too_large = f_left <= f_right
+    if initial_step_too_large:
+        middle = right
+        f_middle = f_right
+    else:
+        middle = left
+        f_middle = f_left
+
+    bracketed = False
     for iteration in range(1, options.max_iterations + 1):
-        if f_left <= f_right:
-            right = x_right
-            x_right = x_left
-            f_right = f_left
-            x_left = right - ratio * (right - left)
-            f_left = float(objective(start + x_left * search_direction))
-            evaluated_step = x_left
-            evaluated_value = f_left
+        if initial_step_too_large:
+            right = middle
+            f_right = f_middle
+            evaluated_step = middle / options.bracketing_update_factor
+            evaluated_value = float(objective(start + evaluated_step * search_direction))
+            middle = evaluated_step
+            f_middle = evaluated_value
         else:
-            left = x_left
-            x_left = x_right
-            f_left = f_right
-            x_right = left + ratio * (right - left)
-            f_right = float(objective(start + x_right * search_direction))
-            evaluated_step = x_right
-            evaluated_value = f_right
+            left = middle
+            f_left = f_middle
+            middle = right
+            f_middle = f_right
+            evaluated_step = min(
+                options.bracketing_update_factor * right,
+                maximum,
+            )
+            evaluated_value = float(objective(start + evaluated_step * search_direction))
+            right = evaluated_step
+            f_right = evaluated_value
         records.append(
-            LineSearchIteration(
-                iteration=iteration,
-                search_type="golden_section",
-                step_size=float(evaluated_step),
-                point=(start + evaluated_step * search_direction).copy(),
-                objective=float(evaluated_value),
-                working_interval=(left, right),
+            _line_search_record(
+                iteration,
+                "bracketing",
+                evaluated_step,
+                start,
+                search_direction,
+                evaluated_value,
+                left,
+                right,
             )
         )
-        if right - left <= options.tolerance * max(1.0, maximum_step):
+        if f_left >= f_middle and f_middle <= f_right:
+            bracketed = True
+            break
+        if not initial_step_too_large and right >= maximum:
+            bracketed = True
             break
 
-    middle = x_left if f_left <= f_right else x_right
-    if not options.evaluate_final_step:
-        return LineSearchResult(
-            step_size=float(middle),
-            iterations=tuple(records),
-            converged=(right - left <= options.tolerance * max(1.0, maximum_step)),
+    intermediary_left = left + sectioning_ratio * (right - left)
+    intermediary_right = right - sectioning_ratio * (right - left)
+    f_intermediary_left = float(objective(start + intermediary_left * search_direction))
+    f_intermediary_right = float(objective(start + intermediary_right * search_direction))
+    records.extend(
+        (
+            _line_search_record(
+                0,
+                "sectioning",
+                intermediary_left,
+                start,
+                search_direction,
+                f_intermediary_left,
+                left,
+                right,
+            ),
+            _line_search_record(
+                0,
+                "sectioning",
+                intermediary_right,
+                start,
+                search_direction,
+                f_intermediary_right,
+                left,
+                right,
+            ),
         )
-    candidates = np.asarray([left, middle, right], dtype=np.float64)
-    candidate_values = np.asarray(
-        [float(objective(start + value * search_direction)) for value in candidates]
     )
-    matrix = np.column_stack((np.ones(3), candidates, candidates**2))
-    step = float(middle)
-    if np.linalg.cond(matrix) < 1e12:
-        coefficients = np.linalg.solve(matrix, candidate_values)
-        if coefficients[2] > np.finfo(np.float64).eps * max(1.0, np.max(np.abs(coefficients))):
-            step = float(-coefficients[1] / (2.0 * coefficients[2]))
+
+    initial_width = right - left
+    sectioning_tolerance = options.effective_sectioning_tolerance * initial_width
+    sectioning_iterations = 0
+    for iteration in range(1, options.max_iterations + 1):
+        if right - left <= sectioning_tolerance:
+            break
+        if f_intermediary_left <= f_intermediary_right:
+            right = intermediary_right
+            f_right = f_intermediary_right
+            intermediary_right = intermediary_left
+            f_intermediary_right = f_intermediary_left
+            evaluated_step = left + sectioning_ratio * (right - left)
+            evaluated_value = float(objective(start + evaluated_step * search_direction))
+            intermediary_left = evaluated_step
+            f_intermediary_left = evaluated_value
+        else:
+            left = intermediary_left
+            f_left = f_intermediary_left
+            intermediary_left = intermediary_right
+            f_intermediary_left = f_intermediary_right
+            evaluated_step = right - sectioning_ratio * (right - left)
+            evaluated_value = float(objective(start + evaluated_step * search_direction))
+            intermediary_right = evaluated_step
+            f_intermediary_right = evaluated_value
+        records.append(
+            _line_search_record(
+                iteration,
+                "sectioning",
+                evaluated_step,
+                start,
+                search_direction,
+                evaluated_value,
+                left,
+                right,
+            )
+        )
+        sectioning_iterations = iteration
+
+    if f_intermediary_left <= f_intermediary_right:
+        right = intermediary_right
+        f_right = f_intermediary_right
+        middle = intermediary_left
+        f_middle = f_intermediary_left
+    else:
+        left = intermediary_left
+        f_left = f_intermediary_left
+        middle = intermediary_right
+        f_middle = f_intermediary_right
+
+    candidates = np.asarray([left, middle, right], dtype=np.float64)
+    candidate_values = np.asarray([f_left, f_middle, f_right], dtype=np.float64)
+    step = _quadratic_interpolation_step(candidates, candidate_values, middle)
     if not np.isfinite(step):
         step = float(middle)
     step = float(np.clip(step, left, right))
-    final_value = float(objective(start + step * search_direction))
+    final_value = (
+        float(objective(start + step * search_direction)) if options.evaluate_final_step else None
+    )
     records.append(
-        LineSearchIteration(
-            iteration=0,
-            search_type="quadratic_interpolation",
-            step_size=step,
-            point=(start + step * search_direction).copy(),
-            objective=final_value,
-            working_interval=(left, right),
+        _line_search_record(
+            0,
+            "quadratic_interpolation",
+            step,
+            start,
+            search_direction,
+            final_value,
+            left,
+            right,
         )
     )
+    sectioned = right - left <= sectioning_tolerance
     return LineSearchResult(
         step_size=step,
         iterations=tuple(records),
-        converged=(right - left <= options.tolerance * max(1.0, maximum_step)),
+        converged=bracketed and (sectioned or sectioning_iterations == options.max_iterations),
     )
+
+
+def _line_search_record(
+    iteration: int,
+    search_type: str,
+    step: float,
+    start: FloatArray,
+    direction: FloatArray,
+    objective: float | None,
+    left: float,
+    right: float,
+) -> LineSearchIteration:
+    """Build one independently owned line-search trace record."""
+
+    return LineSearchIteration(
+        iteration=iteration,
+        search_type=search_type,
+        step_size=float(step),
+        point=(start + step * direction).copy(),
+        objective=objective,
+        working_interval=(float(left), float(right)),
+    )
+
+
+def _quadratic_interpolation_step(
+    steps: FloatArray,
+    objectives: FloatArray,
+    fallback: float,
+) -> float:
+    """Return a guarded three-point quadratic minimizer."""
+
+    matrix = np.column_stack((np.ones(3), steps, steps**2))
+    if not np.all(np.isfinite(objectives)) or np.linalg.cond(matrix) >= 1e12:
+        return float(steps[int(np.argmin(objectives))])
+    coefficients = np.linalg.solve(matrix, objectives)
+    quadratic = float(coefficients[2])
+    scale = float(np.max(np.abs(coefficients)))
+    coefficient_tolerance = 10.0 * abs(float(np.spacing(scale)))
+    if not np.isfinite(quadratic) or quadratic <= 0.0 or abs(quadratic) <= coefficient_tolerance:
+        return float(steps[int(np.argmin(objectives))])
+    step = float(-coefficients[1] / (2.0 * quadratic))
+    return step if np.isfinite(step) else float(fallback)
 
 
 def backtracking_search(

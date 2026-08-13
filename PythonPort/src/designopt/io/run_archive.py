@@ -19,6 +19,7 @@ from typing import TextIO
 import numpy as np
 
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
+_DIAGNOSTIC_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z]\w*(?::[A-Za-z]\w*)+$")
 
 
 class _TeeTextIO:
@@ -74,6 +75,14 @@ def get_number_digits_integer(values: object) -> np.ndarray:
     return np.asarray(np.where(np.isfinite(digits), digits, 1), dtype=np.int64)
 
 
+class ConsoleLoggingError(RuntimeError):
+    """Raised by :class:`ConsoleLogging` with optional diagnostic identifier metadata."""
+
+    def __init__(self, message: str, *, diagnostic_identifier: str | None = None) -> None:
+        super().__init__(message)
+        self.diagnostic_identifier = diagnostic_identifier
+
+
 class ConsoleLogging:
     """Severity-level facade backed by :mod:`logging`."""
 
@@ -102,7 +111,13 @@ class ConsoleLogging:
             raise TypeError("streams must be writable text streams")
         self.logger = logger or logging.getLogger("designopt.console")
 
-    def _emit(self, level_index: int, message: str, *args: object) -> None:
+    def _emit(
+        self,
+        level_index: int,
+        message: str,
+        *args: object,
+        diagnostic_identifier: str | None = None,
+    ) -> None:
         if self.severity_log_level > level_index:
             return
         formatted = message % args if args else message
@@ -113,7 +128,14 @@ class ConsoleLogging:
             5: logging.WARNING,
             6: logging.ERROR,
         }[level_index]
-        self.logger.log(level, formatted)
+        if diagnostic_identifier is None:
+            self.logger.log(level, formatted)
+        else:
+            self.logger.log(
+                level,
+                formatted,
+                extra={"diagnostic_identifier": diagnostic_identifier},
+            )
         for stream in self.streams:
             stream.write(formatted)
 
@@ -133,15 +155,51 @@ class ConsoleLogging:
         self._emit(4, message, *args)
 
     def warn(self, message: str, *args: object) -> None:
-        """Write a warning-level message."""
+        """Write a warning-level message.
 
-        self._emit(5, message, *args)
+        Besides normal ``logging``-style ``message, *args`` calls, an initial
+        colon-delimited diagnostic identifier may precede the format
+        string. The identifier is metadata only; streams receive the
+        formatted human-readable message.
+        """
+
+        formatted_message, formatted_args, identifier = _split_diagnostic_identifier(
+            message, args
+        )
+        self._emit(
+            5,
+            formatted_message,
+            *formatted_args,
+            diagnostic_identifier=identifier,
+        )
 
     def error(self, message: str, *args: object) -> None:
         """Record an error-level message and raise ``RuntimeError``."""
 
-        self._emit(6, message, *args)
-        raise RuntimeError(message % args if args else message)
+        formatted_message, formatted_args, identifier = _split_diagnostic_identifier(
+            message, args
+        )
+        self._emit(
+            6,
+            formatted_message,
+            *formatted_args,
+            diagnostic_identifier=identifier,
+        )
+        raise ConsoleLoggingError(
+            formatted_message % formatted_args if formatted_args else formatted_message,
+            diagnostic_identifier=identifier,
+        )
+
+
+def _split_diagnostic_identifier(
+    message: str,
+    args: tuple[object, ...],
+) -> tuple[str, tuple[object, ...], str | None]:
+    """Discard a diagnostic identifier while retaining standard logging calls."""
+
+    if _DIAGNOSTIC_IDENTIFIER_PATTERN.fullmatch(message) and args and isinstance(args[0], str):
+        return args[0], args[1:], message
+    return message, args, None
 
 
 @dataclass(slots=True)

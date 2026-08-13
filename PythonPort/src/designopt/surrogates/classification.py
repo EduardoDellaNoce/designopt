@@ -287,7 +287,9 @@ def train_svm_active(
     candidate_count: int = 1_000,
     number_new_samples_per_iteration: int = 1,
     initial_sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    initial_sampling_options: Mapping[str, object] | None = None,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_options: Mapping[str, object] | None = None,
     duplicate_retry_multiplier: int = 10,
     rng: np.random.Generator | None = None,
 ) -> SvmActiveLearningResult:
@@ -322,7 +324,12 @@ def train_svm_active(
         )
         initial_designs = _stable_unique_rows(
             _validate_box_sample(
-                initial_sampling_function(region, number_initial_evaluations, generator),
+                initial_sampling_function(
+                    region,
+                    number_initial_evaluations,
+                    generator,
+                    **dict(initial_sampling_options or {}),
+                ),
                 region,
                 expected_rows=number_initial_evaluations,
             )
@@ -374,7 +381,12 @@ def train_svm_active(
     records: list[SvmActiveLearningIteration] = []
     for iteration in range(1, iterations + 1):
         candidates = _validate_box_sample(
-            sampling_function(design_space, candidate_count, generator),
+            sampling_function(
+                design_space,
+                candidate_count,
+                generator,
+                **dict(sampling_options or {}),
+            ),
             design_space,
             expected_rows=candidate_count,
         )
@@ -389,7 +401,12 @@ def train_svm_active(
             used_retry = True
             retry_count = candidate_count * duplicate_retry_multiplier
             candidates = _validate_box_sample(
-                sampling_function(design_space, retry_count, generator),
+                sampling_function(
+                    design_space,
+                    retry_count,
+                    generator,
+                    **dict(sampling_options or {}),
+                ),
                 design_space,
                 expected_rows=retry_count,
             )

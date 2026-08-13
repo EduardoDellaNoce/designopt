@@ -8,14 +8,67 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Literal, cast
 
 import numpy as np
+from numpy.typing import DTypeLike
 from scipy.stats import qmc
 
 from designopt.core._arrays import BoolArray, FloatArray, as_vector
 from designopt.geometry import Box, region_limit_line_search, select_max_distance
 
 RegionCriterion = Callable[[FloatArray], object]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RandomBackendOptions:
+    """Options passed to NumPy's uniform random-number backend.
+
+    NumPy supports single- and double-precision draws.  Selecting single
+    precision changes both the generated values and generator advancement,
+    and the draws use that precision before box scaling.
+    """
+
+    dtype: DTypeLike = np.float64
+
+    def __post_init__(self) -> None:
+        dtype = np.dtype(self.dtype)
+        if dtype not in {np.dtype(np.float32), np.dtype(np.float64)}:
+            raise ValueError("random backend dtype must be float32 or float64")
+        object.__setattr__(self, "dtype", dtype)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LatinHypercubeBackendOptions:
+    """Typed SciPy/native controls for Latin-hypercube generation.
+
+    ``criterion`` accepts three names. ``maximin`` and
+    ``correlation`` select SciPy's discrepancy-reducing ``random-cd`` native
+    optimization; ``none`` disables post-optimization.
+    """
+
+    scramble: bool = True
+    strength: Literal[1, 2] = 1
+    optimization: Literal["random-cd", "lloyd"] | None = None
+    criterion: Literal["none", "maximin", "correlation"] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.scramble, bool):
+            raise TypeError("scramble must be bool")
+        if self.strength not in {1, 2} or isinstance(self.strength, bool):
+            raise ValueError("strength must be 1 or 2")
+        if self.optimization not in {None, "random-cd", "lloyd"}:
+            raise ValueError("optimization must be None, 'random-cd', or 'lloyd'")
+        if self.criterion not in {None, "none", "maximin", "correlation"}:
+            raise ValueError("criterion must be None, 'none', 'maximin', or 'correlation'")
+
+    @property
+    def resolved_optimization(self) -> Literal["random-cd", "lloyd"] | None:
+        """Return the SciPy optimization selected by either naming scheme."""
+
+        if self.optimization is not None:
+            return self.optimization
+        return "random-cd" if self.criterion in {"maximin", "correlation"} else None
 
 
 def random_sample(
@@ -25,18 +78,27 @@ def random_sample(
     rng: np.random.Generator,
     region_criterion: RegionCriterion | None = None,
     max_iterations: int = 1000,
+    backend_options: RandomBackendOptions | Mapping[str, object] | None = None,
 ) -> FloatArray:
-    """Uniformly sample a box, optionally with batched rejection."""
+    """Uniformly sample a box, optionally with batched rejection.
+
+    ``backend_options`` may be a :class:`RandomBackendOptions` instance or a
+    mapping. Mappings accept native ``dtype`` and ``Like``, which takes the data type of its value.
+    """
 
     _validate_box_dimension(design_box)
     _validate_count(n_sample, allow_zero=True)
     _validate_iterations(max_iterations)
+    backend = _random_backend_options(backend_options)
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
     generated = 0
     for _ in range(max_iterations):
         if generated == n_sample:
             return result
-        normalized = rng.random((n_sample, design_box.dimension))
+        normalized = rng.random(
+            (n_sample, design_box.dimension),
+            dtype=backend.dtype,  # type: ignore[arg-type]
+        )
         candidates = design_box.lower + design_box.lengths * normalized
         accepted = candidates[_is_feasible(candidates, design_box, region_criterion)]
         use = min(accepted.shape[0], n_sample - generated)
@@ -54,9 +116,11 @@ def latin_hypercube_sample(
     rng: np.random.Generator,
     region_criterion: RegionCriterion | None = None,
     max_iterations: int = 1000,
-    scramble: bool = True,
-    strength: int = 1,
+    scramble: bool | None = None,
+    strength: int | None = None,
     optimization: str | None = None,
+    criterion: str | None = None,
+    backend_options: LatinHypercubeBackendOptions | Mapping[str, object] | None = None,
 ) -> FloatArray:
     """Generate Latin-hypercube batches and retain feasible rows.
 
@@ -67,22 +131,27 @@ def latin_hypercube_sample(
     _validate_box_dimension(design_box)
     _validate_count(n_sample, allow_zero=True)
     _validate_iterations(max_iterations)
+    backend = _latin_hypercube_backend_options(backend_options)
+    scramble_value = backend.scramble if scramble is None else scramble
+    strength_value = backend.strength if strength is None else strength
+    criterion_value = backend.criterion if criterion is None else criterion
+    optimization_value = backend.optimization if optimization is None else optimization
+    resolved = LatinHypercubeBackendOptions(
+        scramble=scramble_value,
+        strength=strength_value,  # type: ignore[arg-type]
+        optimization=optimization_value,  # type: ignore[arg-type]
+        criterion=criterion_value,  # type: ignore[arg-type]
+    )
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
     if n_sample == 0:
         return result
     generated = 0
     # SciPy accepts an explicit Generator and advances it without global state.
-    if not isinstance(scramble, bool):
-        raise ValueError("scramble must be boolean")
-    if strength not in {1, 2}:
-        raise ValueError("strength must be 1 or 2")
-    if optimization not in {None, "random-cd", "lloyd"}:
-        raise ValueError("optimization must be None, 'random-cd', or 'lloyd'")
     sampler = qmc.LatinHypercube(
         d=design_box.dimension,
-        scramble=scramble,
-        strength=strength,
-        optimization=optimization,
+        scramble=resolved.scramble,
+        strength=resolved.strength,
+        optimization=resolved.resolved_optimization,
         seed=rng,
     )
     for _ in range(max_iterations):
@@ -398,8 +467,80 @@ def _validate_box_dimension(design_box: Box) -> None:
         raise ValueError("design_box must contain at least one design variable")
 
 
+def _random_backend_options(
+    value: RandomBackendOptions | Mapping[str, object] | None,
+) -> RandomBackendOptions:
+    """Normalize typed/native and mapping uniform-backend options."""
+
+    if value is None:
+        return RandomBackendOptions()
+    if isinstance(value, RandomBackendOptions):
+        return value
+    if not isinstance(value, Mapping):
+        raise TypeError("backend_options must be RandomBackendOptions, a mapping, or None")
+    normalized = {
+        str(name).casefold().replace("_", "").replace("-", ""): item
+        for name, item in value.items()
+    }
+    unknown = sorted(set(normalized) - {"dtype", "like"})
+    if unknown:
+        raise ValueError(f"unsupported random backend options: {unknown}")
+    if "dtype" in normalized and "like" in normalized:
+        raise ValueError("provide dtype or Like, not both")
+    dtype = (
+        np.asarray(normalized["like"]).dtype
+        if "like" in normalized
+        else normalized.get("dtype", np.float64)
+    )
+    return RandomBackendOptions(dtype=cast(DTypeLike, dtype))
+
+
+def _latin_hypercube_backend_options(
+    value: LatinHypercubeBackendOptions | Mapping[str, object] | None,
+) -> LatinHypercubeBackendOptions:
+    """Normalize SciPy controls plus the ``Criterion`` and ``Smooth`` option names."""
+
+    if value is None:
+        return LatinHypercubeBackendOptions()
+    if isinstance(value, LatinHypercubeBackendOptions):
+        return value
+    if not isinstance(value, Mapping):
+        raise TypeError(
+            "backend_options must be LatinHypercubeBackendOptions, a mapping, or None"
+        )
+    normalized = {
+        str(name).casefold().replace("_", "").replace("-", ""): item
+        for name, item in value.items()
+    }
+    aliases = {
+        "scramble": "scramble",
+        "strength": "strength",
+        "optimization": "optimization",
+        "criterion": "criterion",
+    }
+    unknown = sorted(set(normalized) - set(aliases) - {"smooth"})
+    if unknown:
+        raise ValueError(f"unsupported Latin-hypercube backend options: {unknown}")
+    values = {aliases[name]: item for name, item in normalized.items() if name in aliases}
+    if "smooth" in normalized:
+        if "scramble" in values:
+            raise ValueError("provide Scramble or Smooth, not both")
+        smooth = normalized["smooth"]
+        if isinstance(smooth, str) and smooth.casefold() in {"on", "off"}:
+            values["scramble"] = smooth.casefold() == "on"
+        elif isinstance(smooth, (bool, np.bool_)):
+            values["scramble"] = bool(smooth)
+        else:
+            raise ValueError("Smooth must be 'on', 'off', or bool")
+    if "criterion" in values and isinstance(values["criterion"], str):
+        values["criterion"] = values["criterion"].casefold()
+    return LatinHypercubeBackendOptions(**values)  # type: ignore[arg-type]
+
+
 __all__: list[str] = [
     "HitAndRunOptions",
+    "LatinHypercubeBackendOptions",
+    "RandomBackendOptions",
     "full_factorial_sample",
     "latin_hypercube_sample",
     "point_hit_and_run_sample",

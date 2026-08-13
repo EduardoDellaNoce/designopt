@@ -31,6 +31,7 @@ from designopt.solution_spaces import (
     growth_rate_adaptation_linear,
     growth_rate_adaptation_volume,
     growth_rate_adaptation_volume_conservative,
+    optimize_box,
     optimize_components,
     plot_batch_box_metrics,
     plot_batch_component_metrics,
@@ -115,8 +116,8 @@ class BatchCompatibilityTests(unittest.TestCase):
                 seed=1,
             )
 
-    def test_option_facade_binds_callback_payloads_and_save_groups(self) -> None:
-        """CamelCase option payloads become closures and grouped trace flags."""
+    def test_option_facade_binds_callback_payloads_and_independent_save_flags(self) -> None:
+        """Table option payloads preserve each independent trace flag."""
 
         def measure(box: Box, fraction: float, *, scale: float) -> float:
             return float(scale * fraction * np.prod(box.lengths))
@@ -137,10 +138,116 @@ class BatchCompatibilityTests(unittest.TestCase):
         assert isinstance(options, BoxSsoOptions)
         assert options.measure is not None
         self.assertEqual(options.measure(Box(np.zeros(2), np.ones(2)), 0.5), 1.5)
-        self.assertTrue(options.save_labels)
-        self.assertTrue(options.save_spaces)
+        self.assertTrue(options.save_design_score)
+        self.assertFalse(options.save_is_useful)
+        self.assertTrue(options.save_candidate_box_before_trim)
+        self.assertFalse(options.save_candidate_box_after_trim)
+        self.assertFalse(options.save_labels)
+        self.assertFalse(options.save_spaces)
         self.assertEqual(options.random_state, 17)
         self.assertEqual(options.logging_level, "debug")
+
+    def test_box_iteration_retains_only_requested_trace_fields(self) -> None:
+        """One save flag does not retain neighbouring labels or geometry."""
+
+        class MetadataEvaluator:
+            def evaluate(self, samples: np.ndarray) -> EvaluationData:
+                return EvaluationData(
+                    np.sum(samples**2, axis=1, keepdims=True) - 1.0,
+                    np.empty((samples.shape[0], 0)),
+                    {"marker": 7},
+                )
+
+        options = sso_stochastic_options(
+            "box",
+            {
+                "NumberSamplesPerIteration": 4,
+                "MaxIterExploration": 1,
+                "MaxIterConsolidation": 0,
+                "UseAdaptiveGrowthRate": False,
+                "SaveIterationEvaluationOutputData": True,
+                "SaveIterationDesignScoreData": True,
+                "SaveIterationIsPhysicallyFeasibleData": True,
+                "SaveIterationCandidateBoxBeforeTrimData": True,
+            },
+        )
+        assert isinstance(options, BoxSsoOptions)
+        result = optimize_box(
+            MetadataEvaluator(),
+            Box(np.array([-0.1]), np.array([0.1])),
+            Box(np.array([-1.0]), np.array([1.0])),
+            options=options,
+            rng=np.random.default_rng(2),
+        )
+        record = result.iterations[0]
+        self.assertEqual(record.evaluation_output, {"marker": 7})
+        self.assertIsNotNone(record.design_score)
+        self.assertIsNotNone(record.is_physically_feasible)
+        self.assertIsNotNone(record.box_before_trim)
+        self.assertIsNone(record.evaluated_samples)
+        self.assertIsNone(record.evaluation)
+        self.assertIsNone(record.labels)
+        self.assertIsNone(record.is_good_performance)
+        self.assertIsNone(record.is_acceptable)
+        self.assertIsNone(record.is_useful)
+        self.assertIsNone(record.box_after_trim)
+
+    def test_component_iteration_retains_each_geometry_field_independently(self) -> None:
+        """Component before/after boxes, regions, and padding use separate flags."""
+
+        options = sso_stochastic_options(
+            "component",
+            {
+                "NumberSamplesPerIteration": 8,
+                "MaxIterExploration": 1,
+                "MaxIterConsolidation": 0,
+                "UseAdaptiveGrowthRate": False,
+                "UsePaddingSamplesInTrimming": False,
+                "SaveIterationPaddingSamplesUsedData": True,
+                "SaveIterationSamplingBoxBeforeTrimData": True,
+                "SaveIterationCandidateSpacesAfterTrimData": True,
+            },
+        )
+        assert isinstance(options, ComponentSsoOptions)
+        result = optimize_components(
+            BatchEvaluator(),
+            np.zeros(2),
+            Box(-np.ones(2), np.ones(2)),
+            ComponentLayout((np.array([0]), np.array([1])), 2),
+            options=options,
+            rng=np.random.default_rng(3),
+        )
+        record = result.iterations[0]
+        self.assertIsNotNone(record.padding_samples)
+        assert record.padding_samples is not None
+        self.assertEqual(record.padding_samples.shape, (0, 2))
+        self.assertIsNotNone(record.sampling_box_before_trim)
+        self.assertIsNone(record.sampling_box_after_trim)
+        self.assertIsNone(record.candidate_regions_before_trim)
+        self.assertIsNotNone(record.candidate_regions_after_trim)
+
+    def test_debug_logging_reports_label_evaluation_counts(self) -> None:
+        """Debug logging includes the per-label sample counts."""
+
+        options = BoxSsoOptions(
+            number_samples=4,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            adaptive_growth=False,
+            logging_level="debug",
+        )
+        with self.assertLogs("designopt.solution_spaces.box", level="DEBUG") as captured:
+            optimize_box(
+                BatchEvaluator(),
+                Box(np.array([-0.1]), np.array([0.1])),
+                Box(np.array([-1.0]), np.array([1.0])),
+                options=options,
+                rng=np.random.default_rng(8),
+            )
+        messages = "\n".join(captured.output)
+        self.assertIn("counts: samples=4", messages)
+        self.assertIn("physically_feasible=4", messages)
+        self.assertIn("acceptable=4", messages)
 
     def test_option_facade_applies_payloads_to_default_callbacks(self) -> None:
         """Options without an explicit function configure the built-in callback."""
@@ -334,6 +441,8 @@ class BatchCompatibilityTests(unittest.TestCase):
                 "SamplingMethodFunction": sampler,
                 "SamplingMethodOptions": {"offset": 0.25},
                 "SaveIterationAllData": True,
+                "SaveIterationIsUsefulData": False,
+                "SaveIterationCandidateSpacesAfterTrimData": False,
             },
         )
         self.assertIsInstance(options, ComponentSsoOptions)
@@ -349,10 +458,17 @@ class BatchCompatibilityTests(unittest.TestCase):
         )
         self.assertIsNotNone(options.candidate_sampler)
         self.assertTrue(options.save_padding_samples)
-        self.assertTrue(options.save_samples)
-        self.assertTrue(options.save_evaluation)
-        self.assertTrue(options.save_labels)
-        self.assertTrue(options.save_spaces)
+        self.assertTrue(options.save_evaluated_samples)
+        self.assertTrue(options.save_evaluation_output)
+        self.assertTrue(options.save_design_score)
+        self.assertTrue(options.save_is_good_performance)
+        self.assertTrue(options.save_is_physically_feasible)
+        self.assertTrue(options.save_is_acceptable)
+        self.assertTrue(options.save_is_useful)
+        self.assertTrue(options.save_sampling_box_before_trim)
+        self.assertTrue(options.save_sampling_box_after_trim)
+        self.assertTrue(options.save_candidate_regions_before_trim)
+        self.assertTrue(options.save_candidate_regions_after_trim)
 
         reversed_options = sso_stochastic_options(
             "component",

@@ -6,13 +6,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
 import numpy as np
 
-from designopt.core._arrays import BoolArray, FloatArray, as_samples, expand_row
+from designopt.core._arrays import (
+    BoolArray,
+    FloatArray,
+    as_samples,
+    expand_row,
+    read_only_array,
+)
 
 type Metadata = object
 
@@ -62,8 +69,16 @@ class DesignEvaluation:
             raise ValueError("deficits must not contain NaN")
         if np.any(performance == np.inf) or np.any(physical == np.inf):
             raise ValueError("positive infinity is not a valid deficit")
-        object.__setattr__(self, "performance_deficit", performance)
-        object.__setattr__(self, "physical_feasibility_deficit", physical)
+        object.__setattr__(
+            self,
+            "performance_deficit",
+            read_only_array(performance, dtype=np.float64),
+        )
+        object.__setattr__(
+            self,
+            "physical_feasibility_deficit",
+            read_only_array(physical, dtype=np.float64),
+        )
 
 
 class DesignEvaluator(Protocol):
@@ -76,8 +91,17 @@ class DesignEvaluator(Protocol):
 class ScoreFunction(Protocol):
     """Custom good/bad deficit scoring callback."""
 
-    def __call__(self, deficits: FloatArray, weights: FloatArray) -> FloatArray:
+    def __call__(
+        self,
+        deficits: FloatArray,
+        weights: FloatArray,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
         """Return one finite score per row."""
+
+
+type ScoreOptions = Sequence[object] | Mapping[str, object] | None
 
 
 def measure_normalization_factor(
@@ -185,8 +209,14 @@ def deficit_to_label_score(
     *,
     score_good: ScoreFunction | str | None = None,
     score_bad: ScoreFunction | str | None = None,
+    score_good_options: ScoreOptions = None,
+    score_bad_options: ScoreOptions = None,
 ) -> tuple[BoolArray, FloatArray]:
-    """Label and score designs from their requirement deficits."""
+    """Label and score designs from their requirement deficits.
+
+    Callback options may be keyword mappings or ordered
+    positional sequences. Existing two-argument callbacks remain unchanged.
+    """
 
     deficits = as_samples(measure_deficit, name="measure_deficit", finite=False).copy()
     if np.any(np.isnan(deficits)) or np.any(deficits == np.inf):
@@ -208,7 +238,10 @@ def deficit_to_label_score(
         elif isinstance(score_bad, str) and score_bad.casefold() in {"worst-case", "max"}:
             score[bad] = np.nanmax(deficits[bad] * weights, axis=1)
         elif callable(score_bad):
-            score[bad] = _validate_custom_score(score_bad(violated[bad], weights), int(np.sum(bad)))
+            score[bad] = _validate_custom_score(
+                _invoke_score(score_bad, violated[bad], weights, score_bad_options),
+                int(np.sum(bad)),
+            )
         else:
             raise ValueError("invalid score_bad value")
 
@@ -221,7 +254,8 @@ def deficit_to_label_score(
             score[label] = np.nanmax(deficits[label] * weights, axis=1)
         elif callable(score_good):
             score[label] = _validate_custom_score(
-                score_good(deficits[label], weights), int(np.sum(label))
+                _invoke_score(score_good, deficits[label], weights, score_good_options),
+                int(np.sum(label)),
             )
         else:
             raise ValueError("invalid score_good value")
@@ -235,6 +269,23 @@ def _validate_custom_score(value: object, expected_size: int) -> FloatArray:
     if result.size != expected_size or not np.all(np.isfinite(result)):
         raise ValueError("custom score must return one finite value per sample")
     return result
+
+
+def _invoke_score(
+    function: ScoreFunction,
+    deficits: FloatArray,
+    weights: FloatArray,
+    options: ScoreOptions,
+) -> object:
+    """Invoke a custom score with typed positional or keyword payloads."""
+
+    if options is None:
+        return function(deficits, weights)
+    if isinstance(options, Mapping):
+        return function(deficits, weights, **dict(options))
+    if isinstance(options, Sequence) and not isinstance(options, (str, bytes, bytearray)):
+        return function(deficits, weights, *options)
+    raise TypeError("score options must be a mapping, a non-string sequence, or None")
 
 
 def requirement_space_labels(

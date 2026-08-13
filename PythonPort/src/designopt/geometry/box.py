@@ -10,7 +10,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core._arrays import BoolArray, FloatArray, as_samples, as_vector
+from designopt.core._arrays import (
+    BoolArray,
+    FloatArray,
+    as_samples,
+    as_vector,
+    read_only_array,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,8 +31,8 @@ class Box:
         upper = as_vector(self.upper, name="upper", size=lower.size)
         if np.any(lower > upper):
             raise ValueError("box lower bounds must not exceed upper bounds")
-        object.__setattr__(self, "lower", lower.copy())
-        object.__setattr__(self, "upper", upper.copy())
+        object.__setattr__(self, "lower", read_only_array(lower, dtype=np.float64))
+        object.__setattr__(self, "upper", read_only_array(upper, dtype=np.float64))
 
     @property
     def dimension(self) -> int:

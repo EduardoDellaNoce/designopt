@@ -79,8 +79,11 @@ from transparent_optimization.options import (
 from transparent_optimization.pattern import pattern_search
 from transparent_optimization.plotting import (
     AnimationController,
+    AnimationOptions,
     PlotOptions,
     PlotResult,
+    ProgressStyleOptions,
+    SliderOptions,
     animate_population,
     plot_bayesian,
     plot_constraint_optimization_progress,
@@ -190,6 +193,7 @@ from transparent_optimization.workflows import (
 __all__: list[str] = [
     "ActiveSetOptions",
     "AnimationController",
+    "AnimationOptions",
     "BacktrackingOptions",
     "BayesianIteration",
     "BayesianOptimizationResult",
@@ -250,6 +254,7 @@ __all__: list[str] = [
     "PopulationIteration",
     "PopulationOptimizationResult",
     "PopulationOptions",
+    "ProgressStyleOptions",
     "QuadraticProgram",
     "QuadraticProgrammingResult",
     "QuasiNewtonIteration",
@@ -261,6 +266,7 @@ __all__: list[str] = [
     "SequentialOptimizationResult",
     "SimplexIteration",
     "SimplexOptions",
+    "SliderOptions",
     "SlpOptions",
     "SqpOptions",
     "StopCallback",

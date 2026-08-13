@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import combinations, product
-from typing import Literal
+from typing import Literal, overload
 
 import numpy as np
 from numpy.typing import NDArray
@@ -57,29 +57,101 @@ class AssignmentVectorization:
     values_by_assignment: tuple[tuple[np.ndarray, ...], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ComponentAssignmentSchemes:
+    """Independent assignment schemes for multiple component types.
+
+    ``schemes_by_component[i]`` contains every scheme for component type
+    ``i``.  The aggregate deliberately distinguishes multiple-component
+    semantics from the tuple returned for one component type.
+    """
+
+    schemes_by_component: tuple[tuple[AssignmentScheme, ...], ...]
+
+    @property
+    def number_of_components(self) -> int:
+        """Return the number of represented component types."""
+
+        return len(self.schemes_by_component)
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentAssignmentVectorization:
+    """Packed assignment values for multiple independent component types.
+
+    Each entry of ``components`` is the ordinary single-component
+    :class:`AssignmentVectorization`, retaining the same assignment-major,
+    input-minor layout at every level.
+    """
+
+    components: tuple[AssignmentVectorization, ...]
+
+    @property
+    def assignments(self) -> ComponentAssignmentSchemes:
+        """Return the assignment schemes represented by each component."""
+
+        return ComponentAssignmentSchemes(
+            tuple(component.assignments for component in self.components)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class BellNumberResult:
+    """Bell number together with its final Stirling row and complete table.
+
+    Python integers are used throughout so the combinatorial values do not
+    silently overflow a fixed-width NumPy integer type.
+    """
+
+    number: int
+    stirling_row: tuple[int, ...]
+    stirling_table: tuple[tuple[int, ...], ...]
+
+
 def _validate_nonnegative_integer(value: int, name: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a nonnegative integer")
 
 
-def stirling_numbers(n_elements: int) -> tuple[int, ...]:
-    """Return ``S(n, k)`` for every possible number of nonempty groups."""
+def compute_bell_number(n_elements: int) -> BellNumberResult:
+    """Compute a Bell number and the complete Stirling triangle up to it.
+
+    For zero elements, the conventional ``S(0, 0) = B(0) = 1`` is returned
+    as a one-entry row and table.
+    """
+
     _validate_nonnegative_integer(n_elements, "n_elements")
     if n_elements == 0:
-        return (1,)
-    row = [0] * (n_elements + 1)
-    row[0] = 1
-    for size in range(1, n_elements + 1):
-        previous = row.copy()
+        return BellNumberResult(1, (1,), ((1,),))
+    table = [[0] * n_elements for _ in range(n_elements)]
+    table[0][0] = 1
+    for size in range(2, n_elements + 1):
         for groups in range(1, size + 1):
-            row[groups] = groups * previous[groups] + previous[groups - 1]
-        row[0] = 0
-    return tuple(row[1:])
+            if groups in (1, size):
+                table[size - 1][groups - 1] = 1
+            else:
+                table[size - 1][groups - 1] = (
+                    groups * table[size - 2][groups - 1]
+                    + table[size - 2][groups - 2]
+                )
+    row = tuple(table[-1])
+    return BellNumberResult(
+        sum(row),
+        row,
+        tuple(tuple(entry for entry in table_row) for table_row in table),
+    )
+
+
+def stirling_numbers(n_elements: int) -> tuple[int, ...]:
+    """Return ``S(n, k)`` for every possible number of nonempty groups."""
+
+    return compute_bell_number(n_elements).stirling_row
 
 
 def bell_number(n_elements: int) -> int:
     """Return the number of set partitions of ``n_elements``."""
-    return sum(stirling_numbers(n_elements))
+
+    return compute_bell_number(n_elements).number
 
 
 def all_assignment_schemes(
@@ -154,17 +226,84 @@ def all_commonality_patterns(
     return patterns
 
 
+def _is_component_pattern_sequence(value: object) -> bool:
+    """Return whether *value* represents multiple pattern matrices."""
+
+    if isinstance(value, (np.ndarray, str, bytes)):
+        return False
+    if not isinstance(value, Sequence):
+        return False
+    try:
+        array = np.asarray(value)
+    except ValueError:
+        return True
+    return array.ndim != 2
+
+
+def _pattern_matrix(value: object, name: str = "patterns") -> BoolArray:
+    """Validate and normalize one binary pattern matrix."""
+
+    patterns = np.asarray(value)
+    if patterns.ndim != 2 or np.any((patterns != 0) & (patterns != 1)):
+        raise ValueError(f"{name} must be a two-dimensional binary matrix")
+    return np.asarray(patterns, dtype=np.bool_)
+
+
+@overload
 def restricted_assignment_schemes(
     allowed_patterns: BoolArray,
     *,
     order: Literal["by_groups", "rgs"] = "by_groups",
 ) -> tuple[AssignmentScheme, ...]:
-    """Generate only schemes whose every membership is explicitly allowed."""
-    patterns = np.asarray(allowed_patterns, dtype=np.bool_)
-    if patterns.ndim != 2:
-        raise ValueError("allowed_patterns must be a two-dimensional binary matrix")
-    if patterns.shape[1] == 0:
-        return (AssignmentScheme(()),)
+    """Return restricted assignments for one component type."""
+
+    ...
+
+
+@overload
+def restricted_assignment_schemes(
+    allowed_patterns: Sequence[object],
+    *,
+    order: Literal["by_groups", "rgs"] = "by_groups",
+) -> ComponentAssignmentSchemes:
+    """Return restricted assignments for multiple component types."""
+
+    ...
+
+
+def restricted_assignment_schemes(
+    allowed_patterns: object,
+    *,
+    order: Literal["by_groups", "rgs"] = "by_groups",
+) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
+    """Generate schemes whose every membership is explicitly allowed.
+
+    A single matrix preserves the original tuple return.  A sequence of
+    matrices is treated as independent component types and returns an
+    explicit :class:`ComponentAssignmentSchemes` aggregate.
+    """
+
+    if _is_component_pattern_sequence(allowed_patterns):
+        assert isinstance(allowed_patterns, Sequence)
+        return ComponentAssignmentSchemes(
+            tuple(
+                _restricted_assignment_schemes_single(pattern, order=order)
+                for pattern in allowed_patterns
+            )
+        )
+    return _restricted_assignment_schemes_single(allowed_patterns, order=order)
+
+
+def _restricted_assignment_schemes_single(
+    allowed_patterns: object,
+    *,
+    order: Literal["by_groups", "rgs"],
+) -> tuple[AssignmentScheme, ...]:
+    """Generate restricted schemes for one component type."""
+
+    patterns = _pattern_matrix(allowed_patterns, "allowed_patterns")
+    if patterns.size == 0:
+        return ()
     allowed = {tuple(np.flatnonzero(row).tolist()) for row in patterns if np.any(row)}
     result = tuple(
         scheme
@@ -251,8 +390,9 @@ def canonicalize_assignment_with_arrays(
     return assignment, tuple(reordered)
 
 
+@overload
 def assignment_schemes_from_commonality(
-    patterns: object,
+    patterns: BoolArray,
     *,
     is_valid: object | None = None,
     assignment_schemes: Sequence[AssignmentScheme] | None = None,
@@ -260,6 +400,40 @@ def assignment_schemes_from_commonality(
     cadence_removal: int = 10,
     order: Literal["by_groups", "rgs"] = "by_groups",
 ) -> tuple[AssignmentScheme, ...]:
+    """Filter assignment schemes for one component type."""
+
+    ...
+
+
+@overload
+def assignment_schemes_from_commonality(
+    patterns: Sequence[object],
+    *,
+    is_valid: object | None = None,
+    assignment_schemes: ComponentAssignmentSchemes
+    | Sequence[Sequence[AssignmentScheme] | None]
+    | None = None,
+    unspecified_are_invalid: bool = True,
+    cadence_removal: int = 10,
+    order: Literal["by_groups", "rgs"] = "by_groups",
+) -> ComponentAssignmentSchemes:
+    """Filter assignment schemes for multiple component types."""
+
+    ...
+
+
+def assignment_schemes_from_commonality(
+    patterns: object,
+    *,
+    is_valid: object | None = None,
+    assignment_schemes: Sequence[AssignmentScheme]
+    | ComponentAssignmentSchemes
+    | Sequence[Sequence[AssignmentScheme] | None]
+    | None = None,
+    unspecified_are_invalid: bool = True,
+    cadence_removal: int = 10,
+    order: Literal["by_groups", "rgs"] = "by_groups",
+) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
     """Filter assignment schemes using valid and invalid sharing patterns.
 
     A pattern is satisfied when all selected product variants use the same
@@ -269,6 +443,134 @@ def assignment_schemes_from_commonality(
     eager filtering has the same output regardless of cadence.
     """
 
+    if _is_component_pattern_sequence(patterns):
+        assert isinstance(patterns, Sequence)
+        component_patterns = tuple(patterns)
+        validity = _validity_by_component(is_valid, len(component_patterns))
+        candidates = _assignments_by_component(
+            assignment_schemes,
+            len(component_patterns),
+        )
+        return ComponentAssignmentSchemes(
+            tuple(
+                _assignment_schemes_from_commonality_single(
+                    component_pattern,
+                    is_valid=validity[index],
+                    assignment_schemes=candidates[index],
+                    unspecified_are_invalid=unspecified_are_invalid,
+                    cadence_removal=cadence_removal,
+                    order=order,
+                )
+                for index, component_pattern in enumerate(component_patterns)
+            )
+        )
+    if isinstance(assignment_schemes, ComponentAssignmentSchemes):
+        raise TypeError("single-component patterns require a flat assignment sequence")
+    return _assignment_schemes_from_commonality_single(
+        patterns,
+        is_valid=is_valid,
+        assignment_schemes=_flat_assignment_schemes(assignment_schemes),
+        unspecified_are_invalid=unspecified_are_invalid,
+        cadence_removal=cadence_removal,
+        order=order,
+    )
+
+
+def _validity_by_component(
+    is_valid: object | None,
+    number_components: int,
+) -> tuple[object | None, ...]:
+    """Normalize shared or per-component validity arrays."""
+
+    if is_valid is None:
+        return (None,) * number_components
+    if isinstance(is_valid, np.ndarray):
+        if is_valid.size == 0:
+            return (None,) * number_components
+        if is_valid.ndim == 1:
+            return (is_valid,) * number_components
+        if is_valid.ndim == 2 and is_valid.shape[0] == number_components:
+            return tuple(is_valid[index] for index in range(number_components))
+        raise ValueError("is_valid must be shared or contain one vector per component")
+    if not isinstance(is_valid, Sequence) or isinstance(is_valid, (str, bytes)):
+        raise TypeError("is_valid must be an array or a sequence of arrays")
+    entries = tuple(is_valid)
+    if not entries:
+        return (None,) * number_components
+    if all(isinstance(value, (bool, np.bool_)) for value in entries):
+        shared = np.asarray(entries, dtype=np.bool_)
+        return (shared,) * number_components
+    if len(entries) == 1:
+        return entries * number_components
+    if len(entries) != number_components:
+        raise ValueError("is_valid must contain one entry per component type")
+    return entries
+
+
+def _assignments_by_component(
+    assignment_schemes: Sequence[AssignmentScheme]
+    | ComponentAssignmentSchemes
+    | Sequence[Sequence[AssignmentScheme] | None]
+    | None,
+    number_components: int,
+) -> tuple[Sequence[AssignmentScheme] | None, ...]:
+    """Normalize independently supplied component assignment schemes."""
+
+    if assignment_schemes is None:
+        return (None,) * number_components
+    if isinstance(assignment_schemes, ComponentAssignmentSchemes):
+        entries: tuple[Sequence[AssignmentScheme] | None, ...] = (
+            assignment_schemes.schemes_by_component
+        )
+    else:
+        raw = tuple(assignment_schemes)
+        if raw and isinstance(raw[0], AssignmentScheme):
+            raise ValueError(
+                "multi-component patterns require one assignment sequence per component"
+            )
+        entries_list: list[Sequence[AssignmentScheme] | None] = []
+        for index, entry in enumerate(raw):
+            if entry is None:
+                entries_list.append(None)
+            elif isinstance(entry, Sequence):
+                flat = _flat_assignment_schemes(entry)
+                entries_list.append(flat if flat else None)
+            else:
+                raise TypeError(
+                    f"assignment_schemes[{index}] must be an assignment sequence or None"
+                )
+        entries = tuple(entries_list)
+    if len(entries) != number_components:
+        raise ValueError("assignment_schemes must contain one entry per component type")
+    return entries
+
+
+def _flat_assignment_schemes(
+    assignment_schemes: Sequence[AssignmentScheme]
+    | Sequence[Sequence[AssignmentScheme] | None]
+    | None,
+) -> tuple[AssignmentScheme, ...] | None:
+    """Validate a flat assignment-scheme sequence."""
+
+    if assignment_schemes is None:
+        return None
+    entries = tuple(assignment_schemes)
+    if any(not isinstance(entry, AssignmentScheme) for entry in entries):
+        raise TypeError("assignment_schemes must be a flat AssignmentScheme sequence")
+    return tuple(entry for entry in entries if isinstance(entry, AssignmentScheme))
+
+
+def _assignment_schemes_from_commonality_single(
+    patterns: object,
+    *,
+    is_valid: object | None,
+    assignment_schemes: Sequence[AssignmentScheme] | None,
+    unspecified_are_invalid: bool,
+    cadence_removal: int,
+    order: Literal["by_groups", "rgs"],
+) -> tuple[AssignmentScheme, ...]:
+    """Filter assignment schemes for one component type."""
+
     if (
         isinstance(cadence_removal, bool)
         or not isinstance(cadence_removal, int)
@@ -276,19 +578,20 @@ def assignment_schemes_from_commonality(
     ):
         raise ValueError("cadence_removal must be a positive integer")
 
-    values = np.asarray(patterns)
-    if values.ndim != 2 or np.any((values != 0) & (values != 1)):
-        raise ValueError("patterns must be a two-dimensional binary matrix")
-    binary = np.asarray(values, dtype=np.bool_)
+    binary = _pattern_matrix(patterns)
+    if binary.size == 0:
+        return ()
     if is_valid is None:
         valid = np.ones(binary.shape[0], dtype=np.bool_)
     else:
         valid = np.asarray(is_valid, dtype=np.bool_)
+        if valid.size == 0:
+            valid = np.ones(binary.shape[0], dtype=np.bool_)
         if valid.shape != (binary.shape[0],):
             raise ValueError("is_valid must contain one flag per pattern")
     candidates = (
         tuple(assignment_schemes)
-        if assignment_schemes is not None
+        if assignment_schemes is not None and len(assignment_schemes) > 0
         else all_assignment_schemes(binary.shape[1], order=order)
     )
     invalid = [row for row in binary[~valid]]
@@ -322,15 +625,81 @@ def assignment_schemes_from_commonality(
     return tuple(scheme for scheme in candidates if allowed(scheme))
 
 
+@overload
 def vectors_for_assignment_scheme(
+    patterns: BoolArray,
+    assignment: AssignmentScheme,
+    *pattern_values: object,
+) -> tuple[np.ndarray, ...]:
+    """Pack one component type for one assignment scheme."""
+
+    ...
+
+
+@overload
+def vectors_for_assignment_scheme(
+    patterns: Sequence[object],
+    assignment: Sequence[AssignmentScheme],
+    *pattern_values: object,
+) -> ComponentAssignmentVectorization:
+    """Pack multiple component types for one assignment each."""
+
+    ...
+
+
+def vectors_for_assignment_scheme(
+    patterns: object,
+    assignment: AssignmentScheme | Sequence[AssignmentScheme],
+    *pattern_values: object,
+) -> tuple[np.ndarray, ...] | ComponentAssignmentVectorization:
+    """Pack values for one assignment per represented component type.
+
+    Single-component inputs preserve the tuple-of-arrays return.  For a
+    sequence of component pattern matrices, every pattern-value input must be
+    a sequence with one matrix per component and the result is explicitly
+    grouped by component.
+    """
+
+    if _is_component_pattern_sequence(patterns):
+        assert isinstance(patterns, Sequence)
+        component_patterns = tuple(patterns)
+        if isinstance(assignment, AssignmentScheme):
+            raise ValueError("multi-component patterns require one assignment per component")
+        component_assignments = tuple(assignment)
+        if len(component_assignments) != len(component_patterns):
+            raise ValueError("assignment must contain one scheme per component type")
+        values_by_input = _pattern_values_by_component(
+            pattern_values,
+            len(component_patterns),
+        )
+        components = tuple(
+            AssignmentVectorization(
+                (component_assignment,),
+                (
+                    _vectors_for_assignment_scheme_single(
+                        component_patterns[index],
+                        component_assignment,
+                        *(values[index] for values in values_by_input),
+                    ),
+                ),
+            )
+            for index, component_assignment in enumerate(component_assignments)
+        )
+        return ComponentAssignmentVectorization(components)
+    if not isinstance(assignment, AssignmentScheme):
+        raise TypeError("single-component patterns require one AssignmentScheme")
+    return _vectors_for_assignment_scheme_single(patterns, assignment, *pattern_values)
+
+
+def _vectors_for_assignment_scheme_single(
     patterns: object,
     assignment: AssignmentScheme,
     *pattern_values: object,
 ) -> tuple[np.ndarray, ...]:
-    """Reorganize pattern-row values into sequential assignment-group blocks."""
+    """Pack pattern values for one component and one assignment."""
 
-    binary = np.asarray(patterns, dtype=np.bool_)
-    if binary.ndim != 2 or binary.shape[1] != len(assignment.groups):
+    binary = _pattern_matrix(patterns)
+    if binary.shape[1] != len(assignment.groups):
         raise ValueError("patterns must be a binary matrix matching assignment width")
     row_by_pattern: dict[tuple[bool, ...], int] = {}
     for row, pattern in enumerate(binary):
@@ -353,11 +722,63 @@ def vectors_for_assignment_scheme(
     return tuple(outputs)
 
 
+def _pattern_values_by_component(
+    pattern_values: tuple[object, ...],
+    number_components: int,
+) -> tuple[tuple[object, ...], ...]:
+    """Validate the outer component dimension of every pattern-value input."""
+
+    normalized: list[tuple[object, ...]] = []
+    for value in pattern_values:
+        if isinstance(value, (np.ndarray, str, bytes)):
+            raise TypeError(
+                "multi-component pattern values must contain one matrix per component"
+            )
+        if not isinstance(value, Sequence):
+            raise TypeError(
+                "multi-component pattern values must contain one matrix per component"
+            )
+        entries = tuple(value)
+        if len(entries) != number_components:
+            raise ValueError(
+                "pattern values must contain one matrix per component type"
+            )
+        normalized.append(entries)
+    return tuple(normalized)
+
+
+@overload
 def vectors_for_assignment_schemes(
-    patterns: object,
+    patterns: BoolArray,
     *pattern_values: object,
     assignments: Sequence[AssignmentScheme] | None = None,
 ) -> AssignmentVectorization:
+    """Pack one component type for several assignments."""
+
+    ...
+
+
+@overload
+def vectors_for_assignment_schemes(
+    patterns: Sequence[object],
+    *pattern_values: object,
+    assignments: ComponentAssignmentSchemes
+    | Sequence[Sequence[AssignmentScheme] | None]
+    | None = None,
+) -> ComponentAssignmentVectorization:
+    """Pack multiple component types for several assignments each."""
+
+    ...
+
+
+def vectors_for_assignment_schemes(
+    patterns: object,
+    *pattern_values: object,
+    assignments: Sequence[AssignmentScheme]
+    | ComponentAssignmentSchemes
+    | Sequence[Sequence[AssignmentScheme] | None]
+    | None = None,
+) -> AssignmentVectorization | ComponentAssignmentVectorization:
     """Pack pattern values for supplied or automatically generated schemes.
 
     When ``assignments`` is omitted, every scheme whose memberships exactly
@@ -365,17 +786,55 @@ def vectors_for_assignment_schemes(
     transformed independently for every scheme.
     """
 
-    binary = np.asarray(patterns)
-    if binary.ndim != 2 or np.any((binary != 0) & (binary != 1)):
-        raise ValueError("patterns must be a two-dimensional binary matrix")
-    normalized = np.asarray(binary, dtype=np.bool_)
+    if _is_component_pattern_sequence(patterns):
+        assert isinstance(patterns, Sequence)
+        component_patterns = tuple(patterns)
+        selected_by_component = _assignments_by_component(
+            assignments,
+            len(component_patterns),
+        )
+        values_by_input = _pattern_values_by_component(
+            pattern_values,
+            len(component_patterns),
+        )
+        components: list[AssignmentVectorization] = []
+        for index, component_pattern in enumerate(component_patterns):
+            selected = selected_by_component[index]
+            component_result = _vectors_for_assignment_schemes_single(
+                component_pattern,
+                *(values[index] for values in values_by_input),
+                assignments=selected,
+            )
+            components.append(component_result)
+        return ComponentAssignmentVectorization(tuple(components))
+    if isinstance(assignments, ComponentAssignmentSchemes):
+        raise TypeError("single-component patterns require a flat assignment sequence")
+    return _vectors_for_assignment_schemes_single(
+        patterns,
+        *pattern_values,
+        assignments=_flat_assignment_schemes(assignments),
+    )
+
+
+def _vectors_for_assignment_schemes_single(
+    patterns: object,
+    *pattern_values: object,
+    assignments: Sequence[AssignmentScheme] | None,
+) -> AssignmentVectorization:
+    """Pack pattern values for all selected schemes of one component type."""
+
+    normalized = _pattern_matrix(patterns)
     selected = (
-        restricted_assignment_schemes(normalized)
-        if assignments is None
+        _restricted_assignment_schemes_single(normalized, order="by_groups")
+        if assignments is None or len(assignments) == 0
         else tuple(assignments)
     )
     packed = tuple(
-        vectors_for_assignment_scheme(normalized, assignment, *pattern_values)
+        _vectors_for_assignment_scheme_single(
+            normalized,
+            assignment,
+            *pattern_values,
+        )
         for assignment in selected
     )
     return AssignmentVectorization(selected, packed)

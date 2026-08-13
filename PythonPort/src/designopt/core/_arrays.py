@@ -6,12 +6,22 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import DTypeLike, NDArray
 
 type FloatArray = NDArray[np.float64]
 type BoolArray = NDArray[np.bool_]
 type IntArray = NDArray[np.int64]
+
+
+def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray[Any]:
+    """Return an owning read-only array snapshot suitable for frozen records."""
+
+    result = np.array(value, dtype=dtype, copy=True)
+    result.setflags(write=False)
+    return result
 
 
 def as_float_array(value: object, *, name: str, ndim: int | None = None) -> FloatArray:

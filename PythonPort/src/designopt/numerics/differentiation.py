@@ -314,6 +314,8 @@ def gradient_from_function_values(
     """
 
     values = np.asarray(function_values, dtype=np.float64)
+    if values.size == 0 and values.shape[0] == 0:
+        return np.empty(0, dtype=np.float64)
     if values.ndim == 1:
         values = values[:, None]
     values = as_samples(values, name="function_values")

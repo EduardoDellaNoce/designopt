@@ -394,12 +394,54 @@ def _record(
         measure_before_trim=measure_before,
         measure_after_trim=measure_after,
         purity=purity,
-        evaluated_samples=samples.copy() if options.save_samples else None,
+        evaluated_samples=(
+            samples.copy()
+            if options.save_evaluated_samples or options.save_samples
+            else None
+        ),
         evaluation=evaluation_data if options.save_evaluation else None,
         labels=labels if options.save_labels else None,
+        evaluation_output=(
+            evaluation_data.metadata
+            if options.save_evaluation_output or options.save_evaluation
+            else None
+        ),
+        design_score=(
+            labels.score.copy()
+            if options.save_design_score or options.save_labels
+            else None
+        ),
+        is_good_performance=(
+            labels.is_good_performance.copy()
+            if options.save_is_good_performance or options.save_labels
+            else None
+        ),
+        is_physically_feasible=(
+            labels.is_physically_feasible.copy()
+            if options.save_is_physically_feasible or options.save_labels
+            else None
+        ),
+        is_acceptable=(
+            labels.is_acceptable.copy()
+            if options.save_is_acceptable or options.save_labels
+            else None
+        ),
+        is_useful=(
+            labels.is_useful.copy()
+            if options.save_is_useful or options.save_labels
+            else None
+        ),
         timings=timings,
-        box_before_trim=before if options.save_spaces else None,
-        box_after_trim=after if options.save_spaces else None,
+        box_before_trim=(
+            before
+            if options.save_candidate_box_before_trim or options.save_spaces
+            else None
+        ),
+        box_after_trim=(
+            after
+            if options.save_candidate_box_after_trim or options.save_spaces
+            else None
+        ),
     )
 
 
@@ -486,6 +528,19 @@ def optimize_box(
             joint_count = int(np.count_nonzero(labels.is_acceptable_and_useful))
             purity = acceptable_count / requested if requested else 0.0
             useful_fraction = useful_count / requested if requested else 0.0
+            if config.allows_logging("debug"):
+                _LOGGER.debug(
+                    "box SSO %s iteration %d counts: samples=%d good=%d "
+                    "physically_feasible=%d acceptable=%d useful=%d joint=%d",
+                    phase.value,
+                    iteration + 1,
+                    requested,
+                    int(np.count_nonzero(labels.is_good_performance)),
+                    int(np.count_nonzero(labels.is_physically_feasible)),
+                    acceptable_count,
+                    useful_count,
+                    joint_count,
+                )
             measure_before = float(measure_fn(before, useful_fraction))
             rollback = (
                 acceptable_count == 0
@@ -497,6 +552,13 @@ def optimize_box(
                     and purity < config.minimum_purity_reset
                 )
             )
+            if rollback and config.allows_logging("warn"):
+                _LOGGER.warning(
+                    "box SSO %s iteration %d kept the prior box because the "
+                    "sample was unsuitable for trimming",
+                    phase.value,
+                    iteration + 1,
+                )
             start = perf_counter()
             after, measure_after = current, current_measure
             if not rollback:

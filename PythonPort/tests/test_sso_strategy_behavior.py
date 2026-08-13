@@ -119,7 +119,14 @@ class RecordingComponentTrimmer:
         points = np.asarray(samples, dtype=float)
         viable = np.asarray(is_viable, dtype=bool)
         self.calls.append((points.copy(), viable.copy()))
-        measures = np.asarray([float(region.measure) for region in regions])
+        measures = np.asarray(
+            [
+                region.sampling_box.measure
+                if region.measure is None
+                else float(region.measure)
+                for region in regions
+            ]
+        )
         return ComponentTrimResult(tuple(regions), measures, tuple(None for _ in regions))
 
 
@@ -847,8 +854,8 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             normalize_variables=True,
             normalize_growth_direction=True,
         )
-        np.testing.assert_allclose(hull.sampling_box.lower, [0.1, 0.1])
-        np.testing.assert_allclose(hull.sampling_box.upper, [0.9, 0.9])
+        np.testing.assert_allclose(hull.sampling_box.lower, [0.2, 0.2])
+        np.testing.assert_allclose(hull.sampling_box.upper, [0.8, 0.8])
         self.assertGreaterEqual(hull.expanded(0.05).measure, hull.measure)
 
         definition = RegionDefinition(square, np.ones(4, dtype=bool))
@@ -876,7 +883,7 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             include_bounding_box=False,
             distance_to_plane_tolerance=0.0,
         )
-        self.assertTrue(outside_domain.is_inside[0])
+        self.assertFalse(outside_domain.is_inside[0])
         self.assertEqual(planar.expanded(0.05).growth_direction_type, "away-from-center")
 
         for growth_type in (
@@ -907,7 +914,7 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
                 use_3d_operations=True,
                 compute_variant_score=True,
             )
-            self.assertEqual(corner.active_design.shape[0], 5)
+            self.assertEqual(corner.active_design.shape[0], 4)
             self.assertEqual(corner.expanded(0.01).growth_direction_type, growth_type)
 
 

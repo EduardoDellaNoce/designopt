@@ -51,7 +51,7 @@ class ProgramCoefficients:
 
 
 def extract_affine_coefficients(
-    function: BatchedFunction | Sequence[BatchedFunction],
+    function: BatchedFunction | Sequence[BatchedFunction] | None,
     n_dimension: int,
     *,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
@@ -59,6 +59,8 @@ def extract_affine_coefficients(
     """Recover exact affine coefficients from origin and unit-vector evaluations."""
 
     _validate_dimension(n_dimension)
+    if function is None or (isinstance(function, Sequence) and len(function) == 0):
+        return AffineCoefficients(np.empty((0, n_dimension)), np.empty(0))
     points = np.vstack((np.zeros((1, n_dimension)), np.eye(n_dimension)))
     outputs = _evaluate_outputs(function, points, evaluation_adapter)
     result = tuple(
@@ -69,7 +71,7 @@ def extract_affine_coefficients(
 
 
 def extract_quadratic_coefficients(
-    function: BatchedFunction | Sequence[BatchedFunction],
+    function: BatchedFunction | Sequence[BatchedFunction] | None,
     n_dimension: int,
     *,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
@@ -77,6 +79,12 @@ def extract_quadratic_coefficients(
     """Recover exact symmetric quadratic, linear, and constant coefficients."""
 
     _validate_dimension(n_dimension)
+    if function is None or (isinstance(function, Sequence) and len(function) == 0):
+        return QuadraticCoefficients(
+            np.empty((0, n_dimension)),
+            np.empty(0),
+            np.empty((0, n_dimension, n_dimension)),
+        )
     points: list[FloatArray] = [np.zeros(n_dimension)]
     for dimension in range(n_dimension):
         positive = np.zeros(n_dimension)

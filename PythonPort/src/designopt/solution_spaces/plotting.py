@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -18,12 +18,13 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 
+from designopt.core import BottomUpMapping
 from designopt.plotting.boxes import plot_box as plot_box
 from designopt.plotting.boxes import plot_intervals as plot_intervals
 
 from .box import postprocess_box
 from .component import postprocess_components
-from .evaluation import DesignEvaluator, evaluate, label_evaluation
+from .evaluation import DesignEvaluator, MappingEvaluator, evaluate, label_evaluation
 from .models import (
     Box,
     BoxOptimizationResult,
@@ -239,17 +240,20 @@ def plot_region(
 
 @dataclass(frozen=True, slots=True)
 class ProjectionEvaluation:
-    """Evaluated samples and labels for one two-variable projection."""
+    """Evaluated samples, deficits, and labels for one two-variable projection."""
 
     dimensions: tuple[int, int]
     samples: FloatArray
     score: FloatArray
     is_good: np.ndarray
     is_feasible: np.ndarray
+    requirement_violated: np.ndarray
+    design_space: Box
+    solution_box: Box
 
 
 def evaluate_selective_projection(
-    evaluator: DesignEvaluator,
+    evaluator: DesignEvaluator | BottomUpMapping,
     solution_box: Box,
     design_space: Box,
     *,
@@ -257,8 +261,17 @@ def evaluate_selective_projection(
     number_samples: int = 3_000,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     rng: np.random.Generator | None = None,
+    sampling_method: Callable[..., object] | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+    marker_colors_criterion: Literal["worst", "random"] = "worst",
+    performance_active: object | None = None,
+    physical_feasibility_active: object | None = None,
+    performance_measure_lower_limit: float | FloatArray | None = None,
+    performance_measure_upper_limit: float | FloatArray | None = None,
+    physical_feasibility_lower_limit: float | FloatArray = -np.inf,
+    physical_feasibility_upper_limit: float | FloatArray = 0.0,
 ) -> tuple[ProjectionEvaluation, ...]:
-    """Evaluate selected two-variable projections around a solution box."""
+    """Evaluate selected projections with configurable sampling and requirement masks."""
 
     generator = np.random.default_rng() if rng is None else rng
     pairs = (
@@ -266,66 +279,202 @@ def evaluate_selective_projection(
         if desired_pairs is None
         else desired_pairs
     )
+    if (
+        isinstance(number_samples, bool)
+        or not isinstance(number_samples, int)
+        or number_samples < 1
+    ):
+        raise ValueError("number_samples must be a positive integer")
+    if marker_colors_criterion not in {"worst", "random"}:
+        raise ValueError("marker_colors_criterion must be 'worst' or 'random'")
+    for pair in pairs:
+        if (
+            len(pair) != 2
+            or pair[0] == pair[1]
+            or min(pair) < 0
+            or max(pair) >= design_space.dimension
+        ):
+            raise ValueError("desired_pairs must contain distinct valid zero-based indices")
+    option_values = {} if sampling_options is None else dict(sampling_options)
+    effective_evaluator = cast(DesignEvaluator, evaluator)
+    if hasattr(evaluator, "response"):
+        if performance_measure_lower_limit is None or performance_measure_upper_limit is None:
+            raise ValueError(
+                "performance measure limits are required when evaluator is a bottom-up mapping"
+            )
+        effective_evaluator = MappingEvaluator(
+            cast(BottomUpMapping, evaluator),
+            performance_lower=performance_measure_lower_limit,
+            performance_upper=performance_measure_upper_limit,
+            physical_lower=physical_feasibility_lower_limit,
+            physical_upper=physical_feasibility_upper_limit,
+        )
     output: list[ProjectionEvaluation] = []
     for pair in pairs:
-        samples = generator.uniform(
-            solution_box.lower,
-            solution_box.upper,
-            (number_samples, design_space.dimension),
+        lower = solution_box.lower.copy()
+        upper = solution_box.upper.copy()
+        lower[list(pair)] = design_space.lower[list(pair)]
+        upper[list(pair)] = design_space.upper[list(pair)]
+        projection_box = Box(lower, upper)
+        if sampling_method is None:
+            samples = generator.uniform(lower, upper, (number_samples, design_space.dimension))
+        else:
+            samples = np.asarray(
+                sampling_method(projection_box, number_samples, rng=generator, **option_values),
+                dtype=np.float64,
+            )
+        if samples.shape != (number_samples, design_space.dimension) or np.any(
+            ~np.isfinite(samples)
+        ):
+            raise ValueError("sampling_method must return the requested finite sample-major array")
+        evaluation = evaluate(effective_evaluator, samples)
+        labels = label_evaluation(evaluation, requirement_space)
+        performance = np.asarray(evaluation.performance_deficit, dtype=np.float64)
+        physical = np.asarray(evaluation.physical_feasibility_deficit, dtype=np.float64)
+        performance_mask = _active_requirement_mask(
+            performance_active,
+            performance.shape[1],
+            "performance_active",
         )
-        samples[:, pair[0]] = generator.uniform(
-            design_space.lower[pair[0]], design_space.upper[pair[0]], number_samples
+        physical_mask = _active_requirement_mask(
+            physical_feasibility_active,
+            physical.shape[1],
+            "physical_feasibility_active",
         )
-        samples[:, pair[1]] = generator.uniform(
-            design_space.lower[pair[1]], design_space.upper[pair[1]], number_samples
-        )
-        labels = label_evaluation(evaluate(evaluator, samples), requirement_space)
+        active_performance = performance.copy()
+        active_performance[:, ~performance_mask] = 0.0
+        active_physical = physical.copy()
+        active_physical[:, ~physical_mask] = 0.0
+        is_good = np.all(active_performance <= 0.0, axis=1)
+        is_feasible = np.all(active_physical <= 0.0, axis=1)
+        requirement_violated = np.zeros(number_samples, dtype=np.int64)
+        bad_indices = np.flatnonzero(~is_good)
+        if bad_indices.size:
+            if marker_colors_criterion == "worst":
+                requirement_violated[bad_indices] = (
+                    np.argmax(active_performance[bad_indices], axis=1) + 1
+                )
+            else:
+                for index in bad_indices:
+                    violated = np.flatnonzero(active_performance[index] > 0.0)
+                    requirement_violated[index] = int(generator.choice(violated)) + 1
         output.append(
             ProjectionEvaluation(
                 pair,
                 samples,
                 labels.score,
-                labels.is_good_performance,
-                labels.is_physically_feasible,
+                is_good,
+                is_feasible,
+                requirement_violated,
+                design_space,
+                solution_box,
             )
         )
     return tuple(output)
 
 
-def plot_projection(axes: Axes, projection: ProjectionEvaluation) -> tuple[PathCollection, ...]:
-    """Plot bad, infeasible, and acceptable samples for one projection."""
+def _active_requirement_mask(value: object | None, size: int, name: str) -> np.ndarray:
+    """Validate one optional active-requirement mask."""
+
+    if value is None:
+        return np.ones(size, dtype=bool)
+    mask = np.asarray(value)
+    if mask.dtype != np.bool_ or mask.shape != (size,):
+        raise ValueError(f"{name} must be a boolean vector matching the deficit columns")
+    return np.asarray(mask, dtype=bool)
+
+
+def plot_projection(
+    axes: Axes,
+    projection: ProjectionEvaluation,
+    *,
+    axes_labels: tuple[str, str] | None = None,
+    requirement_colors: Sequence[object] | object = "C3",
+    plot_intervals: bool = True,
+    good_options: Mapping[str, Any] | None = None,
+    bad_options: Mapping[str, Any] | None = None,
+    infeasible_options: Mapping[str, Any] | None = None,
+    interval_options: Mapping[str, Any] | None = None,
+    box_options: Mapping[str, Any] | None = None,
+    axis_label_options: Mapping[str, Any] | None = None,
+    fix_navigation: bool = True,
+) -> tuple[PathCollection, ...]:
+    """Plot requirement-specific, infeasible, and acceptable projection samples."""
 
     x, y = projection.dimensions
-    bad = ~projection.is_good
     infeasible = ~projection.is_feasible
     good = projection.is_good & projection.is_feasible
-    return (
-        axes.scatter(
-            projection.samples[bad, x],
-            projection.samples[bad, y],
-            c="C3",
-            s=8,
-            label="bad",
-        ),
-        axes.scatter(
+    artists: list[PathCollection] = []
+    infeasible_style = {"c": "0.6", "s": 24, "marker": "o", "label": "infeasible"}
+    infeasible_style.update({} if infeasible_options is None else infeasible_options)
+    artists.append(
+        cast(Any, axes).scatter(
             projection.samples[infeasible, x],
             projection.samples[infeasible, y],
-            c="0.6",
-            s=8,
-            label="infeasible",
-        ),
-        axes.scatter(
+            **infeasible_style,
+        )
+    )
+    violated = projection.requirement_violated
+    number_requirements = int(np.max(violated, initial=0))
+    colors = (
+        tuple(requirement_colors)
+        if isinstance(requirement_colors, Sequence) and not isinstance(requirement_colors, str)
+        else (requirement_colors,)
+    )
+    bad_style = {"s": 24, "marker": "x"}
+    bad_style.update({} if bad_options is None else bad_options)
+    for requirement in range(1, number_requirements + 1):
+        mask = violated == requirement
+        style: dict[str, Any] = {
+            "c": colors[min(requirement - 1, len(colors) - 1)],
+            "label": f"requirement {requirement}",
+            **bad_style,
+        }
+        artists.append(
+            cast(Any, axes).scatter(
+                projection.samples[mask, x],
+                projection.samples[mask, y],
+                **style,
+            )
+        )
+    good_style = {"c": "C2", "s": 18, "marker": ".", "label": "good"}
+    good_style.update({} if good_options is None else good_options)
+    artists.append(
+        cast(Any, axes).scatter(
             projection.samples[good, x],
             projection.samples[good, y],
-            c="C2",
-            s=8,
-            label="good",
-        ),
+            **good_style,
+        )
     )
+    axes.set_xlim(projection.design_space.lower[x], projection.design_space.upper[x])
+    axes.set_ylim(projection.design_space.lower[y], projection.design_space.upper[y])
+    if axes_labels is not None:
+        labels_style = {} if axis_label_options is None else dict(axis_label_options)
+        axes.set_xlabel(axes_labels[0], **labels_style)
+        axes.set_ylabel(axes_labels[1], **labels_style)
+    interval_style = {"linestyle": "--", "color": "black", "linewidth": 1.5}
+    interval_style.update({} if interval_options is None else interval_options)
+    if plot_intervals:
+        for limit in (projection.solution_box.lower[x], projection.solution_box.upper[x]):
+            cast(Any, axes).axvline(limit, **interval_style)
+        for limit in (projection.solution_box.lower[y], projection.solution_box.upper[y]):
+            cast(Any, axes).axhline(limit, **interval_style)
+    plot_box(
+        axes,
+        Box(
+            projection.solution_box.lower[[x, y]],
+            projection.solution_box.upper[[x, y]],
+        ),
+        **({"color": "black", "line_width": 2.0} if box_options is None else box_options),
+    )
+    if fix_navigation:
+        axes.set_navigate(False)
+    axes.grid(False)
+    return tuple(artists)
 
 
 def plot_selective_projection(
-    evaluator: DesignEvaluator,
+    evaluator: DesignEvaluator | BottomUpMapping,
     solution_box: Box,
     design_space: Box,
     *,
@@ -333,8 +482,18 @@ def plot_selective_projection(
     number_samples: int = 3_000,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     rng: np.random.Generator | None = None,
+    sampling_method: Callable[..., object] | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+    marker_colors_criterion: Literal["worst", "random"] = "worst",
+    performance_active: object | None = None,
+    physical_feasibility_active: object | None = None,
+    performance_measure_lower_limit: float | FloatArray | None = None,
+    performance_measure_upper_limit: float | FloatArray | None = None,
+    physical_feasibility_lower_limit: float | FloatArray = -np.inf,
+    physical_feasibility_upper_limit: float | FloatArray = 0.0,
     columns: int = 2,
     figure_options: Mapping[str, Any] | None = None,
+    projection_options: Mapping[str, Any] | None = None,
 ) -> tuple[Figure, tuple[ProjectionEvaluation, ...]]:
     """Evaluate and plot every requested two-variable design-space projection."""
 
@@ -346,6 +505,15 @@ def plot_selective_projection(
         number_samples=number_samples,
         requirement_space=requirement_space,
         rng=rng,
+        sampling_method=sampling_method,
+        sampling_options=sampling_options,
+        marker_colors_criterion=marker_colors_criterion,
+        performance_active=performance_active,
+        physical_feasibility_active=physical_feasibility_active,
+        performance_measure_lower_limit=performance_measure_lower_limit,
+        performance_measure_upper_limit=performance_measure_upper_limit,
+        physical_feasibility_lower_limit=physical_feasibility_lower_limit,
+        physical_feasibility_upper_limit=physical_feasibility_upper_limit,
     )
     if not projections:
         raise ValueError("at least one projection pair is required")
@@ -359,7 +527,11 @@ def plot_selective_projection(
         **({} if figure_options is None else figure_options),
     )
     for axes, projection in zip(axes_array.flat, projections, strict=False):
-        plot_projection(axes, projection)
+        plot_projection(
+            axes,
+            projection,
+            **({} if projection_options is None else projection_options),
+        )
         first, second = projection.dimensions
         axes.set(
             xlabel=f"x{first}",

@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -297,6 +297,7 @@ def find_uncertainty_score(
     *,
     measure_choice: str | int = "solution",
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_options: Mapping[str, object] | None = None,
     number_candidate_samples: int = 100_000,
     number_neighbor_evaluations: int = 3,
     rng: np.random.Generator | None = None,
@@ -349,7 +350,12 @@ def find_uncertainty_score(
     )
     generator = np.random.default_rng() if rng is None else rng
     candidates = np.asarray(
-        sampling_function(sampling_box, number_candidate_samples, generator),
+        sampling_function(
+            sampling_box,
+            number_candidate_samples,
+            generator,
+            **dict(sampling_options or {}),
+        ),
         dtype=float,
     )
     if (

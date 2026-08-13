@@ -156,6 +156,7 @@ def pareto_search(
         final_population=population,
         final_population_objectives=objectives,
         final_population_constraints=constraints,
+        initial_feasible_design=problem.initial_design.copy(),
         history=tuple(history),
     )
 

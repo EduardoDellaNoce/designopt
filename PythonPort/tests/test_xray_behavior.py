@@ -25,6 +25,7 @@ from designopt.solution_spaces import (
     XRaySession,
     solution_space_box_xray_create_gui,
     solution_space_box_xray_excel_file_parser,
+    wrap_text_to_limit,
 )
 
 
@@ -39,6 +40,18 @@ def _variables() -> tuple[DesignVariable, ...]:
         DesignVariable("x", 0, 10, 2, 8, description="first", unit="m"),
         DesignVariable("y", -1, 1, -0.5, 0.5, display_name="Y"),
     )
+
+
+def test_wrap_text_to_limit_breaks_at_spaces_and_keeps_long_words() -> None:
+    """Text wraps at spaces, preserves long words, and validates the width."""
+
+    assert wrap_text_to_limit("alpha beta gamma", 10) == "alpha beta\ngamma"
+    assert wrap_text_to_limit("short text", 20) == "short text"
+    assert wrap_text_to_limit("", 5) == ""
+    assert wrap_text_to_limit("encyclopedia x", 5) == "encyclopedia\nx"
+    for invalid in (0, -1, 1.5, np.inf, np.nan, "five", True):
+        with pytest.raises(ValueError, match="positive integer"):
+            wrap_text_to_limit("text", invalid)  # type: ignore[arg-type]
 
 
 def test_domain_mutation_access_and_option_aliases_are_complete() -> None:

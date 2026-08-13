@@ -20,6 +20,7 @@ from numpy.testing import assert_allclose
 from designopt.engineering import TrussModel, analyze_truss, truss_strain, truss_stress
 from designopt.io import (
     ConsoleLogging,
+    ConsoleLoggingError,
     RunArchive,
     create_run_directory,
     get_date_time,
@@ -100,6 +101,12 @@ class DifferentiationTests(unittest.TestCase):
         assert isinstance(result, tuple)
         assert_allclose(result[0].values, [[[2.0, 4.0]]], atol=1e-8)
         self.assertEqual(result[1].values.shape, (1, 0, 2))
+
+    def test_pre_evaluated_empty_values_return_empty_gradient(self) -> None:
+        """The public reuse helper returns an empty gradient for empty function values."""
+
+        result = gradient_from_function_values([], False, [1.0], [[0.1]])
+        self.assertEqual(result.shape, (0,))
 
     def test_hessian_quadratic(self) -> None:
         matrix = np.array([[2.0, 0.5], [0.5, 3.0]])
@@ -189,6 +196,19 @@ class CoefficientTests(unittest.TestCase):
         assert_allclose(coefficients.linear[0], [3.0, 4.0])
         assert_allclose(coefficients.constant, [5.0])
 
+    def test_empty_function_returns_typed_empty_coefficients(self) -> None:
+        """Absent coefficient callbacks produce empty typed records."""
+
+        affine = extract_affine_coefficients(None, 3)
+        quadratic = extract_quadratic_coefficients([], 3)
+        assert not isinstance(affine, tuple)
+        assert not isinstance(quadratic, tuple)
+        self.assertEqual(affine.linear.shape, (0, 3))
+        self.assertEqual(affine.constant.shape, (0,))
+        self.assertEqual(quadratic.quadratic.shape, (0, 3, 3))
+        self.assertEqual(quadratic.linear.shape, (0, 3))
+        self.assertEqual(quadratic.constant.shape, (0,))
+
     def test_standard_form_program_extraction_and_validation(self) -> None:
         """Numeric probes recover the standard-form coefficients and validate the model."""
 
@@ -271,6 +291,19 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
         logger = ConsoleLogging("info", [stream])
         logger.info("value=%d", 4)
         self.assertEqual(stream.getvalue(), "value=4")
+        diagnostic_stream = StringIO()
+        diagnostic_logger = ConsoleLogging("warn", [diagnostic_stream])
+        diagnostic_logger.warn("ConsoleLoggingTest:Warning", "warning value=%d", 4)
+        self.assertEqual(diagnostic_stream.getvalue(), "warning value=4")
+        diagnostic_logger.warn("time: %s", "now")
+        self.assertEqual(diagnostic_stream.getvalue(), "warning value=4time: now")
+        with self.assertRaisesRegex(ConsoleLoggingError, "error value=9") as raised:
+            diagnostic_logger.error("ConsoleLoggingTest:Error", "error value=%d", 9)
+        self.assertEqual(raised.exception.diagnostic_identifier, "ConsoleLoggingTest:Error")
+        self.assertEqual(
+            diagnostic_stream.getvalue(),
+            "warning value=4time: nowerror value=9",
+        )
         with (
             tempfile.TemporaryDirectory() as temporary,
             save_diary_files("case", root=temporary, start_diary=False) as archive,
@@ -324,6 +357,29 @@ class TrussTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             analyze_truss(model)
+
+    def test_fractional_and_nonfinite_connectivity_are_rejected(self) -> None:
+        """Mechanics entry points reject node indices before integer casting."""
+
+        positions = np.array([[0.0], [1.0]])
+        displacements = np.array([[0.0], [0.1]])
+        for connectivity in (
+            np.array([[0.0, 1.9]]),
+            np.array([[0.0, np.nan]]),
+            np.array([[0.0, np.inf]]),
+        ):
+            with self.subTest(connectivity=connectivity), self.assertRaises(ValueError):
+                truss_strain(positions, displacements, connectivity)
+
+        with self.assertRaises(ValueError):
+            TrussModel(
+                node_positions=positions,
+                connectivity=np.array([[0.0, 1.9]]),
+                cross_section_areas=1.0,
+                young_moduli=1.0,
+                node_forces=np.zeros((2, 1)),
+                prescribed_displacements=np.array([[0.0], [np.nan]]),
+            )
 
 
 if __name__ == "__main__":

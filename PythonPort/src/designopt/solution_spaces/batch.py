@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import numpy as np
 
@@ -63,8 +63,31 @@ class BatchCase:
     options: Mapping[str, object]
 
     def __post_init__(self) -> None:
-        if not self.id:
+        if not isinstance(self.id, str) or not self.id:
             raise ValueError("batch case ID must not be empty")
+        if not isinstance(self.reference_id, str):
+            raise TypeError("batch case reference_id must be a string")
+        if not isinstance(self.options, Mapping):
+            raise TypeError("batch case options must be a mapping")
+        if any(not isinstance(name, str) for name in self.options):
+            raise TypeError("batch case option names must be strings")
+
+
+class ZeroArgumentEvaluatorFactory(Protocol):
+    """Factory creating a fresh evaluator without case context."""
+
+    def __call__(self) -> DesignEvaluator:
+        """Return a fresh design evaluator."""
+
+
+class CaseEvaluatorFactory(Protocol):
+    """Factory creating a fresh evaluator for one batch case."""
+
+    def __call__(self, case: BatchCase) -> DesignEvaluator:
+        """Return a fresh design evaluator configured for ``case``."""
+
+
+type BatchEvaluatorFactory = ZeroArgumentEvaluatorFactory | CaseEvaluatorFactory
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,21 +180,65 @@ def read_batch_cases(filename: str | Path) -> tuple[BatchCase, ...]:
     )
 
 
+def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
+    """Materialize and validate a batch-case sequence before any run starts."""
+
+    if isinstance(cases, (str, bytes)) or not isinstance(cases, Sequence):
+        raise TypeError("cases must be a sequence of BatchCase instances")
+    processed = tuple(cases)
+    for index, case in enumerate(processed):
+        if not isinstance(case, BatchCase):
+            raise TypeError(f"cases[{index}] must be a BatchCase instance")
+    return processed
+
+
+def _create_evaluator(
+    factory: BatchEvaluatorFactory,
+    case: BatchCase,
+) -> DesignEvaluator:
+    """Invoke a zero-argument or case-aware factory without masking failures."""
+
+    try:
+        signature = inspect.signature(factory)
+    except (TypeError, ValueError) as error:
+        raise TypeError("evaluator_factory must expose an inspectable call signature") from error
+    try:
+        signature.bind(case)
+    except TypeError:
+        try:
+            signature.bind()
+        except TypeError as error:
+            raise TypeError(
+                "evaluator_factory must accept either zero arguments or one BatchCase"
+            ) from error
+        evaluator = cast(ZeroArgumentEvaluatorFactory, factory)()
+    else:
+        evaluator = cast(CaseEvaluatorFactory, factory)(case)
+    if not isinstance(evaluator, DesignEvaluator):
+        raise TypeError("evaluator_factory must return a DesignEvaluator")
+    return evaluator
+
+
 def run_batch(
     cases: Sequence[BatchCase],
     runner: Callable[..., object],
     *,
     fixed_options: Mapping[str, object] | None = None,
-    evaluator_factory: Callable[[BatchCase], object] | None = None,
+    evaluator_factory: BatchEvaluatorFactory | None = None,
     seed: int | None = None,
 ) -> BatchResult:
     """Run cases with isolated evaluators and identical reproducible RNG starts."""
 
+    processed = _validate_batch_cases(cases)
     fixed = {} if fixed_options is None else dict(fixed_options)
     runs: list[BatchRun] = []
-    for case in cases:
+    for case in processed:
         options = {**fixed, **case.options}
-        evaluator = None if evaluator_factory is None else evaluator_factory(case)
+        evaluator = (
+            None
+            if evaluator_factory is None
+            else _create_evaluator(evaluator_factory, case)
+        )
         result = runner(evaluator=evaluator, rng=np.random.default_rng(seed), **options)
         runs.append(BatchRun(case, result))
     return BatchResult(tuple(runs))
@@ -202,20 +269,20 @@ _OPTION_NAME_ALIASES = {
     "maximum_number_padding_samples": "maximum_padding",
     "use_padding_samples_in_trimming": "use_padding",
     "use_previous_evaluated_samples_consolidation": "reuse_previous_samples",
-    "save_iteration_evaluated_design_samples_data": "save_samples",
-    "save_iteration_evaluation_output_data": "save_evaluation",
-    "save_iteration_design_score_data": "save_labels",
-    "save_iteration_is_good_performance_data": "save_labels",
-    "save_iteration_is_physically_feasible_data": "save_labels",
-    "save_iteration_is_acceptable_data": "save_labels",
-    "save_iteration_is_useful_data": "save_labels",
-    "save_iteration_candidate_box_before_trim_data": "save_spaces",
-    "save_iteration_candidate_box_after_trim_data": "save_spaces",
+    "save_iteration_evaluated_design_samples_data": "save_evaluated_samples",
+    "save_iteration_evaluation_output_data": "save_evaluation_output",
+    "save_iteration_design_score_data": "save_design_score",
+    "save_iteration_is_good_performance_data": "save_is_good_performance",
+    "save_iteration_is_physically_feasible_data": "save_is_physically_feasible",
+    "save_iteration_is_acceptable_data": "save_is_acceptable",
+    "save_iteration_is_useful_data": "save_is_useful",
+    "save_iteration_candidate_box_before_trim_data": "save_candidate_box_before_trim",
+    "save_iteration_candidate_box_after_trim_data": "save_candidate_box_after_trim",
     "save_iteration_padding_samples_used_data": "save_padding_samples",
-    "save_iteration_sampling_box_before_trim_data": "save_spaces",
-    "save_iteration_sampling_box_after_trim_data": "save_spaces",
-    "save_iteration_candidate_spaces_before_trim_data": "save_spaces",
-    "save_iteration_candidate_spaces_after_trim_data": "save_spaces",
+    "save_iteration_sampling_box_before_trim_data": "save_sampling_box_before_trim",
+    "save_iteration_sampling_box_after_trim_data": "save_sampling_box_after_trim",
+    "save_iteration_candidate_spaces_before_trim_data": "save_candidate_regions_before_trim",
+    "save_iteration_candidate_spaces_after_trim_data": "save_candidate_regions_after_trim",
     "save_iteration_all_data": "save_all",
     "random_stream": "random_state",
     "sampling_method_function": "sampler",
@@ -380,16 +447,7 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
             unknown.append(original)
         elif value is not None:
             converted = _enum_value(name, value)
-            normalized_original = re.sub(r"(?<!^)(?=[A-Z])", "_", original).casefold()
-            if normalized_original.startswith("save_iteration_") and name in {
-                "save_samples",
-                "save_evaluation",
-                "save_labels",
-                "save_spaces",
-            }:
-                values[name] = bool(converted) or bool(values.get(name, False))
-            else:
-                values[name] = converted
+            values[name] = converted
     defaults = (
         _DEFAULT_COMPONENT_CALLBACKS
         if option_type is ComponentSsoOptions
@@ -441,8 +499,32 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
             callback_name=callback_name,
         )
     if save_all:
-        values.update(save_samples=True, save_evaluation=True, save_labels=True, save_spaces=True)
-        if option_type is ComponentSsoOptions:
+        values.update(
+            save_evaluated_samples=True,
+            save_evaluation_output=True,
+            save_design_score=True,
+            save_is_good_performance=True,
+            save_is_physically_feasible=True,
+            save_is_acceptable=True,
+            save_is_useful=True,
+            # Preserve the earlier facade's grouped inspection values.
+            save_samples=True,
+            save_evaluation=True,
+            save_labels=True,
+            save_spaces=True,
+        )
+        if option_type is BoxSsoOptions:
+            values.update(
+                save_candidate_box_before_trim=True,
+                save_candidate_box_after_trim=True,
+            )
+        else:
+            values.update(
+                save_sampling_box_before_trim=True,
+                save_sampling_box_after_trim=True,
+                save_candidate_regions_before_trim=True,
+                save_candidate_regions_after_trim=True,
+            )
             save_padding = True
     if save_padding and option_type is ComponentSsoOptions:
         values["save_padding_samples"] = True
@@ -612,7 +694,7 @@ def batch_sso_stochastic_analysis(
     *,
     component_layout: ComponentLayout | None = None,
     fixed_options: Mapping[str, object] | None = None,
-    evaluator_factory: Callable[[BatchCase], DesignEvaluator] | None = None,
+    evaluator_factory: BatchEvaluatorFactory | None = None,
     box_optimizer: Callable[..., BoxOptimizationResult] = optimize_box,
     box_postprocessor: Callable[[BoxOptimizationResult], BoxRunMetrics] = postprocess_box,
     component_optimizer: Callable[..., ComponentOptimizationResult] = optimize_components,
@@ -623,7 +705,13 @@ def batch_sso_stochastic_analysis(
 ) -> BatchSsoResult:
     """Run box or component SSO cases and retain solution, metric, and trace outputs."""
 
-    processed = read_batch_cases(cases) if isinstance(cases, (str, Path)) else tuple(cases)
+    processed = (
+        read_batch_cases(cases)
+        if isinstance(cases, (str, Path))
+        else _validate_batch_cases(cases)
+    )
+    if not isinstance(evaluator, DesignEvaluator):
+        raise TypeError("evaluator must implement the DesignEvaluator protocol")
     fixed = dict(fixed_options or {})
     design_space = Box(
         np.asarray(design_space_lower, dtype=float),
@@ -633,7 +721,11 @@ def batch_sso_stochastic_analysis(
     metrics: list[SsoMetrics] = []
     optimization_results: list[SsoResult] = []
     for case in processed:
-        current_evaluator = evaluator if evaluator_factory is None else evaluator_factory(case)
+        current_evaluator = (
+            evaluator
+            if evaluator_factory is None
+            else _create_evaluator(evaluator_factory, case)
+        )
         if component_layout is None:
             box_options = _build_options(BoxSsoOptions, fixed, case.options)
             generator = _batch_generator(seed, box_options.random_state)

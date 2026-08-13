@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -26,7 +26,6 @@ from designopt.surrogates.models import (
 
 FloatArray = NDArray[np.float64]
 MeasureFunction = Callable[[FloatArray], FloatArray]
-ModelFactory = Callable[[], SurrogateModel]
 AcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
 SamplingFunction = Callable[
     [FloatArray, FloatArray, int, np.random.Generator],
@@ -42,7 +41,20 @@ class BoxSamplingFunction(Protocol):
         design_space: Box,
         number_samples: int,
         rng: np.random.Generator,
+        **options: object,
     ) -> FloatArray: ...
+
+
+class ModelFactory(Protocol):
+    """Construct a surrogate model from native keyword options."""
+
+    def __call__(self, **options: object) -> SurrogateModel: ...
+
+
+def _gaussian_process_model_factory(**options: object) -> SurrogateModel:
+    """Build the native Gaussian-process default from forwarded options."""
+
+    return GaussianProcessSurrogate(**cast(dict[str, Any], options))
 
 
 class UncertaintyOptimizer(Protocol):
@@ -54,6 +66,7 @@ class UncertaintyOptimizer(Protocol):
         design_space: Box,
         starts: FloatArray,
         rng: np.random.Generator,
+        **options: object,
     ) -> FloatArray: ...
 
 
@@ -61,8 +74,13 @@ def uniform_design_box_sampler(
     design_space: Box,
     number_samples: int,
     rng: np.random.Generator,
+    **options: object,
 ) -> FloatArray:
     """Draw uniformly distributed designs from ``design_space``."""
+
+    if options:
+        names = ", ".join(sorted(options))
+        raise TypeError(f"uniform_design_box_sampler got unsupported options: {names}")
 
     return uniform_box_sampler(
         design_space.lower,
@@ -77,6 +95,7 @@ def scipy_uncertainty_optimizer(
     design_space: Box,
     starts: FloatArray,
     rng: np.random.Generator,
+    **options: object,
 ) -> FloatArray:
     """Maximize an acquisition independently from every supplied start."""
 
@@ -91,7 +110,25 @@ def scipy_uncertainty_optimizer(
                 raise ValueError("acquisition must return one finite value per design")
             return -float(value[0])
 
-        result = minimize(objective, start, method="L-BFGS-B", bounds=bounds)
+        method = str(options.get("method", "L-BFGS-B"))
+        minimize_options = options.get("options")
+        if minimize_options is not None and not isinstance(minimize_options, Mapping):
+            raise TypeError("optimizer option 'options' must be a mapping")
+        unexpected = set(options) - {"method", "options", "tol"}
+        if unexpected:
+            names = ", ".join(sorted(unexpected))
+            raise TypeError(f"scipy_uncertainty_optimizer got unsupported options: {names}")
+        tolerance = options.get("tol")
+        if tolerance is not None and not isinstance(tolerance, (int, float)):
+            raise TypeError("optimizer option 'tol' must be numeric")
+        result = minimize(
+            objective,
+            start,
+            method=method,
+            bounds=bounds,
+            tol=None if tolerance is None else float(tolerance),
+            options=None if minimize_options is None else dict(minimize_options),
+        )
         optimized[index] = np.asarray(result.x, dtype=float)
     return optimized
 
@@ -114,6 +151,7 @@ def gaussian_misclassification_acquisition(
     lower_limits: FloatArray,
     upper_limits: FloatArray,
     exploration_factor: float = 0.0,
+    **options: object,
 ) -> FloatArray:
     """Return the largest signed Gaussian limit-crossing margin.
 
@@ -121,6 +159,9 @@ def gaussian_misclassification_acquisition(
     the predicted boundary, and an increasing exploration factor expands the
     uncertainty band. Positive infinity requests pure uncertainty.
     """
+    if options:
+        names = ", ".join(sorted(options))
+        raise TypeError(f"gaussian_misclassification_acquisition got unsupported options: {names}")
     mean = prediction.mean
     if prediction.standard_deviation is None:
         return np.zeros(mean.shape[0])
@@ -473,19 +514,24 @@ def train_bayesian_uncertainty(
     number_initial_evaluations: int = 10,
     measure_choice: str | int = "performance",
     initial_model: SurrogateModel | None = None,
-    model_factory: ModelFactory = GaussianProcessSurrogate,
+    model_factory: ModelFactory = _gaussian_process_model_factory,
+    model_options: Mapping[str, object] | None = None,
     initial_region: Box | None = None,
     initial_region_growth: float = 0.1,
     batch_size: int = 10,
     initial_sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    initial_sampling_options: Mapping[str, object] | None = None,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_options: Mapping[str, object] | None = None,
     optimizer: UncertaintyOptimizer = scipy_uncertainty_optimizer,
+    optimizer_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> BayesianUncertaintyResult:
     """Train one uncertainty-seeking Gaussian-process model for all measures.
 
     One independently optimized design is proposed per model output on every
-    iteration. Callbacks are native Python callables.
+    iteration. Callbacks and options are native Python callables and keyword
+    mappings.
     """
 
     options = BayesianUncertaintyOptions(
@@ -510,14 +556,19 @@ def train_bayesian_uncertainty(
     if initial_model is None:
         initial_designs = _stable_unique_rows(
             _validate_box_sample(
-                initial_sampling_function(region, number_initial_evaluations, generator),
+                initial_sampling_function(
+                    region,
+                    number_initial_evaluations,
+                    generator,
+                    **dict(initial_sampling_options or {}),
+                ),
                 region,
                 expected_rows=number_initial_evaluations,
             )
         )
         initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
         measures = _chosen_measure(initial_evaluation, use_performance)
-        model = model_factory().fit(initial_designs, measures)
+        model = model_factory(**dict(model_options or {})).fit(initial_designs, measures)
         designs = initial_designs.copy()
     else:
         model = initial_model
@@ -531,7 +582,12 @@ def train_bayesian_uncertainty(
         proposed = np.empty((measures.shape[1], design_space.dimension), dtype=float)
         for measure_index in range(measures.shape[1]):
             starts = _validate_box_sample(
-                sampling_function(design_space, batch_size, generator),
+                sampling_function(
+                    design_space,
+                    batch_size,
+                    generator,
+                    **dict(sampling_options or {}),
+                ),
                 design_space,
                 expected_rows=batch_size,
             )
@@ -547,7 +603,13 @@ def train_bayesian_uncertainty(
                 return prediction.standard_deviation[:, index]
 
             optimized = _validate_box_sample(
-                optimizer(acquisition, design_space, starts, generator),
+                optimizer(
+                    acquisition,
+                    design_space,
+                    starts,
+                    generator,
+                    **dict(optimizer_options or {}),
+                ),
                 design_space,
                 expected_rows=batch_size,
             )

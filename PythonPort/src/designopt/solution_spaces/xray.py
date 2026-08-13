@@ -746,6 +746,12 @@ class XRaySession:
             samples = self._sample(sampling_box, count, generator)
             evaluation = evaluate(evaluator, samples)
             labels = label_evaluation(evaluation, requirement_space)
+            requirement_violated = np.zeros(count, dtype=np.int64)
+            bad = np.flatnonzero(~labels.is_good_performance)
+            if bad.size:
+                requirement_violated[bad] = (
+                    np.argmax(evaluation.performance_deficit[bad], axis=1) + 1
+                )
             output.append(
                 ProjectionEvaluation(
                     pair,
@@ -753,6 +759,9 @@ class XRaySession:
                     labels.score,
                     labels.is_good_performance,
                     labels.is_physically_feasible,
+                    requirement_violated,
+                    design_space,
+                    solution_box,
                 )
             )
             evaluations.append(evaluation)

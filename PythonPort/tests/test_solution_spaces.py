@@ -382,6 +382,14 @@ class WorkflowTests(unittest.TestCase):
             skip_optimization_if_feasible=False,
             maximum_optimizations=1,
             append_new_closest=True,
+            save_a_space_path_order=True,
+            save_a_space_path_distance=True,
+            save_b_space_optimal=True,
+            save_performance_score_optimal=True,
+            save_optimization_method_output=True,
+            save_base_evaluator_output_optimization=True,
+            save_base_evaluator_output_optimal=True,
+            save_number_initial_evaluations=True,
         )
         result = evaluator.evaluate(np.array([[0.0], [0.5]]))
         self.assertEqual(result.performance_deficit.shape, (2, 1))
@@ -389,6 +397,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertIsInstance(result.metadata, CompensationEvaluationOutput)
         assert isinstance(result.metadata, CompensationEvaluationOutput)
         self.assertEqual(result.metadata.samples[0].optimizer_outputs, ("ok",))
+        np.testing.assert_array_equal(result.metadata.a_space_path_order, [0, 1])
+        self.assertEqual(result.metadata.b_space_optimal.shape, (2, 1))
+        self.assertEqual(result.metadata.performance_score_optimal.shape, (2,))
+        self.assertEqual(result.metadata.number_initial_evaluations.shape, (2,))
+        self.assertEqual(len(result.metadata.base_evaluator_output_optimal), 2)
         self.assertIsNotNone(evaluator.precomputed_optimal_sample)
         assert evaluator.precomputed_optimal_sample is not None
         self.assertEqual(evaluator.precomputed_optimal_sample.shape, (1, 2))
@@ -441,11 +454,58 @@ class WorkflowTests(unittest.TestCase):
             use_b_space_center=False,
             skip_optimization_if_feasible=False,
             maximum_optimizations=1,
+            save_optimization_method_output=True,
         )
         result = evaluator.evaluate(np.array([[0.5]]))
         self.assertEqual(calls, [31])
         assert isinstance(result.metadata, CompensationEvaluationOutput)
         self.assertEqual(result.metadata.samples[0].optimizer_outputs, (31,))
+
+    def test_compensation_retention_controls_absent_and_empty_metadata(self) -> None:
+        """Disabled data is ``None`` and enabled empty-batch data keeps its shape."""
+
+        evaluator = CompensationEvaluator(
+            CircleEvaluator(),
+            np.array([True, False]),
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+        )
+        result = evaluator.evaluate(np.zeros((0, 1)))
+        assert isinstance(result.metadata, CompensationEvaluationOutput)
+        self.assertIsNone(result.metadata.a_space_path_order)
+        self.assertIsNone(result.metadata.b_space_optimal)
+        self.assertIsNone(result.metadata.number_initial_evaluations)
+        self.assertEqual(result.metadata.samples, ())
+
+        retained = CompensationEvaluator(
+            CircleEvaluator(),
+            np.array([True, False]),
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+            save_a_space_path_order=True,
+            save_b_space_optimal=True,
+            save_optimization_method_output=True,
+            save_number_initial_evaluations=True,
+        ).evaluate(np.zeros((0, 1)))
+        assert isinstance(retained.metadata, CompensationEvaluationOutput)
+        self.assertEqual(retained.metadata.a_space_path_order.shape, (0,))
+        self.assertEqual(retained.metadata.b_space_optimal.shape, (0, 1))
+        self.assertEqual(retained.metadata.optimization_method_output, ())
+        self.assertEqual(retained.metadata.number_initial_evaluations.shape, (0,))
+
+        one_field = CompensationEvaluator(
+            CircleEvaluator(),
+            np.array([True, False]),
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+            save_b_space_optimal=True,
+        ).evaluate(np.array([[0.0]]))
+        assert isinstance(one_field.metadata, CompensationEvaluationOutput)
+        np.testing.assert_allclose(one_field.metadata.b_space_optimal, [[0.0]])
+        self.assertIsNone(one_field.metadata.performance_score_optimal)
+        self.assertIsNone(one_field.metadata.optimization_method_output)
+        self.assertIsNone(one_field.metadata.base_evaluator_output_optimal)
+        self.assertIsNone(one_field.metadata.number_initial_evaluations)
 
     def test_compensation_path_search_honors_passes_and_distance_options(self) -> None:
         """Multiple starting-point passes reduce the worst path segment."""

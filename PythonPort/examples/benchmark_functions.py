@@ -284,3 +284,229 @@ def gramacy_lee_2012(points: FloatArray) -> FloatArray:
     if np.any(x == 0):
         raise ValueError("gramacy_lee_2012 is undefined at zero")
     return np.sin(10 * np.pi * x) / (2 * x) + (x - 1) ** 4
+
+
+def colville(points: FloatArray) -> FloatArray:
+    """Evaluate the four-dimensional Colville benchmark."""
+
+    x1, x2, x3, x4 = _samples(points, 4).T
+    return (
+        100 * (x1**2 - x2) ** 2
+        + (x1 - 1) ** 2
+        + (x3 - 1) ** 2
+        + 90 * (x3**2 - x4) ** 2
+        + 10.1 * ((x2 - 1) ** 2 + (x4 - 1) ** 2)
+        + 19.8 * (x2 - 1) * (x4 - 1)
+    )
+
+
+def dejong5(points: FloatArray) -> FloatArray:
+    """Evaluate De Jong's fifth function over its canonical 25 centers."""
+
+    x = _samples(points, 2)
+    coordinates = np.array([-32.0, -16.0, 0.0, 16.0, 32.0])
+    centers = np.column_stack(
+        (np.tile(coordinates, 5), np.repeat(coordinates, 5))
+    )
+    squared_distance_power = np.sum(
+        (x[:, None, :] - centers[None, :, :]) ** 6,
+        axis=2,
+    )
+    indices = np.arange(1.0, 26.0)
+    return 1.0 / (0.002 + np.sum(1.0 / (indices + squared_distance_power), axis=1))
+
+
+def _hartman_terms(
+    points: FloatArray,
+    weights: FloatArray,
+    centers: FloatArray,
+    coefficients: FloatArray,
+) -> FloatArray:
+    """Return the weighted exponential terms shared by Hartman functions."""
+
+    distances = points[:, None, :] - centers[None, :, :]
+    exponents = np.sum(weights[None, :, :] * distances**2, axis=2)
+    return np.sum(coefficients[None, :] * np.exp(-exponents), axis=1)
+
+
+def hartman3(points: FloatArray) -> FloatArray:
+    """Evaluate the canonical three-dimensional Hartman benchmark."""
+
+    x = _samples(points, 3)
+    weights = np.array(
+        [[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 36.0]]
+    )
+    centers = np.array(
+        [
+            [0.3689, 0.1170, 0.2673],
+            [0.4699, 0.4387, 0.7470],
+            [0.1091, 0.8732, 0.5547],
+            [0.0381, 0.5743, 0.8828],
+        ]
+    )
+    return -_hartman_terms(x, weights, centers, np.array([1.0, 1.2, 3.0, 3.2]))
+
+
+_HARTMAN_SIX_WEIGHTS = np.array(
+    [
+        [10.0, 3.0, 17.0, 3.5, 1.7, 8.0],
+        [0.05, 10.0, 17.0, 0.1, 8.0, 14.0],
+        [3.0, 3.5, 1.7, 10.0, 17.0, 8.0],
+        [17.0, 8.0, 0.05, 10.0, 0.1, 14.0],
+    ]
+)
+_HARTMAN_SIX_CENTERS = np.array(
+    [
+        [0.1312, 0.1696, 0.5569, 0.0124, 0.8283, 0.5886],
+        [0.2329, 0.4139, 0.8307, 0.3736, 0.1004, 0.9991],
+        [0.2348, 0.1451, 0.3522, 0.2883, 0.3047, 0.6550],
+        [0.4047, 0.8828, 0.8732, 0.5743, 0.1091, 0.0381],
+    ]
+)
+_HARTMAN_COEFFICIENTS = np.array([1.0, 1.2, 3.0, 3.2])
+
+
+def hartman4(points: FloatArray) -> FloatArray:
+    """Evaluate the normalized four-dimensional Hartman benchmark."""
+
+    x = _samples(points, 4)
+    centers = _HARTMAN_SIX_CENTERS[:, :4].copy()
+    centers[1, 1] = 0.4135
+    terms = _hartman_terms(
+        x,
+        _HARTMAN_SIX_WEIGHTS[:, :4],
+        centers,
+        _HARTMAN_COEFFICIENTS,
+    )
+    return (1.1 - terms) / 0.839
+
+
+def hartman6(points: FloatArray) -> FloatArray:
+    """Evaluate the canonical six-dimensional Hartman benchmark."""
+
+    x = _samples(points, 6)
+    return -_hartman_terms(
+        x,
+        _HARTMAN_SIX_WEIGHTS,
+        _HARTMAN_SIX_CENTERS,
+        _HARTMAN_COEFFICIENTS,
+    )
+
+
+def langermann(
+    points: FloatArray,
+    *,
+    number_peaks: int = 5,
+    coefficients: FloatArray | None = None,
+    centers: FloatArray | None = None,
+) -> FloatArray:
+    """Evaluate a configurable Langermann benchmark."""
+
+    x = _samples(points)
+    if isinstance(number_peaks, bool) or not isinstance(number_peaks, int) or number_peaks <= 0:
+        raise ValueError("number_peaks must be a positive integer")
+    if coefficients is None:
+        if number_peaks != 5:
+            raise ValueError("coefficients are required unless number_peaks is five")
+        coefficient_values = np.array([1.0, 2.0, 5.0, 2.0, 3.0])
+    else:
+        coefficient_values = np.asarray(coefficients, dtype=np.float64).reshape(-1)
+    if centers is None:
+        if number_peaks != 5 or x.shape[1] != 2:
+            raise ValueError("centers are required unless using the canonical five-by-two case")
+        center_values = np.array([[3.0, 5.0], [5.0, 2.0], [2.0, 1.0], [1.0, 4.0], [7.0, 9.0]])
+    else:
+        center_values = np.asarray(centers, dtype=np.float64)
+    if coefficient_values.shape != (number_peaks,):
+        raise ValueError("coefficients must contain one value per peak")
+    if center_values.shape != (number_peaks, x.shape[1]):
+        raise ValueError("centers must have shape (number_peaks, number_dimensions)")
+    if np.any(~np.isfinite(coefficient_values)) or np.any(~np.isfinite(center_values)):
+        raise ValueError("coefficients and centers must be finite")
+    squared_distance = np.sum(
+        (x[:, None, :] - center_values[None, :, :]) ** 2,
+        axis=2,
+    )
+    terms = (
+        np.exp(-squared_distance / np.pi)
+        * np.cos(np.pi * squared_distance)
+        * coefficient_values[None, :]
+    )
+    return np.sum(terms, axis=1)
+
+
+def peaks(points: FloatArray) -> FloatArray:
+    """Evaluate the two-dimensional ``peaks`` surface."""
+
+    x1, x2 = _samples(points, 2).T
+    return (
+        3 * (1 - x1) ** 2 * np.exp(-(x1**2) - (x2 + 1) ** 2)
+        - 10 * (x1 / 5 - x1**3 - x2**5) * np.exp(-(x1**2) - x2**2)
+        - np.exp(-((x1 + 1) ** 2) - x2**2) / 3
+    )
+
+
+def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
+    """Evaluate the Perm 0, d, beta benchmark."""
+
+    x = _samples(points)
+    if not np.isfinite(beta):
+        raise ValueError("beta must be finite")
+    dimensions = x.shape[1]
+    indices = np.arange(1.0, dimensions + 1.0)
+    powers = np.arange(1.0, dimensions + 1.0)
+    powered = x[:, :, None] ** powers[None, None, :]
+    target = (1.0 / indices[:, None]) ** powers[None, :]
+    weighted = (powered - target[None, :, :]) * (indices + beta)[None, :, None]
+    return np.sum(np.sum(weighted, axis=1) ** 2, axis=1)
+
+
+def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
+    """Evaluate the Perm d, beta benchmark."""
+
+    x = _samples(points)
+    if not np.isfinite(beta):
+        raise ValueError("beta must be finite")
+    dimensions = x.shape[1]
+    indices = np.arange(1.0, dimensions + 1.0)
+    powers = np.arange(1.0, dimensions + 1.0)
+    scaled_powers = (x / indices[None, :])[:, :, None] ** powers[None, None, :]
+    coefficients = indices[:, None] ** powers[None, :] + beta
+    inner = np.sum((scaled_powers - 1.0) * coefficients[None, :, :], axis=1)
+    return np.sum(inner**2, axis=1)
+
+
+def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> FloatArray:
+    """Evaluate the dimension-dependent power-sum benchmark."""
+
+    x = _samples(points)
+    dimensions = x.shape[1]
+    if targets is None:
+        if dimensions != 4:
+            raise ValueError("targets are required unless the input has four dimensions")
+        target_values = np.array([8.0, 18.0, 44.0, 114.0])
+    else:
+        target_values = np.asarray(targets, dtype=np.float64).reshape(-1)
+    if target_values.shape != (dimensions,) or np.any(~np.isfinite(target_values)):
+        raise ValueError("targets must be finite with one value per dimension")
+    powers = np.arange(1.0, dimensions + 1.0)
+    moments = np.sum(x[:, :, None] ** powers[None, None, :], axis=1)
+    return np.sum((moments - target_values[None, :]) ** 2, axis=1)
+
+
+def shekel(points: FloatArray) -> FloatArray:
+    """Evaluate the five-well, four-dimensional Shekel benchmark."""
+
+    x = _samples(points, 4)
+    centers = np.array(
+        [
+            [4.0, 4.0, 4.0, 4.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [8.0, 8.0, 8.0, 8.0],
+            [6.0, 6.0, 6.0, 6.0],
+            [3.0, 7.0, 3.0, 7.0],
+        ]
+    )
+    offsets = np.array([0.1, 0.2, 0.2, 0.4, 0.6])
+    squared_distance = np.sum((x[:, None, :] - centers[None, :, :]) ** 2, axis=2)
+    return np.sum(1.0 / (squared_distance + offsets[None, :]), axis=1)

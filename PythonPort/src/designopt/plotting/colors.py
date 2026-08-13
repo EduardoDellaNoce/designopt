@@ -7,13 +7,32 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from typing import Final
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Final, Literal
 
 import numpy as np
 from matplotlib import colormaps
 from matplotlib.colors import Colormap, LinearSegmentedColormap, to_rgb
 from numpy.typing import NDArray
+from scipy.interpolate import Akima1DInterpolator, PchipInterpolator, interp1d
+
+type InterpolationMethod = Literal[
+    "linear",
+    "nearest",
+    "nearest-up",
+    "previous",
+    "next",
+    "zero",
+    "slinear",
+    "quadratic",
+    "cubic",
+    "pchip",
+    "makima",
+]
+type InterpolationOptions = (
+    InterpolationMethod | Sequence[object] | Mapping[str, object] | None
+)
 
 SSO_COLORS: Final[dict[str, str]] = {
     "feasible": "#168A75",
@@ -336,30 +355,22 @@ def convert_color_name_or_hexcode_to_rgb(
 def colormap_viridis(
     map_name: str = "viridis",
     number_levels: int | None = None,
+    *,
+    interpolation_options: InterpolationOptions = None,
 ) -> NDArray[np.float64]:
     """Sample any map from the viridis family.
 
-    ``None`` returns the 256-level base map. Rocket and mako use compact
-    perceptually ordered control points from the source palettes; the other
-    six schemes use Matplotlib's native definitions.
+    ``None`` returns the first-party base data without interpolation.  A text
+    interpolation option or a positional ``(method, extrapolation)`` sequence selects
+    the interpolation method.  Mappings use SciPy's native ``interp1d``
+    keyword names and may additionally contain ``method`` or ``kind``.
     """
 
-    levels = 256 if number_levels is None else number_levels
-    if levels < 1:
-        raise ValueError("number_levels must be positive")
     normalized_name = map_name.casefold()
-    colormap: Colormap
-    if normalized_name in _EXTRA_VIRIDIS_ANCHORS:
-        colormap = LinearSegmentedColormap.from_list(
-            normalized_name,
-            _EXTRA_VIRIDIS_ANCHORS[normalized_name],
-        )
-    else:
-        try:
-            colormap = colormaps[normalized_name]
-        except KeyError as error:
-            raise ValueError(f"unknown viridis-family colormap {map_name!r}") from error
-    return np.asarray(colormap(np.linspace(0.0, 1.0, levels))[:, :3], dtype=np.float64)
+    base = _load_first_party_colormap("viridis-rgb", f"{normalized_name}-rgb.csv")
+    if base is None:
+        base = _matplotlib_viridis_base(normalized_name, map_name)
+    return _resample_colormap(base, number_levels, interpolation_options)
 
 
 def colormap_cmocean(
@@ -367,21 +378,189 @@ def colormap_cmocean(
     number_levels: int | None = None,
     *,
     invert: bool = False,
+    interpolation_options: InterpolationOptions = None,
 ) -> NDArray[np.float64]:
-    """Sample a cmocean colormap through its optional Python backend."""
+    """Return the original cmocean RGB data, optionally inverted and resampled.
 
-    levels = 256 if number_levels is None else number_levels
-    if levels < 1:
-        raise ValueError("number_levels must be positive")
+    Packaged first-party RGB data are used when present. Otherwise the
+    optional cmocean package and its bundled RGB files supply the data when
+    available.
+    """
+
+    if not isinstance(invert, bool):
+        raise TypeError("invert must be bool")
+    normalized_name = map_name.casefold()
+    suffix = "_i-rgb.txt" if invert else "-rgb.txt"
+    base = _load_first_party_colormap("cmocean-rgb", f"{normalized_name}{suffix}")
+    if base is None:
+        base = _load_cmocean_package_data(f"{normalized_name}{suffix}")
+    if base is not None:
+        return _resample_colormap(base, number_levels, interpolation_options)
     try:
         import cmocean.cm as cmocean_colormaps
     except ImportError as error:
         raise ImportError(
             "cmocean palettes require the optional dependency: pip install 'designopt[colors]'"
         ) from error
-    name = f"{map_name.casefold()}_r" if invert else map_name.casefold()
+    name = f"{normalized_name}_r" if invert else normalized_name
     try:
         colormap = getattr(cmocean_colormaps, name)
     except AttributeError as error:
         raise ValueError(f"unknown cmocean colormap {map_name!r}") from error
+    levels = 256 if number_levels is None else _positive_level_count(number_levels)
     return np.asarray(colormap(np.linspace(0.0, 1.0, levels))[:, :3], dtype=np.float64)
+
+
+def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArray[np.float64]:
+    """Load a 256-level fallback when first-party CSV files are unavailable."""
+
+    colormap: Colormap
+    if normalized_name in _EXTRA_VIRIDIS_ANCHORS:
+        colormap = LinearSegmentedColormap.from_list(
+            normalized_name,
+            _EXTRA_VIRIDIS_ANCHORS[normalized_name],
+            N=256,
+        )
+    else:
+        try:
+            colormap = colormaps[normalized_name]
+        except KeyError as error:
+            raise ValueError(f"unknown viridis-family colormap {original_name!r}") from error
+    return np.asarray(colormap(np.linspace(0.0, 1.0, 256))[:, :3], dtype=np.float64)
+
+
+def _load_first_party_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
+    """Read packaged palette data, or return None when the file is absent."""
+
+    packaged = Path(__file__).resolve().parent / "_color_data" / folder / filename
+    if packaged.is_file():
+        return _read_colormap_file(packaged)
+    return None
+
+
+def _load_cmocean_package_data(filename: str) -> NDArray[np.float64] | None:
+    """Read upstream RGB data from the optional cmocean installation."""
+
+    try:
+        import cmocean
+    except ImportError:
+        return None
+    package_root = Path(cmocean.__file__).resolve().parent
+    candidates = (
+        package_root / "rgb" / filename,
+        package_root / "data" / "rgb" / filename,
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return _read_colormap_file(candidate)
+    located = next(package_root.rglob(filename), None)
+    return None if located is None else _read_colormap_file(located)
+
+
+def _read_colormap_file(path: Path) -> NDArray[np.float64]:
+    """Read either the CSV viridis data or whitespace cmocean data."""
+
+    is_csv = path.suffix.casefold() == ".csv"
+    data = np.loadtxt(path, delimiter="," if is_csv else None, skiprows=1 if is_csv else 0)
+    if data.ndim != 2 or data.shape[1] != 3 or np.any(~np.isfinite(data)):
+        raise ValueError(f"invalid colormap data in {path}")
+    return np.asarray(data, dtype=np.float64)
+
+
+def _positive_level_count(value: object) -> int:
+    """Validate a requested output level count without integer truncation."""
+
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise ValueError("number_levels must be a positive integer")
+    count = int(value)
+    if count < 1:
+        raise ValueError("number_levels must be a positive integer")
+    return count
+
+
+def _resample_colormap(
+    base: NDArray[np.float64],
+    number_levels: int | None,
+    interpolation_options: InterpolationOptions,
+) -> NDArray[np.float64]:
+    """Resample an RGB table with one-dimensional interpolation."""
+
+    if number_levels is None:
+        return base.copy()
+    levels = _positive_level_count(number_levels)
+    method, options = _parse_interpolation_options(interpolation_options)
+    source = np.arange(1, base.shape[0] + 1, dtype=np.float64)
+    desired = np.linspace(1.0, float(base.shape[0]), levels)
+    if method == "pchip":
+        if options:
+            raise ValueError("pchip interpolation does not accept interp1d options")
+        interpolated = PchipInterpolator(source, base, axis=0)(desired)
+    elif method == "makima":
+        if options:
+            raise ValueError("makima interpolation does not accept interp1d options")
+        interpolated = Akima1DInterpolator(source, base, axis=0, method="makima")(desired)
+    else:
+        interpolator = interp1d(source, base, axis=0, kind=method, **options)
+        interpolated = interpolator(desired)
+    return np.asarray(interpolated, dtype=np.float64)
+
+
+def _parse_interpolation_options(
+    value: InterpolationOptions,
+) -> tuple[InterpolationMethod, dict[str, object]]:
+    """Normalize positional and keyword interpolation controls."""
+
+    method: str = "linear"
+    options: dict[str, object] = {}
+    if value is None:
+        pass
+    elif isinstance(value, str):
+        method = value
+    elif isinstance(value, Mapping):
+        normalized = {
+            str(name).casefold().replace("_", "").replace("-", ""): item
+            for name, item in value.items()
+        }
+        method = str(normalized.pop("method", normalized.pop("kind", "linear")))
+        option_aliases = {
+            "boundserror": "bounds_error",
+            "fillvalue": "fill_value",
+            "assumesorted": "assume_sorted",
+            "copy": "copy",
+        }
+        unknown = sorted(set(normalized) - set(option_aliases))
+        if unknown:
+            raise ValueError(f"unsupported interpolation options: {unknown}")
+        options = {option_aliases[name]: item for name, item in normalized.items()}
+    elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        positional = tuple(value)
+        if positional:
+            if not isinstance(positional[0], str):
+                raise TypeError("the first positional interpolation option must be a method")
+            method = positional[0]
+        if len(positional) > 2:
+            raise ValueError("at most a method and extrapolation option are supported")
+        if len(positional) == 2:
+            options["fill_value"] = "extrapolate" if positional[1] == "extrap" else positional[1]
+            options["bounds_error"] = False
+    else:
+        raise TypeError("interpolation_options must be text, a sequence, a mapping, or None")
+    normalized_method = method.casefold().replace("_", "-")
+    aliases = {"spline": "cubic"}
+    normalized_method = aliases.get(normalized_method, normalized_method)
+    supported = {
+        "linear",
+        "nearest",
+        "nearest-up",
+        "previous",
+        "next",
+        "zero",
+        "slinear",
+        "quadratic",
+        "cubic",
+        "pchip",
+        "makima",
+    }
+    if normalized_method not in supported:
+        raise ValueError(f"unsupported interpolation method {method!r}")
+    return normalized_method, options  # type: ignore[return-value]

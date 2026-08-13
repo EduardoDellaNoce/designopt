@@ -173,19 +173,34 @@ def objective_base_terms(
         base = base.reshape(-1, 1)
     objective_count = base.shape[1]
     weights = _vector_option(options.weights, objective_count, 1.0)
-    normalization = _vector_option(options.normalization, objective_count, 1.0)
+    normalization = _normalization_factors(options, objective_count)
     if np.any(normalization == 0.0):
         raise ValueError("normalization factors must be nonzero.")
     nominal = _vector_option(options.nominal, objective_count, np.nan)
     lower = _vector_option(options.lower, objective_count, np.nan)
     upper = _vector_option(options.upper, objective_count, np.nan)
-    raw = weights * base / normalization
-    nominal_term = weights * np.abs(base - nominal) / normalization
+    raw = weights * base
+    nominal_term = weights * np.abs(base - nominal)
     lower_term = weights * np.maximum(lower - base, 0.0) / normalization
     upper_term = weights * np.maximum(base - upper, 0.0) / normalization
     lower_term[:, np.isnan(lower)] = np.nan
     upper_term[:, np.isnan(upper)] = np.nan
     return raw, nominal_term, lower_term, upper_term
+
+
+def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArray:
+    if options.normalization is not None:
+        return _vector_option(options.normalization, size, 1.0)
+    nominal = _vector_option(options.nominal, size, np.nan)
+    lower = _vector_option(options.lower, size, np.nan)
+    upper = _vector_option(options.upper, size, np.nan)
+    result = np.full(size, np.nan, dtype=np.float64)
+    for candidate in (upper - lower, np.abs(upper), np.abs(lower), np.abs(nominal)):
+        unsuitable = ~np.isfinite(result) | (result == 0.0)
+        result[unsuitable] = candidate[unsuitable]
+    unsuitable = ~np.isfinite(result) | (result == 0.0)
+    result[unsuitable] = 1.0
+    return result
 
 
 def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = None) -> FloatArray:

@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from designopt.metrics.classification import (
     ClassificationMetrics,
     ConfusionMatrix,
+    classification_evaluation_metrics,
     classification_metrics,
     confusion_matrix,
 )
@@ -14,6 +15,7 @@ from designopt.metrics.classification import (
 __all__: list[str] = [
     "ClassificationMetrics",
     "ConfusionMatrix",
+    "classification_evaluation_metrics",
     "classification_metrics",
     "confusion_matrix",
 ]

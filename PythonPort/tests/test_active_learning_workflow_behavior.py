@@ -560,6 +560,207 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "number_candidate_samples"):
             find_uncertainty_score(mapping, model, 0.0, 1.0, number_candidate_samples=0)
 
+    def test_low_level_sampling_callbacks_receive_all_option_mappings(self) -> None:
+        """Random, ray, acquisition, and optimizer callbacks receive their option payloads."""
+
+        calls: list[tuple[str, int]] = []
+
+        def sampler(
+            box: Box,
+            count: int,
+            rng: np.random.Generator,
+            *,
+            sample_token: int,
+        ) -> FloatArray:
+            del rng
+            calls.append(("sample", sample_token))
+            return np.linspace(box.lower[0], box.upper[0], count)[:, None]
+
+        def selector(
+            available: int,
+            count: int,
+            rng: np.random.Generator,
+            *,
+            selector_token: int,
+        ) -> NDArray[np.int64]:
+            del available, rng
+            calls.append(("selector", selector_token))
+            return np.zeros(count, dtype=np.int64)
+
+        def directions(
+            count: int,
+            dimension: int,
+            rng: np.random.Generator,
+            *,
+            direction_token: int,
+        ) -> FloatArray:
+            del rng
+            calls.append(("direction", direction_token))
+            return np.ones((count, dimension))
+
+        sample_limit_random(
+            self.model,
+            self.box,
+            0,
+            0.25,
+            0.75,
+            5,
+            sampling_function=sampler,
+            sampling_options={"sample_token": 11},
+        )
+        sample_limit_line_search(
+            self.model,
+            self.box,
+            0,
+            0.25,
+            0.75,
+            1,
+            initial_point_selector=selector,
+            initial_point_selection_options={"selector_token": 13},
+            direction_sampling_function=directions,
+            direction_sampling_options={"direction_token": 17},
+        )
+
+        def acquisition(
+            prediction: Prediction,
+            lower: FloatArray,
+            upper: FloatArray,
+            factor: float,
+            *,
+            acquisition_token: int,
+        ) -> FloatArray:
+            del lower, upper, factor
+            calls.append(("acquisition", acquisition_token))
+            return prediction.mean[:, 0]
+
+        def optimizer(
+            objective: Callable[[FloatArray], FloatArray],
+            box: Box,
+            start: FloatArray,
+            constraint: Callable[[FloatArray], FloatArray] | None,
+            rng: np.random.Generator,
+            *,
+            optimizer_token: int,
+        ) -> tuple[FloatArray, float]:
+            del box, constraint, rng
+            calls.append(("optimizer", optimizer_token))
+            return start.copy(), -float(objective(start[None, :])[0])
+
+        sample_limit_optimal_acquisition(
+            self.model,
+            self.box,
+            0,
+            0.25,
+            0.75,
+            {"ExplorationFactor": 2.0},
+            sampling_function=sampler,
+            sampling_options={"sample_token": 19},
+            batch_trial_size=2,
+            acquisition_function=acquisition,
+            acquisition_options={"acquisition_token": 23},
+            optimizer=optimizer,
+            optimizer_options={"optimizer_token": 29},
+        )
+        self.assertIn(("sample", 11), calls)
+        self.assertIn(("selector", 13), calls)
+        self.assertIn(("direction", 17), calls)
+        self.assertIn(("sample", 19), calls)
+        self.assertIn(("acquisition", 23), calls)
+        self.assertEqual(calls.count(("optimizer", 29)), 2)
+
+    def test_training_and_validation_callbacks_receive_option_mappings(self) -> None:
+        """GP, SVM, and uncertainty validation forward their low-level options."""
+
+        calls: list[tuple[str, int]] = []
+        mapping = RecordingMapping()
+
+        def model_factory(*, model_token: int) -> StubSurrogate:
+            calls.append(("model", model_token))
+            return StubSurrogate()
+
+        def sampler(
+            box: Box,
+            count: int,
+            rng: np.random.Generator,
+            *,
+            sample_token: int,
+        ) -> FloatArray:
+            del rng
+            calls.append(("sample", sample_token))
+            return np.linspace(box.lower[0], box.upper[0], count)[:, None]
+
+        def optimizer(
+            acquisition: Callable[[FloatArray], FloatArray],
+            box: Box,
+            starts: FloatArray,
+            rng: np.random.Generator,
+            *,
+            optimizer_token: int,
+        ) -> FloatArray:
+            del acquisition, box, rng
+            calls.append(("optimizer", optimizer_token))
+            return starts.copy()
+
+        train_bayesian_uncertainty(
+            mapping,
+            self.box,
+            iterations=1,
+            number_initial_evaluations=2,
+            model_factory=model_factory,
+            model_options={"model_token": 31},
+            batch_size=2,
+            initial_sampling_function=sampler,
+            initial_sampling_options={"sample_token": 37},
+            sampling_function=sampler,
+            sampling_options={"sample_token": 41},
+            optimizer=optimizer,
+            optimizer_options={"optimizer_token": 43},
+        )
+
+        def trainer(
+            designs: FloatArray,
+            labels: BoolArray,
+            two_options: Mapping[str, object] | None,
+            one_options: Mapping[str, object] | None,
+        ) -> StubClassifier:
+            del two_options, one_options
+            return StubClassifier(designs.copy(), labels.copy())
+
+        train_svm_active(
+            mapping,
+            self.box,
+            0.0,
+            1.0,
+            iterations=1,
+            number_initial_evaluations=2,
+            classifier_trainer=trainer,
+            candidate_count=3,
+            initial_sampling_function=sampler,
+            initial_sampling_options={"sample_token": 47},
+            sampling_function=sampler,
+            sampling_options={"sample_token": 53},
+        )
+        find_uncertainty_score(
+            mapping,
+            self.model,
+            0.0,
+            1.0,
+            sampling_function=sampler,
+            sampling_options={"sample_token": 59},
+            number_candidate_samples=5,
+            number_neighbor_evaluations=0,
+        )
+        for expected in (
+            ("model", 31),
+            ("sample", 37),
+            ("sample", 41),
+            ("optimizer", 43),
+            ("sample", 47),
+            ("sample", 53),
+            ("sample", 59),
+        ):
+            self.assertIn(expected, calls)
+
     def test_top_down_matches_individual_limit_and_supplemental_exploration_cadence(self) -> None:
         """Top-down sampling makes five regional calls in stable order."""
 

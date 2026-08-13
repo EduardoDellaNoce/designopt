@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from designopt.io.literals import SpreadsheetValue, parse_spreadsheet_value
 from designopt.io.run_archive import (
     ConsoleLogging,
+    ConsoleLoggingError,
     RunArchive,
     archive_files,
     create_run_directory,
@@ -18,6 +19,7 @@ from designopt.io.workbooks import WorkbookModelData, read_workbook_model_data
 
 __all__: list[str] = [
     "ConsoleLogging",
+    "ConsoleLoggingError",
     "RunArchive",
     "SpreadsheetValue",
     "WorkbookModelData",

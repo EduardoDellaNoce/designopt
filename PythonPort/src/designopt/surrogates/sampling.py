@@ -26,7 +26,19 @@ type FloatArray = NDArray[np.float64]
 type IntArray = NDArray[np.int64]
 type ScalarAcquisition = Callable[[FloatArray], FloatArray]
 type ConstraintFunction = Callable[[FloatArray], FloatArray]
-type LimitAcquisition = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
+
+
+class LimitAcquisition(Protocol):
+    """Evaluate a limit acquisition with native keyword options."""
+
+    def __call__(
+        self,
+        prediction: Prediction,
+        lower_limits: FloatArray,
+        upper_limits: FloatArray,
+        exploration_factor: float,
+        **options: object,
+    ) -> FloatArray: ...
 
 
 class InitialPointSelector(Protocol):
@@ -37,6 +49,7 @@ class InitialPointSelector(Protocol):
         number_available: int,
         number_selected: int,
         rng: np.random.Generator,
+        **options: object,
     ) -> IntArray: ...
 
 
@@ -48,6 +61,7 @@ class DirectionSamplingFunction(Protocol):
         number_directions: int,
         dimension: int,
         rng: np.random.Generator,
+        **options: object,
     ) -> FloatArray: ...
 
 
@@ -61,6 +75,7 @@ class InternalAcquisitionOptimizer(Protocol):
         initial_design: FloatArray,
         constraint: ConstraintFunction | None,
         rng: np.random.Generator,
+        **options: object,
     ) -> tuple[FloatArray, float]: ...
 
 
@@ -68,11 +83,18 @@ def random_initial_point_selector(
     number_available: int,
     number_selected: int,
     rng: np.random.Generator,
+    **options: object,
 ) -> IntArray:
     """Select indices uniformly with replacement."""
 
+    replace = options.pop("replace", True)
+    if not isinstance(replace, bool):
+        raise TypeError("replace must be boolean")
+    if options:
+        names = ", ".join(sorted(options))
+        raise TypeError(f"random_initial_point_selector got unsupported options: {names}")
     return np.asarray(
-        rng.choice(number_available, size=number_selected, replace=True),
+        rng.choice(number_available, size=number_selected, replace=replace),
         dtype=np.int64,
     )
 
@@ -81,10 +103,28 @@ def uniform_direction_sampler(
     number_directions: int,
     dimension: int,
     rng: np.random.Generator,
+    **options: object,
 ) -> FloatArray:
     """Draw directions component-wise from [-1, 1]."""
 
-    return rng.uniform(-1.0, 1.0, size=(number_directions, dimension))
+    lower_value = options.pop("lower", -1.0)
+    upper_value = options.pop("upper", 1.0)
+    numeric_types = (int, float, np.integer, np.floating)
+    if (
+        isinstance(lower_value, bool)
+        or not isinstance(lower_value, numeric_types)
+        or isinstance(upper_value, bool)
+        or not isinstance(upper_value, numeric_types)
+    ):
+        raise TypeError("direction bounds must be numeric")
+    lower = float(lower_value)
+    upper = float(upper_value)
+    if options:
+        names = ", ".join(sorted(options))
+        raise TypeError(f"uniform_direction_sampler got unsupported options: {names}")
+    if not np.isfinite(lower) or not np.isfinite(upper) or lower >= upper:
+        raise ValueError("direction bounds must be finite and increasing")
+    return rng.uniform(lower, upper, size=(number_directions, dimension))
 
 
 def scipy_internal_acquisition_optimizer(
@@ -93,6 +133,7 @@ def scipy_internal_acquisition_optimizer(
     initial_design: FloatArray,
     constraint: ConstraintFunction | None,
     rng: np.random.Generator,
+    **options: object,
 ) -> tuple[FloatArray, float]:
     """Use bounded SLSQP as the native constrained optimizer."""
 
@@ -111,12 +152,24 @@ def scipy_internal_acquisition_optimizer(
                 ).reshape(-1),
             },
         )
+    method = str(options.pop("method", "SLSQP"))
+    tolerance = options.pop("tol", None)
+    minimize_options = options.pop("options", None)
+    if options:
+        names = ", ".join(sorted(options))
+        raise TypeError(f"scipy_internal_acquisition_optimizer got unsupported options: {names}")
+    if tolerance is not None and not isinstance(tolerance, (int, float)):
+        raise TypeError("optimizer option 'tol' must be numeric")
+    if minimize_options is not None and not isinstance(minimize_options, Mapping):
+        raise TypeError("optimizer option 'options' must be a mapping")
     result = minimize(
         objective,
         initial_design,
-        method="SLSQP",
+        method=method,
         bounds=list(zip(design_space.lower, design_space.upper, strict=True)),
         constraints=constraints,
+        tol=None if tolerance is None else float(tolerance),
+        options=None if minimize_options is None else dict(minimize_options),
     )
     return np.asarray(result.x, dtype=float), float(result.fun)
 
@@ -207,8 +260,9 @@ def _sample(
     box: Box,
     count: int,
     rng: np.random.Generator,
+    options: Mapping[str, object] | None = None,
 ) -> FloatArray:
-    candidates = np.asarray(sampler(box, count, rng), dtype=float)
+    candidates = np.asarray(sampler(box, count, rng, **dict(options or {})), dtype=float)
     if (
         candidates.shape != (count, box.dimension)
         or np.any(~np.isfinite(candidates))
@@ -286,6 +340,7 @@ def sample_limit_random(
     acquisition_parameters: object,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_options: Mapping[str, object] | None = None,
     region_growth_rate: float = 0.1,
     minimum_tolerance_cutoff: float = 1e-6,
     maximum_tolerance_cutoff: float = 1e-1,
@@ -305,7 +360,7 @@ def sample_limit_random(
     region_points = training[good] if np.any(good) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _sample(sampling_function, region, count, generator)
+    candidates = _sample(sampling_function, region, count, generator, sampling_options)
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
     selected = candidates[_cutoff(margin, minimum_tolerance_cutoff, maximum_tolerance_cutoff)]
     index = select_max_distance(
@@ -327,6 +382,7 @@ def sample_exploration_random(
     acquisition_parameters: object,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_options: Mapping[str, object] | None = None,
     region_growth_rate: float = 0.1,
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
@@ -342,7 +398,7 @@ def sample_exploration_random(
     region_points = training[in_region] if np.any(in_region) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _sample(sampling_function, region, count, generator)
+    candidates = _sample(sampling_function, region, count, generator, sampling_options)
     candidate_measure = _predict_measure(model, candidates, measure_index)
     valid, margin = _region_membership_and_margin(candidate_measure, lower, upper)
     if np.any(valid):
@@ -368,7 +424,9 @@ def _line_inputs(
     acquisition_parameters: object,
     vector_norm: float,
     selector: InitialPointSelector,
+    selector_options: Mapping[str, object] | None,
     direction_sampler: DirectionSamplingFunction,
+    direction_options: Mapping[str, object] | None,
     rng: np.random.Generator,
     *,
     exploration: bool,
@@ -391,7 +449,14 @@ def _line_inputs(
         assert lower is not None and upper is not None
         appropriate = (training_measure >= lower) & (training_measure <= upper)
     starts_available = training[appropriate] if np.any(appropriate) else training
-    selected_indices = np.asarray(selector(starts_available.shape[0], count, rng))
+    selected_indices = np.asarray(
+        selector(
+            starts_available.shape[0],
+            count,
+            rng,
+            **dict(selector_options or {}),
+        )
+    )
     if (
         selected_indices.shape != (count,)
         or not np.issubdtype(selected_indices.dtype, np.integer)
@@ -401,7 +466,13 @@ def _line_inputs(
         raise ValueError("initial_point_selector returned invalid indices")
     starts = starts_available[selected_indices]
     directions = np.asarray(
-        direction_sampler(count, design_space.dimension, rng), dtype=float
+        direction_sampler(
+            count,
+            design_space.dimension,
+            rng,
+            **dict(direction_options or {}),
+        ),
+        dtype=float,
     )
     if directions.shape != starts.shape or np.any(~np.isfinite(directions)):
         raise ValueError("direction_sampling_function returned an invalid matrix")
@@ -422,7 +493,9 @@ def sample_limit_line_search(
     vector_norm: float = 2.0,
     max_line_search_iterations: int = 20,
     initial_point_selector: InitialPointSelector = random_initial_point_selector,
+    initial_point_selection_options: Mapping[str, object] | None = None,
     direction_sampling_function: DirectionSamplingFunction = uniform_direction_sampler,
+    direction_sampling_options: Mapping[str, object] | None = None,
     minimum_tolerance_cutoff: float = 1e-6,
     maximum_tolerance_cutoff: float = 1e-1,
     distance_metric: str = "euclidean",
@@ -441,7 +514,9 @@ def sample_limit_line_search(
         acquisition_parameters,
         vector_norm,
         initial_point_selector,
+        initial_point_selection_options,
         direction_sampling_function,
+        direction_sampling_options,
         generator,
         exploration=False,
     )
@@ -493,7 +568,9 @@ def sample_exploration_line_search(
     vector_norm: float = 2.0,
     max_line_search_iterations: int = 20,
     initial_point_selector: InitialPointSelector = random_initial_point_selector,
+    initial_point_selection_options: Mapping[str, object] | None = None,
     direction_sampling_function: DirectionSamplingFunction = uniform_direction_sampler,
+    direction_sampling_options: Mapping[str, object] | None = None,
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
@@ -510,7 +587,9 @@ def sample_exploration_line_search(
         acquisition_parameters,
         vector_norm,
         initial_point_selector,
+        initial_point_selection_options,
         direction_sampling_function,
+        direction_sampling_options,
         generator,
         exploration=True,
     )
@@ -577,9 +656,12 @@ def sample_limit_optimal_acquisition(
     acquisition_parameters: object,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_options: Mapping[str, object] | None = None,
     batch_trial_size: int = 10,
     acquisition_function: LimitAcquisition = gaussian_misclassification_acquisition,
+    acquisition_options: Mapping[str, object] | None = None,
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
+    optimizer_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> FloatArray:
     """Optimize Gaussian limit acquisition from a batch of trial starts."""
@@ -592,7 +674,7 @@ def sample_limit_optimal_acquisition(
         raise ValueError("lower_limit must not exceed upper_limit")
     count = _positive_integer(batch_trial_size, "batch_trial_size")
     generator = np.random.default_rng() if rng is None else rng
-    starts = _sample(sampling_function, design_space, count, generator)
+    starts = _sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
         return np.asarray(
@@ -601,6 +683,7 @@ def sample_limit_optimal_acquisition(
                 np.array([lower]),
                 np.array([upper]),
                 factor,
+                **dict(acquisition_options or {}),
             ),
             dtype=float,
         ).reshape(-1)
@@ -609,7 +692,12 @@ def sample_limit_optimal_acquisition(
     objective = np.empty(count, dtype=float)
     for index, start in enumerate(starts):
         optimized[index], objective[index] = optimizer(
-            acquisition, design_space, start, None, generator
+            acquisition,
+            design_space,
+            start,
+            None,
+            generator,
+            **dict(optimizer_options or {}),
         )
     selected = int(np.argmin(objective))
     return optimized[selected : selected + 1].copy()
@@ -624,9 +712,12 @@ def sample_exploration_optimal_acquisition(
     acquisition_parameters: object = None,
     *,
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    sampling_options: Mapping[str, object] | None = None,
     batch_trial_size: int = 10,
     acquisition_function: LimitAcquisition = gaussian_misclassification_acquisition,
+    acquisition_options: Mapping[str, object] | None = None,
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
+    optimizer_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> FloatArray:
     """Optimize pure uncertainty subject to the requested prediction region."""
@@ -637,7 +728,7 @@ def sample_exploration_optimal_acquisition(
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     count = _positive_integer(batch_trial_size, "batch_trial_size")
     generator = np.random.default_rng() if rng is None else rng
-    starts = _sample(sampling_function, design_space, count, generator)
+    starts = _sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
         return np.asarray(
@@ -646,6 +737,7 @@ def sample_exploration_optimal_acquisition(
                 np.array([-np.inf]),
                 np.array([np.inf]),
                 np.inf,
+                **dict(acquisition_options or {}),
             ),
             dtype=float,
         ).reshape(-1)
@@ -665,7 +757,12 @@ def sample_exploration_optimal_acquisition(
     objective = np.empty(count, dtype=float)
     for index, start in enumerate(starts):
         optimized[index], objective[index] = optimizer(
-            acquisition, design_space, start, constraint, generator
+            acquisition,
+            design_space,
+            start,
+            constraint,
+            generator,
+            **dict(optimizer_options or {}),
         )
     violating = constraint(optimized) > 0
     if not np.all(violating):

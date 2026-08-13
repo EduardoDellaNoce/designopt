@@ -1,0 +1,371 @@
+"""Application-level truss design models with variable materials and geometry.
+
+The module consolidates continuous stiffness, variable tube/material
+properties, and movable-node models. Each geometry is data supplied to these
+reusable typed functions, not a separate solver program.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.interpolate import PchipInterpolator
+
+from designopt.engineering import TrussModel, analyze_truss
+
+type FloatArray = NDArray[np.float64]
+type IntArray = NDArray[np.int64]
+type MaterialEstimator = Callable[[FloatArray], FloatArray]
+type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArray]
+
+
+@dataclass(frozen=True, slots=True)
+class TrussApplicationDefinition:
+    """Geometry, supports, and loads shared by application-level truss models."""
+
+    node_positions: FloatArray
+    prescribed_displacements: FloatArray | NDArray[np.bool_]
+    node_forces: FloatArray
+    connectivity: IntArray
+
+
+@dataclass(frozen=True, slots=True)
+class TrussBarEvaluation:
+    """Performance and physical-feasibility measures for truss-bar designs."""
+
+    performance: FloatArray
+    physical_feasibility: FloatArray
+
+
+def two_bar_continuous_stiffness(
+    designs: object,
+    *,
+    lengths: tuple[float, float],
+    interpolation_points: int,
+) -> FloatArray:
+    """Evaluate two bars whose modulus and area vary along their lengths.
+
+    Each row contains four equally sized blocks: modulus and area for bar one,
+    followed by modulus and area for bar two.
+    """
+
+    samples = _positive_samples(designs, block_count=4)
+    divisions = samples.shape[1] // 4
+    modulus_1 = samples[:, :divisions]
+    area_1 = samples[:, divisions : 2 * divisions]
+    modulus_2 = samples[:, 2 * divisions : 3 * divisions]
+    area_2 = samples[:, 3 * divisions :]
+    return _parallel_stiffness(
+        modulus_1,
+        area_1,
+        modulus_2,
+        area_2,
+        lengths=lengths,
+        interpolation_points=interpolation_points,
+    )
+
+
+def two_bar_continuous_area_stiffness(
+    designs: object,
+    *,
+    lengths: tuple[float, float],
+    young_moduli: tuple[float, float],
+    interpolation_points: int,
+) -> FloatArray:
+    """Evaluate the area-only variant of the two continuous parallel bars."""
+
+    samples = _positive_samples(designs, block_count=2)
+    divisions = samples.shape[1] // 2
+    area_1 = samples[:, :divisions]
+    area_2 = samples[:, divisions:]
+    modulus_1 = np.full_like(area_1, float(young_moduli[0]))
+    modulus_2 = np.full_like(area_2, float(young_moduli[1]))
+    if np.any(modulus_1 <= 0.0) or np.any(modulus_2 <= 0.0):
+        raise ValueError("young_moduli must be positive")
+    return _parallel_stiffness(
+        modulus_1,
+        area_1,
+        modulus_2,
+        area_2,
+        lengths=lengths,
+        interpolation_points=interpolation_points,
+    )
+
+
+def evaluate_truss_bar_properties(
+    designs: object,
+    definition: TrussApplicationDefinition,
+    *,
+    material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+) -> TrussBarEvaluation:
+    """Evaluate radius, thickness, modulus, density, and yield strength per bar."""
+
+    number_elements = _number_elements(definition)
+    samples = _positive_samples(designs, block_count=5 * number_elements)
+    if samples.shape[1] != 5 * number_elements:
+        raise ValueError("designs must contain five consecutive properties per element")
+    number_samples = samples.shape[0]
+    performance = np.empty((number_samples, 2 + 2 * number_elements), dtype=np.float64)
+    feasibility_columns = number_elements * (2 if material_feasibility_estimator else 1)
+    feasibility = np.empty((number_samples, feasibility_columns), dtype=np.float64)
+    lengths = _element_lengths(definition)
+    tip_mask = np.asarray(definition.node_forces) != 0.0
+    for index, sample in enumerate(samples):
+        properties = sample.reshape(number_elements, 5)
+        radius, thickness, modulus, density, yield_strength = properties.T
+        area = np.pi * (radius**2 - (radius - thickness) ** 2)
+        moment = (np.pi / 4.0) * (radius**4 - (radius - thickness) ** 4)
+        if np.any(area <= 0.0) or np.any(moment <= 0.0):
+            raise ValueError("tube thickness must produce positive area and inertia")
+        result = analyze_truss(_model(definition, area, modulus))
+        total_mass = float(np.sum(density * area * lengths))
+        critical_load = np.pi**2 * modulus * moment / lengths**2
+        stress_ratio = np.abs(result.stress) / yield_strength
+        buckling_ratio = result.axial_forces[:, 0] / critical_load
+        tip_displacement = -result.displacements[tip_mask]
+        performance[index] = np.concatenate(
+            (tip_displacement, [total_mass], stress_ratio, buckling_ratio)
+        )
+        feasibility[index, :number_elements] = thickness - radius
+        if material_feasibility_estimator is not None:
+            material_score = np.asarray(
+                material_feasibility_estimator(modulus, density), dtype=np.float64
+            ).reshape(-1)
+            if material_score.size != number_elements or np.any(~np.isfinite(material_score)):
+                raise ValueError(
+                    "material_feasibility_estimator must return one finite score per element"
+                )
+            feasibility[index, number_elements:] = material_score
+    return TrussBarEvaluation(performance, feasibility)
+
+
+def evaluate_truss_bar_properties_fixed_material(
+    designs: object,
+    definition: TrussApplicationDefinition,
+    *,
+    density: object,
+    yield_strength: object,
+) -> TrussBarEvaluation:
+    """Evaluate radius/thickness/modulus designs with fixed material properties."""
+
+    number_elements = _number_elements(definition)
+    samples = _positive_samples(designs, block_count=3 * number_elements)
+    if samples.shape[1] != 3 * number_elements:
+        raise ValueError("designs must contain radius, thickness, and modulus per element")
+    density_matrix = _element_property(density, samples.shape[0], number_elements, "density")
+    strength_matrix = _element_property(
+        yield_strength, samples.shape[0], number_elements, "yield_strength"
+    )
+    expanded = np.empty((samples.shape[0], 5 * number_elements), dtype=np.float64)
+    for index, sample in enumerate(samples):
+        properties = sample.reshape(number_elements, 3)
+        expanded[index] = np.column_stack(
+            (properties, density_matrix[index], strength_matrix[index])
+        ).reshape(-1)
+    return evaluate_truss_bar_properties(expanded, definition)
+
+
+def evaluate_truss_bar_properties_dependent_material(
+    designs: object,
+    definition: TrussApplicationDefinition,
+    *,
+    density_estimator: MaterialEstimator,
+    yield_strength_estimator: MaterialEstimator,
+) -> TrussBarEvaluation:
+    """Evaluate tube designs whose density and strength depend on modulus."""
+
+    number_elements = _number_elements(definition)
+    samples = _positive_samples(designs, block_count=3 * number_elements)
+    modulus = samples.reshape(samples.shape[0], number_elements, 3)[:, :, 2]
+    density = np.asarray(density_estimator(modulus), dtype=np.float64)
+    strength = np.asarray(yield_strength_estimator(modulus), dtype=np.float64)
+    return evaluate_truss_bar_properties_fixed_material(
+        samples,
+        definition,
+        density=density,
+        yield_strength=strength,
+    )
+
+
+def evaluate_movable_node_truss(
+    designs: object,
+    definition: TrussApplicationDefinition,
+    *,
+    cross_section_areas: object,
+    young_moduli: object,
+    density: object | None = None,
+    moments_of_inertia: object | None = None,
+) -> FloatArray:
+    """Evaluate displacement, mass, stress, and buckling for movable-node designs."""
+
+    base = np.asarray(definition.node_positions, dtype=np.float64)
+    if base.ndim != 2 or np.any(np.isinf(base)):
+        raise ValueError("node_positions must be a matrix using NaN at movable coordinates")
+    variable_mask = np.isnan(base)
+    samples = np.asarray(designs, dtype=np.float64)
+    if (
+        samples.ndim != 2
+        or samples.shape[1] != int(np.sum(variable_mask))
+        or np.any(~np.isfinite(samples))
+    ):
+        raise ValueError("designs must supply one finite value per movable node coordinate")
+    number_elements = _number_elements(definition)
+    areas = _single_element_property(cross_section_areas, number_elements, "cross_section_areas")
+    moduli = _single_element_property(young_moduli, number_elements, "young_moduli")
+    element_density = (
+        None if density is None else _single_element_property(density, number_elements, "density")
+    )
+    moments = (
+        None
+        if moments_of_inertia is None
+        else _single_element_property(moments_of_inertia, number_elements, "moments_of_inertia")
+    )
+    output = np.empty((samples.shape[0], 2 + 2 * number_elements), dtype=np.float64)
+    tip_mask = np.asarray(definition.node_forces) != 0.0
+    for index, sample in enumerate(samples):
+        positions = base.copy()
+        positions[variable_mask] = sample
+        current = TrussApplicationDefinition(
+            positions,
+            definition.prescribed_displacements,
+            definition.node_forces,
+            definition.connectivity,
+        )
+        result = analyze_truss(_model(current, areas, moduli))
+        lengths = _element_lengths(current)
+        total_mass = (
+            -np.inf
+            if element_density is None
+            else float(np.sum(element_density * lengths * areas))
+        )
+        buckling = (
+            np.full(number_elements, -np.inf)
+            if moments is None
+            else result.axial_forces[:, 0] / (np.pi**2 * moduli * moments / lengths**2)
+        )
+        output[index] = np.concatenate(
+            (-result.displacements[tip_mask], [total_mass], np.abs(result.stress), buckling)
+        )
+    return output
+
+
+def two_bar_definition(*, load: float = -60_000.0) -> TrussApplicationDefinition:
+    """Return the two-bar planar structure."""
+
+    return TrussApplicationDefinition(
+        node_positions=np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.5]]),
+        prescribed_displacements=np.array([[True, True], [True, True], [False, False]]),
+        node_forces=np.array([[0.0, 0.0], [0.0, 0.0], [0.0, load]]),
+        connectivity=np.array([[0, 2], [1, 2]], dtype=np.int64),
+    )
+
+
+def _parallel_stiffness(
+    modulus_1: FloatArray,
+    area_1: FloatArray,
+    modulus_2: FloatArray,
+    area_2: FloatArray,
+    *,
+    lengths: tuple[float, float],
+    interpolation_points: int,
+) -> FloatArray:
+    if any(not np.isfinite(length) or length <= 0.0 for length in lengths):
+        raise ValueError("lengths must be positive and finite")
+    if isinstance(interpolation_points, bool) or interpolation_points < 2:
+        raise ValueError("interpolation_points must be an integer of at least two")
+    result = np.empty(area_1.shape[0], dtype=np.float64)
+    for index in range(area_1.shape[0]):
+        stiffness = 0.0
+        for length, modulus, area in (
+            (lengths[0], modulus_1[index], area_1[index]),
+            (lengths[1], modulus_2[index], area_2[index]),
+        ):
+            base = np.linspace(0.0, length, area.size)
+            fine = np.linspace(0.0, length, interpolation_points)
+            if area.size == 1:
+                modulus_fine = np.full(interpolation_points, modulus[0])
+                area_fine = np.full(interpolation_points, area[0])
+            else:
+                modulus_fine = PchipInterpolator(base, modulus)(fine)
+                area_fine = PchipInterpolator(base, area)(fine)
+            stiffness += 1.0 / np.trapezoid(1.0 / (modulus_fine * area_fine), fine)
+        result[index] = stiffness
+    return result
+
+
+def _model(
+    definition: TrussApplicationDefinition,
+    area: FloatArray,
+    modulus: FloatArray,
+) -> TrussModel:
+    return TrussModel(
+        definition.node_positions,
+        definition.connectivity,
+        area,
+        modulus,
+        definition.node_forces,
+        definition.prescribed_displacements,
+    )
+
+
+def _number_elements(definition: TrussApplicationDefinition) -> int:
+    connectivity = np.asarray(definition.connectivity)
+    if connectivity.ndim != 2 or connectivity.shape[1] != 2:
+        raise ValueError("definition connectivity must be an n-element-by-2 matrix")
+    return int(connectivity.shape[0])
+
+
+def _element_lengths(definition: TrussApplicationDefinition) -> FloatArray:
+    positions = np.asarray(definition.node_positions, dtype=np.float64)
+    connectivity = np.asarray(definition.connectivity, dtype=np.int64)
+    return np.linalg.norm(positions[connectivity[:, 1]] - positions[connectivity[:, 0]], axis=1)
+
+
+def _positive_samples(value: object, *, block_count: int) -> FloatArray:
+    samples = np.asarray(value, dtype=np.float64)
+    if (
+        samples.ndim != 2
+        or samples.shape[1] == 0
+        or samples.shape[1] % block_count != 0
+        or np.any(~np.isfinite(samples))
+        or np.any(samples <= 0.0)
+    ):
+        raise ValueError(f"designs must contain positive finite blocks divisible by {block_count}")
+    return samples
+
+
+def _single_element_property(value: object, count: int, name: str) -> FloatArray:
+    array = np.asarray(value, dtype=np.float64).reshape(-1)
+    if array.size == 1:
+        array = np.full(count, array[0])
+    if array.size != count or np.any(~np.isfinite(array)) or np.any(array <= 0.0):
+        raise ValueError(f"{name} must contain one positive value per element")
+    return array
+
+
+def _element_property(value: object, rows: int, columns: int, name: str) -> FloatArray:
+    array = np.asarray(value, dtype=np.float64)
+    if array.size == 1:
+        array = np.full((rows, columns), float(array.reshape(-1)[0]))
+    elif array.shape == (columns,):
+        array = np.repeat(array[None, :], rows, axis=0)
+    if array.shape != (rows, columns) or np.any(~np.isfinite(array)) or np.any(array <= 0.0):
+        raise ValueError(f"{name} must be scalar, element-sized, or sample-by-element")
+    return array
+
+
+if __name__ == "__main__":
+    print(
+        two_bar_continuous_area_stiffness(
+            np.array([[0.1, 0.2]]),
+            lengths=(1.0, 1.0),
+            young_moduli=(45e9, 45e9),
+            interpolation_points=1000,
+        )
+    )

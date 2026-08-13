@@ -46,7 +46,9 @@ def sampling_optimization(
     sampler_options = options.sampling_options if sampling_options is None else sampling_options
     sampler_arguments = {} if sampler_options is None else dict(sampler_options)
     if options.points is not None:
-        points = problem.project(as_points(options.points, dimension=problem.bounds.dimension))
+        points = as_points(options.points, dimension=problem.bounds.dimension)
+        if problem.has_integer_variables:
+            points = problem.project(points)
     else:
         if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
             np.isfinite(problem.bounds.upper)

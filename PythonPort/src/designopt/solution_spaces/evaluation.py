@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Protocol, runtime_checkable
+from typing import Protocol, cast, runtime_checkable
 
 import numpy as np
 from scipy.optimize import Bounds, minimize
@@ -21,7 +21,14 @@ from designopt.core import measure_to_deficit as measure_to_deficit
 from designopt.core import requirement_space_labels as requirement_space_labels
 from designopt.core.mappings import Predictor
 
-from .models import BoolArray, DesignLabels, EvaluationData, FloatArray, RequirementSpace
+from .models import (
+    BoolArray,
+    DesignLabels,
+    EvaluationData,
+    FloatArray,
+    IntArray,
+    RequirementSpace,
+)
 
 
 @runtime_checkable
@@ -513,23 +520,87 @@ class CompensationOptimizer(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class CompensationSampleResult:
-    """Optimization trace and selected B-space design for one A-space row."""
+    """Independently retained compensation data for one A-space row."""
 
-    b_space_optimal: FloatArray
-    performance_score_optimal: float
-    number_initial_evaluations: int
-    optimizer_outputs: tuple[object | None, ...]
-    base_outputs_optimization: tuple[object | None, ...]
+    b_space_optimal: FloatArray | None
+    performance_score_optimal: float | None
+    number_initial_evaluations: int | None
+    optimizer_outputs: tuple[object | None, ...] | None
+    base_outputs_optimization: tuple[object | None, ...] | None
     base_output_optimal: object | None
 
 
 @dataclass(frozen=True, slots=True)
 class CompensationEvaluationOutput:
-    """A-space traversal information and one compensation result per sample."""
+    """Independently retained compensation evaluation metadata.
 
-    a_space_path_order: np.ndarray
-    a_space_path_distance: FloatArray
-    samples: tuple[CompensationSampleResult, ...]
+    ``None`` means that a field was not requested.  Requested fields keep a
+    correctly shaped empty array or tuple for an empty input batch, so disabled
+    retention stays distinct from retained empty data.
+    """
+
+    a_space_path_order: IntArray | None = None
+    a_space_path_distance: FloatArray | None = None
+    b_space_optimal: FloatArray | None = None
+    performance_score_optimal: FloatArray | None = None
+    optimization_method_output: tuple[tuple[object | None, ...], ...] | None = None
+    base_evaluator_output_optimization: (
+        tuple[tuple[object | None, ...], ...] | None
+    ) = None
+    base_evaluator_output_optimal: tuple[object | None, ...] | None = None
+    number_initial_evaluations: IntArray | None = None
+
+    @property
+    def samples(self) -> tuple[CompensationSampleResult, ...]:
+        """Return the retained data grouped by sample for Python callers."""
+
+        sizes = (
+            None if self.b_space_optimal is None else self.b_space_optimal.shape[0],
+            None
+            if self.performance_score_optimal is None
+            else self.performance_score_optimal.shape[0],
+            None
+            if self.optimization_method_output is None
+            else len(self.optimization_method_output),
+            None
+            if self.base_evaluator_output_optimization is None
+            else len(self.base_evaluator_output_optimization),
+            None
+            if self.base_evaluator_output_optimal is None
+            else len(self.base_evaluator_output_optimal),
+            None
+            if self.number_initial_evaluations is None
+            else self.number_initial_evaluations.shape[0],
+        )
+        retained_sizes = {size for size in sizes if size is not None}
+        if not retained_sizes:
+            return ()
+        if len(retained_sizes) != 1:
+            raise RuntimeError("retained compensation fields have inconsistent row counts")
+        number_samples = retained_sizes.pop()
+        return tuple(
+            CompensationSampleResult(
+                None
+                if self.b_space_optimal is None
+                else self.b_space_optimal[index].copy(),
+                None
+                if self.performance_score_optimal is None
+                else float(self.performance_score_optimal[index]),
+                None
+                if self.number_initial_evaluations is None
+                else int(self.number_initial_evaluations[index]),
+                None
+                if self.optimization_method_output is None
+                else self.optimization_method_output[index],
+                None
+                if self.base_evaluator_output_optimization is None
+                else self.base_evaluator_output_optimization[index],
+                None
+                if self.base_evaluator_output_optimal is None
+                else self.base_evaluator_output_optimal[index],
+            )
+            for index in range(number_samples)
+        )
 
 
 def scipy_compensation_optimizer(
@@ -664,6 +735,14 @@ class CompensationEvaluator:
     maximum_closest_evaluated: int | None = None
     include_bad_in_closest: bool = False
     append_new_closest: bool = False
+    save_a_space_path_order: bool = False
+    save_a_space_path_distance: bool = False
+    save_b_space_optimal: bool = False
+    save_performance_score_optimal: bool = False
+    save_optimization_method_output: bool = False
+    save_base_evaluator_output_optimization: bool = False
+    save_base_evaluator_output_optimal: bool = False
+    save_number_initial_evaluations: bool = False
     precomputed_optimal_sample: FloatArray | None = None
     additional_initial_designs: FloatArray | None = None
     _a_indices: np.ndarray = field(init=False, repr=False)
@@ -714,6 +793,26 @@ class CompensationEvaluator:
             )
         ):
             raise ValueError("a_space_order_passes must be a positive integer or None")
+        for name in (
+            "accept_full_space_sample",
+            "use_closest_evaluated",
+            "use_sample_current",
+            "use_given_initial",
+            "use_b_space_center",
+            "skip_optimization_if_feasible",
+            "include_bad_in_closest",
+            "append_new_closest",
+            "save_a_space_path_order",
+            "save_a_space_path_distance",
+            "save_b_space_optimal",
+            "save_performance_score_optimal",
+            "save_optimization_method_output",
+            "save_base_evaluator_output_optimization",
+            "save_base_evaluator_output_optimal",
+            "save_number_initial_evaluations",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
         self.optimizer_options = dict(self.optimizer_options)
         self.a_space_distance_options = dict(self.a_space_distance_options)
 
@@ -769,7 +868,42 @@ class CompensationEvaluator:
             return EvaluationData(
                 np.empty((0, 0)),
                 np.empty((0, 0)),
-                CompensationEvaluationOutput(np.empty(0, dtype=int), np.empty(0), ()),
+                CompensationEvaluationOutput(
+                    a_space_path_order=(
+                        np.empty(0, dtype=int)
+                        if self.save_a_space_path_order
+                        else None
+                    ),
+                    a_space_path_distance=(
+                        np.empty(0, dtype=float)
+                        if self.save_a_space_path_distance
+                        else None
+                    ),
+                    b_space_optimal=(
+                        np.empty((0, self._b_indices.size), dtype=float)
+                        if self.save_b_space_optimal
+                        else None
+                    ),
+                    performance_score_optimal=(
+                        np.empty(0, dtype=float)
+                        if self.save_performance_score_optimal
+                        else None
+                    ),
+                    optimization_method_output=(
+                        () if self.save_optimization_method_output else None
+                    ),
+                    base_evaluator_output_optimization=(
+                        () if self.save_base_evaluator_output_optimization else None
+                    ),
+                    base_evaluator_output_optimal=(
+                        () if self.save_base_evaluator_output_optimal else None
+                    ),
+                    number_initial_evaluations=(
+                        np.empty(0, dtype=int)
+                        if self.save_number_initial_evaluations
+                        else None
+                    ),
+                ),
             )
 
         path_order, path_distance = _minimum_distance_path(
@@ -898,12 +1032,64 @@ class CompensationEvaluator:
             )
         performance = np.vstack([row for row in performance_rows if row is not None])
         physical = np.vstack([row for row in physical_rows if row is not None])
+        retained_results = tuple(item for item in sample_results if item is not None)
         return EvaluationData(
             performance,
             physical,
             CompensationEvaluationOutput(
-                path_order,
-                path_distance,
-                tuple(item for item in sample_results if item is not None),
+                a_space_path_order=(path_order.copy() if self.save_a_space_path_order else None),
+                a_space_path_distance=(
+                    path_distance.copy() if self.save_a_space_path_distance else None
+                ),
+                b_space_optimal=(
+                    np.vstack(
+                        [
+                            cast(FloatArray, item.b_space_optimal)
+                            for item in retained_results
+                        ]
+                    )
+                    if self.save_b_space_optimal
+                    else None
+                ),
+                performance_score_optimal=(
+                    np.asarray(
+                        [item.performance_score_optimal for item in retained_results],
+                        dtype=float,
+                    )
+                    if self.save_performance_score_optimal
+                    else None
+                ),
+                optimization_method_output=(
+                    tuple(
+                        cast(tuple[object | None, ...], item.optimizer_outputs)
+                        for item in retained_results
+                    )
+                    if self.save_optimization_method_output
+                    else None
+                ),
+                base_evaluator_output_optimization=(
+                    tuple(
+                        cast(
+                            tuple[object | None, ...],
+                            item.base_outputs_optimization,
+                        )
+                        for item in retained_results
+                    )
+                    if self.save_base_evaluator_output_optimization
+                    else None
+                ),
+                base_evaluator_output_optimal=(
+                    tuple(item.base_output_optimal for item in retained_results)
+                    if self.save_base_evaluator_output_optimal
+                    else None
+                ),
+                number_initial_evaluations=(
+                    np.asarray(
+                        [item.number_initial_evaluations for item in retained_results],
+                        dtype=int,
+                    )
+                    if self.save_number_initial_evaluations
+                    else None
+                ),
             ),
         )

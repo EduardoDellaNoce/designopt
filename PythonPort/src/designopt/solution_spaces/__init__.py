@@ -6,9 +6,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from .batch import (
     BatchCase,
+    BatchEvaluatorFactory,
     BatchResult,
     BatchRun,
     BatchSsoResult,
+    CaseEvaluatorFactory,
+    ZeroArgumentEvaluatorFactory,
     batch_sso_stochastic_analysis,
     read_batch_cases,
     run_batch,
@@ -131,6 +134,7 @@ from .regions import (
     PlanarRegion,
     RegionClassification,
     RegionDefinition,
+    SamplingMethod,
     SamplingResult,
     prune_corner_cuts,
     prune_planar_cuts,
@@ -151,10 +155,12 @@ from .xray_gui import (
     XRayController,
     create_xray_gui,
     solution_space_box_xray_create_gui,
+    wrap_text_to_limit,
 )
 
 __all__: list[str] = [
     "BatchCase",
+    "BatchEvaluatorFactory",
     "BatchResult",
     "BatchRun",
     "BatchSsoResult",
@@ -167,6 +173,7 @@ __all__: list[str] = [
     "BoxTrimmingStrategy",
     "CandidateRegion",
     "CandidateRegionConstructor",
+    "CaseEvaluatorFactory",
     "CombinedRegion",
     "CommonSsoOptions",
     "CompensationEvaluationOutput",
@@ -210,6 +217,7 @@ __all__: list[str] = [
     "RegionClassification",
     "RegionDefinition",
     "RequirementSpace",
+    "SamplingMethod",
     "SamplingResult",
     "ShapeType",
     "SsoIterationRecord",
@@ -222,6 +230,7 @@ __all__: list[str] = [
     "XRayController",
     "XRayDomain",
     "XRaySession",
+    "ZeroArgumentEvaluatorFactory",
     "balanced_component_choice",
     "batch_sso_stochastic_analysis",
     "box_measure_minimum_length",
@@ -282,4 +291,5 @@ __all__: list[str] = [
     "trim_box",
     "trim_components",
     "trimming_order",
+    "wrap_text_to_limit",
 ]

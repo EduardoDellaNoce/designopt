@@ -494,18 +494,49 @@ def optimization_pareto_search_wrapper(
     *,
     options: ParetoSearchOptions | None = None,
     log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    inequality_matrix: object | None = None,
+    inequality_rhs: object | None = None,
+    equality_matrix: object | None = None,
+    equality_rhs: object | None = None,
 ) -> MultiobjectiveOptimizationResult:
-    """Run the native bounded Pareto search."""
+    """Run native bounded Pareto search with the toolbox workflow rules.
+
+    Linear constraints may be carried by ``problem`` or supplied through the
+    convenience keywords.  When requested, every initial point is checked and
+    an aggregate-violation problem is solved before the Pareto phase if any
+    initial point is infeasible.  The recovered point and complete feasibility
+    result remain available on the returned typed result.
+    """
+
+    if not isinstance(log_evaluations, bool) or not isinstance(find_feasible_initial_point, bool):
+        raise TypeError("wrapper policy options must be booleans.")
+    augmented = _with_wrapper_metadata(
+        problem,
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+    )
 
     prepared, objective_logger, constraint_logger = _logged_problem(
-        problem, enabled=log_evaluations
+        augmented, enabled=log_evaluations
     )
+    feasibility: OptimizationResult | None = None
+    if find_feasible_initial_point:
+        prepared, feasibility = _find_feasible_initial(
+            prepared,
+            all_initial_points_must_be_feasible=True,
+        )
     result = pareto_search(prepared, options=options)
     return replace(
         result,
         problem=problem,
+        initial_feasible_design=prepared.initial_design.copy(),
         objective_log=None if objective_logger is None else objective_logger.history,
         constraint_log=None if constraint_logger is None else constraint_logger.history,
+        constraint_violation_feasible=(None if feasibility is None else feasibility.fun),
+        feasibility_result=feasibility,
     )
 
 
@@ -942,25 +973,34 @@ def _logged_problem(
 
 def _find_feasible_initial(
     problem: OptimizationProblem,
+    *,
+    all_initial_points_must_be_feasible: bool = False,
 ) -> tuple[OptimizationProblem, OptimizationResult | None]:
-    """Minimize aggregate violation only when the supplied start is infeasible."""
+    """Minimize aggregate violation when a start exceeds the wrapper's 1e-8 tolerance."""
 
     if problem.constraints is None:
         return problem, None
-    tolerance = problem.constraints.tolerance
+    tolerance = 1e-8
     initial_values = problem.constraints.evaluate(problem.initial_design)
     feasible_indices = np.flatnonzero(initial_values.feasible(tolerance))
-    if feasible_indices.size:
+    if all_initial_points_must_be_feasible and feasible_indices.size == len(problem.initial_design):
+        return problem, None
+    if not all_initial_points_must_be_feasible and feasible_indices.size:
         return _problem_with_initial(problem, problem.initial_design[feasible_indices[0]]), None
 
     constraints = problem.constraints
 
     def violation(points: FloatArray) -> FloatArray:
-        return constraints.evaluate(points).violation(tolerance)
+        values = constraints.evaluate(points)
+        inequality = np.sum(np.maximum(values.inequality, 0.0), axis=1)
+        equality = np.sum(values.equality**2, axis=1)
+        return np.asarray(inequality + equality, dtype=np.float64)
 
+    initial_violation = initial_values.violation(tolerance)
+    best_initial = int(np.argmin(initial_violation))
     feasibility_problem = OptimizationProblem(
         objective=violation,
-        initial_design=problem.initial_design[:1],
+        initial_design=problem.initial_design[best_initial],
         bounds=problem.bounds,
         integer_variables=problem.integer_variables,
         name="initial_feasibility",

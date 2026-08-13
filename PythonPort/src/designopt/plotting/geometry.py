@@ -12,7 +12,7 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PolyCollection
 from matplotlib.lines import Line2D
-from matplotlib.patches import Circle, Ellipse
+from matplotlib.patches import Polygon
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
@@ -85,18 +85,23 @@ def plot_circle_2d(
     axes: Axes,
     center: object,
     radius: float,
+    *,
+    number_points: int = 1_000,
     **patch_options: object,
-) -> Circle:
-    """Plot a circle and return its Matplotlib patch."""
+) -> Polygon:
+    """Plot a circle using an exact, caller-controlled number of vertices."""
 
-    center_value = as_vector(center, name="center", size=2)
     if not np.isfinite(radius) or radius <= 0:
         raise ValueError("radius must be finite and positive")
     options = cast(dict[str, Any], patch_options)
-    patch = Circle((float(center_value[0]), float(center_value[1])), radius, **options)
-    axes.add_patch(patch)
-    axes.autoscale_view()
-    return patch
+    return plot_ellipse_2d(
+        axes,
+        center,
+        radius,
+        0.0,
+        number_points=number_points,
+        **options,
+    )
 
 
 def plot_ellipse_2d(
@@ -104,21 +109,58 @@ def plot_ellipse_2d(
     center: object,
     semi_axes: object,
     theta: float = 0.0,
+    *,
+    rotation_angle: float | None = None,
+    number_points: int = 1_000,
     **patch_options: object,
-) -> Ellipse:
-    """Plot a counterclockwise-rotated ellipse and return its patch."""
+) -> Polygon:
+    """Plot a counterclockwise-rotated ellipse and return its polygon patch.
+
+    A scalar ``semi_axes`` value creates a circle. ``rotation_angle`` and the
+    ``RotationAngle``/``NumberPoints`` keys are accepted
+    aliases; ``theta`` and ``number_points`` remain the idiomatic names.
+    """
 
     center_value = as_vector(center, name="center", size=2)
-    axes_value = as_vector(semi_axes, name="semi_axes", size=2)
+    raw_axes = np.asarray(semi_axes)
+    axes_value = (
+        np.full(2, float(raw_axes), dtype=np.float64)
+        if raw_axes.ndim == 0
+        else as_vector(semi_axes, name="semi_axes", size=2)
+    )
+    options = dict(patch_options)
+    alias_rotation = options.pop("RotationAngle", None)
+    alias_points = options.pop("NumberPoints", None)
+    if rotation_angle is not None and alias_rotation is not None:
+        raise ValueError("provide only one rotation-angle compatibility alias")
+    selected_rotation = rotation_angle if rotation_angle is not None else alias_rotation
+    if selected_rotation is not None:
+        if theta != 0.0:
+            raise ValueError("provide theta or rotation_angle, not both")
+        rotation_value = np.asarray(selected_rotation)
+        if rotation_value.ndim != 0 or np.iscomplexobj(rotation_value):
+            raise ValueError("rotation_angle must be a finite scalar")
+        theta = float(rotation_value)
+    if alias_points is not None:
+        if number_points != 1_000:
+            raise ValueError("provide number_points or NumberPoints, not both")
+        number_points = _number_points(alias_points, minimum=3)
+    else:
+        number_points = _number_points(number_points, minimum=3)
     if np.any(axes_value <= 0) or not np.isfinite(theta):
         raise ValueError("semi axes must be positive and theta finite")
-    options = cast(dict[str, Any], patch_options)
-    patch = Ellipse(
-        (float(center_value[0]), float(center_value[1])),
-        width=2 * axes_value[0],
-        height=2 * axes_value[1],
-        angle=float(np.degrees(theta)),
-        **options,
+    angle = np.linspace(0.0, 2.0 * np.pi, number_points)
+    local = np.column_stack((axes_value[0] * np.cos(angle), axes_value[1] * np.sin(angle)))
+    cosine, sine = np.cos(theta), np.sin(theta)
+    rotation = np.asarray([[cosine, -sine], [sine, cosine]], dtype=np.float64)
+    points = local @ rotation.T + center_value
+    normalized_options = _matplotlib_artist_options(options)
+    # The first and last generated points are equal, so the outline is already closed.
+    # ``closed=False`` avoids Matplotlib appending an (N+1)th copy.
+    patch = Polygon(
+        points,
+        closed=False,
+        **cast(dict[str, Any], normalized_options),
     )
     axes.add_patch(patch)
     axes.autoscale_view()
@@ -129,34 +171,95 @@ def plot_ellipsoid_3d(
     axes: Axes3D,
     center: object,
     semi_axes: object,
-    alpha: float = 0.0,
+    alpha: object = 0.0,
     beta: float = 0.0,
     gamma: float = 0.0,
     *,
-    resolution: int = 40,
+    rotation_angle: object | None = None,
+    number_points: int = 100,
+    resolution: int | None = None,
     **surface_options: object,
 ) -> object:
-    """Plot a rotated ellipsoid as a Matplotlib 3-D surface."""
+    """Plot a rotated ellipsoid as an exact ``N``-by-``N`` surface.
 
-    if resolution < 4:
-        raise ValueError("resolution must be at least four")
-    geometry = ellipsoid_3d(center, semi_axes, alpha, beta, gamma)
+    ``rotation_angle`` accepts an x/y/z angle vector. For positional
+    compatibility, a three-value ``alpha`` argument is interpreted the same
+    way when ``beta`` and ``gamma`` retain their defaults. ``resolution`` is
+    retained as a deprecated native alias for ``number_points``.
+    """
+
+    options = dict(surface_options)
+    alias_rotation = options.pop("RotationAngle", None)
+    alias_points = options.pop("NumberPoints", None)
+    aliases = tuple(value is not None for value in (rotation_angle, alias_rotation))
+    if sum(aliases) > 1:
+        raise ValueError("provide only one rotation-angle compatibility alias")
+    selected_rotation = rotation_angle if rotation_angle is not None else alias_rotation
+    alpha_array = np.asarray(alpha)
+    alpha_is_vector = alpha_array.ndim == 1 and alpha_array.size == 3
+    if selected_rotation is not None and alpha_is_vector:
+        raise ValueError("provide a positional rotation vector or rotation_angle, not both")
+    if selected_rotation is None and alpha_is_vector:
+        if beta != 0.0 or gamma != 0.0:
+            raise ValueError("a rotation vector cannot be combined with beta or gamma")
+        selected_rotation = alpha_array
+    if selected_rotation is not None:
+        alpha_is_default = alpha_is_vector or (
+            alpha_array.ndim == 0 and float(alpha_array) == 0.0
+        )
+        if not alpha_is_default or beta != 0.0 or gamma != 0.0:
+            raise ValueError("provide separate angles or rotation_angle, not both")
+        angles = as_vector(selected_rotation, name="rotation_angle", size=3)
+        alpha_value, beta_value, gamma_value = (float(value) for value in angles)
+    else:
+        alpha_value = float(np.asarray(alpha))
+        beta_value = float(beta)
+        gamma_value = float(gamma)
+    if alias_points is not None:
+        if number_points != 100 or resolution is not None:
+            raise ValueError("provide only one surface-resolution option")
+        count = _number_points(alias_points, minimum=2)
+    elif resolution is not None:
+        if number_points != 100:
+            raise ValueError("provide number_points or resolution, not both")
+        count = _number_points(resolution, minimum=4, name="resolution")
+    else:
+        count = _number_points(number_points, minimum=2)
+    raw_axes = np.asarray(semi_axes)
+    axes_value = (
+        np.full(3, float(raw_axes), dtype=np.float64)
+        if raw_axes.ndim == 0
+        else semi_axes
+    )
+    geometry = ellipsoid_3d(
+        center,
+        axes_value,
+        alpha_value,
+        beta_value,
+        gamma_value,
+    )
     if not isinstance(geometry, Ellipsoid):
         raise TypeError("ellipsoid geometry construction returned response values")
-    u = np.linspace(0.0, 2 * np.pi, 2 * resolution)
-    v = np.linspace(0.0, np.pi, resolution)
+    azimuth = np.linspace(0.0, 2 * np.pi, count)
+    polar = np.linspace(0.0, np.pi, count)
+    polar_grid, azimuth_grid = np.meshgrid(polar, azimuth)
     unit = np.stack(
         (
-            np.outer(np.cos(u), np.sin(v)),
-            np.outer(np.sin(u), np.sin(v)),
-            np.outer(np.ones_like(u), np.cos(v)),
+            np.sin(polar_grid) * np.cos(azimuth_grid),
+            np.sin(polar_grid) * np.sin(azimuth_grid),
+            np.cos(polar_grid),
         ),
         axis=-1,
     )
     points: FloatArray = unit @ np.diag(geometry.semi_axes) @ geometry.rotation.T
     points += geometry.center
-    options = cast(dict[str, Any], surface_options)
-    return axes.plot_surface(points[..., 0], points[..., 1], points[..., 2], **options)
+    normalized_options = _matplotlib_artist_options(options)
+    return axes.plot_surface(
+        points[..., 0],
+        points[..., 1],
+        points[..., 2],
+        **cast(dict[str, Any], normalized_options),
+    )
 
 
 def plot_sphere_3d(
@@ -164,7 +267,8 @@ def plot_sphere_3d(
     center: object,
     radius: float,
     *,
-    resolution: int = 40,
+    number_points: int = 100,
+    resolution: int | None = None,
     **surface_options: object,
 ) -> object:
     """Plot a sphere as a Matplotlib 3-D surface."""
@@ -174,9 +278,34 @@ def plot_sphere_3d(
         axes,
         center,
         np.full(3, radius, dtype=np.float64),
+        number_points=number_points,
         resolution=resolution,
         **options,
     )
+
+
+def _number_points(value: object, *, minimum: int, name: str = "number_points") -> int:
+    """Return a validated integer plotting resolution."""
+
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise ValueError(f"{name} must be an integer")
+    count = int(value)
+    if count < minimum:
+        raise ValueError(f"{name} must be at least {minimum}")
+    return count
+
+
+def _matplotlib_artist_options(options: dict[str, object]) -> dict[str, object]:
+    """Translate CamelCase patch and surface property aliases to Matplotlib names."""
+
+    aliases = {
+        "FaceColor": "facecolor",
+        "EdgeColor": "edgecolor",
+        "FaceAlpha": "alpha",
+        "LineWidth": "linewidth",
+        "LineStyle": "linestyle",
+    }
+    return {aliases.get(name, name): value for name, value in options.items()}
 
 
 def shaded_region_polygon(
