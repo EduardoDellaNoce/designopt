@@ -38,6 +38,7 @@ def scipy_minimize(
 ) -> OptimizationResult:
     """Run ``scipy.optimize.minimize`` through the unified result contract."""
 
+    problem.require_continuous("scipy_minimize")
     if problem.initial_design.shape[0] != 1:
         raise ValueError("SciPy local minimization requires one initial point.")
     initial = problem.initial_design[0].copy()
@@ -122,12 +123,37 @@ def scipy_differential_evolution(
         )
         return False
 
+    scipy_constraints: tuple[NonlinearConstraint, ...] = ()
+    if problem.constraints is not None:
+        initial_constraints = problem.constraints.evaluate(problem.initial_design[0])
+        entries: list[NonlinearConstraint] = []
+        if initial_constraints.inequality.shape[1]:
+            entries.append(
+                NonlinearConstraint(
+                    lambda point: problem.constraints.evaluate(point).inequality.reshape(-1),
+                    -np.inf,
+                    0.0,
+                )
+            )
+        if initial_constraints.equality.shape[1]:
+            entries.append(
+                NonlinearConstraint(
+                    lambda point: problem.constraints.evaluate(point).equality.reshape(-1),
+                    0.0,
+                    0.0,
+                )
+            )
+        scipy_constraints = tuple(entries)
+    integrality = np.zeros(problem.bounds.dimension, dtype=bool)
+    integrality[problem.integer_variables] = True
     result = scipy_de(
         lambda point: _single_objective(problem, point),
         list(zip(problem.bounds.lower, problem.bounds.upper, strict=True)),
-        x0=problem.initial_design[0],
+        x0=problem.project(problem.initial_design[0])[0],
         seed=seed,
         callback=callback,
+        constraints=scipy_constraints,
+        integrality=integrality,
         **keyword_options,
     )
     point = np.asarray(result.x, dtype=np.float64)

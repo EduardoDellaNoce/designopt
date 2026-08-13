@@ -16,6 +16,7 @@ import numpy as np
 from designopt.core._arrays import FloatArray, as_samples, as_vector
 
 BatchedFunction = Callable[[FloatArray], object]
+FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +28,7 @@ class DerivativeResult:
     function_values: FloatArray
     relative_points: FloatArray
     step_sizes: FloatArray
+    gradient_values: FloatArray | None = None
 
 
 def finite_difference_coefficients(
@@ -109,6 +111,7 @@ def gradient(
     step_size: object | None = None,
     use_relative_step_size: bool = False,
     relative_points: object = (-1, 0, 1),
+    evaluation_adapter: FunctionEvaluationAdapter | None = None,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Compute sample-first gradients for a batched scalar/vector function.
 
@@ -144,30 +147,20 @@ def gradient(
             block[:, dimension] += steps[sample_index, dimension] * perturbation_points
             blocks.append(block)
     evaluation_points = np.vstack(blocks) if blocks else np.empty((0, samples.shape[1]))
-    outputs = _function_outputs(function(evaluation_points), evaluation_points.shape[0])
+    raw_outputs = (
+        function(evaluation_points)
+        if evaluation_adapter is None
+        else evaluation_adapter(function, evaluation_points)
+    )
+    outputs = _function_outputs(raw_outputs, evaluation_points.shape[0])
     results: list[DerivativeResult] = []
     for function_values in outputs:
-        n_output = function_values.shape[1]
-        values = np.empty((samples.shape[0], n_output, samples.shape[1]), dtype=np.float64)
-        cursor = 0
-        for sample_index in range(samples.shape[0]):
-            base_value: FloatArray | None = None
-            if has_base:
-                base_value = function_values[cursor]
-                cursor += 1
-            for dimension in range(samples.shape[1]):
-                perturbation_values = function_values[
-                    cursor : cursor + perturbation_points.size
-                ]
-                cursor += perturbation_points.size
-                subset = (
-                    np.vstack((base_value, perturbation_values))
-                    if base_value is not None
-                    else perturbation_values
-                )
-                values[sample_index, :, dimension] = (
-                    ordered_coefficients @ subset / steps[sample_index, dimension]
-                )
+        values = gradient_from_function_values(
+            function_values,
+            has_base,
+            ordered_coefficients,
+            steps,
+        )
         results.append(
             DerivativeResult(values, evaluation_points, function_values, stencil, steps)
         )
@@ -181,6 +174,7 @@ def hessian(
     step_size: object = 1e-4,
     use_relative_step_size: bool = False,
     relative_points: object = (-1, 0, 1),
+    evaluation_adapter: FunctionEvaluationAdapter | None = None,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Compute sample-first Hessians with tensor-product mixed stencils.
 
@@ -233,12 +227,21 @@ def hessian(
                         )
                         evaluation.append(point)
     evaluation_points = np.asarray(evaluation, dtype=np.float64).reshape(-1, samples.shape[1])
-    outputs = _function_outputs(function(evaluation_points), evaluation_points.shape[0])
+    raw_outputs = (
+        function(evaluation_points)
+        if evaluation_adapter is None
+        else evaluation_adapter(function, evaluation_points)
+    )
+    outputs = _function_outputs(raw_outputs, evaluation_points.shape[0])
     results: list[DerivativeResult] = []
     for function_values in outputs:
         n_output = function_values.shape[1]
         values = np.zeros(
             (samples.shape[0], n_output, samples.shape[1], samples.shape[1]),
+            dtype=np.float64,
+        )
+        gradient_values = np.empty(
+            (samples.shape[0], n_output, samples.shape[1]),
             dtype=np.float64,
         )
         cursor = 0
@@ -261,6 +264,9 @@ def hessian(
                 )
                 derivative = second @ subset / steps[sample_index, first_dimension] ** 2
                 values[sample_index, :, first_dimension, first_dimension] = derivative
+                gradient_values[sample_index, :, first_dimension] = (
+                    first @ subset / steps[sample_index, first_dimension]
+                )
             for first_dimension in range(samples.shape[1]):
                 for second_dimension in range(first_dimension + 1, samples.shape[1]):
                     count = perturbation_points.size**2
@@ -283,9 +289,68 @@ def hessian(
                     values[sample_index, :, first_dimension, second_dimension] = derivative
                     values[sample_index, :, second_dimension, first_dimension] = derivative
         results.append(
-            DerivativeResult(values, evaluation_points, function_values, stencil, steps)
+            DerivativeResult(
+                values,
+                evaluation_points,
+                function_values,
+                stencil,
+                steps,
+                gradient_values,
+            )
         )
     return results[0] if len(results) == 1 else tuple(results)
+
+
+def gradient_from_function_values(
+    function_values: object,
+    is_base_point_included: bool,
+    active_coefficients: object,
+    step_sizes: object,
+) -> FloatArray:
+    """Assemble sample-first gradients from already evaluated stencil blocks.
+
+    Blocks must use the same ordering returned in :class:`DerivativeResult`:
+    optional base point first, followed by perturbations grouped by dimension.
+    """
+
+    values = np.asarray(function_values, dtype=np.float64)
+    if values.ndim == 1:
+        values = values[:, None]
+    values = as_samples(values, name="function_values")
+    coefficients = as_vector(active_coefficients, name="active_coefficients")
+    steps = as_samples(step_sizes, name="step_sizes")
+    if coefficients.size == 0 or np.any(~np.isfinite(coefficients)):
+        raise ValueError("active_coefficients must contain finite values")
+    if np.any(steps <= 0.0):
+        raise ValueError("step_sizes must be positive")
+    n_perturbation = coefficients.size - int(is_base_point_included)
+    if n_perturbation < 1:
+        raise ValueError("at least one perturbation coefficient is required")
+    block_size = int(is_base_point_included) + n_perturbation * steps.shape[1]
+    if values.shape[0] != block_size * steps.shape[0]:
+        raise ValueError("function_values length does not match the stencil block layout")
+    result = np.empty(
+        (steps.shape[0], values.shape[1], steps.shape[1]),
+        dtype=np.float64,
+    )
+    cursor = 0
+    for sample_index in range(steps.shape[0]):
+        base_value: FloatArray | None = None
+        if is_base_point_included:
+            base_value = values[cursor]
+            cursor += 1
+        for dimension in range(steps.shape[1]):
+            perturbation_values = values[cursor : cursor + n_perturbation]
+            cursor += n_perturbation
+            subset = (
+                np.vstack((base_value, perturbation_values))
+                if base_value is not None
+                else perturbation_values
+            )
+            result[sample_index, :, dimension] = (
+                coefficients @ subset / steps[sample_index, dimension]
+            )
+    return result
 
 
 def _step_sizes(

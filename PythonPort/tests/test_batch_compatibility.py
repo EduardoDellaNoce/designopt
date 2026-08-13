@@ -1,0 +1,377 @@
+"""Batch table and end-to-end SSO compatibility tests.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+from designopt.solution_spaces import (
+    BatchCase,
+    BatchSsoResult,
+    Box,
+    BoxRunMetrics,
+    BoxSsoOptions,
+    ComponentLayout,
+    ComponentRunMetrics,
+    ComponentSsoOptions,
+    CutDiagnostics,
+    EvaluationData,
+    OptimizationPhase,
+    PlanarCut,
+    PlanarRegion,
+    batch_sso_stochastic_analysis,
+    growth_rate_adaptation_linear,
+    growth_rate_adaptation_volume,
+    growth_rate_adaptation_volume_conservative,
+    optimize_components,
+    plot_batch_box_metrics,
+    plot_batch_component_metrics,
+    plot_component_evolution,
+    plot_selective_projection,
+    plot_sso_comparison_box_component_metrics,
+    read_batch_cases,
+    sso_stochastic_options,
+)
+
+
+class BatchEvaluator:
+    """Evaluate a unit-circle performance deficit."""
+
+    def evaluate(self, samples: np.ndarray) -> EvaluationData:
+        """Return performance deficits and no physical requirements."""
+
+        return EvaluationData(
+            np.sum(samples**2, axis=1, keepdims=True) - 1.0,
+            np.empty((samples.shape[0], 0)),
+        )
+
+
+class BatchCompatibilityTests(unittest.TestCase):
+    """Verify rich table parsing and CamelCase-named SSO orchestration."""
+
+    def test_csv_parser_uses_safe_spreadsheet_literals(self) -> None:
+        """Arrays, cells, booleans, and text are parsed without evaluation."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "batch.csv"
+            path.write_text(
+                'ID,ReferenceID,Vector,Choice,Enabled\ncase,base,"[1 2;3 4]",alpha,true\n',
+                encoding="utf-8",
+            )
+            (case,) = read_batch_cases(path)
+        self.assertEqual(case.id, "case")
+        self.assertEqual(case.reference_id, "base")
+        np.testing.assert_array_equal(case.options["Vector"], [[1, 2], [3, 4]])
+        self.assertEqual(case.options["Choice"], "alpha")
+        self.assertIs(case.options["Enabled"], True)
+
+    def test_batch_sso_returns_solution_spaces_metrics_and_run_results(self) -> None:
+        """One call retains solution spaces, metrics, traces, and processed cases."""
+
+        cases = (
+            BatchCase(
+                "small",
+                "",
+                {
+                    "NumberSamplesPerIteration": 10,
+                    "MaxIterExploration": 1,
+                    "MaxIterConsolidation": 1,
+                },
+            ),
+        )
+        result = batch_sso_stochastic_analysis(
+            cases,
+            BatchEvaluator(),
+            np.array([0.0, 0.0]),
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+            seed=7,
+        )
+        self.assertIsInstance(result, BatchSsoResult)
+        self.assertEqual(result.cases, cases)
+        self.assertEqual(len(result.solution_spaces), 1)
+        self.assertEqual(len(result.metrics), 1)
+        self.assertEqual(len(result.optimization_results), 1)
+
+    def test_unknown_sso_options_fail_instead_of_becoming_noops(self) -> None:
+        """A misspelled or unsupported option raises a focused error."""
+
+        cases = (BatchCase("bad", "", {"NonexistentOption": 4}),)
+        with self.assertRaisesRegex(ValueError, "unsupported batch SSO options"):
+            batch_sso_stochastic_analysis(
+                cases,
+                BatchEvaluator(),
+                np.array([0.0]),
+                np.array([-1.0]),
+                np.array([1.0]),
+                seed=1,
+            )
+
+    def test_option_facade_binds_callback_payloads_and_save_groups(self) -> None:
+        """CamelCase option payloads become closures and grouped trace flags."""
+
+        def measure(box: Box, fraction: float, *, scale: float) -> float:
+            return float(scale * fraction * np.prod(box.lengths))
+
+        options = sso_stochastic_options(
+            "box",
+            {
+                "MeasureFunction": measure,
+                "MeasureOptions": {"scale": 3.0},
+                "SaveIterationDesignScoreData": True,
+                "SaveIterationIsUsefulData": False,
+                "SaveIterationCandidateBoxBeforeTrimData": True,
+                "RandomStream": 17,
+                "LoggingLevel": "debug",
+            },
+        )
+        self.assertIsInstance(options, BoxSsoOptions)
+        assert isinstance(options, BoxSsoOptions)
+        assert options.measure is not None
+        self.assertEqual(options.measure(Box(np.zeros(2), np.ones(2)), 0.5), 1.5)
+        self.assertTrue(options.save_labels)
+        self.assertTrue(options.save_spaces)
+        self.assertEqual(options.random_state, 17)
+        self.assertEqual(options.logging_level, "debug")
+
+    def test_option_facade_applies_payloads_to_default_callbacks(self) -> None:
+        """Options without an explicit function configure the built-in callback."""
+
+        box_options = sso_stochastic_options(
+            "box",
+            {
+                "MeasureOptions": {"Weight": [2.0, 1.0]},
+                "TrimmingOperationOptions": {
+                    "Slack": 0.0,
+                    "PassesCriterion": "single",
+                },
+            },
+        )
+        assert isinstance(box_options, BoxSsoOptions)
+        assert box_options.measure is not None
+        self.assertAlmostEqual(
+            box_options.measure(Box(np.zeros(2), np.array([2.0, 3.0])), 0.5),
+            6.0,
+        )
+        self.assertIsNotNone(box_options.trimmer)
+        assert box_options.trimmer is not None
+        trimmed, _ = box_options.trimmer(
+            np.array([[0.0], [1.0]]),
+            np.array([True, False]),
+            np.array([1]),
+            Box(np.zeros(1), np.ones(1)),
+            measure=lambda box, fraction: float(fraction * np.prod(box.lengths)),
+            slack=1.0,
+            passes=box_options.trimming_passes,
+        )
+        np.testing.assert_allclose(trimmed.upper, [0.0])
+
+        component_options = sso_stochastic_options(
+            "component",
+            {
+                "TrimmingCostOptions": {
+                    "SelectionCriteria": ["NumberExclude", "NumberInsideViable"]
+                },
+                "CandidateSpaceOptions": {
+                    "MeasureSamples": 32,
+                    "NormalizeGrowthDirection": False,
+                },
+            },
+        )
+        assert isinstance(component_options, ComponentSsoOptions)
+        assert component_options.cut_cost is not None
+        ranking = component_options.cut_cost(
+            CutDiagnostics(
+                0,
+                PlanarCut(np.zeros(1), np.ones(1), np.ones(1)),
+                viable_inside=2,
+                excluded_inside=1,
+                excluded_removed=3,
+                nonexcluded_inside=2,
+                component_measure=0.5,
+                total_measure=0.5,
+            )
+        )
+        self.assertEqual(ranking, (3.0, 2.0))
+        assert component_options.candidate_constructor is not None
+        region = component_options.candidate_constructor(
+            Box(np.zeros(1), np.ones(1)),
+            Box(np.array([0.25]), np.array([0.75])),
+        )
+        self.assertEqual(region.measure_samples, 32)
+        self.assertFalse(region.normalize_growth_direction)
+
+    def test_batch_metric_plots_cover_comparisons_and_sensitivities(self) -> None:
+        """Both batch plotters expose every comparison plot family."""
+
+        phase = (OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION)
+        integer = np.array([4, 5], dtype=int)
+        floating = np.array([0.5, 0.8])
+        box = BoxRunMetrics(
+            phase=phase,
+            evaluations=integer,
+            cumulative_evaluations=np.array([4, 9]),
+            purity=floating,
+            measure_before_trim=np.array([1.0, 1.5]),
+            measure_after_trim=np.array([0.9, 1.4]),
+            normalized_measure=np.array([0.45, 0.7]),
+            growth_rate=np.array([0.1, 0.05]),
+            cumulative_time=np.array([0.1, 0.2]),
+        )
+        component = ComponentRunMetrics(
+            phase=phase,
+            evaluations=integer,
+            cumulative_evaluations=np.array([4, 9]),
+            purity=floating,
+            measure_before_trim=np.array([1.2, 1.7]),
+            measure_after_trim=np.array([1.0, 1.6]),
+            normalized_measure=np.array([0.5, 0.8]),
+            growth_rate=np.array([0.1, 0.05]),
+            cumulative_time=np.array([0.1, 0.2]),
+            generated_padding=np.array([2, 2]),
+            used_padding=np.array([1, 2]),
+            padding_ratio=np.array([0.2, 2 / 7]),
+            shape_samples=np.array([1, 0]),
+            component_measure_before_trim=np.array([[0.6, 0.6], [0.8, 0.9]]),
+            component_measure_after_trim=np.array([[0.5, 0.5], [0.75, 0.85]]),
+        )
+        cases = (
+            BatchCase("base", "base", {"growth": 0.1}),
+            BatchCase("variant", "base", {"growth": 0.2}),
+        )
+
+        box_figures = plot_batch_box_metrics(cases, (box, box))
+        self.assertEqual(len(box_figures), 12)
+        for figure in box_figures:
+            plt.close(figure)
+
+        component_figures = plot_batch_component_metrics(
+            cases,
+            (component, component),
+            box_result=box,
+        )
+        self.assertEqual(len(component_figures), 12)
+        for figure in component_figures:
+            plt.close(figure)
+
+        comparison = plot_sso_comparison_box_component_metrics((box,), (component,))
+        self.assertEqual(len(comparison), 8)
+        for figure in comparison:
+            plt.close(figure)
+
+    def test_growth_adapters_and_component_evolution_are_public(self) -> None:
+        """Common growth formulas and retained component states are visualizable."""
+
+        self.assertAlmostEqual(growth_rate_adaptation_linear(0.4, 0.8), 0.5)
+        self.assertAlmostEqual(
+            growth_rate_adaptation_volume(0.6, 0.8, 2, 0.0),
+            np.sqrt((0.2 * 0.6) / (0.4 * 0.8)),
+        )
+        self.assertAlmostEqual(
+            growth_rate_adaptation_volume_conservative(0.6, 0.8, 2, 0.0),
+            np.sqrt(0.2 / 0.4),
+        )
+        result = optimize_components(
+            BatchEvaluator(),
+            np.zeros(2),
+            Box(-np.ones(2), np.ones(2)),
+            ComponentLayout((np.array([0]), np.array([1])), 2),
+            options=ComponentSsoOptions(
+                number_samples=8,
+                maximum_iterations=1,
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
+                adaptive_growth=False,
+                save_samples=True,
+                save_labels=True,
+                save_spaces=True,
+            ),
+            rng=np.random.default_rng(5),
+        )
+        figures = plot_component_evolution(
+            result,
+            component_indices=(0,),
+            iteration_indices=(0,),
+        )
+        self.assertEqual(len(figures), 1)
+        plt.close(figures[0])
+
+        projection_figure, projections = plot_selective_projection(
+            BatchEvaluator(),
+            Box(-np.full(2, 0.25), np.full(2, 0.25)),
+            Box(-np.ones(2), np.ones(2)),
+            desired_pairs=((0, 1),),
+            number_samples=20,
+            rng=np.random.default_rng(6),
+        )
+        self.assertEqual(len(projections), 1)
+        plt.close(projection_figure)
+
+    def test_component_save_all_and_common_sampler_are_consumed(self) -> None:
+        """Component facade routes the common sampler through padding and candidates."""
+
+        def sampler(
+            box: Box,
+            count: int,
+            rng: np.random.Generator,
+            *,
+            offset: float,
+        ) -> np.ndarray:
+            del rng
+            return np.broadcast_to(box.lower + offset * box.lengths, (count, box.dimension))
+
+        options = sso_stochastic_options(
+            "component",
+            {
+                "SamplingMethodFunction": sampler,
+                "SamplingMethodOptions": {"offset": 0.25},
+                "SaveIterationAllData": True,
+            },
+        )
+        self.assertIsInstance(options, ComponentSsoOptions)
+        assert isinstance(options, ComponentSsoOptions)
+        assert options.padding_sampler is not None
+        np.testing.assert_allclose(
+            options.padding_sampler(
+                Box(np.zeros(1), np.ones(1)),
+                2,
+                np.random.default_rng(1),
+            ),
+            [[0.25], [0.25]],
+        )
+        self.assertIsNotNone(options.candidate_sampler)
+        self.assertTrue(options.save_padding_samples)
+        self.assertTrue(options.save_samples)
+        self.assertTrue(options.save_evaluation)
+        self.assertTrue(options.save_labels)
+        self.assertTrue(options.save_spaces)
+
+        reversed_options = sso_stochastic_options(
+            "component",
+            {
+                "CandidateSpaceSamplingOptions": {},
+                "SamplingMethodOptions": {"offset": 0.4},
+                "SamplingMethodFunction": sampler,
+            },
+        )
+        assert isinstance(reversed_options, ComponentSsoOptions)
+        assert reversed_options.candidate_sampler is not None
+        sampled = reversed_options.candidate_sampler(
+            (PlanarRegion(Box(np.zeros(1), np.ones(1))),),
+            ComponentLayout((np.array([0]),), 1),
+            2,
+            np.random.default_rng(2),
+        )
+        np.testing.assert_allclose(sampled.samples, [[0.4], [0.4]])
+
+
+if __name__ == "__main__":
+    unittest.main()

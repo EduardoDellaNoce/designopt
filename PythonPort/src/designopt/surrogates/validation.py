@@ -25,6 +25,7 @@ class CrossValidationResult:
     """Out-of-fold predictions, metrics, and the fitted all-data model."""
 
     predictions: FloatArray
+    true_measures: FloatArray
     fold_index: NDArray[np.int64]
     metrics: RegressionMetrics
     model: SurrogateModel
@@ -77,6 +78,7 @@ def cross_validate(
     fitted = model_factory().fit(x, y)
     return CrossValidationResult(
         predictions=predictions,
+        true_measures=y.copy(),
         fold_index=folds,
         metrics=regression_metrics(y, predictions, n_predictors=x.shape[1]),
         model=fitted,
@@ -114,19 +116,13 @@ def validate_uncertainty_threshold(
     prediction = model.predict(designs).mean
     if prediction.shape != evaluated.shape:
         raise ValueError("model predictions and evaluated measures must have equal shapes")
-    predicted_deficit, _ = measure_to_deficit(
-        prediction, lower_limits, upper_limits
-    )
-    evaluated_deficit, _ = measure_to_deficit(
-        evaluated, lower_limits, upper_limits
-    )
+    predicted_deficit, _ = measure_to_deficit(prediction, lower_limits, upper_limits)
+    evaluated_deficit, _ = measure_to_deficit(evaluated, lower_limits, upper_limits)
     predicted_label, predicted_score = deficit_to_label_score(predicted_deficit)
     evaluated_label, evaluated_score = deficit_to_label_score(evaluated_deficit)
     misclassified = predicted_label != evaluated_label
     threshold = (
-        float(np.min(np.abs(predicted_score[misclassified])))
-        if np.any(misclassified)
-        else np.inf
+        float(np.min(np.abs(predicted_score[misclassified]))) if np.any(misclassified) else np.inf
     )
     return UncertaintyThresholdResult(
         threshold,

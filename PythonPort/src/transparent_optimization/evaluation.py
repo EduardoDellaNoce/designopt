@@ -33,6 +33,25 @@ class ScalarizationOptions:
     lower: FloatArray | None = None
     upper: FloatArray | None = None
 
+    def __post_init__(self) -> None:
+        for name in ("weights", "normalization", "nominal", "lower", "upper"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            array = np.asarray(value, dtype=np.float64)
+            if array.ndim > 1 or array.size == 0:
+                raise ValueError(f"{name} must be a nonempty scalar or vector.")
+            if name in ("weights", "normalization") and not np.all(np.isfinite(array)):
+                raise ValueError(f"{name} must contain only finite values.")
+            if name == "normalization" and np.any(array == 0.0):
+                raise ValueError("normalization factors must be nonzero.")
+            if name == "nominal" and np.any(np.isinf(array)):
+                raise ValueError("nominal must contain finite values or NaN sentinels.")
+            if name == "lower" and np.any(np.isposinf(array)):
+                raise ValueError("lower must not contain positive infinity.")
+            if name == "upper" and np.any(np.isneginf(array)):
+                raise ValueError("upper must not contain negative infinity.")
+
 
 @dataclass(frozen=True, slots=True)
 class EvaluationOptions:
@@ -51,6 +70,24 @@ class EvaluationOptions:
     def __post_init__(self) -> None:
         if not np.isfinite(self.penalty_constant) or self.penalty_constant < 0.0:
             raise ValueError("penalty_constant must be finite and nonnegative.")
+        for name in (
+            "scalarizer",
+            "inequality_penalty",
+            "equality_penalty",
+            "inequality_barrier",
+        ):
+            value = getattr(self, name)
+            if value is not None and not callable(value):
+                raise TypeError(f"{name} must be callable when supplied.")
+        for name in (
+            "inequality_lagrange",
+            "equality_lagrange",
+            "inequality_merit_weight",
+            "equality_merit_weight",
+        ):
+            values = np.asarray(getattr(self, name), dtype=np.float64)
+            if values.size == 0 or values.ndim > 1 or not np.all(np.isfinite(values)):
+                raise ValueError(f"{name} must contain finite scalar or vector values.")
 
 
 def squared_inequality_penalty(values: FloatArray) -> FloatArray:

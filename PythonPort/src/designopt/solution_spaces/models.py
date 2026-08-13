@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,12 +19,128 @@ from designopt.core import RequirementSpace as RequirementSpace
 from designopt.geometry import Box as Box
 
 if TYPE_CHECKING:
-    from .component import ComponentChoiceStrategy, CutCostStrategy, CutDiagnostics
+    from .component import (
+        ComponentChoiceStrategy,
+        ComponentTrimResult,
+        CutCostStrategy,
+        CutDiagnostics,
+        OptimalComponentChoiceStrategy,
+        TrimmingMethodStrategy,
+    )
+    from .regions import CandidateRegion, ComponentLayout, SamplingResult
 
 type FloatArray = NDArray[np.float64]
 type BoolArray = NDArray[np.bool_]
 type IntArray = NDArray[np.int_]
 type Schedule = int | tuple[int, ...]
+_LOGGING_LEVELS = ("all", "trace", "debug", "info", "warn", "error", "off")
+
+
+def _coerce_enum[EnumT: StrEnum](
+    value: object,
+    enum_type: type[EnumT],
+    *,
+    aliases: Mapping[str, EnumT] | None = None,
+) -> EnumT:
+    if isinstance(value, enum_type):
+        return value
+    if isinstance(value, str):
+        normalized = value.casefold().replace("-", "_")
+        if aliases is not None and normalized in aliases:
+            return aliases[normalized]
+        for member in enum_type:
+            if normalized in (
+                member.name.casefold().replace("-", "_"),
+                member.value.casefold().replace("-", "_"),
+            ):
+                return member
+    raise TypeError(f"value must be a {enum_type.__name__}")
+
+
+class GrowthAdaptationStrategy(Protocol):
+    """Compute a multiplicative exploration-growth factor."""
+
+    def __call__(
+        self,
+        purity: float,
+        target_purity: float,
+        dimension: int,
+        acceptable_fraction_of_increase: float,
+    ) -> float: ...
+
+
+class TrimmingOrderStrategy(Protocol):
+    """Return full-sample trimming indices, with one order per column."""
+
+    def __call__(
+        self,
+        is_exclude: object,
+        score: object,
+        *,
+        mode: TrimmingOrderMode,
+        rng: np.random.Generator,
+    ) -> IntArray: ...
+
+
+class BoxTrimmingStrategy(Protocol):
+    """Trim a box using evaluated sample labels."""
+
+    def __call__(
+        self,
+        samples: object,
+        is_viable: object,
+        order: object,
+        candidate_box: Box,
+        *,
+        measure: Callable[[Box, float], float],
+        slack: float,
+        passes: TrimmingPasses,
+    ) -> tuple[Box, float]: ...
+
+
+class ComponentSamplingStrategy(Protocol):
+    """Generate evaluated designs and optional padding designs."""
+
+    def __call__(
+        self,
+        regions: Sequence[CandidateRegion],
+        layout: ComponentLayout,
+        number_samples: int,
+        rng: np.random.Generator,
+    ) -> SamplingResult: ...
+
+
+class ComponentTrimmingStrategy(Protocol):
+    """Trim a sequence of component candidate regions."""
+
+    def __call__(
+        self,
+        samples: object,
+        is_viable: object,
+        order: object,
+        regions: Sequence[CandidateRegion],
+        layout: ComponentLayout,
+        **kwargs: object,
+    ) -> ComponentTrimResult: ...
+
+
+class ComponentShapeStrategy(Protocol):
+    """Generate full-design samples that define component boundaries."""
+
+    def __call__(
+        self,
+        regions: Sequence[CandidateRegion],
+        layout: ComponentLayout,
+        sampling_box: Box,
+        shape_type: ShapeType,
+        rng: np.random.Generator,
+    ) -> FloatArray: ...
+
+
+class CandidateRegionConstructor(Protocol):
+    """Construct one component region from global and initial local bounds."""
+
+    def __call__(self, bounds: Box, initial_bounds: Box) -> CandidateRegion: ...
 
 
 def coerce_box(value: object) -> Box:
@@ -49,6 +165,11 @@ class LeannessPolicy(StrEnum):
     ALWAYS = "always"
     END_ONLY = "end_only"
     NEVER = "never"
+
+
+class ShapeType(StrEnum):
+    ADVANCED = "advanced"
+    SIMPLE = "simple"
 
 
 class TrimmingPasses(StrEnum):
@@ -132,6 +253,9 @@ class ComponentIterationRecord(SsoIterationRecord):
     candidate_regions_before_trim: tuple[object, ...] | None = None
     candidate_regions_after_trim: tuple[object, ...] | None = None
     trimming_diagnostics: tuple[CutDiagnostics, ...] = ()
+    number_padding_samples_generated: int = 0
+    number_padding_samples_used: int = 0
+    number_shape_samples_used: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,12 +309,39 @@ class CommonSsoOptions:
     fixed_exploration_iterations: bool = True
     fixed_consolidation_iterations: bool = True
     trimming_order: TrimmingOrderMode = TrimmingOrderMode.LOW_TO_HIGH
+    growth_adaptation: GrowthAdaptationStrategy | None = None
+    trimming_orderer: TrimmingOrderStrategy | None = None
     save_samples: bool = False
     save_evaluation: bool = False
     save_labels: bool = False
     save_spaces: bool = False
+    random_state: int | np.random.Generator | None = None
+    logging_level: str | int = "info"
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "requirement_space",
+            _coerce_enum(self.requirement_space, RequirementSpace),
+        )
+        object.__setattr__(
+            self,
+            "apply_leanness",
+            _coerce_enum(self.apply_leanness, LeannessPolicy),
+        )
+        object.__setattr__(
+            self,
+            "trimming_order",
+            _coerce_enum(
+                self.trimming_order,
+                TrimmingOrderMode,
+                aliases={
+                    "score_low_to_high": TrimmingOrderMode.LOW_TO_HIGH,
+                    "score_high_to_low": TrimmingOrderMode.HIGH_TO_LOW,
+                    "score_both": TrimmingOrderMode.BOTH,
+                },
+            ),
+        )
         for name in ("growth_rate", "minimum_growth_rate", "maximum_growth_rate"):
             if not np.isfinite(getattr(self, name)) or getattr(self, name) < 0:
                 raise ValueError(f"{name} must be finite and nonnegative")
@@ -206,13 +357,66 @@ class CommonSsoOptions:
             value = getattr(self, name)
             if not 0 <= value <= 1:
                 raise ValueError(f"{name} must lie in [0, 1]")
-        if self.maximum_iterations < 0:
-            raise ValueError("maximum_iterations must be nonnegative")
-        _validate_schedule(self.number_samples, "number_samples")
+        if self.minimum_purity_for_adaptation > self.maximum_purity_for_adaptation:
+            raise ValueError(
+                "minimum_purity_for_adaptation must not exceed "
+                "maximum_purity_for_adaptation"
+            )
+        if self.minimum_growth_factor > self.maximum_growth_factor:
+            raise ValueError("minimum_growth_factor must not exceed maximum_growth_factor")
+        for name in ("minimum_growth_factor", "maximum_growth_factor"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative")
+        if not np.isfinite(self.exploration_measure_tolerance) or (
+            self.exploration_measure_tolerance < 0
+        ):
+            raise ValueError("exploration_measure_tolerance must be finite and nonnegative")
+        for name in (
+            "maximum_iterations",
+            "maximum_function_evaluations",
+            "maximum_exploration_iterations",
+            "maximum_consolidation_iterations",
+        ):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer or None")
+        for name in (
+            "adaptive_growth",
+            "do_not_adapt_on_full_purity",
+            "fixed_exploration_iterations",
+            "fixed_consolidation_iterations",
+            "save_samples",
+            "save_evaluation",
+            "save_labels",
+            "save_spaces",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
+        if self.random_state is not None and not isinstance(
+            self.random_state,
+            (int, np.random.Generator),
+        ):
+            raise TypeError("random_state must be an integer seed, Generator, or None")
+        if isinstance(self.random_state, bool):
+            raise TypeError("random_state integer seeds cannot be boolean")
+        if not isinstance(self.logging_level, (str, int)) or isinstance(
+            self.logging_level,
+            bool,
+        ):
+            raise TypeError("logging_level must be a logging level name or integer")
+        if isinstance(self.logging_level, str):
+            if self.logging_level.casefold() not in _LOGGING_LEVELS:
+                raise ValueError(f"logging_level must be one of {_LOGGING_LEVELS}")
+        elif not 1 <= self.logging_level <= len(_LOGGING_LEVELS):
+            raise ValueError("numeric logging_level must lie between 1 and 7")
+        _validate_schedule(self.number_samples, "number_samples", positive=True)
         if self.exploration_samples is not None:
-            _validate_schedule(self.exploration_samples, "exploration_samples")
+            _validate_schedule(self.exploration_samples, "exploration_samples", positive=True)
         if self.consolidation_samples is not None:
-            _validate_schedule(self.consolidation_samples, "consolidation_samples")
+            _validate_schedule(self.consolidation_samples, "consolidation_samples", positive=True)
 
     def sample_count(self, phase: OptimizationPhase, iteration: int) -> int:
         schedule = (
@@ -222,9 +426,71 @@ class CommonSsoOptions:
         )
         return _schedule_value(self.number_samples if schedule is None else schedule, iteration)
 
+    def random_generator(
+        self,
+        rng: np.random.Generator | None = None,
+    ) -> np.random.Generator:
+        """Resolve the explicit call generator before the configured random state."""
+
+        if rng is not None:
+            return rng
+        if isinstance(self.random_state, np.random.Generator):
+            return self.random_state
+        return np.random.default_rng(self.random_state)
+
+    def allows_logging(self, event_level: str) -> bool:
+        """Return whether the configured threshold admits an event."""
+
+        normalized = event_level.casefold()
+        if normalized not in _LOGGING_LEVELS[1:-1]:
+            raise ValueError("event_level must be trace, debug, info, warn, or error")
+        threshold = (
+            _LOGGING_LEVELS.index(self.logging_level.casefold())
+            if isinstance(self.logging_level, str)
+            else self.logging_level - 1
+        )
+        return threshold < len(_LOGGING_LEVELS) - 1 and _LOGGING_LEVELS.index(
+            normalized
+        ) >= threshold
+
     def phase_iterations(self) -> tuple[int, int]:
         exploration = self.maximum_exploration_iterations
         consolidation = self.maximum_consolidation_iterations
+        if self.maximum_function_evaluations is not None:
+            budget = self.maximum_function_evaluations
+            if exploration is None and consolidation is None:
+                exploration_budget = budget // 2
+                consolidation_budget = budget - exploration_budget
+                exploration = _iterations_within_budget(
+                    self._phase_schedule(OptimizationPhase.EXPLORATION), exploration_budget
+                )
+                consolidation = _iterations_within_budget(
+                    self._phase_schedule(OptimizationPhase.CONSOLIDATION),
+                    consolidation_budget,
+                )
+            elif consolidation is None:
+                assert exploration is not None
+                remaining = max(
+                    0,
+                    budget
+                    - _evaluations_for_iterations(
+                        self._phase_schedule(OptimizationPhase.EXPLORATION), exploration
+                    ),
+                )
+                consolidation = _iterations_within_budget(
+                    self._phase_schedule(OptimizationPhase.CONSOLIDATION), remaining
+                )
+            elif exploration is None:
+                remaining = max(
+                    0,
+                    budget
+                    - _evaluations_for_iterations(
+                        self._phase_schedule(OptimizationPhase.CONSOLIDATION), consolidation
+                    ),
+                )
+                exploration = _iterations_within_budget(
+                    self._phase_schedule(OptimizationPhase.EXPLORATION), remaining
+                )
         if exploration is None and consolidation is None:
             exploration = self.maximum_iterations // 2
             consolidation = self.maximum_iterations - exploration
@@ -235,6 +501,14 @@ class CommonSsoOptions:
             consolidation = max(0, self.maximum_iterations - exploration)
         return exploration, consolidation
 
+    def _phase_schedule(self, phase: OptimizationPhase) -> Schedule:
+        schedule = (
+            self.exploration_samples
+            if phase is OptimizationPhase.EXPLORATION
+            else self.consolidation_samples
+        )
+        return self.number_samples if schedule is None else schedule
+
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class BoxSsoOptions(CommonSsoOptions):
@@ -242,22 +516,42 @@ class BoxSsoOptions(CommonSsoOptions):
     trimming_passes: TrimmingPasses = TrimmingPasses.FULL
     measure: Callable[[Box, float], float] | None = None
     sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
+    trimmer: BoxTrimmingStrategy | None = None
 
     def __post_init__(self) -> None:
         super(BoxSsoOptions, self).__post_init__()
+        object.__setattr__(
+            self,
+            "trimming_passes",
+            _coerce_enum(self.trimming_passes, TrimmingPasses),
+        )
         if not 0 <= self.trimming_slack <= 1:
             raise ValueError("trimming_slack must lie in [0, 1]")
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ComponentSsoOptions(CommonSsoOptions):
-    minimum_padding: Schedule = 0
-    maximum_padding: Schedule = 10_000
+    minimum_padding: Schedule | None = None
+    maximum_padding: Schedule | None = None
     use_padding: bool = True
     use_shape_samples_exploration: bool = True
-    use_shape_samples_consolidation: bool = False
+    use_shape_samples_consolidation: bool = True
+    shape_samples_useful_exploration: bool = False
+    shape_samples_useful_consolidation: bool = False
+    shape_type: ShapeType | None = None
+    shape_type_exploration: ShapeType = ShapeType.ADVANCED
+    shape_type_consolidation: ShapeType = ShapeType.SIMPLE
     reuse_previous_samples: bool = False
+    save_padding_samples: bool = False
     trimming_slack: float = 0.5
+    trimming_passes: TrimmingPasses = TrimmingPasses.REDUCED
+    candidate_sampler: ComponentSamplingStrategy | None = None
+    padding_sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
+    shape_sampler: ComponentShapeStrategy | None = None
+    candidate_constructor: CandidateRegionConstructor | None = None
+    trimmer: ComponentTrimmingStrategy | None = None
+    trimming_method: TrimmingMethodStrategy | None = None
+    optimal_choice: OptimalComponentChoiceStrategy | None = None
     cut_cost: CutCostStrategy | None = None
     component_choice: ComponentChoiceStrategy | None = None
     prune_redundant_cuts: bool = True
@@ -265,16 +559,62 @@ class ComponentSsoOptions(CommonSsoOptions):
 
     def __post_init__(self) -> None:
         super(ComponentSsoOptions, self).__post_init__()
-        _validate_schedule(self.minimum_padding, "minimum_padding")
-        _validate_schedule(self.maximum_padding, "maximum_padding")
+        object.__setattr__(
+            self,
+            "trimming_passes",
+            _coerce_enum(self.trimming_passes, TrimmingPasses),
+        )
+        if self.minimum_padding is not None:
+            _validate_schedule(self.minimum_padding, "minimum_padding")
+        if self.maximum_padding is not None:
+            _validate_schedule(self.maximum_padding, "maximum_padding")
         if not 0 <= self.trimming_slack <= 1:
             raise ValueError("trimming_slack must lie in [0, 1]")
+        for name in (
+            "use_padding",
+            "use_shape_samples_exploration",
+            "use_shape_samples_consolidation",
+            "shape_samples_useful_exploration",
+            "shape_samples_useful_consolidation",
+            "reuse_previous_samples",
+            "save_padding_samples",
+            "prune_redundant_cuts",
+            "detailed_planar_redundancy",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
+        shape_override = (
+            None if self.shape_type is None else _coerce_enum(self.shape_type, ShapeType)
+        )
+        object.__setattr__(self, "shape_type", shape_override)
+        for name in ("shape_type_exploration", "shape_type_consolidation"):
+            object.__setattr__(
+                self,
+                name,
+                shape_override
+                if shape_override is not None
+                else _coerce_enum(getattr(self, name), ShapeType),
+            )
+
+    def padding_limits(self, iteration: int) -> tuple[int, int | None]:
+        minimum = 0 if self.minimum_padding is None else _schedule_value(
+            self.minimum_padding, iteration
+        )
+        maximum = None if self.maximum_padding is None else _schedule_value(
+            self.maximum_padding, iteration
+        )
+        return minimum, maximum
 
 
-def _validate_schedule(schedule: Schedule, name: str) -> None:
+def _validate_schedule(schedule: Schedule, name: str, *, positive: bool = False) -> None:
     values: Sequence[int] = (schedule,) if isinstance(schedule, int) else schedule
-    if len(values) == 0 or any(not isinstance(value, int) or value < 0 for value in values):
-        raise ValueError(f"{name} must contain nonnegative integers")
+    minimum = 1 if positive else 0
+    if len(values) == 0 or any(
+        isinstance(value, bool) or not isinstance(value, int) or value < minimum
+        for value in values
+    ):
+        qualifier = "positive" if positive else "nonnegative"
+        raise ValueError(f"{name} must contain {qualifier} integers")
 
 
 def _schedule_value(schedule: Schedule, iteration: int) -> int:
@@ -283,6 +623,24 @@ def _schedule_value(schedule: Schedule, iteration: int) -> int:
     if isinstance(schedule, int):
         return schedule
     return schedule[min(iteration, len(schedule) - 1)]
+
+
+def _evaluations_for_iterations(schedule: Schedule, iterations: int) -> int:
+    if isinstance(schedule, int):
+        return schedule * iterations
+    specified = min(iterations, len(schedule))
+    total = sum(schedule[:specified])
+    return total + max(0, iterations - len(schedule)) * schedule[-1]
+
+
+def _iterations_within_budget(schedule: Schedule, budget: int) -> int:
+    if isinstance(schedule, int):
+        return budget // schedule
+    cumulative = np.cumsum(schedule, dtype=np.int64)
+    specified = int(np.count_nonzero(cumulative <= budget))
+    if specified < len(schedule):
+        return specified
+    return specified + (budget - int(cumulative[-1])) // schedule[-1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,5 +659,8 @@ class BoxRunMetrics:
 @dataclass(frozen=True, slots=True)
 class ComponentRunMetrics(BoxRunMetrics):
     generated_padding: IntArray
+    used_padding: IntArray
+    padding_ratio: FloatArray
+    shape_samples: IntArray
     component_measure_before_trim: FloatArray
     component_measure_after_trim: FloatArray

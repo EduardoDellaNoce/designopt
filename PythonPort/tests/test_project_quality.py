@@ -173,6 +173,7 @@ class ProjectQualityTests(unittest.TestCase):
 
     def test_runtime_imports_stay_within_the_dependency_policy(self) -> None:
         allowed = {
+            "cmocean",
             "matplotlib",
             "mpl_toolkits",
             "numpy",
@@ -185,6 +186,7 @@ class ProjectQualityTests(unittest.TestCase):
         standard_library = {
             "__future__",
             "collections",
+            "colorsys",
             "copy",
             "csv",
             "dataclasses",
@@ -192,6 +194,7 @@ class ProjectQualityTests(unittest.TestCase):
             "enum",
             "functools",
             "importlib",
+            "inspect",
             "itertools",
             "logging",
             "math",
@@ -202,6 +205,7 @@ class ProjectQualityTests(unittest.TestCase):
             "time",
             "typing",
             "warnings",
+            "xml",
         }
         unexpected: set[str] = set()
         for path in _source_files():

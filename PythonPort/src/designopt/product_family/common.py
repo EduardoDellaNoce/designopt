@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import combinations, product
 from typing import Literal
@@ -71,12 +72,22 @@ def all_assignment_schemes(
     n_variants: int,
     *,
     order: Literal["by_groups", "rgs"] = "by_groups",
-    maximum_schemes: int | None = 2_000_000,
+    maximum_schemes: int | None = None,
 ) -> tuple[AssignmentScheme, ...]:
-    """Enumerate set partitions exactly once as restricted-growth strings."""
+    """Enumerate set partitions exactly once as restricted-growth strings.
+
+    Set ``maximum_schemes`` to impose an application-specific memory guard.
+    The default is unlimited.
+    """
     _validate_nonnegative_integer(n_variants, "n_variants")
     if order not in ("by_groups", "rgs"):
         raise ValueError("order must be 'by_groups' or 'rgs'")
+    if maximum_schemes is not None and (
+        isinstance(maximum_schemes, bool)
+        or not isinstance(maximum_schemes, int)
+        or maximum_schemes <= 0
+    ):
+        raise ValueError("maximum_schemes must be a positive integer or None")
     count = bell_number(n_variants)
     if maximum_schemes is not None and count > maximum_schemes:
         raise OverflowError(f"enumeration would create {count} assignment schemes")
@@ -159,3 +170,161 @@ def canonicalize_assignment(groups: IntArray) -> AssignmentScheme:
             mapping[value] = len(mapping)
         canonical.append(mapping[value])
     return AssignmentScheme(tuple(canonical))
+
+
+def increase_binary_cardinality(binary_vectors: object) -> BoolArray:
+    """Return unique rows formed by activating one additional entry.
+
+    Every input row must have the same number of active entries.  Ordering is
+    deterministic and follows descending binary-row order.
+    """
+
+    values = np.asarray(binary_vectors)
+    if values.ndim != 2 or np.any((values != 0) & (values != 1)):
+        raise ValueError("binary_vectors must be a two-dimensional binary matrix")
+    vectors = np.asarray(values, dtype=np.bool_)
+    if vectors.shape[0] == 0:
+        return np.empty((0, vectors.shape[1]), dtype=np.bool_)
+    vectors = np.unique(vectors, axis=0)
+    cardinality = np.sum(vectors, axis=1)
+    if np.any(cardinality != cardinality[0]):
+        raise ValueError("all binary-vector rows must have the same cardinality")
+    if cardinality[0] == vectors.shape[1]:
+        return np.empty((0, vectors.shape[1]), dtype=np.bool_)
+    expanded: set[tuple[bool, ...]] = set()
+    for vector in vectors:
+        for index in np.flatnonzero(~vector):
+            candidate = vector.copy()
+            candidate[index] = True
+            expanded.add(tuple(bool(value) for value in candidate))
+    return np.asarray(sorted(expanded, reverse=True), dtype=np.bool_)
+
+
+def canonicalize_assignment_with_arrays(
+    groups: object,
+    *grouped_arrays: object,
+) -> tuple[AssignmentScheme, tuple[np.ndarray, ...]]:
+    """Canonicalize group labels and reorder matching block-column arrays.
+
+    Each additional array is interpreted as equal-width blocks indexed by the
+    original group labels.  The returned blocks follow first-appearance order.
+    Arbitrary leading dimensions are preserved.
+    """
+
+    values = np.asarray(groups)
+    if values.ndim != 1 or values.size == 0 or np.iscomplexobj(values):
+        raise ValueError("groups must be a nonempty one-dimensional real array")
+    numeric = np.asarray(values, dtype=np.float64)
+    if np.any(~np.isfinite(numeric)) or not np.array_equal(numeric, np.rint(numeric)):
+        raise ValueError("groups must contain finite integer labels")
+    integer = np.asarray(numeric, dtype=np.int64)
+    unique = tuple(dict.fromkeys(integer.tolist()))
+    assignment = canonicalize_assignment(integer)
+    reordered: list[np.ndarray] = []
+    for value in grouped_arrays:
+        array = np.asarray(value)
+        if array.ndim == 0 or array.shape[-1] % len(unique) != 0:
+            raise ValueError("grouped array columns must divide evenly by the group count")
+        width = array.shape[-1] // len(unique)
+        output = np.empty_like(array)
+        for new_group, old_group in enumerate(unique):
+            if old_group < 0 or old_group >= len(unique):
+                raise ValueError("group labels must index the supplied array blocks from zero")
+            old_slice = slice(old_group * width, (old_group + 1) * width)
+            new_slice = slice(new_group * width, (new_group + 1) * width)
+            output[..., new_slice] = array[..., old_slice]
+        reordered.append(output)
+    return assignment, tuple(reordered)
+
+
+def assignment_schemes_from_commonality(
+    patterns: object,
+    *,
+    is_valid: object | None = None,
+    assignment_schemes: Sequence[AssignmentScheme] | None = None,
+    unspecified_are_invalid: bool = True,
+    order: Literal["by_groups", "rgs"] = "by_groups",
+) -> tuple[AssignmentScheme, ...]:
+    """Filter assignment schemes using valid and invalid sharing patterns.
+
+    A pattern is satisfied when all selected product variants use the same
+    component variant.  Patterns marked invalid therefore reject an assignment.
+    When ``unspecified_are_invalid`` is true, every non-singleton sharing pattern
+    not listed in *patterns* is also rejected.
+    """
+
+    values = np.asarray(patterns)
+    if values.ndim != 2 or np.any((values != 0) & (values != 1)):
+        raise ValueError("patterns must be a two-dimensional binary matrix")
+    binary = np.asarray(values, dtype=np.bool_)
+    if is_valid is None:
+        valid = np.ones(binary.shape[0], dtype=np.bool_)
+    else:
+        valid = np.asarray(is_valid, dtype=np.bool_)
+        if valid.shape != (binary.shape[0],):
+            raise ValueError("is_valid must contain one flag per pattern")
+    candidates = (
+        tuple(assignment_schemes)
+        if assignment_schemes is not None
+        else all_assignment_schemes(binary.shape[1], order=order)
+    )
+    invalid = [row for row in binary[~valid]]
+    if unspecified_are_invalid:
+        specified = {tuple(bool(entry) for entry in row) for row in binary}
+        invalid.extend(
+            row
+            for row in all_commonality_patterns(
+                binary.shape[1], exclude_singletons=True, sort_by_shared_count=False
+            )
+            if tuple(bool(entry) for entry in row) not in specified
+        )
+    minimal_invalid: list[BoolArray] = []
+    for pattern in sorted(invalid, key=lambda row: int(np.sum(row))):
+        if not any(np.all(previous <= pattern) for previous in minimal_invalid):
+            minimal_invalid.append(np.asarray(pattern, dtype=np.bool_))
+
+    def allowed(scheme: AssignmentScheme) -> bool:
+        for pattern in minimal_invalid:
+            indices = np.flatnonzero(pattern)
+            if indices.size <= 1:
+                if scheme.number_of_groups == len(scheme.groups):
+                    return False
+            elif len({scheme.groups[index] for index in indices}) == 1:
+                return False
+        return True
+
+    for scheme in candidates:
+        if len(scheme.groups) != binary.shape[1]:
+            raise ValueError("assignment width must match commonality-pattern width")
+    return tuple(scheme for scheme in candidates if allowed(scheme))
+
+
+def vectors_for_assignment_scheme(
+    patterns: object,
+    assignment: AssignmentScheme,
+    *pattern_values: object,
+) -> tuple[np.ndarray, ...]:
+    """Reorganize pattern-row values into sequential assignment-group blocks."""
+
+    binary = np.asarray(patterns, dtype=np.bool_)
+    if binary.ndim != 2 or binary.shape[1] != len(assignment.groups):
+        raise ValueError("patterns must be a binary matrix matching assignment width")
+    row_by_pattern: dict[tuple[bool, ...], int] = {}
+    for row, pattern in enumerate(binary):
+        key = tuple(bool(value) for value in pattern)
+        if key in row_by_pattern:
+            raise ValueError("patterns must be unique")
+        row_by_pattern[key] = row
+    outputs: list[np.ndarray] = []
+    for value in pattern_values:
+        array = np.asarray(value)
+        if array.ndim != 2 or array.shape[0] != binary.shape[0]:
+            raise ValueError("pattern values must have one matrix row per pattern")
+        blocks: list[np.ndarray] = []
+        for membership in assignment.memberships:
+            key = tuple(index in membership for index in range(len(assignment.groups)))
+            if key not in row_by_pattern:
+                raise ValueError("assignment membership is absent from the supplied patterns")
+            blocks.append(array[row_by_pattern[key]])
+        outputs.append(np.concatenate(blocks) if blocks else np.empty(0, dtype=array.dtype))
+    return tuple(outputs)

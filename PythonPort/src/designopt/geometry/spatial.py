@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.spatial.distance import cdist
@@ -18,11 +19,106 @@ from designopt.geometry.box import Box
 RegionCriterion = Callable[[FloatArray], object]
 
 
+@dataclass(frozen=True, slots=True)
+class DesignSpaceGridData:
+    """Evaluation points, outputs, and optional function metadata for a grid."""
+
+    points_evaluated: FloatArray
+    function_values: FloatArray
+    secondary_function_values: FloatArray | None = None
+    evaluation_data: object | None = None
+
+
+def compute_design_space_grid_value(
+    function: Callable[[FloatArray], object],
+    design_space: Box,
+    *,
+    number_points: int | Sequence[int] = 100,
+    fixed_variables: object | None = None,
+    is_objective_function: bool = False,
+    is_constraint_function: bool = False,
+) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
+    """Evaluate a callable on a structured one-, two-, or three-dimensional grid."""
+
+    fixed = (
+        np.full(design_space.dimension, np.nan)
+        if fixed_variables is None
+        else np.asarray(fixed_variables, dtype=np.float64).reshape(-1)
+    )
+    if fixed.shape != (design_space.dimension,) or np.any(np.isinf(fixed)):
+        raise ValueError("fixed_variables must contain one finite value or NaN per dimension")
+    specified = ~np.isnan(fixed)
+    if np.any(fixed[specified] < design_space.lower[specified]) or np.any(
+        fixed[specified] > design_space.upper[specified]
+    ):
+        raise ValueError("fixed variables must lie within the design space")
+    free = np.flatnonzero(np.isnan(fixed))
+    if not 1 <= free.size <= 3:
+        raise ValueError("one, two, or three dimensions must remain free")
+    if isinstance(number_points, int):
+        counts = np.full(free.size, number_points, dtype=np.int64)
+    else:
+        counts = np.asarray(number_points, dtype=np.int64).reshape(-1)
+    if counts.shape != (free.size,) or np.any(counts < 1):
+        raise ValueError("number_points must be positive and match the free dimensions")
+    intervals = [
+        np.linspace(design_space.lower[index], design_space.upper[index], counts[position])
+        for position, index in enumerate(free)
+    ]
+    grids = np.meshgrid(*intervals, indexing="xy" if free.size > 1 else "ij")
+    free_points = np.column_stack([grid.reshape(-1) for grid in grids])
+    points = np.tile(fixed, (free_points.shape[0], 1))
+    points[:, free] = free_points
+    raw = function(points)
+    metadata: object | None = None
+    secondary: FloatArray | None = None
+    if isinstance(raw, tuple):
+        if len(raw) not in {2, 3}:
+            raise ValueError("grid function tuple must contain two or three values")
+        primary_raw = raw[0]
+        if is_objective_function:
+            metadata = raw[1]
+        else:
+            secondary = _grid_values(raw[1], points.shape[0], "secondary values")
+            metadata = raw[2] if len(raw) == 3 else None
+    else:
+        primary_raw = raw
+    primary = _grid_values(primary_raw, points.shape[0], "function values")
+    if primary.shape[1] != 1 or (secondary is not None and secondary.shape[1] != 1):
+        raise ValueError("grid visualization requires scalar primary and secondary outputs")
+
+    def full_grid(values: FloatArray) -> FloatArray:
+        grid_shape = grids[0].shape
+        coordinates = [grid.reshape(grid_shape) for grid in grids]
+        return np.stack((*coordinates, values[:, 0].reshape(grid_shape)), axis=-1)
+
+    primary_grid = full_grid(primary)
+    result: FloatArray | tuple[FloatArray, FloatArray]
+    if secondary is None and not is_constraint_function:
+        result = primary_grid
+    else:
+        if secondary is None:
+            secondary = np.empty((points.shape[0], 0), dtype=np.float64)
+            raise ValueError("constraint grid function must return inequality and equality outputs")
+        result = primary_grid, full_grid(secondary)
+    return result, DesignSpaceGridData(points, primary, secondary, metadata)
+
+
+def _grid_values(value: object, count: int, name: str) -> FloatArray:
+    values = np.asarray(value, dtype=np.float64)
+    if values.ndim == 1:
+        values = values[:, None]
+    if values.ndim != 2 or values.shape[0] != count or np.any(~np.isfinite(values)):
+        raise ValueError(f"{name} must be finite with one row per grid point")
+    return values
+
+
 def closest_points_with_different_labels(
     samples: object,
     labels: object,
     *,
     metric: str = "euclidean",
+    distance_options: Mapping[str, object] | None = None,
 ) -> BoolArray:
     """Mark samples nearest to at least one opposite-labeled sample."""
 
@@ -33,7 +129,9 @@ def closest_points_with_different_labels(
     selected = np.zeros(points.shape[0], dtype=np.bool_)
     if positive_indices.size == 0 or negative_indices.size == 0:
         return selected
-    distances = _distances(points[negative_indices], points[positive_indices], metric)
+    distances = _distances(
+        points[negative_indices], points[positive_indices], metric, distance_options
+    )
     selected[positive_indices[np.argmin(distances, axis=1)]] = True
     selected[negative_indices[np.argmin(distances, axis=0)]] = True
     return selected
@@ -54,18 +152,35 @@ def boundary_samples(
     return result
 
 
-def _distances(first: FloatArray, second: FloatArray, metric: str) -> FloatArray:
+def _distances(
+    first: FloatArray,
+    second: FloatArray,
+    metric: str,
+    options: Mapping[str, object] | None = None,
+) -> FloatArray:
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
+    supplied = dict(options or {})
     if normalized_metric == "seuclidean":
-        variance = np.var(np.vstack((first, second)), axis=0, ddof=1)
+        variance = np.asarray(
+            supplied.pop("V", np.var(np.vstack((first, second)), axis=0, ddof=1))
+        )
         variance[~np.isfinite(variance) | (variance <= 0.0)] = 1.0
-        return np.asarray(cdist(first, second, metric="seuclidean", V=variance), dtype=np.float64)
+        return np.asarray(
+            cdist(first, second, metric="seuclidean", V=variance, **supplied),
+            dtype=np.float64,
+        )
     if normalized_metric == "mahalanobis":
         covariance = np.cov(np.vstack((first, second)), rowvar=False)
         covariance = np.atleast_2d(covariance)
-        inverse = np.linalg.pinv(covariance)
-        return np.asarray(cdist(first, second, metric="mahalanobis", VI=inverse), dtype=np.float64)
-    return np.asarray(cdist(first, second, metric=normalized_metric), dtype=np.float64)
+        inverse = np.asarray(supplied.pop("VI", np.linalg.pinv(covariance)))
+        return np.asarray(
+            cdist(first, second, metric="mahalanobis", VI=inverse, **supplied),
+            dtype=np.float64,
+        )
+    return np.asarray(
+        cdist(first, second, metric=normalized_metric, **supplied),
+        dtype=np.float64,
+    )
 
 
 def select_max_distance(
@@ -75,6 +190,7 @@ def select_max_distance(
     *,
     normalize_dimensions: bool = True,
     metric: str = "euclidean",
+    distance_options: Mapping[str, object] | None = None,
 ) -> IntArray:
     """Greedily select query rows farthest from references and selections."""
 
@@ -96,12 +212,16 @@ def select_max_distance(
     if reference_points.shape[0] == 0:
         distance = np.full(query_points.shape[0], np.inf)
     else:
-        distance = np.min(_distances(query_points, reference_points, metric), axis=1)
+        distance = np.min(
+            _distances(query_points, reference_points, metric, distance_options), axis=1
+        )
     selected = np.empty(count, dtype=np.int64)
     for index in range(count):
         chosen = int(np.argmax(distance))
         selected[index] = chosen
-        new_distance = _distances(query_points, query_points[[chosen]], metric)[:, 0]
+        new_distance = _distances(
+            query_points, query_points[[chosen]], metric, distance_options
+        )[:, 0]
         distance = np.minimum(distance, new_distance)
         distance[selected[: index + 1]] = -np.inf
     return selected
@@ -113,6 +233,7 @@ def sort_min_distance(
     *,
     normalize_dimensions: bool = True,
     metric: str = "euclidean",
+    distance_options: Mapping[str, object] | None = None,
 ) -> tuple[IntArray, FloatArray]:
     """Find the greedy nearest-neighbor path with smallest maximum segment."""
 
@@ -126,7 +247,7 @@ def sort_min_distance(
         factor = measure_normalization_factor(points)
         points = (points - np.min(points, axis=0)) / factor
     n_initial = n_sample if n_initial_points is None else min(max(n_initial_points, 1), n_sample)
-    distances = _distances(points, points, metric)
+    distances = _distances(points, points, metric, distance_options)
     best_max = np.inf
     best_order = np.empty(0, dtype=np.int64)
     best_path = np.empty(0, dtype=np.float64)

@@ -6,14 +6,17 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from designopt.numerics.coefficients import (
     AffineCoefficients,
+    ProgramCoefficients,
     QuadraticCoefficients,
     extract_affine_coefficients,
+    extract_program_coefficients,
     extract_quadratic_coefficients,
 )
 from designopt.numerics.differentiation import (
     DerivativeResult,
     finite_difference_coefficients,
     gradient,
+    gradient_from_function_values,
     hessian,
     signal_derivative,
 )
@@ -28,13 +31,16 @@ __all__: list[str] = [
     "AffineCoefficients",
     "DerivativeResult",
     "OdeResult",
+    "ProgramCoefficients",
     "QuadraticCoefficients",
     "RungeKuttaMethod",
     "derivative_with_low_pass_filter",
     "extract_affine_coefficients",
+    "extract_program_coefficients",
     "extract_quadratic_coefficients",
     "finite_difference_coefficients",
     "gradient",
+    "gradient_from_function_values",
     "hessian",
     "integrate_runge_kutta",
     "low_pass_filter_first_order",

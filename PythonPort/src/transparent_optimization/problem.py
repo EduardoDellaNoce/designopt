@@ -38,6 +38,37 @@ class CombinedConstraintFunction(Protocol):
     def __call__(self, points: FloatArray, /) -> tuple[FloatArray | float, FloatArray | float]: ...
 
 
+def _constraint_matrix(value: object | None, dimension: int, name: str) -> FloatArray:
+    """Normalize one optional coefficient matrix."""
+
+    if value is None:
+        return np.empty((0, dimension), dtype=np.float64)
+    matrix = np.asarray(value, dtype=np.float64)
+    if matrix.size == 0:
+        return np.empty((0, dimension), dtype=np.float64)
+    if matrix.ndim == 1:
+        matrix = matrix.reshape(1, -1)
+    if matrix.ndim != 2 or matrix.shape[1] != dimension:
+        raise ValueError(f"{name} must have one column per design variable.")
+    if not np.all(np.isfinite(matrix)):
+        raise ValueError(f"{name} must contain only finite values.")
+    return matrix.copy()
+
+
+def _constraint_rhs(value: object | None, rows: int, name: str) -> FloatArray:
+    """Normalize one optional constraint right-hand side."""
+
+    if value is None:
+        result = np.empty(0, dtype=np.float64)
+    else:
+        result = np.asarray(value, dtype=np.float64).reshape(-1)
+    if result.size != rows:
+        raise ValueError(f"{name} must contain one value per constraint row.")
+    if not np.all(np.isfinite(result)):
+        raise ValueError(f"{name} must contain only finite values.")
+    return result.copy()
+
+
 def as_float_array(value: object, *, ndim: int | None = None, name: str = "value") -> FloatArray:
     """Convert a numeric value to a finite float array and validate its rank."""
 
@@ -191,6 +222,56 @@ class ConstraintValues:
 
 
 @dataclass(frozen=True, slots=True)
+class LinearConstraints:
+    """Linear residuals ``A @ x - b <= 0`` and ``Aeq @ x - beq == 0``."""
+
+    dimension: int
+    inequality_matrix: FloatArray | None = None
+    inequality_rhs: FloatArray | None = None
+    equality_matrix: FloatArray | None = None
+    equality_rhs: FloatArray | None = None
+    tolerance: float = 1e-6
+
+    def __post_init__(self) -> None:
+        if isinstance(self.dimension, bool) or not isinstance(
+            self.dimension, (int, np.integer)
+        ):
+            raise TypeError("dimension must be an integer.")
+        if self.dimension < 1:
+            raise ValueError("dimension must be a positive integer.")
+        if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
+            raise ValueError("constraint tolerance must be finite and nonnegative.")
+        inequality = _constraint_matrix(
+            self.inequality_matrix, self.dimension, "inequality_matrix"
+        )
+        equality = _constraint_matrix(self.equality_matrix, self.dimension, "equality_matrix")
+        object.__setattr__(self, "inequality_matrix", inequality)
+        object.__setattr__(
+            self,
+            "inequality_rhs",
+            _constraint_rhs(self.inequality_rhs, inequality.shape[0], "inequality_rhs"),
+        )
+        object.__setattr__(self, "equality_matrix", equality)
+        object.__setattr__(
+            self,
+            "equality_rhs",
+            _constraint_rhs(self.equality_rhs, equality.shape[0], "equality_rhs"),
+        )
+
+    def evaluate(self, points: object) -> ConstraintValues:
+        """Evaluate both linear residual families for a sample-major batch."""
+
+        samples = as_points(points, dimension=self.dimension)
+        inequality_matrix = np.asarray(self.inequality_matrix, dtype=np.float64)
+        inequality_rhs = np.asarray(self.inequality_rhs, dtype=np.float64)
+        equality_matrix = np.asarray(self.equality_matrix, dtype=np.float64)
+        equality_rhs = np.asarray(self.equality_rhs, dtype=np.float64)
+        inequality = samples @ inequality_matrix.T - inequality_rhs
+        equality = samples @ equality_matrix.T - equality_rhs
+        return ConstraintValues(inequality=inequality, equality=equality)
+
+
+@dataclass(frozen=True, slots=True)
 class NonlinearConstraints:
     """Explicit callbacks for nonlinear inequality and equality residuals."""
 
@@ -264,6 +345,8 @@ class OptimizationProblem:
     initial_design: FloatArray
     bounds: Bounds
     constraints: NonlinearConstraints | None = None
+    linear_constraints: LinearConstraints | None = None
+    integer_variables: IntArray | None = None
     name: str | None = None
 
     def __post_init__(self) -> None:
@@ -272,7 +355,75 @@ class OptimizationProblem:
         )
         if not np.all(self.bounds.contains(initial)):
             raise ValueError("initial_design must lie inside the supplied bounds.")
+        if self.linear_constraints is not None:
+            if self.linear_constraints.dimension != self.bounds.dimension:
+                raise ValueError("linear constraints and bounds have incompatible dimensions.")
+            nonlinear = self.constraints
+            linear = self.linear_constraints
+
+            def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+                linear_values = linear.evaluate(points)
+                if nonlinear is None:
+                    return linear_values.inequality, linear_values.equality
+                nonlinear_values = nonlinear.evaluate(points)
+                return (
+                    np.hstack((linear_values.inequality, nonlinear_values.inequality)),
+                    np.hstack((linear_values.equality, nonlinear_values.equality)),
+                )
+
+            tolerance = max(
+                linear.tolerance,
+                0.0 if nonlinear is None else nonlinear.tolerance,
+            )
+            object.__setattr__(
+                self,
+                "constraints",
+                NonlinearConstraints(combined=combined, tolerance=tolerance),
+            )
+        integer_variables = self.integer_variables
+        if integer_variables is None:
+            integer_indices = np.empty(0, dtype=np.int64)
+        else:
+            raw_indices = np.asarray(integer_variables)
+            if raw_indices.ndim > 1 or not np.issubdtype(raw_indices.dtype, np.integer):
+                raise TypeError("integer_variables must be a one-dimensional integer array.")
+            integer_indices = raw_indices.astype(np.int64, copy=False).reshape(-1)
+            if np.unique(integer_indices).size != integer_indices.size:
+                raise ValueError("integer_variables must not contain duplicates.")
+            if np.any(integer_indices < 0) or np.any(integer_indices >= self.bounds.dimension):
+                raise ValueError("integer_variables contains an out-of-range zero-based index.")
+            if np.any(
+                np.ceil(self.bounds.lower[integer_indices])
+                > np.floor(self.bounds.upper[integer_indices])
+            ):
+                raise ValueError("an integer variable has no integer value inside its bounds.")
         object.__setattr__(self, "initial_design", initial.copy())
+        object.__setattr__(self, "integer_variables", integer_indices.copy())
+
+    @property
+    def has_integer_variables(self) -> bool:
+        """Whether any zero-based variable index is constrained to integer values."""
+
+        return bool(np.asarray(self.integer_variables).size)
+
+    def project(self, points: object) -> FloatArray:
+        """Clip points to the bounds and round declared integer variables."""
+
+        projected = self.bounds.clip(points)
+        if self.has_integer_variables:
+            indices = np.asarray(self.integer_variables, dtype=np.int64)
+            projected[:, indices] = np.rint(projected[:, indices])
+            projected = np.clip(projected, self.bounds.lower, self.bounds.upper)
+        return projected
+
+    def require_continuous(self, solver_name: str) -> None:
+        """Reject integer metadata for a solver that only handles continuous variables."""
+
+        if self.has_integer_variables:
+            raise ValueError(
+                f"{solver_name} does not support integer_variables; use a population "
+                "solver or scipy_differential_evolution."
+            )
 
     @classmethod
     def from_bounds(
@@ -283,6 +434,8 @@ class OptimizationProblem:
         upper: object,
         *,
         constraints: NonlinearConstraints | None = None,
+        linear_constraints: LinearConstraints | None = None,
+        integer_variables: object | None = None,
         name: str | None = None,
     ) -> OptimizationProblem:
         """Construct a problem from separate lower and upper vectors."""
@@ -292,5 +445,9 @@ class OptimizationProblem:
             initial_design=np.asarray(initial_design, dtype=np.float64),
             bounds=Bounds(np.asarray(lower, dtype=np.float64), np.asarray(upper, dtype=np.float64)),
             constraints=constraints,
+            linear_constraints=linear_constraints,
+            integer_variables=(
+                None if integer_variables is None else np.asarray(integer_variables)
+            ),
             name=name,
         )

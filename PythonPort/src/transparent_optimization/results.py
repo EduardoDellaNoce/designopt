@@ -102,6 +102,39 @@ class StopCallback(Protocol):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PatternSearchIteration(IterationRecord):
+    """One bounded coordinate-poll iteration."""
+
+    mesh_size: float
+    poll_points: FloatArray
+    poll_objectives: FloatArray
+    poll_violations: FloatArray
+    accepted: BoolArray
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ParetoIteration:
+    """One multiobjective population and its current nondominated archive."""
+
+    iteration: int
+    population: FloatArray
+    population_objectives: FloatArray
+    population_violations: FloatArray
+    nondominated: BoolArray
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+
+
+class ParetoStopCallback(Protocol):
+    """Early-stop callback for a retained Pareto-search generation."""
+
+    def __call__(self, iteration: ParetoIteration, /) -> bool:
+        """Return true to stop after retaining the supplied generation."""
+
+        ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class GradientIteration(IterationRecord):
     """Iteration produced by a gradient-based solver."""
 
@@ -254,6 +287,13 @@ class GradientOptimizationResult(OptimizationResult):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class PatternSearchResult(OptimizationResult):
+    """Pattern-search result including final constraint residuals."""
+
+    final_constraints: ConstraintValues
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PopulationOptimizationResult(OptimizationResult):
     """Result from an optimizer that evolves a population."""
 
@@ -305,3 +345,45 @@ class BayesianOptimizationResult(OptimizationResult):
     evaluated_objectives: FloatArray
     evaluated_constraints: ConstraintValues
     surrogate: object
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MultiobjectiveOptimizationResult:
+    """Nondominated feasible archive returned by a multiobjective solver."""
+
+    problem: OptimizationProblem
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+    status: OptimizationStatus
+    success: bool
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    final_population: FloatArray
+    final_population_objectives: FloatArray
+    final_population_constraints: ConstraintValues
+    history: tuple[ParetoIteration, ...] = field(default_factory=tuple)
+
+    @property
+    def x(self) -> FloatArray:
+        """Compatibility alias for nondominated designs."""
+
+        return self.pareto_designs
+
+    @property
+    def fun(self) -> FloatArray:
+        """Compatibility alias for nondominated objective vectors."""
+
+        return self.pareto_objectives
+
+    @property
+    def iterations(self) -> int:
+        """Compatibility alias for the retained generation count."""
+
+        return self.n_iterations
+
+    @property
+    def function_evaluations(self) -> int:
+        """Compatibility alias for objective evaluation count."""
+
+        return self.counts.objective

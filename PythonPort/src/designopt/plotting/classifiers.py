@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Protocol, cast
 
 import numpy as np
@@ -78,6 +79,113 @@ def plot_classifier_decision_boundary_3d(
     axes.set_zlim(float(np.min(samples[:, 2])), float(np.max(samples[:, 2])))
     axes.view_init(elev=30.0, azim=-37.5)
     return collection
+
+
+def _training_data(
+    training_samples: object,
+    labels: object,
+    dimension: int,
+) -> tuple[FloatArray, NDArray[np.bool_]]:
+    samples = as_samples(training_samples, name="training_samples")
+    if samples.shape[1] != dimension:
+        raise ValueError(f"training_samples must have {dimension} columns")
+    binary = np.asarray(labels, dtype=bool).reshape(-1)
+    if binary.shape[0] != samples.shape[0]:
+        raise ValueError("labels must contain one entry per training sample")
+    return samples, binary
+
+
+def _support_vectors(
+    classifier: object,
+    support_vectors: object | None,
+    dimension: int,
+) -> FloatArray:
+    raw = (
+        support_vectors
+        if support_vectors is not None
+        else getattr(classifier, "support_vectors_", np.empty((0, dimension)))
+    )
+    vectors = np.asarray(raw, dtype=float)
+    if vectors.size == 0:
+        return np.empty((0, dimension), dtype=float)
+    vectors = vectors.reshape(-1, dimension)
+    if np.any(~np.isfinite(vectors)):
+        raise ValueError("support vectors must be finite")
+    return vectors
+
+
+def plot_classifier_training_data_2d(
+    axes: Axes,
+    classifier: object,
+    training_samples: object,
+    labels: object,
+    *,
+    support_vectors: object | None = None,
+    overall_options: Mapping[str, Any] | None = None,
+    true_options: Mapping[str, Any] | None = None,
+    false_options: Mapping[str, Any] | None = None,
+    support_options: Mapping[str, Any] | None = None,
+) -> tuple[Artist, Artist, Artist]:
+    """Plot binary training labels and highlighted support vectors in 2-D."""
+
+    samples, binary = _training_data(training_samples, labels, 2)
+    support = _support_vectors(classifier, support_vectors, 2)
+    overall = {
+        "marker": ".",
+        "linestyle": "none",
+        **({} if overall_options is None else overall_options),
+    }
+    true_style = {**overall, "color": "green", **({} if true_options is None else true_options)}
+    false_style = {**overall, "color": "red", **({} if false_options is None else false_options)}
+    support_style = {
+        **overall,
+        "marker": "o",
+        "color": "blue",
+        "markerfacecolor": "none",
+        **({} if support_options is None else support_options),
+    }
+    return (
+        axes.plot(*samples[binary].T, **true_style)[0],
+        axes.plot(*samples[~binary].T, **false_style)[0],
+        axes.plot(*support.T, **support_style)[0],
+    )
+
+
+def plot_classifier_training_data_3d(
+    axes: Axes3D,
+    classifier: object,
+    training_samples: object,
+    labels: object,
+    *,
+    support_vectors: object | None = None,
+    overall_options: Mapping[str, Any] | None = None,
+    true_options: Mapping[str, Any] | None = None,
+    false_options: Mapping[str, Any] | None = None,
+    support_options: Mapping[str, Any] | None = None,
+) -> tuple[Artist, Artist, Artist]:
+    """Plot binary training labels and highlighted support vectors in 3-D."""
+
+    samples, binary = _training_data(training_samples, labels, 3)
+    support = _support_vectors(classifier, support_vectors, 3)
+    overall = {
+        "marker": ".",
+        "linestyle": "none",
+        **({} if overall_options is None else overall_options),
+    }
+    true_style = {**overall, "color": "green", **({} if true_options is None else true_options)}
+    false_style = {**overall, "color": "red", **({} if false_options is None else false_options)}
+    support_style = {
+        **overall,
+        "marker": "o",
+        "color": "blue",
+        "markerfacecolor": "none",
+        **({} if support_options is None else support_options),
+    }
+    return (
+        axes.plot(*samples[binary].T, **true_style)[0],
+        axes.plot(*samples[~binary].T, **false_style)[0],
+        axes.plot(*support.T, **support_style)[0],
+    )
 
 
 def _grid_intervals(

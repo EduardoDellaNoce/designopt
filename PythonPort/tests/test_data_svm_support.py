@@ -25,6 +25,8 @@ from designopt.io import read_workbook_model_data
 from designopt.plotting import (
     plot_classifier_decision_boundary_2d,
     plot_classifier_decision_boundary_3d,
+    plot_classifier_training_data_2d,
+    plot_classifier_training_data_3d,
 )
 
 
@@ -170,6 +172,36 @@ class ClassifierPlotTests(unittest.TestCase):
             plot_classifier_decision_boundary_2d(
                 axes, BadClassifier(), [[0.0, 0.0], [1.0, 1.0]], resolution=5
             )
+
+    def test_training_points_and_support_vectors_plot_in_two_and_three_dimensions(
+        self,
+    ) -> None:
+        """The SVM training-data routes keep labels and support points distinct."""
+
+        self.addCleanup(plt.close, "all")
+        samples_2d = np.array([[0.0, 0.0], [1.0, 1.0], [0.4, 0.6]])
+        labels = np.array([False, True, True])
+        _, axes_2d = plt.subplots()
+        artists_2d = plot_classifier_training_data_2d(
+            axes_2d,
+            _PlanarClassifier(),
+            samples_2d,
+            labels,
+            support_vectors=samples_2d[[2]],
+        )
+        self.assertEqual(len(artists_2d), 3)
+
+        samples_3d = np.column_stack((samples_2d, [0.0, 1.0, 0.5]))
+        figure = plt.figure()
+        axes_3d = figure.add_subplot(projection="3d")
+        artists_3d = plot_classifier_training_data_3d(
+            axes_3d,
+            _PlanarClassifier(),
+            samples_3d,
+            labels,
+            support_vectors=samples_3d[[2]],
+        )
+        self.assertEqual(len(artists_3d), 3)
 
 
 if __name__ == "__main__":

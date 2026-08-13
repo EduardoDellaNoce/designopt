@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -53,8 +53,15 @@ def latin_hypercube_sample(
     rng: np.random.Generator,
     region_criterion: RegionCriterion | None = None,
     max_iterations: int = 1000,
+    scramble: bool = True,
+    strength: int = 1,
+    optimization: str | None = None,
 ) -> FloatArray:
-    """Generate Latin-hypercube batches and retain feasible rows."""
+    """Generate Latin-hypercube batches and retain feasible rows.
+
+    SciPy's scrambling, orthogonal-array strength, and post-optimization
+    settings are exposed directly as keyword options.
+    """
 
     _validate_count(n_sample, allow_zero=True)
     _validate_iterations(max_iterations)
@@ -63,7 +70,19 @@ def latin_hypercube_sample(
         return result
     generated = 0
     # SciPy accepts an explicit Generator and advances it without global state.
-    sampler = qmc.LatinHypercube(d=design_box.dimension, seed=rng)
+    if not isinstance(scramble, bool):
+        raise ValueError("scramble must be boolean")
+    if strength not in {1, 2}:
+        raise ValueError("strength must be 1 or 2")
+    if optimization not in {None, "random-cd", "lloyd"}:
+        raise ValueError("optimization must be None, 'random-cd', or 'lloyd'")
+    sampler = qmc.LatinHypercube(
+        d=design_box.dimension,
+        scramble=scramble,
+        strength=strength,
+        optimization=optimization,
+        seed=rng,
+    )
     for _ in range(max_iterations):
         normalized = sampler.random(n=n_sample)
         candidates = qmc.scale(normalized, design_box.lower, design_box.upper)
@@ -120,6 +139,11 @@ class HitAndRunOptions:
     ball_walk_radius_update_factor: float = 1.5
     ball_walk_ensure_in_box: bool = False
     line_search_iterations: int = 20
+    line_search_first_search: str = "bracketing"
+    line_search_tolerance: float | None = None
+    thinning_normalize_dimensions: bool = True
+    thinning_distance_metric: str = "euclidean"
+    thinning_distance_options: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         if self.initial_point is not None:
@@ -143,6 +167,20 @@ class HitAndRunOptions:
                 raise ValueError(f"{name} has an invalid value")
         if self.thinning_criterion.casefold() not in {"last", "max-distance"}:
             raise ValueError("thinning_criterion must be 'last' or 'max-distance'")
+        if self.line_search_first_search.casefold() not in {"bracketing", "linear", "none"}:
+            raise ValueError("line_search_first_search must be bracketing, linear, or none")
+        if self.line_search_tolerance is not None and (
+            not np.isfinite(self.line_search_tolerance) or self.line_search_tolerance <= 0.0
+        ):
+            raise ValueError("line_search_tolerance must be positive and finite")
+        if not isinstance(self.thinning_normalize_dimensions, bool):
+            raise ValueError("thinning_normalize_dimensions must be boolean")
+        if not self.thinning_distance_metric:
+            raise ValueError("thinning_distance_metric must be nonempty")
+        if self.thinning_distance_options is not None and not isinstance(
+            self.thinning_distance_options, Mapping
+        ):
+            raise ValueError("thinning_distance_options must be a mapping")
         probabilities = (
             self.ball_walk_probability,
             self.ball_walk_minimum_acceptance_ratio,
@@ -203,6 +241,8 @@ def point_hit_and_run_sample(
                         displacement[None, :],
                         design_box,
                         max_iterations=config.line_search_iterations,
+                        first_search=config.line_search_first_search,
+                        tolerance=config.line_search_tolerance,
                     )
                     proposal = current + min(1.0, float(limit[0])) * displacement
                     proposal = np.clip(proposal, design_box.lower, design_box.upper)
@@ -227,6 +267,8 @@ def point_hit_and_run_sample(
                     np.vstack((-direction, direction)),
                     design_box,
                     max_iterations=config.line_search_iterations,
+                    first_search=config.line_search_first_search,
+                    tolerance=config.line_search_tolerance,
                 )
                 lower = np.clip(current - limits[0] * direction, design_box.lower, design_box.upper)
                 upper = np.clip(current + limits[1] * direction, design_box.lower, design_box.upper)
@@ -237,7 +279,14 @@ def point_hit_and_run_sample(
                 thinning[step_index] = current
         if not burn_in:
             if config.thinning_criterion.casefold() == "max-distance" and sample_index > 1:
-                selected = select_max_distance(result[: sample_index - 1], thinning, 1)
+                selected = select_max_distance(
+                    result[: sample_index - 1],
+                    thinning,
+                    1,
+                    normalize_dimensions=config.thinning_normalize_dimensions,
+                    metric=config.thinning_distance_metric,
+                    distance_options=config.thinning_distance_options,
+                )
                 result[sample_index - 1] = thinning[selected[0]]
             else:
                 result[sample_index - 1] = current
@@ -272,6 +321,8 @@ def _initial_point(
         directions,
         box,
         max_iterations=options.line_search_iterations,
+        first_search=options.line_search_first_search,
+        tolerance=options.line_search_tolerance,
     )
     fractions = np.linspace(0.0, 1.0, options.initial_line_scan_grid_points)
     for start, direction, limit in zip(starts, directions, limits, strict=True):

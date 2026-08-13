@@ -25,10 +25,16 @@ class GoldenSectionOptions:
     evaluate_final_step: bool = True
 
     def __post_init__(self) -> None:
+        if isinstance(self.max_iterations, bool) or not isinstance(
+            self.max_iterations, (int, np.integer)
+        ):
+            raise TypeError("max_iterations must be an integer.")
         if self.max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
         if self.tolerance <= 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and positive.")
+        if not isinstance(self.evaluate_final_step, bool):
+            raise TypeError("evaluate_final_step must be a boolean.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +50,10 @@ class BacktrackingOptions:
             raise ValueError("alpha must be strictly between zero and one.")
         if not 0.0 < self.beta < 1.0:
             raise ValueError("beta must be strictly between zero and one.")
+        if isinstance(self.max_iterations, bool) or not isinstance(
+            self.max_iterations, (int, np.integer)
+        ):
+            raise TypeError("max_iterations must be an integer.")
         if self.max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
 
@@ -114,6 +124,12 @@ def golden_section_search(
             break
 
     middle = x_left if f_left <= f_right else x_right
+    if not options.evaluate_final_step:
+        return LineSearchResult(
+            step_size=float(middle),
+            iterations=tuple(records),
+            converged=(right - left <= options.tolerance * max(1.0, maximum_step)),
+        )
     candidates = np.asarray([left, middle, right], dtype=np.float64)
     candidate_values = np.asarray(
         [float(objective(start + value * search_direction)) for value in candidates]

@@ -9,20 +9,32 @@ from __future__ import annotations
 import logging
 import tempfile
 import unittest
+from collections.abc import Callable
+from io import StringIO
 from pathlib import Path
 
 import numpy as np
 from numpy.testing import assert_allclose
 
 from designopt.engineering import TrussModel, analyze_truss, truss_strain, truss_stress
-from designopt.io import RunArchive, create_run_directory, parse_spreadsheet_value
+from designopt.io import (
+    ConsoleLogging,
+    RunArchive,
+    create_run_directory,
+    get_date_time,
+    get_number_digits_integer,
+    parse_spreadsheet_value,
+    save_diary_files,
+)
 from designopt.numerics import (
     RungeKuttaMethod,
     derivative_with_low_pass_filter,
     extract_affine_coefficients,
+    extract_program_coefficients,
     extract_quadratic_coefficients,
     finite_difference_coefficients,
     gradient,
+    gradient_from_function_values,
     hessian,
     integrate_runge_kutta,
     low_pass_filter_first_order,
@@ -61,6 +73,32 @@ class DifferentiationTests(unittest.TestCase):
         assert not isinstance(result, tuple)
         assert_allclose(result.evaluation_points, [[2.0, 3.0], [2.1, 3.0], [2.0, 3.1]])
         assert_allclose(result.values, [[[1.0, 1.0]]])
+        reused = gradient_from_function_values(
+            result.function_values,
+            True,
+            [-1.0, 1.0],
+            [[0.1, 0.1]],
+        )
+        assert_allclose(reused, result.values)
+
+    def test_gradient_evaluation_adapter_preserves_empty_constraint_output(self) -> None:
+        """Injected evaluators support objective/constraint-shaped call protocols."""
+
+        def adapter(
+            function: Callable[[np.ndarray], object],
+            points: np.ndarray,
+        ) -> tuple[np.ndarray, np.ndarray]:
+            return np.asarray(function(points)), np.empty((points.shape[0], 0))
+
+        result = gradient(
+            lambda points: np.sum(points**2, axis=1),
+            [[1.0, 2.0]],
+            step_size=1e-5,
+            evaluation_adapter=adapter,
+        )
+        assert isinstance(result, tuple)
+        assert_allclose(result[0].values, [[[2.0, 4.0]]], atol=1e-8)
+        self.assertEqual(result[1].values.shape, (1, 0, 2))
 
     def test_hessian_quadratic(self) -> None:
         matrix = np.array([[2.0, 0.5], [0.5, 3.0]])
@@ -78,6 +116,9 @@ class DifferentiationTests(unittest.TestCase):
         # One two-dimensional central-stencil sample uses one base point,
         # four diagonal perturbations, and four nonbase mixed perturbations.
         self.assertEqual(result.evaluation_points.shape[0], 18)
+        assert result.gradient_values is not None
+        expected_gradient = 2.0 * np.asarray([[0.5, -0.2], [2.0, 3.0]]) @ matrix
+        assert_allclose(result.gradient_values[:, 0], expected_gradient, atol=1e-8)
 
 
 class IntegrationAndSignalTests(unittest.TestCase):
@@ -147,6 +188,33 @@ class CoefficientTests(unittest.TestCase):
         assert_allclose(coefficients.linear[0], [3.0, 4.0])
         assert_allclose(coefficients.constant, [5.0])
 
+    def test_standard_form_program_extraction_and_validation(self) -> None:
+        """Numeric probes recover the standard-form coefficients and validate the model."""
+
+        coefficients = extract_program_coefficients(
+            lambda points: points[:, 0] ** 2 + points[:, 0] * points[:, 1] + 3.0,
+            lambda points: np.column_stack((points[:, 0] - 2.0, -points[:, 1] - 1.0)),
+            [lambda points: points[:, 0] + points[:, 1] - 4.0],
+            2,
+            programming="quadratic",
+        )
+        assert coefficients.quadratic is not None
+        assert_allclose(coefficients.quadratic, [[2.0, 1.0], [1.0, 0.0]])
+        assert_allclose(coefficients.linear, [0.0, 0.0])
+        self.assertEqual(coefficients.constant, 3.0)
+        assert_allclose(coefficients.inequality, [[1.0, 0.0], [0.0, -1.0]])
+        assert_allclose(coefficients.inequality_bound, [2.0, 1.0])
+        assert_allclose(coefficients.equality, [[1.0, 1.0]])
+        assert_allclose(coefficients.equality_bound, [4.0])
+        with self.assertRaisesRegex(ValueError, "not of the requested polynomial degree"):
+            extract_program_coefficients(
+                lambda points: points[:, 0] ** 3,
+                None,
+                None,
+                1,
+                programming="quadratic",
+            )
+
 
 class SpreadsheetAndArchiveTests(unittest.TestCase):
     """Exercise the inert literal grammar and scoped run folders."""
@@ -183,6 +251,21 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertIn("recorded", (path / "Console Output.txt").read_text(encoding="utf-8"))
             with self.assertRaises(ValueError):
                 create_run_directory(root, "../escape")
+
+    def test_logging_compatibility_helpers(self) -> None:
+        """Timestamp, digit, logger, and diary facades preserve their contracts."""
+
+        self.assertRegex(get_date_time(), r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
+        assert_allclose(get_number_digits_integer([0, 9, 10, -10]), [1, 1, 2, 2])
+        stream = StringIO()
+        logger = ConsoleLogging("info", [stream])
+        logger.info("value=%d", 4)
+        self.assertEqual(stream.getvalue(), "value=4")
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            save_diary_files("case", root=temporary, start_diary=False) as archive,
+        ):
+            self.assertIsNotNone(archive.path)
 
 
 class TrussTests(unittest.TestCase):

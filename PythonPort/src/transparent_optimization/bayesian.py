@@ -6,17 +6,19 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
-from numpy.random import default_rng
+from numpy.random import Generator, default_rng
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
 from scipy.stats import norm
 
 from transparent_optimization.options import BayesianOptions
 from transparent_optimization.problem import (
+    Bounds,
     ConstraintValues,
     FloatArray,
     NonlinearConstraints,
@@ -28,6 +30,20 @@ from transparent_optimization.results import (
     EvaluationCounts,
     OptimizationStatus,
 )
+
+BayesianSampler = Callable[[Bounds, int, Generator, str], FloatArray]
+AcquisitionFunction = Callable[[object, "GaussianProcess", float, float], FloatArray]
+AcquisitionOptimizer = Callable[
+    [
+        Callable[[FloatArray], float],
+        FloatArray,
+        Bounds,
+        Sequence[dict[str, object]],
+    ],
+    FloatArray,
+]
+ExplorationUpdate = Callable[[float, float, int], float]
+ModelTrainer = Callable[[FloatArray, FloatArray, BayesianOptions], "GaussianProcess"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,10 +268,16 @@ def bayesian_optimization(
     *,
     options: BayesianOptions | None = None,
     use_probability_of_improvement: bool = False,
+    sampling_function: BayesianSampler | None = None,
+    acquisition_function: AcquisitionFunction | None = None,
+    acquisition_optimizer: AcquisitionOptimizer | None = None,
+    exploration_update: ExplorationUpdate | None = None,
+    model_trainer: ModelTrainer | None = None,
 ) -> BayesianOptimizationResult:
     """Minimize an expensive bounded objective using a compact GP surrogate."""
 
     options = BayesianOptions() if options is None else options
+    problem.require_continuous("bayesian_optimization")
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
     ):
@@ -264,10 +286,12 @@ def bayesian_optimization(
     initial_count = problem.initial_design.shape[0]
     if initial_count > options.initial_evaluations:
         raise ValueError("initial designs cannot exceed initial_evaluations.")
-    sampled = generator.uniform(
-        problem.bounds.lower,
-        problem.bounds.upper,
-        size=(options.initial_evaluations - initial_count, problem.bounds.dimension),
+    sampled = _bayesian_samples(
+        problem.bounds,
+        options.initial_evaluations - initial_count,
+        generator,
+        "initial",
+        sampling_function,
     )
     points = np.vstack((problem.initial_design, sampled))
     objectives = _objective_values(problem, points)
@@ -277,11 +301,12 @@ def bayesian_optimization(
     best_index, feasible_exists = _best_index(objectives, constraints, options.constraint_tolerance)
     best_x, best_fun = points[best_index].copy(), float(objectives[best_index])
     initial_x, initial_fun = best_x.copy(), best_fun
-    model = _fit_model(points, objectives, options)
+    model = _train_model(points, objectives, options, model_trainer)
     history: list[BayesianIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
-    acquisition = (
-        probability_of_improvement if use_probability_of_improvement else expected_improvement
+    acquisition: AcquisitionFunction = (
+        acquisition_function
+        or (probability_of_improvement if use_probability_of_improvement else expected_improvement)
     )
     exploration = options.initial_exploration
     for iteration in range(1, options.max_iterations + 1):
@@ -289,16 +314,28 @@ def bayesian_optimization(
             status = OptimizationStatus.OBJECTIVE_THRESHOLD
             break
         if iteration > 1:
-            exploration /= 2.0
-        trial_points = generator.uniform(
-            problem.bounds.lower,
-            problem.bounds.upper,
-            size=(options.trial_batch_size, problem.bounds.dimension),
+            exploration = (
+                exploration / 2.0
+                if exploration_update is None
+                else float(
+                    exploration_update(options.initial_exploration, exploration, iteration)
+                )
+            )
+            if exploration < 0.0 or not np.isfinite(exploration):
+                raise ValueError("exploration_update must return a finite nonnegative value.")
+        trial_points = _bayesian_samples(
+            problem.bounds,
+            options.trial_batch_size,
+            generator,
+            "trial",
+            sampling_function,
         )
         candidate_points = np.empty_like(trial_points)
         improvements = np.empty(options.trial_batch_size)
         bounds = list(zip(problem.bounds.lower, problem.bounds.upper, strict=True))
-        constraint_models = _constraint_models(constraints, points, options)
+        constraint_models = _constraint_models(
+            constraints, points, options, model_trainer
+        )
         for index, start in enumerate(trial_points):
             scipy_constraints: list[dict[str, object]] = []
             if problem.constraints is not None:
@@ -342,21 +379,42 @@ def bayesian_optimization(
                             }
                         )
             acquisition_objective = partial(
-                _negative_acquisition,
-                use_probability=use_probability_of_improvement,
+                _negative_custom_acquisition,
+                acquisition=acquisition,
                 model=model,
                 current_best=best_fun,
                 exploration=exploration,
             )
-            result = minimize(
-                acquisition_objective,
-                start,
-                method="SLSQP",
-                bounds=bounds,
-                constraints=scipy_constraints,
-                options={"maxiter": 100, "disp": False},
-            )
-            candidate = np.asarray(result.x if result.x is not None else start, dtype=np.float64)
+
+            if acquisition_optimizer is None:
+                result = minimize(
+                    acquisition_objective,
+                    start,
+                    method="SLSQP",
+                    bounds=bounds,
+                    constraints=scipy_constraints,
+                    options={
+                        "maxiter": options.acquisition_max_iterations,
+                        "disp": False,
+                    },
+                )
+                candidate = np.asarray(
+                    result.x if result.x is not None else start, dtype=np.float64
+                )
+            else:
+                candidate = np.asarray(
+                    acquisition_optimizer(
+                        acquisition_objective,
+                        start.copy(),
+                        problem.bounds,
+                        tuple(scipy_constraints),
+                    ),
+                    dtype=np.float64,
+                )
+                if candidate.shape != start.shape or not np.all(np.isfinite(candidate)):
+                    raise ValueError(
+                        "acquisition_optimizer must return one finite design vector."
+                    )
             candidate_points[index] = np.clip(candidate, problem.bounds.lower, problem.bounds.upper)
             improvements[index] = float(
                 acquisition(candidate_points[index], model, best_fun, exploration)[0]
@@ -373,7 +431,7 @@ def bayesian_optimization(
             np.vstack((constraints.inequality, evaluate_constraints.inequality)),
             np.vstack((constraints.equality, evaluate_constraints.equality)),
         )
-        model = _fit_model(points, objectives, options)
+        model = _train_model(points, objectives, options, model_trainer)
         best_index, feasible_exists = _best_index(
             objectives, constraints, options.constraint_tolerance
         )
@@ -466,15 +524,16 @@ def _constraint_models(
     constraints: ConstraintValues,
     points: FloatArray,
     options: BayesianOptions,
+    model_trainer: ModelTrainer | None,
 ) -> tuple[tuple[GaussianProcess, ...], tuple[GaussianProcess, ...]]:
     if not options.use_surrogate_constraints:
         return (), ()
     inequality = tuple(
-        _fit_model(points, constraints.inequality[:, index], options)
+        _train_model(points, constraints.inequality[:, index], options, model_trainer)
         for index in range(constraints.inequality.shape[1])
     )
     equality = tuple(
-        _fit_model(points, constraints.equality[:, index], options)
+        _train_model(points, constraints.equality[:, index], options, model_trainer)
         for index in range(constraints.equality.shape[1])
     )
     return inequality, equality
@@ -495,18 +554,49 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
     )
 
 
-def _negative_acquisition(
-    point: FloatArray,
-    *,
-    use_probability: bool,
-    model: GaussianProcess,
-    current_best: float,
-    exploration: float,
-) -> float:
-    """Adapt a positive acquisition to SciPy's minimization convention."""
+def _train_model(
+    points: FloatArray,
+    values: FloatArray,
+    options: BayesianOptions,
+    model_trainer: ModelTrainer | None,
+) -> GaussianProcess:
+    """Fit and validate an injected or built-in Gaussian-process trainer."""
 
-    acquisition = probability_of_improvement if use_probability else expected_improvement
-    return -float(acquisition(point, model, current_best, exploration)[0])
+    model = (
+        _fit_model(points, values, options)
+        if model_trainer is None
+        else model_trainer(points.copy(), values.copy(), options)
+    )
+    if not isinstance(model, GaussianProcess):
+        raise TypeError("model_trainer must return a GaussianProcess.")
+    return model
+
+
+def _bayesian_samples(
+    bounds: Bounds,
+    count: int,
+    generator: Generator,
+    phase: str,
+    sampling_function: BayesianSampler | None,
+) -> FloatArray:
+    """Generate and validate one initial or trial Bayesian sample batch."""
+
+    if count == 0:
+        return np.empty((0, bounds.dimension), dtype=np.float64)
+    samples = (
+        generator.uniform(bounds.lower, bounds.upper, size=(count, bounds.dimension))
+        if sampling_function is None
+        else np.asarray(
+            sampling_function(bounds, count, generator, phase), dtype=np.float64
+        )
+    )
+    if samples.shape != (count, bounds.dimension) or not np.all(np.isfinite(samples)):
+        raise ValueError(
+            "sampling_function must return the requested number of finite bounded points."
+        )
+    if not np.all(bounds.contains(samples)):
+        raise ValueError("sampling_function returned points outside the design bounds.")
+    return samples
 
 
 def _direct_constraint(
@@ -519,3 +609,16 @@ def _direct_constraint(
 
     values = constraints.evaluate(point)
     return values.equality.reshape(-1) if equality else -values.inequality.reshape(-1)
+
+
+def _negative_custom_acquisition(
+    point: FloatArray,
+    *,
+    acquisition: AcquisitionFunction,
+    model: GaussianProcess,
+    current_best: float,
+    exploration: float,
+) -> float:
+    """Adapt an injected positive acquisition to minimization convention."""
+
+    return -float(acquisition(point, model, current_best, exploration)[0])

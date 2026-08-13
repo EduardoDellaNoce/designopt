@@ -14,9 +14,11 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 from scipy.optimize import Bounds, minimize
 
+from designopt.core import BottomUpMapping, CallableMapping, MappingResult, SurrogateMapping
 from designopt.core import deficit_to_label_score as deficit_to_label_score
 from designopt.core import measure_to_deficit as measure_to_deficit
 from designopt.core import requirement_space_labels as requirement_space_labels
+from designopt.core.mappings import Predictor
 
 from .models import BoolArray, DesignLabels, EvaluationData, FloatArray, RequirementSpace
 
@@ -88,47 +90,254 @@ def label_evaluation(
 
 
 @dataclass(frozen=True, slots=True)
+class MeasureDeficitOptions:
+    """Normalization and weighting controls passed to ``measure_to_deficit``."""
+
+    normalization_factor: object = np.nan
+    weight: object = 1.0
+    weight_lower_limit: object | None = None
+    weight_upper_limit: object | None = None
+    normalize_with_measure: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.normalize_with_measure, bool):
+            raise TypeError("normalize_with_measure must be a boolean")
+
+
+@dataclass(frozen=True, slots=True)
 class MappingEvaluationOutput:
-    measures: FloatArray
-    mapping_output: object | None
+    """Measures, normalization factors, and details returned by a mapping evaluation."""
+
+    performance_measure: FloatArray
+    physical_feasibility_measure: FloatArray
+    bottom_up_mapping_output: object | None
+    performance_normalization_factor: FloatArray
+    physical_feasibility_normalization_factor: FloatArray
+
+    @property
+    def measures(self) -> FloatArray:
+        """Compatibility alias for the performance measures."""
+
+        return self.performance_measure
+
+    @property
+    def mapping_output(self) -> object | None:
+        """Compatibility alias for additional bottom-up mapping output."""
+
+        return self.bottom_up_mapping_output
 
 
 @dataclass(frozen=True, slots=True)
 class MappingEvaluator:
-    """Evaluate a callable response mapping against performance/physical limits."""
+    """Evaluate a bottom-up mapping against performance and physical limits.
 
-    mapping: Callable[[FloatArray], object]
+    Ordinary callables follow the same contract as :class:`CallableMapping`:
+    they may return a performance array, ``(performance, physical)`` or
+    ``(performance, physical, metadata)``.  Wrapping a callable explicitly is
+    useful when it needs parameters, a separate feasibility function, or a
+    default feasibility measure.
+    """
+
+    mapping: BottomUpMapping | Callable[[FloatArray], object]
     performance_lower: float | FloatArray = -np.inf
-    performance_upper: float | FloatArray = np.inf
+    performance_upper: float | FloatArray = 0.0
     physical_lower: float | FloatArray = -np.inf
-    physical_upper: float | FloatArray = np.inf
+    physical_upper: float | FloatArray = 0.0
+    performance_deficit_options: MeasureDeficitOptions = field(
+        default_factory=MeasureDeficitOptions
+    )
+    physical_deficit_options: MeasureDeficitOptions = field(
+        default_factory=MeasureDeficitOptions
+    )
 
     def evaluate(self, samples: FloatArray) -> EvaluationData:
-        raw = self.mapping(samples)
-        if isinstance(raw, tuple):
-            measures, mapping_output = raw[0], raw[1]
-        else:
-            measures, mapping_output = raw, None
-        array = np.asarray(measures, dtype=float)
-        if array.ndim == 1:
-            array = array[:, None]
-        performance, _ = measure_to_deficit(array, self.performance_lower, self.performance_upper)
-        physical_lower = np.asarray(self.physical_lower, dtype=float)
-        physical_upper = np.asarray(self.physical_upper, dtype=float)
-        if physical_lower.size == 1 and physical_upper.size == 1:
-            if bool(np.all(np.isneginf(physical_lower))) and bool(
-                np.all(np.isposinf(physical_upper))
-            ):
-                physical = np.empty((samples.shape[0], 0), dtype=float)
-            else:
-                physical, _ = measure_to_deficit(array, self.physical_lower, self.physical_upper)
-        else:
-            physical, _ = measure_to_deficit(array, self.physical_lower, self.physical_upper)
+        design_sample = np.asarray(samples, dtype=float)
+        if design_sample.ndim != 2:
+            raise ValueError("samples must be two-dimensional")
+        result = self._mapping_response(design_sample)
+        performance_measure = _measure_or_empty(result.performance, design_sample.shape[0])
+        physical_measure = _measure_or_empty(
+            result.physical_feasibility,
+            design_sample.shape[0],
+        )
+        performance, performance_factor = _measure_deficit(
+            performance_measure,
+            self.performance_lower,
+            self.performance_upper,
+            self.performance_deficit_options,
+        )
+        physical, physical_factor = _measure_deficit(
+            physical_measure,
+            self.physical_lower,
+            self.physical_upper,
+            self.physical_deficit_options,
+        )
         return EvaluationData(
             performance,
             physical,
-            MappingEvaluationOutput(array, mapping_output),
+            MappingEvaluationOutput(
+                performance_measure,
+                physical_measure,
+                result.metadata,
+                performance_factor,
+                physical_factor,
+            ),
         )
+
+    def _mapping_response(self, samples: FloatArray) -> MappingResult:
+        if hasattr(self.mapping, "response"):
+            return self.mapping.response(samples)
+        return CallableMapping(self.mapping).response(samples)
+
+
+def _measure_or_empty(measure: FloatArray | None, n_sample: int) -> FloatArray:
+    if measure is None:
+        return np.empty((n_sample, 0), dtype=float)
+    if measure.shape[0] != n_sample:
+        raise ValueError("mapping output must contain one row per design sample")
+    return measure
+
+
+def _measure_deficit(
+    measure: FloatArray,
+    lower: object,
+    upper: object,
+    options: MeasureDeficitOptions,
+) -> tuple[FloatArray, FloatArray]:
+    return measure_to_deficit(
+        measure,
+        lower,
+        upper,
+        options.normalization_factor,
+        options.weight,
+        weight_lower_limit=options.weight_lower_limit,
+        weight_upper_limit=options.weight_upper_limit,
+        normalize_with_measure=options.normalize_with_measure,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class FastForwardEvaluator:
+    """Evaluate independent fast-forward surrogate models.
+
+    Unlike :class:`MappingEvaluator`, this adapter accepts default *deficits*
+    when a model is absent.  It can also mark predictions outside the bounding
+    box of requirement-satisfying training designs as bad.
+    """
+
+    performance_model: Predictor | Callable[[FloatArray], object] | None = None
+    performance_lower: float | FloatArray = -np.inf
+    performance_upper: float | FloatArray = 0.0
+    physical_model: Predictor | Callable[[FloatArray], object] | None = None
+    physical_lower: float | FloatArray = -np.inf
+    physical_upper: float | FloatArray = 0.0
+    performance_deficit_options: MeasureDeficitOptions = field(
+        default_factory=MeasureDeficitOptions
+    )
+    physical_deficit_options: MeasureDeficitOptions = field(
+        default_factory=MeasureDeficitOptions
+    )
+    performance_default_deficit: object | None = None
+    physical_default_deficit: object | None = None
+    treat_designs_outside_prediction_range_as_bad: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.treat_designs_outside_prediction_range_as_bad, bool):
+            raise TypeError("treat_designs_outside_prediction_range_as_bad must be a boolean")
+
+    def evaluate(self, samples: FloatArray) -> EvaluationData:
+        """Predict and convert a sample-major design array to requirement deficits."""
+
+        design_sample = np.asarray(samples, dtype=float)
+        if design_sample.ndim != 2:
+            raise ValueError("samples must be two-dimensional")
+        mapping = SurrogateMapping(
+            performance_model=self.performance_model,
+            feasibility_model=self.physical_model,
+        )
+        base = MappingEvaluator(
+            mapping,
+            self.performance_lower,
+            self.performance_upper,
+            self.physical_lower,
+            self.physical_upper,
+            self.performance_deficit_options,
+            self.physical_deficit_options,
+        ).evaluate(design_sample)
+        performance = (
+            _repeat_deficit_default(
+                self.performance_default_deficit,
+                design_sample.shape[0],
+                "performance_default_deficit",
+            )
+            if self.performance_model is None
+            else base.performance_deficit.copy()
+        )
+        physical = (
+            _repeat_deficit_default(
+                self.physical_default_deficit,
+                design_sample.shape[0],
+                "physical_default_deficit",
+            )
+            if self.physical_model is None
+            else base.physical_feasibility_deficit.copy()
+        )
+        if self.treat_designs_outside_prediction_range_as_bad:
+            if self.performance_model is not None:
+                outside = _outside_prediction_range(
+                    self.performance_model,
+                    design_sample,
+                    self.performance_lower,
+                    self.performance_upper,
+                )
+                performance[outside] = np.abs(performance[outside])
+            if self.physical_model is not None:
+                outside = _outside_prediction_range(
+                    self.physical_model,
+                    design_sample,
+                    self.physical_lower,
+                    self.physical_upper,
+                )
+                physical[outside] = np.abs(physical[outside])
+        return EvaluationData(performance, physical, base.metadata)
+
+
+SurrogateEvaluator = FastForwardEvaluator
+
+
+def _repeat_deficit_default(value: object | None, n_sample: int, name: str) -> FloatArray:
+    if value is None or np.asarray(value).size == 0:
+        return np.empty((n_sample, 0), dtype=float)
+    row = np.asarray(value, dtype=float).reshape(1, -1)
+    if np.any(np.isnan(row)) or np.any(row == np.inf):
+        raise ValueError(f"{name} must not contain NaN or positive infinity")
+    return np.repeat(row, n_sample, axis=0)
+
+
+def _outside_prediction_range(
+    model: object,
+    samples: FloatArray,
+    lower: object,
+    upper: object,
+) -> BoolArray:
+    train_samples = getattr(model, "design_samples", None)
+    train_measures = getattr(model, "measures", None)
+    if train_samples is None or train_measures is None:
+        raise ValueError(
+            "prediction-range checking requires a fitted model with design_samples and measures"
+        )
+    training = np.asarray(train_samples, dtype=float)
+    measures = np.asarray(train_measures, dtype=float)
+    deficits, _ = measure_to_deficit(measures, lower, upper)
+    satisfying = np.all(deficits <= 0.0, axis=1)
+    if not np.any(satisfying):
+        raise ValueError("prediction-range checking requires a satisfying training design")
+    box_lower = np.min(training[satisfying], axis=0)
+    box_upper = np.max(training[satisfying], axis=0)
+    return np.asarray(
+        np.any((samples < box_lower) | (samples > box_upper), axis=1),
+        dtype=bool,
+    )
 
 
 @dataclass(frozen=True, slots=True)

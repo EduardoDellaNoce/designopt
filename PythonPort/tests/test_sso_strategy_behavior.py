@@ -1,0 +1,915 @@
+"""Regression tests for stochastic-SSO option semantics.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import unittest
+from collections.abc import Sequence
+
+import matplotlib
+import numpy as np
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from designopt.solution_spaces import (
+    BoundingBoxRegion,
+    Box,
+    BoxSsoOptions,
+    ComponentLayout,
+    ComponentSsoOptions,
+    ComponentTrimResult,
+    ConvexHullRegion,
+    CornerCut,
+    CornerRemovalRegion,
+    EvaluationData,
+    LeannessPolicy,
+    PlanarCut,
+    PlanarRegion,
+    RegionDefinition,
+    SamplingResult,
+    ShapeType,
+    candidate_cut_method,
+    component_trimming_component_choice,
+    component_trimming_cost,
+    component_trimming_method_corner_box_removal,
+    component_trimming_method_planar_trimming,
+    component_trimming_optimal_choice,
+    optimize_box,
+    optimize_components,
+    plot_candidate_space_1d,
+    plot_candidate_space_2d,
+    plot_candidate_space_3d,
+    postprocess_components,
+    sample_all_feasible,
+    sample_individual_feasible,
+    sample_set_hit_and_run,
+    trim_components,
+)
+
+
+class CountingThresholdEvaluator:
+    """Record batch sizes and label designs by their first coordinate."""
+
+    def __init__(self, *, all_acceptable: bool = False) -> None:
+        """Initialize an evaluator with optional all-acceptable performance."""
+
+        self.all_acceptable = all_acceptable
+        self.batch_sizes: list[int] = []
+
+    def evaluate(self, samples: np.ndarray) -> EvaluationData:
+        """Return performance and physical deficits for one sample batch."""
+
+        self.batch_sizes.append(samples.shape[0])
+        performance = (
+            np.full(samples.shape[0], -1.0)
+            if self.all_acceptable
+            else samples[:, 0] - 0.5
+        )
+        physical = samples[:, 0] - 0.5 if self.all_acceptable else np.full(samples.shape[0], -1.0)
+        return EvaluationData(performance[:, None], physical[:, None])
+
+
+class FixedComponentSampler:
+    """Return deterministic evaluated and padding designs."""
+
+    def __init__(self, *, padding: np.ndarray | None = None) -> None:
+        """Store an optional fixed padding array."""
+
+        self.padding = np.empty((0, 2)) if padding is None else padding
+
+    def __call__(
+        self,
+        regions: Sequence[object],
+        layout: ComponentLayout,
+        number_samples: int,
+        rng: np.random.Generator,
+    ) -> SamplingResult:
+        """Generate alternating accepted and rejected evaluated rows."""
+
+        del regions, rng
+        base = np.array([[0.2, 0.2], [0.8, 0.8]])
+        samples = np.resize(base, (number_samples, layout.dimension))
+        return SamplingResult(samples, self.padding.copy(), number_samples, 1)
+
+
+class RecordingComponentTrimmer:
+    """Record trimming inputs while preserving all candidate regions."""
+
+    def __init__(self) -> None:
+        """Initialize empty call storage."""
+
+        self.calls: list[tuple[np.ndarray, np.ndarray]] = []
+
+    def __call__(
+        self,
+        samples: object,
+        is_viable: object,
+        order: object,
+        regions: Sequence[object],
+        layout: ComponentLayout,
+        **kwargs: object,
+    ) -> ComponentTrimResult:
+        """Record sample and viability arrays and return unchanged regions."""
+
+        del order, layout, kwargs
+        points = np.asarray(samples, dtype=float)
+        viable = np.asarray(is_viable, dtype=bool)
+        self.calls.append((points.copy(), viable.copy()))
+        measures = np.asarray([float(region.measure) for region in regions])
+        return ComponentTrimResult(tuple(regions), measures, tuple(None for _ in regions))
+
+
+class SsoOptionBehaviorTests(unittest.TestCase):
+    """Verify derived option values and strict validation."""
+
+    def test_function_budget_derives_complete_phase_batches(self) -> None:
+        """Split evaluation budgets by phase and never count partial batches."""
+
+        options = BoxSsoOptions(
+            exploration_samples=10,
+            consolidation_samples=20,
+            maximum_function_evaluations=100,
+        )
+        self.assertEqual(options.phase_iterations(), (5, 2))
+
+        options = BoxSsoOptions(
+            exploration_samples=(10, 15),
+            consolidation_samples=20,
+            maximum_function_evaluations=100,
+        )
+        self.assertEqual(options.phase_iterations(), (3, 2))
+
+    def test_invalid_schedules_and_ranges_are_rejected(self) -> None:
+        """Reject booleans, zero sample batches, and inverted adaptation ranges."""
+
+        with self.assertRaises(ValueError):
+            BoxSsoOptions(number_samples=0)
+        with self.assertRaises(ValueError):
+            BoxSsoOptions(number_samples=True)
+        with self.assertRaises(ValueError):
+            BoxSsoOptions(minimum_growth_factor=2.0, maximum_growth_factor=1.0)
+        with self.assertRaises(ValueError):
+            ComponentSsoOptions(minimum_padding=(1, True))
+
+        compatible = BoxSsoOptions(
+            apply_leanness="end-only",  # type: ignore[arg-type]
+            trimming_order="score-low-to-high",  # type: ignore[arg-type]
+        )
+        self.assertIs(compatible.apply_leanness, LeannessPolicy.END_ONLY)
+        component = ComponentSsoOptions(shape_type="simple")  # type: ignore[arg-type]
+        self.assertIs(component.shape_type_exploration, ShapeType.SIMPLE)
+        self.assertIs(component.shape_type_consolidation, ShapeType.SIMPLE)
+
+
+class BoxBehaviorTests(unittest.TestCase):
+    """Verify budget and final-leanness behavior for box SSO."""
+
+    def test_budget_does_not_evaluate_a_partial_final_batch(self) -> None:
+        """Stop when the remaining budget cannot fund the scheduled batch."""
+
+        evaluator = CountingThresholdEvaluator()
+        options = BoxSsoOptions(
+            maximum_exploration_iterations=3,
+            maximum_consolidation_iterations=0,
+            maximum_function_evaluations=10,
+            number_samples=6,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        result = optimize_box(
+            evaluator,
+            Box(np.array([0.0]), np.array([1.0])),
+            Box(np.array([0.0]), np.array([1.0])),
+            options=options,
+            rng=np.random.default_rng(1),
+        )
+        self.assertEqual(evaluator.batch_sizes, [6])
+        self.assertEqual([item.number_evaluated_samples for item in result.iterations], [6])
+
+    def test_end_only_leanness_uses_early_final_consolidation_sample(self) -> None:
+        """Apply final leanness even when purity ends consolidation early."""
+
+        evaluator = CountingThresholdEvaluator(all_acceptable=True)
+
+        def sampler(
+            box: Box,
+            number_samples: int,
+            rng: np.random.Generator,
+        ) -> np.ndarray:
+            """Return one useful and one non-useful point."""
+
+            del box, number_samples, rng
+            return np.array([[0.2], [0.8]])
+
+        options = BoxSsoOptions(
+            maximum_exploration_iterations=0,
+            maximum_consolidation_iterations=4,
+            fixed_consolidation_iterations=False,
+            number_samples=2,
+            sampler=sampler,
+            apply_leanness=LeannessPolicy.END_ONLY,
+        )
+        result = optimize_box(
+            evaluator,
+            Box(np.array([0.0]), np.array([1.0])),
+            Box(np.array([0.0]), np.array([1.0])),
+            options=options,
+        )
+        self.assertEqual(len(result.iterations), 1)
+        self.assertLess(result.candidate_box.upper[0], 1.0)
+
+    def test_sampling_order_and_trimming_callbacks_are_used(self) -> None:
+        """Route the box iteration through each configured strategy callback."""
+
+        calls: list[str] = []
+
+        def sampler(
+            box: Box,
+            number_samples: int,
+            rng: np.random.Generator,
+        ) -> np.ndarray:
+            """Return a deterministic mixed-performance sample."""
+
+            del box, number_samples, rng
+            calls.append("sample")
+            return np.array([[0.2], [0.8]])
+
+        def orderer(
+            is_exclude: object,
+            score: object,
+            *,
+            mode: object,
+            rng: np.random.Generator,
+        ) -> np.ndarray:
+            """Return the rejected row after recording invocation."""
+
+            del is_exclude, score, mode, rng
+            calls.append("order")
+            return np.array([[1]])
+
+        def trimmer(
+            samples: object,
+            is_viable: object,
+            order: object,
+            candidate_box: Box,
+            **kwargs: object,
+        ) -> tuple[Box, float]:
+            """Preserve the candidate box after recording invocation."""
+
+            del samples, is_viable, order, kwargs
+            calls.append("trim")
+            return candidate_box, float(np.prod(candidate_box.lengths))
+
+        optimize_box(
+            CountingThresholdEvaluator(),
+            Box(np.array([0.0]), np.array([1.0])),
+            Box(np.array([0.0]), np.array([1.0])),
+            options=BoxSsoOptions(
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
+                number_samples=2,
+                sampler=sampler,
+                trimming_orderer=orderer,  # type: ignore[arg-type]
+                trimmer=trimmer,  # type: ignore[arg-type]
+                apply_leanness=LeannessPolicy.NEVER,
+            ),
+        )
+        self.assertEqual(calls, ["sample", "order", "trim"])
+
+
+class ComponentBehaviorTests(unittest.TestCase):
+    """Verify component growth, padding, reuse, shape, and leanness semantics."""
+
+    def setUp(self) -> None:
+        """Create a two-component unit design problem."""
+
+        self.domain = Box(np.zeros(2), np.ones(2))
+        self.layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+        self.initial = Box(np.zeros(2), np.ones(2))
+
+    def test_previous_evaluations_are_reused_without_reevaluation(self) -> None:
+        """Combine prior labels for trimming while evaluating only new rows."""
+
+        evaluator = CountingThresholdEvaluator()
+        trimmer = RecordingComponentTrimmer()
+        options = ComponentSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=1,
+            number_samples=2,
+            candidate_sampler=FixedComponentSampler(),
+            trimmer=trimmer,
+            reuse_previous_samples=True,
+            use_shape_samples_exploration=False,
+            use_shape_samples_consolidation=False,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        result = optimize_components(
+            evaluator,
+            self.initial,
+            self.domain,
+            self.layout,
+            options=options,
+        )
+        self.assertEqual(evaluator.batch_sizes, [2, 2])
+        self.assertEqual([call[0].shape[0] for call in trimmer.calls], [2, 4])
+        self.assertEqual([item.number_evaluated_samples for item in result.iterations], [2, 2])
+
+    def test_trimming_method_and_optimal_pass_callbacks_are_used(self) -> None:
+        """Delegate cut generation and pass replacement to configured strategies."""
+
+        method_calls: list[int] = []
+        optimal_calls: list[int] = []
+
+        def method(
+            region: object,
+            remove: np.ndarray,
+            keep: np.ndarray,
+            slack: float,
+        ) -> Sequence[object]:
+            """Record and delegate candidate cut generation."""
+
+            method_calls.append(keep.shape[0])
+            return candidate_cut_method(region, remove, keep, slack)  # type: ignore[arg-type]
+
+        def optimal(incumbent: object, candidate: ComponentTrimResult) -> bool:
+            """Prefer every newly completed pass."""
+
+            del incumbent
+            optimal_calls.append(candidate.component_measure.size)
+            return True
+
+        region = PlanarRegion(Box(np.zeros(1), np.ones(1)))
+        result = trim_components(
+            np.array([[0.1], [0.3], [0.9]]),
+            np.array([True, True, False]),
+            np.array([[2, 2]]),
+            (region,),
+            ComponentLayout((np.array([0]),), 1),
+            trimming_method=method,  # type: ignore[arg-type]
+            optimal_choice=optimal,  # type: ignore[arg-type]
+        )
+        self.assertTrue(method_calls)
+        self.assertEqual(optimal_calls, [1, 1])
+        self.assertEqual(len(result.regions), 1)
+
+    def test_padding_is_bounded_supplemented_and_passed_to_trimming(self) -> None:
+        """Apply maximum truncation before minimum padding supplementation."""
+
+        trimmer = RecordingComponentTrimmer()
+        padding = np.array([[0.1, 0.9], [0.9, 0.1]])
+        options = ComponentSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            number_samples=2,
+            minimum_padding=3,
+            maximum_padding=1,
+            candidate_sampler=FixedComponentSampler(padding=padding),
+            trimmer=trimmer,
+            use_shape_samples_exploration=False,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        result = optimize_components(
+            CountingThresholdEvaluator(),
+            self.initial,
+            self.domain,
+            self.layout,
+            options=options,
+            rng=np.random.default_rng(2),
+        )
+        self.assertEqual(trimmer.calls[0][0].shape[0], 5)
+        self.assertTrue(np.all(trimmer.calls[0][1][-3:]))
+        self.assertEqual(result.iterations[0].number_padding_samples_generated, 3)
+        self.assertEqual(result.iterations[0].number_padding_samples_used, 3)
+        metrics = postprocess_components(result)
+        np.testing.assert_array_equal(metrics.generated_padding, [3])
+        np.testing.assert_array_equal(metrics.used_padding, [3])
+        np.testing.assert_allclose(metrics.padding_ratio, [0.6])
+
+    def test_component_adaptive_growth_and_early_convergence_are_active(self) -> None:
+        """Use the configured growth callback and exploration stop tolerance."""
+
+        adaptation_calls: list[float] = []
+
+        def halve_growth(
+            purity: float,
+            target: float,
+            dimension: int,
+            acceptable_fraction: float,
+        ) -> float:
+            """Return a deterministic growth factor and record the purity."""
+
+            del target, dimension, acceptable_fraction
+            adaptation_calls.append(purity)
+            return 0.5
+
+        options = ComponentSsoOptions(
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=0,
+            number_samples=2,
+            growth_rate=0.1,
+            growth_adaptation=halve_growth,
+            candidate_sampler=FixedComponentSampler(),
+            trimmer=RecordingComponentTrimmer(),
+            use_shape_samples_exploration=False,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        result = optimize_components(
+            CountingThresholdEvaluator(),
+            self.initial,
+            self.domain,
+            self.layout,
+            options=options,
+        )
+        self.assertEqual(len(adaptation_calls), 1)
+        self.assertAlmostEqual(result.iterations[1].growth_rate, 0.05)
+
+        early = ComponentSsoOptions(
+            maximum_exploration_iterations=3,
+            maximum_consolidation_iterations=0,
+            fixed_exploration_iterations=False,
+            exploration_measure_tolerance=1e9,
+            number_samples=2,
+            candidate_sampler=FixedComponentSampler(),
+            trimmer=RecordingComponentTrimmer(),
+            use_shape_samples_exploration=False,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        early_result = optimize_components(
+            CountingThresholdEvaluator(),
+            self.initial,
+            self.domain,
+            self.layout,
+            options=early,
+        )
+        self.assertEqual(len(early_result.iterations), 1)
+
+    def test_shape_flags_and_final_component_leanness_are_effective(self) -> None:
+        """Include shape points and use their useful label during final leanness."""
+
+        trimmer = RecordingComponentTrimmer()
+
+        def shape_sampler(
+            regions: Sequence[object],
+            layout: ComponentLayout,
+            sampling_box: Box,
+            shape_type: ShapeType,
+            rng: np.random.Generator,
+        ) -> np.ndarray:
+            """Return one deterministic shape-defining design."""
+
+            del regions, layout, sampling_box, shape_type, rng
+            return np.array([[0.4, 0.4]])
+
+        options = ComponentSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=1,
+            fixed_consolidation_iterations=False,
+            number_samples=2,
+            candidate_sampler=FixedComponentSampler(),
+            shape_sampler=shape_sampler,
+            shape_samples_useful_exploration=True,
+            use_shape_samples_consolidation=False,
+            trimmer=trimmer,
+            apply_leanness=LeannessPolicy.END_ONLY,
+        )
+        result = optimize_components(
+            CountingThresholdEvaluator(all_acceptable=True),
+            self.initial,
+            self.domain,
+            self.layout,
+            options=options,
+        )
+        self.assertEqual(result.iterations[0].number_shape_samples_used, 1)
+        self.assertEqual([call[0].shape[0] for call in trimmer.calls], [3, 3])
+        self.assertTrue(trimmer.calls[-1][1][-1])
+
+    def test_individual_sampler_returns_finite_padding_in_layout_order(self) -> None:
+        """Assemble full padding designs for noncontiguous component indices."""
+
+        layout = ComponentLayout((np.array([2, 0]), np.array([1])), 3)
+        regions = (
+            BoundingBoxRegion(
+                Box(np.zeros(2), np.ones(2)),
+                Box(np.zeros(2), np.array([0.2, 0.3])),
+                sampling_box_slack=1.0,
+            ),
+            BoundingBoxRegion(
+                Box(np.zeros(1), np.ones(1)),
+                Box(np.array([0.4]), np.array([0.6])),
+                sampling_box_slack=1.0,
+            ),
+        )
+        sampled = sample_individual_feasible(
+            regions,
+            layout,
+            12,
+            np.random.default_rng(8),
+            maximum_padding=None,
+        )
+        self.assertTrue(np.all(sampled.samples[:, 2] <= 0.2))
+        self.assertTrue(np.all(sampled.samples[:, 0] <= 0.3))
+        self.assertTrue(np.all((sampled.samples[:, 1] >= 0.4) & (sampled.samples[:, 1] <= 0.6)))
+        self.assertGreater(sampled.padding_samples.shape[0], 0)
+        self.assertTrue(np.all(np.isfinite(sampled.padding_samples)))
+
+    def test_individual_sampler_can_preserve_an_explicit_partial_partition(self) -> None:
+        """The partial-partition opt-out retains unassigned columns as unavailable NaNs."""
+
+        layout = ComponentLayout((np.array([0]),), 2, require_complete=False)
+        region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
+        with self.assertRaisesRegex(ValueError, "complete zero-based partition"):
+            sample_individual_feasible(
+                (region,),
+                layout,
+                3,
+                np.random.default_rng(1),
+            )
+        sampled = sample_individual_feasible(
+            (region,),
+            layout,
+            3,
+            np.random.default_rng(1),
+            require_complete_component_partition=False,
+        )
+        self.assertTrue(np.all(np.isfinite(sampled.samples[:, 0])))
+        self.assertTrue(np.all(np.isnan(sampled.samples[:, 1])))
+
+    def test_all_sampler_surfaces_accept_injected_strategies(self) -> None:
+        """Expose base, direction, selection, bounds, and limit options on samplers."""
+
+        region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1)))
+        layout = ComponentLayout((np.array([0]),), 1)
+        base_calls: list[int] = []
+
+        def base_sampler(
+            box: Box,
+            count: int,
+            rng: np.random.Generator,
+        ) -> np.ndarray:
+            """Sample uniformly while recording the requested count."""
+
+            base_calls.append(count)
+            return rng.uniform(box.lower, box.upper, (count, box.dimension))
+
+        all_result = sample_all_feasible(
+            (region,),
+            layout,
+            4,
+            np.random.default_rng(1),
+            maximum_padding=0,
+            maximum_evaluations=4,
+            sample_design_space=True,
+            sampler=base_sampler,
+        )
+        individual_result = sample_individual_feasible(
+            (region,),
+            layout,
+            4,
+            np.random.default_rng(2),
+            maximum_padding=0,
+            maximum_evaluations=4,
+            sample_design_space=True,
+            sampler=base_sampler,
+        )
+        selection_calls: list[int] = []
+        boundary_calls: list[int] = []
+
+        def boundary(
+            candidate: object,
+            current: np.ndarray,
+            direction: np.ndarray,
+            box: Box,
+            steps: int,
+        ) -> tuple[float, float]:
+            """Return the containing box chord and record refinement options."""
+
+            del candidate
+            boundary_calls.append(steps)
+            with np.errstate(divide="ignore"):
+                first = np.where(
+                    direction > 0,
+                    (box.lower - current) / direction,
+                    (box.upper - current) / direction,
+                )
+                second = np.where(
+                    direction > 0,
+                    (box.upper - current) / direction,
+                    (box.lower - current) / direction,
+                )
+            return float(np.max(first)), float(np.min(second))
+
+        def selection(
+            reference: np.ndarray,
+            candidates: np.ndarray,
+            count: int,
+            rng: np.random.Generator,
+        ) -> np.ndarray:
+            """Select the leading candidate rows and record their pool size."""
+
+            del reference, rng
+            selection_calls.append(candidates.shape[0])
+            return np.arange(count)
+
+        hit_result = sample_set_hit_and_run(
+            (region,),
+            layout,
+            4,
+            np.random.default_rng(3),
+            number_candidate_samples=8,
+            boundary_refinement_steps=5,
+            boundary_locator=boundary,  # type: ignore[arg-type]
+            direction_sampler=base_sampler,
+            selection_strategy=selection,
+            sample_design_space=True,
+        )
+        configured_hit_result = sample_set_hit_and_run(
+            (region,),
+            layout,
+            3,
+            np.random.default_rng(4),
+            number_candidate_samples=6,
+            region_limit_line_search_options=(4,),
+            selection_distance_options={
+                "NormalizeDimensions": False,
+                "Distance": "cityblock",
+            },
+            sampler=base_sampler,
+        )
+        self.assertEqual(all_result.samples.shape, (4, 1))
+        self.assertEqual(individual_result.samples.shape, (4, 1))
+        self.assertEqual(hit_result.samples.shape, (4, 1))
+        self.assertEqual(configured_hit_result.samples.shape, (3, 1))
+        self.assertEqual(selection_calls, [8])
+        self.assertTrue(boundary_calls)
+        self.assertTrue(all(value == 5 for value in boundary_calls))
+        self.assertTrue(base_calls)
+
+    def test_minimum_purity_rolls_back_and_constructor_is_injected(self) -> None:
+        """Discard low-purity growth and build every initial component via its callback."""
+
+        constructor_calls: list[tuple[Box, Box]] = []
+
+        def constructor(bounds: Box, initial_bounds: Box) -> PlanarRegion:
+            """Construct a planar region and record its local bounds."""
+
+            constructor_calls.append((bounds, initial_bounds))
+            return PlanarRegion(bounds, sampling_bounds=initial_bounds)
+
+        def low_purity_sampler(
+            regions: Sequence[object],
+            layout: ComponentLayout,
+            number_samples: int,
+            rng: np.random.Generator,
+        ) -> SamplingResult:
+            """Return one acceptable design and nine rejected designs."""
+
+            del regions, layout, number_samples, rng
+            samples = np.full((10, 2), 0.8)
+            samples[0] = 0.2
+            return SamplingResult(samples, np.empty((0, 2)), 10, 1)
+
+        trimmer = RecordingComponentTrimmer()
+        result = optimize_components(
+            CountingThresholdEvaluator(),
+            np.full(2, 0.5),
+            self.domain,
+            self.layout,
+            options=ComponentSsoOptions(
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
+                number_samples=10,
+                minimum_purity_reset=0.2,
+                candidate_constructor=constructor,
+                candidate_sampler=low_purity_sampler,
+                trimmer=trimmer,
+                use_shape_samples_exploration=False,
+                apply_leanness=LeannessPolicy.NEVER,
+            ),
+        )
+        self.assertEqual(len(constructor_calls), 2)
+        self.assertEqual(trimmer.calls, [])
+        for region in result.candidate_regions:
+            np.testing.assert_allclose(region.sampling_box.as_array(), [[0.5], [0.5]])
+
+
+class CandidatePlotBehaviorTests(unittest.TestCase):
+    """Verify explicit 1D, 2D, and 3D candidate-space plotting entry points."""
+
+    def tearDown(self) -> None:
+        """Close all figures created by headless plotting tests."""
+
+        plt.close("all")
+
+    def test_candidate_plots_support_step_size_and_fixed_variables(self) -> None:
+        """Render 3-D region slices with step-size and fixed-variable options."""
+
+        region = PlanarRegion(Box(np.zeros(3), np.ones(3)))
+        _, axes_1d = plt.subplots()
+        one = plot_candidate_space_1d(
+            axes_1d,
+            region,
+            step_size=0.25,
+            fixed_variables=np.array([np.nan, 0.5, 0.5]),
+        )
+        _, axes_2d = plt.subplots()
+        two = plot_candidate_space_2d(
+            axes_2d,
+            region,
+            step_size=0.25,
+            fixed_variables=np.array([np.nan, np.nan, 0.5]),
+        )
+        figure = plt.figure()
+        axes_3d = figure.add_subplot(projection="3d")
+        three = plot_candidate_space_3d(axes_3d, region, step_size=0.5)
+        self.assertEqual(len(one), 1)
+        self.assertIsNotNone(two)
+        self.assertGreater(len(three), 0)
+
+
+class LowLevelTrimmingOptionTests(unittest.TestCase):
+    """Verify the standalone trimming methods and selection-criteria surfaces."""
+
+    def test_planar_and_corner_methods_consume_every_strategy_option(self) -> None:
+        """Reference, normalization, slack, corner, tolerance, and backend flags work."""
+
+        points = np.array(
+            [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]]
+        )
+        keep = np.array([False, False, True, True, True])
+        for reference in ("all", "keep", "boundary", "boundary-center", "center"):
+            removal, cuts = component_trimming_method_planar_trimming(
+                points,
+                0,
+                keep,
+                reference_designs=reference,
+                trimming_slack=0.25,
+                consider_only_keep_in_slack=False,
+                normalize_variables=False,
+                tolerance=0.0,
+            )
+            self.assertEqual(removal.shape, (5, len(cuts)))
+            self.assertGreater(len(cuts), 0)
+
+        all_removal, all_cuts = component_trimming_method_corner_box_removal(
+            points,
+            1,
+            keep,
+            corners_to_test="all",
+            use_vectorized_operations=False,
+        )
+        away_removal, away_cuts = component_trimming_method_corner_box_removal(
+            points,
+            1,
+            keep,
+            corners_to_test="away",
+            normalize_variables=False,
+            consider_only_keep_in_slack=False,
+            use_vectorized_operations=True,
+        )
+        self.assertEqual(all_removal.shape, (5, 4))
+        self.assertEqual(len(all_cuts), 4)
+        self.assertEqual(away_removal.shape, (5, 1))
+        self.assertEqual(len(away_cuts), 1)
+
+    def test_cost_component_and_complete_pass_criteria_break_ties(self) -> None:
+        """All three criteria-driven selectors return zero-based candidate indices."""
+
+        points = np.array([[0.0], [1.0], [2.0], [3.0]])
+        viable = np.array([True, True, False, False])
+        excluded = ~viable
+        inside = np.ones(4, dtype=bool)
+        removal = np.array(
+            [[False, False], [False, True], [True, True], [False, True]]
+        )
+        self.assertEqual(
+            component_trimming_cost(
+                points,
+                viable,
+                excluded,
+                inside,
+                inside,
+                removal,
+            ),
+            0,
+        )
+        self.assertEqual(
+            component_trimming_cost(
+                points,
+                viable,
+                excluded,
+                inside,
+                inside,
+                removal,
+                selection_criteria=("NumberExclude",),
+            ),
+            1,
+        )
+        inside_components = np.ones((4, 2), dtype=bool)
+        self.assertEqual(
+            component_trimming_component_choice(
+                points,
+                (np.array([0]), np.array([0])),
+                viable,
+                excluded,
+                inside_components,
+                removal,
+            ),
+            0,
+        )
+        complete_passes = (
+            np.column_stack((inside, np.array([True, True, False, True]))),
+            np.column_stack((inside, np.array([True, False, False, False]))),
+        )
+        self.assertEqual(
+            component_trimming_optimal_choice(
+                points,
+                (np.array([0]), np.array([0])),
+                viable,
+                excluded,
+                complete_passes,
+            ),
+            0,
+        )
+
+    def test_candidate_region_constructor_options_are_behavioral(self) -> None:
+        """Candidate-space numerical, growth, scoring, and pruning options are retained."""
+
+        bounds = Box(np.zeros(2), np.ones(2))
+        square = np.array([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]])
+        hull = ConvexHullRegion.fit(
+            bounds,
+            square,
+            np.ones(4, dtype=bool),
+            sampling_box_slack=0.5,
+            normalize_variables=True,
+            normalize_growth_direction=True,
+        )
+        np.testing.assert_allclose(hull.sampling_box.lower, [0.1, 0.1])
+        np.testing.assert_allclose(hull.sampling_box.upper, [0.9, 0.9])
+        self.assertGreaterEqual(hull.expanded(0.05).measure, hull.measure)
+
+        definition = RegionDefinition(square, np.ones(4, dtype=bool))
+        planar = PlanarRegion(
+            bounds,
+            (PlanarCut(np.array([0.2, 0.2]), np.ones(2), np.ones(2)),),
+            definition,
+            measure_samples=64,
+            normalize_growth_direction=False,
+            check_redundant_trimming_growth=True,
+            check_redundant_trimming_update=False,
+            check_duplicate_points_growth=True,
+            check_duplicate_points_update=False,
+            check_redundancy_cadence=2,
+            perform_detailed_redundancy_check=False,
+            use_only_other_anchors_in_redundancy_check=True,
+            measure_estimation_factor=2,
+            redundancy_digit_rounding_tolerance=8,
+            growth_direction_type="away-from-center",
+            compute_variant_score=True,
+            redundancy_batch_size=8,
+        )
+        outside_domain = planar.classify(
+            np.array([[1.2, 1.2]]),
+            include_bounding_box=False,
+            distance_to_plane_tolerance=0.0,
+        )
+        self.assertTrue(outside_domain.is_inside[0])
+        self.assertEqual(planar.expanded(0.05).growth_direction_type, "away-from-center")
+
+        for growth_type in (
+            "proportional",
+            "isotropic",
+            "corner-direction",
+            "diagonal",
+        ):
+            corner = CornerRemovalRegion(
+                bounds,
+                (CornerCut(np.array([0.8, 0.8]), np.array([True, True])),),
+                definition,
+                measure_samples=64,
+                sampling_bounds=Box(np.full(2, 0.1), np.full(2, 0.9)),
+                detach_tolerance=1e-12,
+                include_anchors_in_shape_definition=True,
+                normalize_growth_direction=True,
+                growth_direction_type=growth_type,
+                check_redundant_trimming_growth=True,
+                check_redundant_trimming_update=False,
+                check_duplicate_points_growth=True,
+                check_duplicate_points_update=False,
+                check_redundancy_cadence=2,
+                redundancy_batch_size=8,
+                perform_detailed_redundancy_check=False,
+                use_only_other_anchors_in_redundancy_check=False,
+                measure_estimation_factor=2,
+                use_3d_operations=True,
+                compute_variant_score=True,
+            )
+            self.assertEqual(corner.active_design.shape[0], 5)
+            self.assertEqual(corner.expanded(0.01).growth_direction_type, growth_type)
+
+
+if __name__ == "__main__":
+    unittest.main()

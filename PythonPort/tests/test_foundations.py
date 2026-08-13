@@ -172,6 +172,14 @@ class SamplingTests(unittest.TestCase):
         normalized = (latin - box.lower) / box.lengths
         for dimension in range(2):
             assert_array_equal(np.sort((normalized[:, dimension] * 10).astype(int)), np.arange(10))
+        orthogonal = latin_hypercube_sample(
+            box,
+            9,
+            rng=np.random.default_rng(322),
+            strength=2,
+            scramble=False,
+        )
+        self.assertEqual(orthogonal.shape, (9, 2))
 
     def test_random_rejection_and_max_distance(self) -> None:
         box = Box(np.zeros(2), np.ones(2))
@@ -197,6 +205,9 @@ class SamplingTests(unittest.TestCase):
             thinning_steps=3,
             thinning_criterion="last",
             ball_walk_probability=0.3,
+            line_search_first_search="linear",
+            line_search_tolerance=1e-8,
+            thinning_distance_metric="cityblock",
         )
 
         def criterion(points: np.ndarray) -> np.ndarray:

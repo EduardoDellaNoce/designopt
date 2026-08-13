@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 
 import numpy as np
@@ -20,9 +20,8 @@ from transparent_optimization.differentiation import (
     is_negligible_step,
 )
 from transparent_optimization.evaluation import ObjectiveEvaluator
-from transparent_optimization.line_search import GoldenSectionOptions, golden_section_search
+from transparent_optimization.line_search import golden_section_search
 from transparent_optimization.options import (
-    ActiveSetOptions,
     MmaOptions,
     PenaltyOptions,
     SlpOptions,
@@ -45,11 +44,33 @@ from transparent_optimization.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
     EvaluationCounts,
+    LineSearchResult,
     OptimizationResult,
     OptimizationStatus,
+    QuadraticProgrammingResult,
 )
 
 BaseOptimizer = Callable[[OptimizationProblem], OptimizationResult]
+GradientFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]
+JacobianFunction = Callable[[OptimizationProblem, FloatArray], tuple[FloatArray, FloatArray]]
+ConstraintConvergence = Callable[[float, float, ConstraintValues, int, float], bool]
+ConstraintLineSearch = Callable[
+    [Callable[[FloatArray], float], FloatArray, FloatArray, float], LineSearchResult
+]
+LinearSubproblemSolver = Callable[[LinearProgram], OptimizationResult]
+QuadraticSubproblemSolver = Callable[
+    [QuadraticProgram, FloatArray], QuadraticProgrammingResult
+]
+MmaSubproblemSolver = Callable[
+    [
+        Callable[[FloatArray], float],
+        FloatArray,
+        Bounds,
+        Sequence[dict[str, object]],
+        float,
+    ],
+    FloatArray,
+]
 
 
 def _merit_value(
@@ -69,6 +90,39 @@ def _merit_value(
     return float(
         value + np.sum(inequality_weights * inequality) + np.sum(equality_weights * equality)
     )
+
+
+def _lagrangian_value(
+    point: FloatArray,
+    *,
+    evaluator: ObjectiveEvaluator,
+    constraints: NonlinearConstraints,
+    inequality_multipliers: FloatArray,
+    equality_multipliers: FloatArray,
+) -> float:
+    """Evaluate the current SQP Lagrangian for Hessian approximation."""
+
+    residuals = constraints.evaluate(point)
+    return float(
+        evaluator.scalar(point)
+        + inequality_multipliers @ residuals.inequality.reshape(-1)
+        + equality_multipliers @ residuals.equality.reshape(-1)
+    )
+
+
+def _initial_multipliers(
+    value: FloatArray | None, size: int, name: str
+) -> FloatArray:
+    """Expand and validate optional initial Lagrange multipliers."""
+
+    if value is None:
+        return np.zeros(size, dtype=np.float64)
+    array = np.asarray(value, dtype=np.float64).reshape(-1)
+    if array.size == 1:
+        return np.full(size, array[0], dtype=np.float64)
+    if array.size != size:
+        raise ValueError(f"{name} must contain one value per corresponding constraint.")
+    return array.copy()
 
 
 def _reciprocal_value(
@@ -157,6 +211,11 @@ def sequential_linear_programming(
     *,
     options: SlpOptions | None = None,
     relative_move_limit: bool = True,
+    gradient_function: GradientFunction | None = None,
+    jacobian_function: JacobianFunction | None = None,
+    linear_solver: LinearSubproblemSolver | None = None,
+    line_search_function: ConstraintLineSearch | None = None,
+    convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
     """Solve a nonlinear constrained problem through feasible linearized steps."""
 
@@ -172,8 +231,10 @@ def sequential_linear_programming(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        objective_gradient = finite_difference_gradient(evaluator.scalar, current)
-        inequality_jacobian, equality_jacobian = _constraint_jacobians(problem, current)
+        objective_gradient = _objective_gradient(evaluator.scalar, current, gradient_function)
+        inequality_jacobian, equality_jacobian = _jacobians(
+            problem, current, jacobian_function
+        )
         feasible_step: FloatArray | None = None
         next_constraints: ConstraintValues | None = None
         trial_move = move_limit
@@ -197,7 +258,11 @@ def sequential_linear_programming(
                 equality_matrix=equality_jacobian,
                 equality_rhs=-current_constraints.equality.reshape(-1),
             )
-            lp_result = solve_linear_program(lp)
+            lp_result = (
+                solve_linear_program(lp, options=options.linear_program_options)
+                if linear_solver is None
+                else linear_solver(lp)
+            )
             if lp_result.success:
                 candidate = problem.bounds.clip(current + lp_result.x)[0]
                 candidate_constraints = constraints.evaluate(candidate)
@@ -218,12 +283,16 @@ def sequential_linear_programming(
             if not negligible:
                 direction = feasible_step / norm if options.normalize_direction else feasible_step
                 maximum = norm if options.normalize_direction else 1.0
-                search = golden_section_search(
-                    evaluator.scalar,
-                    current,
-                    direction,
-                    maximum,
-                    options=GoldenSectionOptions(),
+                search = (
+                    golden_section_search(
+                        evaluator.scalar,
+                        current,
+                        direction,
+                        maximum,
+                        options=options.line_search_options,
+                    )
+                    if line_search_function is None
+                    else line_search_function(evaluator.scalar, current, direction, maximum)
                 )
                 line_candidate = problem.bounds.clip(current + search.step_size * direction)[0]
                 line_constraints = constraints.evaluate(line_candidate)
@@ -239,7 +308,15 @@ def sequential_linear_programming(
                 constraints=next_constraints,
             )
         )
-        converged = abs(next_fun - current_fun) <= options.tolerance
+        converged = _constrained_has_converged(
+            current_fun,
+            next_fun,
+            next_constraints,
+            iteration,
+            options.tolerance,
+            convergence_function,
+            require_feasible=False,
+        )
         current, current_fun, current_constraints = candidate, next_fun, next_constraints
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
@@ -264,7 +341,16 @@ def sequential_linear_programming(
 
 
 def sequential_quadratic_programming(
-    problem: OptimizationProblem, *, options: SqpOptions | None = None
+    problem: OptimizationProblem,
+    *,
+    options: SqpOptions | None = None,
+    gradient_function: GradientFunction | None = None,
+    hessian_function: Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]
+    | None = None,
+    jacobian_function: JacobianFunction | None = None,
+    quadratic_solver: QuadraticSubproblemSolver | None = None,
+    line_search_function: ConstraintLineSearch | None = None,
+    convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
     """Solve a nonlinear constrained problem using SQP and a merit line search."""
 
@@ -282,18 +368,46 @@ def sequential_quadratic_programming(
     history: list[ConstrainedIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
-    equality_weights = np.empty(0)
-    inequality_weights = np.empty(0)
+    inequality_multipliers = _initial_multipliers(
+        options.initial_inequality_multipliers,
+        current_constraints.inequality.shape[1],
+        "initial_inequality_multipliers",
+    )
+    equality_multipliers = _initial_multipliers(
+        options.initial_equality_multipliers,
+        current_constraints.equality.shape[1],
+        "initial_equality_multipliers",
+    )
+    inequality_weights = np.abs(inequality_multipliers)
+    equality_weights = np.abs(equality_multipliers)
     for iteration in range(1, options.max_iterations + 1):
-        gradient = finite_difference_gradient(evaluator.scalar, current)
+        gradient = _objective_gradient(evaluator.scalar, current, gradient_function)
         if options.use_bfgs:
             if previous_gradient is not None and previous_point is not None:
                 hessian, _ = bfgs_hessian_update(
                     hessian, current - previous_point, gradient - previous_gradient
                 )
         else:
-            hessian = finite_difference_hessian(evaluator.scalar, current)
-        inequality_jacobian, equality_jacobian = _constraint_jacobians(problem, current)
+            hessian_objective = evaluator.scalar
+            if options.use_lagrangian_quadratic_formulation:
+                hessian_objective = partial(
+                    _lagrangian_value,
+                    evaluator=evaluator,
+                    constraints=constraints,
+                    inequality_multipliers=inequality_multipliers.copy(),
+                    equality_multipliers=equality_multipliers.copy(),
+                )
+            hessian = np.asarray(
+                finite_difference_hessian(hessian_objective, current)
+                if hessian_function is None
+                else hessian_function(hessian_objective, current.copy()),
+                dtype=np.float64,
+            )
+            if hessian.shape != (dimension, dimension) or not np.all(np.isfinite(hessian)):
+                raise ValueError("hessian_function must return a finite square variable matrix.")
+        inequality_jacobian, equality_jacobian = _jacobians(
+            problem, current, jacobian_function
+        )
         qp = QuadraticProgram(
             quadratic=0.5 * hessian,
             linear=gradient,
@@ -305,8 +419,14 @@ def sequential_quadratic_programming(
             equality_rhs=-current_constraints.equality.reshape(-1),
         )
         try:
-            qp_result = solve_quadratic_program(
-                qp, np.zeros(dimension), options=ActiveSetOptions(max_iterations=100)
+            qp_result = (
+                solve_quadratic_program(
+                    qp,
+                    np.zeros(dimension),
+                    options=options.quadratic_program_options,
+                )
+                if quadratic_solver is None
+                else quadratic_solver(qp, np.zeros(dimension))
             )
         except ValueError:
             status = OptimizationStatus.NO_FEASIBLE_STEP
@@ -323,6 +443,8 @@ def sequential_quadratic_programming(
                 : current_constraints.inequality.shape[1]
             ]
             equality_multiplier = qp_result.equality_multipliers
+            inequality_multipliers = inequality_multiplier.copy()
+            equality_multipliers = equality_multiplier.copy()
             if iteration == 1:
                 inequality_weights = np.abs(inequality_multiplier)
                 equality_weights = np.abs(equality_multiplier)
@@ -343,7 +465,17 @@ def sequential_quadratic_programming(
                 inequality_weights=inequality_weights.copy(),
                 equality_weights=equality_weights.copy(),
             )
-            search = golden_section_search(merit, current, direction, maximum)
+            search = (
+                golden_section_search(
+                    merit,
+                    current,
+                    direction,
+                    maximum,
+                    options=options.line_search_options,
+                )
+                if line_search_function is None
+                else line_search_function(merit, current, direction, maximum)
+            )
             candidate = problem.bounds.clip(current + search.step_size * direction)[0]
         next_fun = evaluator.scalar(candidate)
         next_constraints = constraints.evaluate(candidate)
@@ -355,8 +487,14 @@ def sequential_quadratic_programming(
                 constraints=next_constraints,
             )
         )
-        converged = abs(next_fun - current_fun) <= options.tolerance and bool(
-            next_constraints.feasible(options.tolerance)[0]
+        converged = _constrained_has_converged(
+            current_fun,
+            next_fun,
+            next_constraints,
+            iteration,
+            options.tolerance,
+            convergence_function,
+            require_feasible=True,
         )
         previous_point, previous_gradient = current, gradient
         current, current_fun, current_constraints = candidate, next_fun, next_constraints
@@ -382,7 +520,13 @@ def sequential_quadratic_programming(
 
 
 def method_of_moving_asymptotes(
-    problem: OptimizationProblem, *, options: MmaOptions | None = None
+    problem: OptimizationProblem,
+    *,
+    options: MmaOptions | None = None,
+    gradient_function: GradientFunction | None = None,
+    jacobian_function: JacobianFunction | None = None,
+    subproblem_solver: MmaSubproblemSolver | None = None,
+    convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
     """Solve a smooth constrained problem using separable reciprocal MMA approximations."""
 
@@ -401,8 +545,10 @@ def method_of_moving_asymptotes(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        objective_gradient = finite_difference_gradient(evaluator.scalar, current)
-        inequality_jacobian, equality_jacobian = _constraint_jacobians(problem, current)
+        objective_gradient = _objective_gradient(evaluator.scalar, current, gradient_function)
+        inequality_jacobian, equality_jacobian = _jacobians(
+            problem, current, jacobian_function
+        )
         values = np.concatenate(([current_fun], current_constraints.inequality.reshape(-1)))
         derivatives = np.vstack((objective_gradient, inequality_jacobian))
         if iteration > 2:
@@ -471,19 +617,35 @@ def method_of_moving_asymptotes(
             upper_asymptote=upper_asymptote,
             multiplier=1.0,
         )
-        result = minimize(
-            reciprocal_objective,
-            current,
-            method="SLSQP",
-            bounds=list(zip(lower, upper, strict=True)),
-            constraints=scipy_constraints,
-            options={"maxiter": 200, "ftol": options.tolerance, "disp": False},
-        )
-        if result.x is None or not np.all(np.isfinite(result.x)):
-            status = OptimizationStatus.NUMERICAL_ERROR
-            message = "The MMA reciprocal subproblem failed numerically."
-            break
-        candidate = problem.bounds.clip(result.x)[0]
+        if subproblem_solver is None:
+            result = minimize(
+                reciprocal_objective,
+                current,
+                method="SLSQP",
+                bounds=list(zip(lower, upper, strict=True)),
+                constraints=scipy_constraints,
+                options={
+                    "maxiter": options.subproblem_max_iterations,
+                    "ftol": options.tolerance,
+                    "disp": False,
+                },
+            )
+            if result.x is None or not np.all(np.isfinite(result.x)):
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "The MMA reciprocal subproblem failed numerically."
+                break
+            candidate_raw = result.x
+        else:
+            candidate_raw = subproblem_solver(
+                reciprocal_objective,
+                current.copy(),
+                Bounds(lower, upper),
+                tuple(scipy_constraints),
+                options.tolerance,
+            )
+            if not np.all(np.isfinite(candidate_raw)):
+                raise ValueError("subproblem_solver returned non-finite values.")
+        candidate = problem.bounds.clip(candidate_raw)[0]
         next_fun = evaluator.scalar(candidate)
         next_constraints = constraints.evaluate(candidate)
         history.append(
@@ -494,8 +656,14 @@ def method_of_moving_asymptotes(
                 constraints=next_constraints,
             )
         )
-        converged = abs(next_fun - current_fun) <= options.tolerance and bool(
-            next_constraints.feasible(options.tolerance)[0]
+        converged = _constrained_has_converged(
+            current_fun,
+            next_fun,
+            next_constraints,
+            iteration,
+            options.tolerance,
+            convergence_function,
+            require_feasible=True,
         )
         previous_two, previous_one = previous_one, current
         current, current_fun, current_constraints = candidate, next_fun, next_constraints
@@ -618,6 +786,64 @@ def _constraint_jacobians(
     return inequality, equality
 
 
+def _objective_gradient(
+    objective: Callable[[FloatArray], float],
+    point: FloatArray,
+    gradient_function: GradientFunction | None,
+) -> FloatArray:
+    value = (
+        finite_difference_gradient(objective, point)
+        if gradient_function is None
+        else gradient_function(objective, point.copy())
+    )
+    gradient = np.asarray(value, dtype=np.float64).reshape(-1)
+    if gradient.shape != point.shape or not np.all(np.isfinite(gradient)):
+        raise ValueError("gradient_function must return one finite value per variable.")
+    return gradient
+
+
+def _jacobians(
+    problem: OptimizationProblem,
+    point: FloatArray,
+    jacobian_function: JacobianFunction | None,
+) -> tuple[FloatArray, FloatArray]:
+    values = (
+        _constraint_jacobians(problem, point)
+        if jacobian_function is None
+        else jacobian_function(problem, point.copy())
+    )
+    constraints = _required_constraints(problem).evaluate(point)
+    expected_inequality = (constraints.inequality.shape[1], point.size)
+    expected_equality = (constraints.equality.shape[1], point.size)
+    inequality = np.asarray(values[0], dtype=np.float64)
+    equality = np.asarray(values[1], dtype=np.float64)
+    if inequality.shape != expected_inequality or equality.shape != expected_equality:
+        raise ValueError("jacobian_function returned matrices with incompatible shapes.")
+    if not np.all(np.isfinite(inequality)) or not np.all(np.isfinite(equality)):
+        raise ValueError("jacobian_function returned non-finite values.")
+    return inequality, equality
+
+
+def _constrained_has_converged(
+    previous_fun: float,
+    next_fun: float,
+    constraints: ConstraintValues,
+    iteration: int,
+    tolerance: float,
+    convergence_function: ConstraintConvergence | None,
+    *,
+    require_feasible: bool,
+) -> bool:
+    if convergence_function is not None:
+        return bool(
+            convergence_function(previous_fun, next_fun, constraints, iteration, tolerance)
+        )
+    objective_converged = abs(next_fun - previous_fun) <= tolerance
+    return objective_converged and (
+        not require_feasible or bool(constraints.feasible(tolerance)[0])
+    )
+
+
 def _required_constraints(problem: OptimizationProblem) -> NonlinearConstraints:
     if problem.constraints is None:
         raise ValueError("this optimizer requires nonlinear constraints.")
@@ -625,6 +851,7 @@ def _required_constraints(problem: OptimizationProblem) -> NonlinearConstraints:
 
 
 def _single_initial(problem: OptimizationProblem) -> FloatArray:
+    problem.require_continuous("constrained optimization")
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
     ):

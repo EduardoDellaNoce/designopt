@@ -34,6 +34,9 @@ LineSearch = Callable[
     [Callable[[FloatArray], float], FloatArray, FloatArray, float], LineSearchResult
 ]
 BetaFunction = Callable[[FloatArray, FloatArray], float]
+GradientFunction = Callable[[Callable[[FloatArray], float], FloatArray, float], FloatArray]
+ConvergenceFunction = Callable[[float, float, int], bool]
+HessianFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]
 
 
 def fletcher_reeves_beta(current_gradient: object, previous_gradient: object) -> float:
@@ -66,6 +69,8 @@ def steepest_descent(
     *,
     options: LocalOptions | None = None,
     line_search: LineSearch | None = None,
+    gradient_function: GradientFunction | None = None,
+    convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using steepest descent."""
 
@@ -78,9 +83,7 @@ def steepest_descent(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        gradient = finite_difference_gradient(
-            evaluator.scalar, current, relative_step=options.gradient_step
-        )
+        gradient = _gradient(evaluator.scalar, current, options.gradient_step, gradient_function)
         direction = -gradient
         direction = _normalize_if_requested(direction, options.normalize_direction)
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
@@ -106,7 +109,13 @@ def steepest_descent(
                 line_search=search,
             )
         )
-        converged = abs(next_value - current_value) <= options.objective_tolerance
+        converged = _has_converged(
+            current_value,
+            next_value,
+            iteration,
+            options.objective_tolerance,
+            convergence_function,
+        )
         current, current_value = next_point, next_value
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
@@ -141,6 +150,8 @@ def conjugate_gradient(
     options: LocalOptions | None = None,
     beta_function: BetaFunction = fletcher_reeves_beta,
     line_search: LineSearch | None = None,
+    gradient_function: GradientFunction | None = None,
+    convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using nonlinear conjugate gradients."""
 
@@ -155,9 +166,7 @@ def conjugate_gradient(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        gradient = finite_difference_gradient(
-            evaluator.scalar, current, relative_step=options.gradient_step
-        )
+        gradient = _gradient(evaluator.scalar, current, options.gradient_step, gradient_function)
         beta = 0.0 if previous_gradient is None else beta_function(gradient, previous_gradient)
         direction = (
             -gradient if previous_direction is None else -gradient + beta * previous_direction
@@ -190,7 +199,13 @@ def conjugate_gradient(
                 beta=float(beta),
             )
         )
-        converged = abs(next_value - current_value) <= options.objective_tolerance
+        converged = _has_converged(
+            current_value,
+            next_value,
+            iteration,
+            options.objective_tolerance,
+            convergence_function,
+        )
         previous_gradient, previous_direction = gradient, direction
         current, current_value = next_point, next_value
         if options.stop_callback is not None and options.stop_callback(history[-1]):
@@ -225,6 +240,8 @@ def quasi_newton(
     *,
     options: LocalOptions | None = None,
     line_search: LineSearch | None = None,
+    gradient_function: GradientFunction | None = None,
+    convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using a guarded inverse-BFGS method."""
 
@@ -240,9 +257,7 @@ def quasi_newton(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        gradient = finite_difference_gradient(
-            evaluator.scalar, current, relative_step=options.gradient_step
-        )
+        gradient = _gradient(evaluator.scalar, current, options.gradient_step, gradient_function)
         if previous_gradient is not None and previous_point is not None:
             inverse_hessian, _ = bfgs_inverse_update(
                 inverse_hessian, current - previous_point, gradient - previous_gradient
@@ -276,7 +291,13 @@ def quasi_newton(
                 inverse_hessian=inverse_hessian.copy(),
             )
         )
-        converged = abs(next_value - current_value) <= options.objective_tolerance
+        converged = _has_converged(
+            current_value,
+            next_value,
+            iteration,
+            options.objective_tolerance,
+            convergence_function,
+        )
         previous_point, previous_gradient = current, gradient
         current, current_value = next_point, next_value
         if options.stop_callback is not None and options.stop_callback(history[-1]):
@@ -311,6 +332,9 @@ def modified_newton(
     *,
     options: ModifiedNewtonOptions | None = None,
     line_search: LineSearch | None = None,
+    gradient_function: GradientFunction | None = None,
+    hessian_function: HessianFunction | None = None,
+    convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
     """Minimize a bounded problem using finite-difference Newton directions."""
 
@@ -323,10 +347,15 @@ def modified_newton(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        gradient = finite_difference_gradient(
-            evaluator.scalar, current, relative_step=options.gradient_step
+        gradient = _gradient(evaluator.scalar, current, options.gradient_step, gradient_function)
+        hessian = np.asarray(
+            finite_difference_hessian(evaluator.scalar, current)
+            if hessian_function is None
+            else hessian_function(evaluator.scalar, current.copy()),
+            dtype=np.float64,
         )
-        hessian = finite_difference_hessian(evaluator.scalar, current)
+        if hessian.shape != (current.size, current.size) or not np.all(np.isfinite(hessian)):
+            raise ValueError("hessian_function must return a finite square variable matrix.")
         fallback = False
         positive_definite = True
         if options.check_positive_definite:
@@ -369,7 +398,13 @@ def modified_newton(
                 used_gradient_fallback=fallback,
             )
         )
-        converged = abs(next_value - current_value) <= options.objective_tolerance
+        converged = _has_converged(
+            current_value,
+            next_value,
+            iteration,
+            options.objective_tolerance,
+            convergence_function,
+        )
         current, current_value = next_point, next_value
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
@@ -400,6 +435,7 @@ def modified_newton(
 
 
 def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
+    problem.require_continuous("local optimization")
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
     ):
@@ -414,3 +450,36 @@ def _normalize_if_requested(direction: FloatArray, normalize: bool) -> FloatArra
         return direction
     norm = float(np.linalg.norm(direction))
     return direction / norm if norm > 0.0 else np.zeros_like(direction)
+
+
+def _gradient(
+    objective: Callable[[FloatArray], float],
+    point: FloatArray,
+    relative_step: float,
+    gradient_function: GradientFunction | None,
+) -> FloatArray:
+    """Evaluate and validate an injected or finite-difference gradient."""
+
+    value = (
+        finite_difference_gradient(objective, point, relative_step=relative_step)
+        if gradient_function is None
+        else gradient_function(objective, point.copy(), relative_step)
+    )
+    gradient = np.asarray(value, dtype=np.float64).reshape(-1)
+    if gradient.shape != point.shape or not np.all(np.isfinite(gradient)):
+        raise ValueError("gradient_function must return one finite value per variable.")
+    return gradient
+
+
+def _has_converged(
+    previous_value: float,
+    next_value: float,
+    iteration: int,
+    tolerance: float,
+    convergence_function: ConvergenceFunction | None,
+) -> bool:
+    """Apply an injected convergence policy or objective-delta default."""
+
+    if convergence_function is None:
+        return abs(next_value - previous_value) <= tolerance
+    return bool(convergence_function(previous_value, next_value, iteration))

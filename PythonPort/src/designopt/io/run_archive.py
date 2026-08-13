@@ -13,8 +13,102 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import TextIO
+
+import numpy as np
 
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
+
+
+def get_date_time(include_milliseconds: bool = False) -> str:
+    """Return a portable local timestamp for result folders."""
+
+    if not isinstance(include_milliseconds, bool):
+        raise TypeError("include_milliseconds must be boolean")
+    now = datetime.now()
+    timestamp = now.strftime("%Y-%m-%d_%H-%M-%S")
+    return f"{timestamp}-{now.microsecond // 1000:03d}" if include_milliseconds else timestamp
+
+
+def get_number_digits_integer(values: object) -> np.ndarray:
+    """Return base-ten digits left of the decimal point; signs are not counted."""
+
+    array = np.asarray(values)
+    if np.iscomplexobj(array) or not np.issubdtype(array.dtype, np.number):
+        raise ValueError("values must be real numeric values")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        digits = np.floor(np.log10(np.abs(array.astype(np.float64)))) + 1
+    return np.asarray(np.where(np.isfinite(digits), digits, 1), dtype=np.int64)
+
+
+class ConsoleLogging:
+    """Severity-level facade backed by :mod:`logging`."""
+
+    severity_level_names = ("ALL", "TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF")
+
+    def __init__(
+        self,
+        severity_log_level: str | int = "INFO",
+        streams: Iterable[TextIO] = (),
+        *,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        if isinstance(severity_log_level, str):
+            choices = [item.casefold() for item in self.severity_level_names]
+            try:
+                level_index = choices.index(severity_log_level.casefold()) + 1
+            except ValueError as error:
+                raise ValueError("logging level not accepted") from error
+        elif isinstance(severity_log_level, int) and 1 <= severity_log_level <= 7:
+            level_index = severity_log_level
+        else:
+            raise ValueError("logging level not accepted")
+        self.severity_log_level = level_index
+        self.streams = tuple(streams)
+        if any(not hasattr(stream, "write") for stream in self.streams):
+            raise TypeError("streams must be writable text streams")
+        self.logger = logger or logging.getLogger("designopt.console")
+
+    def _emit(self, level_index: int, message: str, *args: object) -> None:
+        if self.severity_log_level > level_index:
+            return
+        formatted = message % args if args else message
+        level = {
+            2: logging.DEBUG - 5,
+            3: logging.DEBUG,
+            4: logging.INFO,
+            5: logging.WARNING,
+            6: logging.ERROR,
+        }[level_index]
+        self.logger.log(level, formatted)
+        for stream in self.streams:
+            stream.write(formatted)
+
+    def trace(self, message: str, *args: object) -> None:
+        """Write a trace-level message."""
+
+        self._emit(2, message, *args)
+
+    def debug(self, message: str, *args: object) -> None:
+        """Write a debug-level message."""
+
+        self._emit(3, message, *args)
+
+    def info(self, message: str, *args: object) -> None:
+        """Write an information-level message."""
+
+        self._emit(4, message, *args)
+
+    def warn(self, message: str, *args: object) -> None:
+        """Write a warning-level message."""
+
+        self._emit(5, message, *args)
+
+    def error(self, message: str, *args: object) -> None:
+        """Record an error-level message and raise ``RuntimeError``."""
+
+        self._emit(6, message, *args)
+        raise RuntimeError(message % args if args else message)
 
 
 @dataclass(slots=True)
@@ -46,6 +140,31 @@ class RunArchive:
             self.logger.removeHandler(self._handler)
             self._handler.close()
             self._handler = None
+
+
+def save_diary_files(
+    folder_name: str,
+    archive_file_names: Iterable[Path | str] = (),
+    additional_search_folders: Iterable[Path | str] = (),
+    *,
+    root: Path | str | None = None,
+    start_diary: bool = True,
+    logger: logging.Logger | None = None,
+) -> RunArchive:
+    """Create a configured scoped run archive.
+
+    Use the returned object as a context manager. The context then bounds the
+    result-folder and console-log lifetime, and handler ownership stays explicit.
+    """
+
+    return RunArchive(
+        folder_name=folder_name,
+        root=Path.cwd() if root is None else Path(root),
+        archive_files=tuple(archive_file_names),
+        search_folders=tuple(additional_search_folders),
+        logger=logging.getLogger() if logger is None else logger,
+        start_logging=start_diary,
+    )
 
 
 def create_run_directory(root: Path | str, folder_name: str) -> Path:

@@ -5,15 +5,27 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.io.literals import SpreadsheetValue, parse_spreadsheet_value
-from designopt.io.run_archive import RunArchive, archive_files, create_run_directory
+from designopt.io.run_archive import (
+    ConsoleLogging,
+    RunArchive,
+    archive_files,
+    create_run_directory,
+    get_date_time,
+    get_number_digits_integer,
+    save_diary_files,
+)
 from designopt.io.workbooks import WorkbookModelData, read_workbook_model_data
 
 __all__: list[str] = [
+    "ConsoleLogging",
     "RunArchive",
     "SpreadsheetValue",
     "WorkbookModelData",
     "archive_files",
     "create_run_directory",
+    "get_date_time",
+    "get_number_digits_integer",
     "parse_spreadsheet_value",
     "read_workbook_model_data",
+    "save_diary_files",
 ]

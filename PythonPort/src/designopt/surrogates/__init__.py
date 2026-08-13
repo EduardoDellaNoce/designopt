@@ -5,10 +5,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.surrogates.active_learning import (
+    AcquisitionFunction,
     ActiveLearningIteration,
     ActiveLearningResult,
+    SamplingFunction,
     gaussian_misclassification_acquisition,
+    gaussian_misclassification_probability,
     train_active,
+    uniform_box_sampler,
 )
 from designopt.surrogates.classification import (
     ClassificationModel,
@@ -18,13 +22,31 @@ from designopt.surrogates.classification import (
 )
 from designopt.surrogates.metrics import RegressionMetrics, regression_metrics
 from designopt.surrogates.models import (
+    CascadeForwardSurrogate,
     GaussianProcessSurrogate,
     LinearSurrogate,
+    NonlinearModelFunction,
+    NonlinearSurrogate,
     PolynomialSurrogate,
     Prediction,
     SurrogateModel,
+    quadratic_response,
 )
-from designopt.surrogates.sklearn_models import SklearnRegressorSurrogate
+from designopt.surrogates.plotting import (
+    plot_cross_validation_predictions,
+    plot_data_scatter_full,
+    plot_surrogate_sections,
+)
+from designopt.surrogates.sklearn_models import (
+    SklearnRegressorSurrogate,
+    cascade_forward_network_surrogate,
+    ensemble_tree_surrogate,
+    kernel_surrogate,
+    neural_network_surrogate,
+    regression_tree_surrogate,
+    stepwise_linear_surrogate,
+    svm_regression_surrogate,
+)
 from designopt.surrogates.top_down import (
     CandidateMode,
     CandidateOptimizer,
@@ -32,10 +54,13 @@ from designopt.surrogates.top_down import (
     CandidateSampler,
     CandidateSelection,
     CandidateStrategy,
+    DirectionalLineOptimizer,
+    DirectionSampler,
     ExplorationCandidateStrategy,
     LimitCandidateStrategy,
     TopDownActiveLearningResult,
     TopDownIteration,
+    normal_direction_sampler,
     train_top_down,
     uniform_candidate_sampler,
 )
@@ -47,6 +72,7 @@ from designopt.surrogates.validation import (
 )
 
 __all__: list[str] = [
+    "AcquisitionFunction",
     "ActiveLearningIteration",
     "ActiveLearningResult",
     "CandidateMode",
@@ -55,28 +81,48 @@ __all__: list[str] = [
     "CandidateSampler",
     "CandidateSelection",
     "CandidateStrategy",
+    "CascadeForwardSurrogate",
     "ClassificationModel",
     "ClassificationPrediction",
     "CrossValidationResult",
+    "DirectionSampler",
+    "DirectionalLineOptimizer",
     "ExplorationCandidateStrategy",
     "GaussianProcessSurrogate",
     "LimitCandidateStrategy",
     "LinearSurrogate",
+    "NonlinearModelFunction",
+    "NonlinearSurrogate",
     "PolynomialSurrogate",
     "Prediction",
     "RegressionMetrics",
+    "SamplingFunction",
     "SklearnRegressorSurrogate",
     "SklearnSvmClassifier",
     "SurrogateModel",
     "TopDownActiveLearningResult",
     "TopDownIteration",
     "UncertaintyThresholdResult",
+    "cascade_forward_network_surrogate",
     "cross_validate",
+    "ensemble_tree_surrogate",
     "gaussian_misclassification_acquisition",
+    "gaussian_misclassification_probability",
+    "kernel_surrogate",
+    "neural_network_surrogate",
+    "normal_direction_sampler",
+    "plot_cross_validation_predictions",
+    "plot_data_scatter_full",
+    "plot_surrogate_sections",
+    "quadratic_response",
     "regression_metrics",
+    "regression_tree_surrogate",
+    "stepwise_linear_surrogate",
+    "svm_regression_surrogate",
     "train_active",
     "train_svm_classifier",
     "train_top_down",
+    "uniform_box_sampler",
     "uniform_candidate_sampler",
     "validate_uncertainty_threshold",
 ]

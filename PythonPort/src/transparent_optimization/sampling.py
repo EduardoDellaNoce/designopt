@@ -28,7 +28,7 @@ def sampling_optimization(
     options = SamplingOptions() if options is None else options
     generator = default_rng() if options.generator is None else options.generator
     if options.points is not None:
-        points = as_points(options.points, dimension=problem.bounds.dimension)
+        points = problem.project(as_points(options.points, dimension=problem.bounds.dimension))
     else:
         if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
             np.isfinite(problem.bounds.upper)
@@ -42,7 +42,7 @@ def sampling_optimization(
             problem.bounds.upper,
             size=(remaining, problem.bounds.dimension),
         )
-        points = np.vstack((problem.initial_design, sampled))
+        points = problem.project(np.vstack((problem.initial_design, sampled)))
     sample_count = points.shape[0]
     batch_size = options.batch_size or int(np.ceil(np.sqrt(sample_count)))
     evaluator = ObjectiveEvaluator(problem)

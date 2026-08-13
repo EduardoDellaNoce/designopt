@@ -7,18 +7,31 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from designopt.core import (
     BottomUpMapping,
     CallableMapping,
+    CallableMappingOutput,
+    ContinuousMappingSetup,
+    ContinuousVariableMapping,
     DesignEvaluation,
     DesignEvaluator,
+    FixedVariableDesignData,
+    FixedVariableMapping,
     MappingResult,
+    SurrogateMapping,
+    SurrogateMappingOutput,
 )
 
 __all__: list[str] = [
     "BottomUpMapping",
     "CallableMapping",
+    "CallableMappingOutput",
+    "ContinuousMappingSetup",
+    "ContinuousVariableMapping",
     "DesignEvaluation",
     "DesignEvaluator",
+    "FixedVariableDesignData",
+    "FixedVariableMapping",
     "MappingResult",
+    "SurrogateMapping",
+    "SurrogateMappingOutput",
 ]
 
 __version__: str = "0.1.0.dev0"
-

@@ -47,6 +47,14 @@ class BoxCommonality:
     upper_bounds: FloatArray
 
 
+@dataclass(frozen=True, slots=True)
+class BoxGrouping:
+    """Assignment and shared box bounds for one component."""
+
+    assignment: AssignmentScheme
+    bounds: FloatArray
+
+
 def interval_commonality(
     intervals: FloatArray,
     patterns: BoolArray | None = None,
@@ -99,6 +107,44 @@ def group_intervals(intervals: FloatArray) -> IntervalGrouping:
         current += 1
     assignment = canonicalize_assignment(groups)
     return IntervalGrouping(assignment, np.asarray(bounds, dtype=np.float64).T)
+
+
+def group_boxes(
+    boxes: object,
+    component_indices: tuple[tuple[int, ...], ...] | None = None,
+) -> tuple[BoxGrouping, ...]:
+    """Greedily group intersecting product boxes for each component."""
+
+    values = np.asarray(boxes, dtype=np.float64)
+    if values.ndim != 3 or values.shape[0] != 2 or np.any(values[0] > values[1]):
+        raise ValueError("boxes must have shape (2, n_dimensions, n_variants)")
+    components = component_indices or tuple((index,) for index in range(values.shape[1]))
+    _validate_components(components, values.shape[1])
+    results: list[BoxGrouping] = []
+    for component in components:
+        component_boxes = np.take(values, component, axis=1)
+        remaining = np.ones(values.shape[2], dtype=np.bool_)
+        groups = np.full(values.shape[2], -1, dtype=np.int64)
+        shared_bounds: list[FloatArray] = []
+        while np.any(remaining):
+            selected = remaining.copy()
+            lower = np.empty(len(component), dtype=np.float64)
+            for dimension in range(len(component)):
+                lower[dimension] = np.max(component_boxes[0, dimension, selected])
+                selected &= component_boxes[1, dimension] >= lower[dimension]
+            upper = np.min(component_boxes[1][:, selected], axis=1)
+            group = len(shared_bounds)
+            groups[selected] = group
+            shared_bounds.append(np.vstack((lower, upper)))
+            remaining[selected] = False
+        group_order = tuple(dict.fromkeys(groups.tolist()))
+        bounds = (
+            np.stack([shared_bounds[index] for index in group_order], axis=2)
+            if shared_bounds
+            else np.empty((2, len(component), 0))
+        )
+        results.append(BoxGrouping(canonicalize_assignment(groups), bounds))
+    return tuple(results)
 
 
 def box_commonality(

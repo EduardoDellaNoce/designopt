@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Callable
 from time import perf_counter
 
@@ -20,6 +21,7 @@ from .models import (
     BoxOptimizationResult,
     BoxRunMetrics,
     BoxSsoOptions,
+    CommonSsoOptions,
     DesignLabels,
     EvaluationData,
     FloatArray,
@@ -30,6 +32,8 @@ from .models import (
     TrimmingPasses,
     coerce_box,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 BoxMeasure = Callable[[Box, float], float]
 
@@ -281,6 +285,20 @@ def make_box_lean(
     return lean
 
 
+def growth_rate_adaptation_linear(purity: float, target_purity: float) -> float:
+    """Return the direct purity-to-target growth multiplier."""
+
+    return float(np.divide(purity, target_purity))
+
+
+def _growth_rate_adaptation_fallback(purity: float, target_purity: float) -> float:
+    return float(
+        np.divide(1 - target_purity, 1 - purity)
+        if purity <= target_purity
+        else np.divide(purity, target_purity)
+    )
+
+
 def growth_rate_adaptation_volume(
     purity: float,
     target_purity: float,
@@ -289,16 +307,30 @@ def growth_rate_adaptation_volume(
     *,
     minimum_growth_exponent: float = 1.0,
 ) -> float:
+    """Adapt growth using the accepted-to-rejected volume-ratio model."""
+
     if not np.isfinite(acceptable_fraction_of_increase):
-        return (
-            (1 - target_purity) / (1 - purity)
-            if purity <= target_purity
-            else purity / target_purity
-        )
+        return _growth_rate_adaptation_fallback(purity, target_purity)
     exponent = dimension - (dimension - minimum_growth_exponent) * acceptable_fraction_of_increase
     return float(
         (((1 - target_purity) * purity) / ((1 - purity) * target_purity)) ** (1 / exponent)
     )
+
+
+def growth_rate_adaptation_volume_conservative(
+    purity: float,
+    target_purity: float,
+    dimension: int,
+    acceptable_fraction_of_increase: float,
+    *,
+    minimum_growth_exponent: float = 1.0,
+) -> float:
+    """Adapt growth using the conservative rejected-volume model."""
+
+    if not np.isfinite(acceptable_fraction_of_increase):
+        return _growth_rate_adaptation_fallback(purity, target_purity)
+    exponent = dimension - (dimension - minimum_growth_exponent) * acceptable_fraction_of_increase
+    return float(((1 - target_purity) / (1 - purity)) ** (1 / exponent))
 
 
 def _adapt_growth(
@@ -307,7 +339,7 @@ def _adapt_growth(
     measure_grown: float,
     measure_previous: float,
     dimension: int,
-    options: BoxSsoOptions,
+    options: CommonSsoOptions,
 ) -> float:
     if purity >= 1 and options.do_not_adapt_on_full_purity:
         return rate
@@ -317,9 +349,16 @@ def _adapt_growth(
     increase = measure_grown - measure_previous
     acceptable_increase = max(measure_grown * clipped - measure_previous, 0.0)
     fraction = acceptable_increase / increase if increase != 0 else np.nan
-    factor = growth_rate_adaptation_volume(
-        clipped, options.target_accepted_fraction, dimension, fraction
-    )
+    if options.growth_adaptation is None:
+        factor = growth_rate_adaptation_volume(
+            clipped, options.target_accepted_fraction, dimension, fraction
+        )
+    else:
+        factor = options.growth_adaptation(
+            clipped, options.target_accepted_fraction, dimension, fraction
+        )
+    if not np.isfinite(factor) or factor < 0:
+        raise ValueError("growth_adaptation must return a finite nonnegative factor")
     factor = float(np.clip(factor, options.minimum_growth_factor, options.maximum_growth_factor))
     return float(np.clip(rate * factor, options.minimum_growth_rate, options.maximum_growth_rate))
 
@@ -373,7 +412,7 @@ def optimize_box(
     """Approximate a box-shaped solution space with stochastic growth/trimming."""
 
     config = BoxSsoOptions() if options is None else options
-    generator = np.random.default_rng() if rng is None else rng
+    generator = config.random_generator(rng)
     initial = coerce_box(initial_box)
     if initial.dimension != design_space.dimension:
         raise ValueError("initial_box and design_space dimensions differ")
@@ -382,6 +421,8 @@ def optimize_box(
     initial_state = copy.deepcopy(generator.bit_generator.state)
     measure_fn = box_measure_volume if config.measure is None else config.measure
     sampler = sample_box if config.sampler is None else config.sampler
+    orderer = trimming_order if config.trimming_orderer is None else config.trimming_orderer
+    trimmer = trim_box if config.trimmer is None else config.trimmer
     current = initial
     current_measure = float(measure_fn(current, 1.0))
     if not np.isfinite(current_measure):
@@ -391,6 +432,8 @@ def optimize_box(
     previous_grown_measure = current_measure
     records: list[BoxIterationRecord] = []
     total_evaluations = 0
+    last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
+    invalid_consolidation_sample = False
     exploration_iterations, consolidation_iterations = config.phase_iterations()
 
     for phase, maximum in (
@@ -420,8 +463,8 @@ def optimize_box(
                 before = current
             requested = config.sample_count(phase, iteration)
             if config.maximum_function_evaluations is not None:
-                requested = min(requested, config.maximum_function_evaluations - total_evaluations)
-                if requested <= 0:
+                remaining = config.maximum_function_evaluations - total_evaluations
+                if requested > remaining:
                     break
             start = perf_counter()
             samples = np.asarray(sampler(before, requested, generator), dtype=float)
@@ -434,6 +477,7 @@ def optimize_box(
             total_evaluations += requested
             start = perf_counter()
             labels = label_evaluation(evaluation_data, config.requirement_space)
+            last_leanness_data = (samples, labels)
             label_time = perf_counter() - start
             acceptable_count = int(np.count_nonzero(labels.is_acceptable))
             useful_count = int(np.count_nonzero(labels.is_useful))
@@ -454,13 +498,13 @@ def optimize_box(
             start = perf_counter()
             after, measure_after = current, current_measure
             if not rollback:
-                order = trimming_order(
+                order = orderer(
                     ~labels.is_acceptable,
                     labels.score,
                     mode=config.trimming_order,
                     rng=generator,
                 )
-                after, measure_after = trim_box(
+                after, measure_after = trimmer(
                     samples,
                     labels.is_acceptable,
                     order,
@@ -469,16 +513,13 @@ def optimize_box(
                     slack=config.trimming_slack,
                     passes=config.trimming_passes,
                 )
-                apply_lean = config.apply_leanness is LeannessPolicy.ALWAYS or (
-                    config.apply_leanness is LeannessPolicy.END_ONLY
-                    and phase is OptimizationPhase.CONSOLIDATION
-                    and iteration == maximum - 1
-                )
+                apply_lean = config.apply_leanness is LeannessPolicy.ALWAYS
                 if apply_lean:
-                    lean_order = trimming_order(
+                    lean_order = orderer(
                         ~labels.is_useful,
                         labels.score,
                         mode=TrimmingOrderMode.LOW_TO_HIGH,
+                        rng=generator,
                     )
                     after = make_box_lean(
                         samples,
@@ -529,12 +570,43 @@ def optimize_box(
                     timings,
                 )
             )
+            if config.allows_logging("info"):
+                _LOGGER.info(
+                    "box SSO %s iteration %d: purity=%.6g measure=%.6g",
+                    phase.value,
+                    iteration + 1,
+                    purity,
+                    current_measure,
+                )
             previous_purity = purity
             previous_grown_measure = measure_before
             if not rollback:
                 current, current_measure = after, measure_after
+            elif phase is OptimizationPhase.CONSOLIDATION:
+                invalid_consolidation_sample = True
             if converged:
                 break
+            if invalid_consolidation_sample:
+                break
+    if (
+        config.apply_leanness in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
+        and not invalid_consolidation_sample
+        and last_leanness_data is not None
+    ):
+        samples, labels = last_leanness_data
+        lean_order = orderer(
+            ~labels.is_useful,
+            labels.score,
+            mode=TrimmingOrderMode.LOW_TO_HIGH,
+            rng=generator,
+        )
+        current = make_box_lean(
+            samples,
+            labels.is_useful,
+            lean_order,
+            current,
+            slack=config.trimming_slack,
+        )
     return BoxOptimizationResult(
         initial_design=initial,
         design_space=design_space,

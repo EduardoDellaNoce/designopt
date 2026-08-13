@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.optimize import minimize_scalar
 
 from designopt.geometry import Box
 from designopt.surrogates.active_learning import gaussian_misclassification_acquisition
@@ -23,6 +24,7 @@ type FloatArray = NDArray[np.float64]
 type MeasureFunction = Callable[[FloatArray], FloatArray]
 type ModelFactory = Callable[[], SurrogateModel]
 type AcquisitionFunction = Callable[[FloatArray], FloatArray]
+type LimitAcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
 
 
 class CandidateMode(StrEnum):
@@ -53,6 +55,12 @@ class CandidateOptimizer(Protocol):
         starts: FloatArray,
         rng: np.random.Generator,
     ) -> FloatArray: ...
+
+
+type DirectionSampler = Callable[
+    [int, int, np.random.Generator],
+    FloatArray,
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +125,105 @@ def uniform_candidate_sampler(
     )
 
 
+def normal_direction_sampler(
+    number_directions: int,
+    dimension: int,
+    rng: np.random.Generator,
+) -> FloatArray:
+    """Draw isotropically distributed line-search directions."""
+
+    directions = rng.normal(size=(number_directions, dimension))
+    zero = np.linalg.norm(directions, axis=1) == 0.0
+    while np.any(zero):
+        directions[zero] = rng.normal(size=(int(np.sum(zero)), dimension))
+        zero = np.linalg.norm(directions, axis=1) == 0.0
+    return np.asarray(directions, dtype=np.float64)
+
+
+@dataclass(frozen=True, slots=True)
+class DirectionalLineOptimizer:
+    """Refine acquisition starts along random bounded directions."""
+
+    number_directions: int = 1
+    maximum_iterations: int = 100
+    vector_norm: float = 2.0
+    direction_sampler: DirectionSampler = normal_direction_sampler
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("number_directions", self.number_directions),
+            ("maximum_iterations", self.maximum_iterations),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        if not np.isfinite(self.vector_norm) or self.vector_norm < 1:
+            raise ValueError("vector_norm must be finite and at least one")
+
+    def __call__(
+        self,
+        acquisition: AcquisitionFunction,
+        design_space: Box,
+        starts: FloatArray,
+        rng: np.random.Generator,
+    ) -> FloatArray:
+        points = _validate_candidates(starts, design_space)
+        output = points.copy()
+        for index, start in enumerate(points):
+            best = start.copy()
+            best_score = float(np.asarray(acquisition(best[None, :])).reshape(-1)[0])
+            directions = np.asarray(
+                self.direction_sampler(
+                    self.number_directions,
+                    design_space.dimension,
+                    rng,
+                ),
+                dtype=np.float64,
+            )
+            if directions.shape != (self.number_directions, design_space.dimension):
+                raise ValueError("direction_sampler returned an invalid matrix")
+            norms = np.linalg.norm(directions, ord=self.vector_norm, axis=1)
+            if np.any(~np.isfinite(directions)) or np.any(norms <= 0):
+                raise ValueError("direction_sampler returned invalid directions")
+            directions /= norms[:, None]
+            for direction in directions:
+                lower_step = -np.inf
+                upper_step = np.inf
+                for coordinate, direction_value in enumerate(direction):
+                    if direction_value == 0.0:
+                        continue
+                    first = (
+                        design_space.lower[coordinate] - start[coordinate]
+                    ) / direction_value
+                    second = (
+                        design_space.upper[coordinate] - start[coordinate]
+                    ) / direction_value
+                    lower_step = max(lower_step, min(first, second))
+                    upper_step = min(upper_step, max(first, second))
+                if not lower_step < upper_step:
+                    continue
+
+                def objective(
+                    step: float,
+                    current_start: FloatArray = start,
+                    current_direction: FloatArray = direction,
+                ) -> float:
+                    design = current_start + step * current_direction
+                    return -float(np.asarray(acquisition(design[None, :])).reshape(-1)[0])
+
+                result = minimize_scalar(
+                    objective,
+                    method="bounded",
+                    bounds=(lower_step, upper_step),
+                    options={"maxiter": self.maximum_iterations},
+                )
+                candidate = start + float(result.x) * direction
+                score = -float(result.fun)
+                if score > best_score:
+                    best, best_score = candidate, score
+            output[index] = best
+        return output
+
+
 def _validate_candidates(candidates: object, design_space: Box) -> FloatArray:
     result = np.asarray(candidates, dtype=float)
     if (
@@ -162,6 +269,21 @@ def _select_candidates(
     )
 
 
+def _validate_strategy_options(
+    number_candidates: int,
+    number_selected: int,
+    exploration_factor: float,
+) -> None:
+    for name, value in (
+        ("number_candidates", number_candidates),
+        ("number_selected", number_selected),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{name} must be a positive integer")
+    if exploration_factor < 0 or np.isnan(exploration_factor):
+        raise ValueError("exploration_factor must be nonnegative or positive infinity")
+
+
 @dataclass(frozen=True, slots=True)
 class LimitCandidateStrategy:
     """Select designs with greatest Gaussian limit-misclassification risk."""
@@ -171,6 +293,15 @@ class LimitCandidateStrategy:
     number_candidates: int = 1_000
     number_selected: int = 1
     save_candidates: bool = False
+    acquisition_function: LimitAcquisitionFunction = gaussian_misclassification_acquisition
+    exploration_factor: float = 0.0
+
+    def __post_init__(self) -> None:
+        _validate_strategy_options(
+            self.number_candidates,
+            self.number_selected,
+            self.exploration_factor,
+        )
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
         candidates = _validate_candidates(
@@ -179,8 +310,11 @@ class LimitCandidateStrategy:
         )
 
         def acquisition(designs: FloatArray) -> FloatArray:
-            return gaussian_misclassification_acquisition(
-                request.model.predict(designs), request.lower_limits, request.upper_limits
+            return self.acquisition_function(
+                request.model.predict(designs),
+                request.lower_limits,
+                request.upper_limits,
+                self.exploration_factor,
             )
 
         return _select_candidates(
@@ -202,6 +336,9 @@ class ExplorationCandidateStrategy:
     number_candidates: int = 1_000
     number_selected: int = 1
     save_candidates: bool = False
+
+    def __post_init__(self) -> None:
+        _validate_strategy_options(self.number_candidates, self.number_selected, 0.0)
 
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
         candidates = _validate_candidates(
@@ -322,15 +459,12 @@ def train_top_down(
 
     for iteration in range(1, iterations + 1):
         pure_exploration = (
-            pure_exploration_cadence is not None
-            and iteration % pure_exploration_cadence == 0
+            pure_exploration_cadence is not None and iteration % pure_exploration_cadence == 0
         )
         has_limits = bool(np.any(np.isfinite(lower) | np.isfinite(upper)))
         selections: list[CandidateSelection] = []
         mode = (
-            CandidateMode.EXPLORATION
-            if pure_exploration or not has_limits
-            else CandidateMode.LIMIT
+            CandidateMode.EXPLORATION if pure_exploration or not has_limits else CandidateMode.LIMIT
         )
         if mode is CandidateMode.EXPLORATION:
             request = CandidateRequest(
@@ -376,9 +510,7 @@ def train_top_down(
         else:
             selections.append(
                 limit_selector(
-                    CandidateRequest(
-                        model, design_space, lower, upper, iteration, mode, generator
-                    )
+                    CandidateRequest(model, design_space, lower, upper, iteration, mode, generator)
                 )
             )
         proposed = np.vstack([selection.designs for selection in selections])

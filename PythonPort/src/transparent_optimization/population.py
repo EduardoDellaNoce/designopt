@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 from numpy.random import Generator, default_rng
@@ -34,6 +34,10 @@ FitnessFunction = Callable[[FloatArray], FloatArray]
 SelectionFunction = Callable[[FloatArray, Generator], IndexArray]
 CrossoverFunction = Callable[[FloatArray, FloatArray, Generator], tuple[FloatArray, FloatArray]]
 MutationFunction = Callable[[FloatArray, FloatArray, FloatArray, Generator], FloatArray]
+PopulationSampler = Callable[
+    [OptimizationProblem, int, Generator, Mapping[str, object]], FloatArray
+]
+PopulationConvergence = Callable[[FloatArray, float, int, Mapping[str, object]], bool]
 
 
 def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArray:
@@ -148,13 +152,23 @@ def genetic_algorithm(
     selection_function: SelectionFunction = roulette_wheel_selection,
     crossover_function: CrossoverFunction = arithmetic_crossover,
     mutation_function: MutationFunction = uniform_mutation,
+    sampling_function: PopulationSampler | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+    convergence_function: PopulationConvergence | None = None,
+    convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
     """Minimize a bounded problem with an elitist, age-aware genetic algorithm."""
 
     options = GeneticAlgorithmOptions() if options is None else options
     generator = _generator(options.generator)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
-    population = _initialize_population(problem, options.population_size, generator)
+    population = _initialize_population(
+        problem,
+        options.population_size,
+        generator,
+        sampling_function,
+        {} if sampling_options is None else sampling_options,
+    )
     initial_population = population.copy()
     values, initial_evaluations = evaluator.evaluate(population)
     evaluations = list(initial_evaluations)
@@ -191,13 +205,13 @@ def genetic_algorithm(
             child_rows = child_rows[child_rows < options.population_size]
             offspring[child_rows] = combined[: child_rows.size]
             changed[child_rows] = True
-        offspring = np.clip(offspring, problem.bounds.lower, problem.bounds.upper)
+        offspring = problem.project(offspring)
         mutate = generator.random(options.population_size) < options.mutation_rate
         mutated = offspring.copy()
         mutated[mutate] = mutation_function(
             offspring[mutate], problem.bounds.lower, problem.bounds.upper, generator
         )
-        mutated = np.clip(mutated, problem.bounds.lower, problem.bounds.upper)
+        mutated = problem.project(mutated)
         changed |= mutate
         candidate_values = values.copy()
         candidate_records = list(evaluations)
@@ -234,7 +248,13 @@ def genetic_algorithm(
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
-        if _population_converged(values, options.population_tolerance):
+        if _population_has_converged(
+            values,
+            options.population_tolerance,
+            iteration,
+            convergence_function,
+            {} if convergence_options is None else convergence_options,
+        ):
             status = OptimizationStatus.CONVERGED
             break
     return _population_result(
@@ -257,13 +277,23 @@ def differential_evolution(
     problem: OptimizationProblem,
     *,
     options: DifferentialEvolutionOptions | None = None,
+    sampling_function: PopulationSampler | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+    convergence_function: PopulationConvergence | None = None,
+    convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
     """Minimize a bounded problem with differential evolution."""
 
     options = DifferentialEvolutionOptions() if options is None else options
     generator = _generator(options.generator)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
-    population = _initialize_population(problem, options.population_size, generator)
+    population = _initialize_population(
+        problem,
+        options.population_size,
+        generator,
+        sampling_function,
+        {} if sampling_options is None else sampling_options,
+    )
     initial_population = population.copy()
     values, _ = evaluator.evaluate(population)
     initial_values = values.copy()
@@ -280,11 +310,7 @@ def differential_evolution(
         direction = population[donor_indices[:, 1]] - population[donor_indices[:, 2]]
         maximum = problem.bounds.maximum_step(initial, direction)
         factors = np.minimum(maximum, options.mutation_factor)
-        donors = np.clip(
-            initial + factors[:, None] * direction,
-            problem.bounds.lower,
-            problem.bounds.upper,
-        )
+        donors = problem.project(initial + factors[:, None] * direction)
         use_donor = generator.random(options.population_size) <= options.crossover_probability
         trials = np.where(use_donor[:, None], donors, population)
         trial_values = values.copy()
@@ -311,7 +337,13 @@ def differential_evolution(
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
-        if _population_converged(values, options.population_tolerance):
+        if _population_has_converged(
+            values,
+            options.population_tolerance,
+            iteration,
+            convergence_function,
+            {} if convergence_options is None else convergence_options,
+        ):
             status = OptimizationStatus.CONVERGED
             break
     return _population_result(
@@ -334,13 +366,23 @@ def particle_swarm(
     problem: OptimizationProblem,
     *,
     options: ParticleSwarmOptions | None = None,
+    sampling_function: PopulationSampler | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+    convergence_function: PopulationConvergence | None = None,
+    convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
     """Minimize a bounded problem using particle swarm optimization."""
 
     options = ParticleSwarmOptions() if options is None else options
     generator = _generator(options.generator)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
-    population = _initialize_population(problem, options.population_size, generator)
+    population = _initialize_population(
+        problem,
+        options.population_size,
+        generator,
+        sampling_function,
+        {} if sampling_options is None else sampling_options,
+    )
     initial_population = population.copy()
     values, _ = evaluator.evaluate(population)
     initial_values = values.copy()
@@ -377,7 +419,9 @@ def particle_swarm(
         velocities = np.clip(velocities, velocity_lower, velocity_upper)
         maximum = problem.bounds.maximum_step(population, velocities)
         velocities *= np.minimum(maximum, 1.0)[:, None]
-        population += velocities
+        previous_population = population.copy()
+        population = problem.project(population + velocities)
+        velocities = population - previous_population
         values, _ = evaluator.evaluate(population)
         improved = values < personal_values
         personal_best[improved] = population[improved]
@@ -400,7 +444,13 @@ def particle_swarm(
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
-        if _population_converged(values, options.population_tolerance):
+        if _population_has_converged(
+            values,
+            options.population_tolerance,
+            iteration,
+            convergence_function,
+            {} if convergence_options is None else convergence_options,
+        ):
             status = OptimizationStatus.CONVERGED
             break
     return _population_result(
@@ -424,7 +474,11 @@ def _generator(value: Generator | None) -> Generator:
 
 
 def _initialize_population(
-    problem: OptimizationProblem, population_size: int, generator: Generator
+    problem: OptimizationProblem,
+    population_size: int,
+    generator: Generator,
+    sampling_function: PopulationSampler | None,
+    sampling_options: Mapping[str, object],
 ) -> FloatArray:
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
@@ -432,15 +486,42 @@ def _initialize_population(
         raise ValueError("population optimization requires finite bounds.")
     if problem.initial_design.shape[0] > population_size:
         raise ValueError("the initial population cannot exceed population_size.")
-    remaining = population_size - problem.initial_design.shape[0]
-    random_points = generator.uniform(
-        problem.bounds.lower, problem.bounds.upper, size=(remaining, problem.bounds.dimension)
-    )
-    return np.vstack((problem.initial_design, random_points))
+    if sampling_function is None:
+        remaining = population_size - problem.initial_design.shape[0]
+        random_points = generator.uniform(
+            problem.bounds.lower,
+            problem.bounds.upper,
+            size=(remaining, problem.bounds.dimension),
+        )
+        population = np.vstack((problem.initial_design, random_points))
+    else:
+        population = np.asarray(
+            sampling_function(problem, population_size, generator, sampling_options),
+            dtype=np.float64,
+        )
+        if population.shape != (population_size, problem.bounds.dimension):
+            raise ValueError(
+                "sampling_function must return population_size rows and one column per variable."
+            )
+        if not np.all(np.isfinite(population)):
+            raise ValueError("sampling_function returned non-finite values.")
+    return problem.project(population)
 
 
 def _population_converged(values: FloatArray, tolerance: float) -> bool:
     return float(np.max(values) - np.min(values)) <= tolerance
+
+
+def _population_has_converged(
+    values: FloatArray,
+    tolerance: float,
+    iteration: int,
+    convergence_function: PopulationConvergence | None,
+    convergence_options: Mapping[str, object],
+) -> bool:
+    if convergence_function is None:
+        return _population_converged(values, tolerance)
+    return bool(convergence_function(values.copy(), tolerance, iteration, convergence_options))
 
 
 def _velocity_bounds(
