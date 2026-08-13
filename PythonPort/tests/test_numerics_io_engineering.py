@@ -1,0 +1,237 @@
+"""Tests for numerical, safe-I/O, and sparse truss foundations.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import logging
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from numpy.testing import assert_allclose
+
+from designopt.engineering import TrussModel, analyze_truss, truss_strain, truss_stress
+from designopt.io import RunArchive, create_run_directory, parse_spreadsheet_value
+from designopt.numerics import (
+    RungeKuttaMethod,
+    derivative_with_low_pass_filter,
+    extract_affine_coefficients,
+    extract_quadratic_coefficients,
+    finite_difference_coefficients,
+    gradient,
+    hessian,
+    integrate_runge_kutta,
+    low_pass_filter_first_order,
+    signal_derivative,
+    spencer_smoothing,
+)
+
+
+class DifferentiationTests(unittest.TestCase):
+    """Exercise arbitrary stencils and sample-first tensor layouts."""
+
+    def test_coefficients_and_polynomial_signal(self) -> None:
+        assert_allclose(finite_difference_coefficients([-1, 0, 1], 1), [-0.5, 0.0, 0.5])
+        coordinates = np.linspace(-2.0, 2.0, 9)
+        derivative = signal_derivative(coordinates**3, coordinates, 1, 5)
+        assert_allclose(derivative, 3.0 * coordinates**2, atol=1e-12)
+
+    def test_gradient_vector_outputs(self) -> None:
+        def function(points: np.ndarray) -> np.ndarray:
+            return np.column_stack(
+                (points[:, 0] ** 2 + points[:, 1], points[:, 0] * points[:, 1])
+            )
+
+        result = gradient(function, [[2.0, 3.0], [1.0, -2.0]], step_size=1e-5)
+        assert not isinstance(result, tuple)
+        expected = np.array([[[4.0, 1.0], [3.0, 2.0]], [[2.0, 1.0], [-2.0, 1.0]]])
+        assert_allclose(result.values, expected, rtol=1e-8, atol=1e-8)
+
+    def test_gradient_evaluates_the_base_point_first_and_values_can_be_reused(self) -> None:
+        result = gradient(
+            lambda points: np.sum(points, axis=1),
+            [[2.0, 3.0]],
+            step_size=0.1,
+            relative_points=[0, 1],
+        )
+        assert not isinstance(result, tuple)
+        assert_allclose(result.evaluation_points, [[2.0, 3.0], [2.1, 3.0], [2.0, 3.1]])
+        assert_allclose(result.values, [[[1.0, 1.0]]])
+
+    def test_hessian_quadratic(self) -> None:
+        matrix = np.array([[2.0, 0.5], [0.5, 3.0]])
+
+        def function(points: np.ndarray) -> np.ndarray:
+            return np.einsum("ni,ij,nj->n", points, matrix, points)
+
+        result = hessian(function, [[0.5, -0.2], [2.0, 3.0]], step_size=1e-3)
+        assert not isinstance(result, tuple)
+        assert_allclose(
+            result.values[:, 0],
+            np.repeat((2.0 * matrix)[None, :, :], 2, axis=0),
+            atol=1e-8,
+        )
+        # One two-dimensional central-stencil sample uses one base point,
+        # four diagonal perturbations, and four nonbase mixed perturbations.
+        self.assertEqual(result.evaluation_points.shape[0], 18)
+
+
+class IntegrationAndSignalTests(unittest.TestCase):
+    """Exercise all RK paths and signal filters."""
+
+    def test_rk4_exponential_and_auxiliary_output(self) -> None:
+        def ode(state: np.ndarray, time: float) -> tuple[np.ndarray, np.ndarray]:
+            return state, np.array([state[0] + time])
+
+        times = np.linspace(0.0, 1.0, 101)
+        result = integrate_runge_kutta(ode, times, [1.0], method=RungeKuttaMethod.FOURTH_ORDER)
+        assert_allclose(result.states[:, 0], np.exp(times), rtol=1e-9)
+        self.assertIsNotNone(result.outputs)
+        assert result.outputs is not None
+        assert_allclose(result.outputs[:, 0], result.states[:, 0] + times)
+
+    def test_external_input_is_held_during_stages(self) -> None:
+        def ode(
+            state: np.ndarray,
+            input_value: np.ndarray,
+            time: float,
+        ) -> np.ndarray:
+            del state, time
+            return input_value
+
+        result = integrate_runge_kutta(
+            ode,
+            [0.0, 1.0, 2.0],
+            [0.0],
+            [[1.0], [2.0], [100.0]],
+            method=RungeKuttaMethod.FOURTH_ORDER,
+        )
+        assert_allclose(result.states[:, 0], [0.0, 1.0, 3.0])
+
+    def test_filters_preserve_shapes_and_cubic_spencer(self) -> None:
+        time = np.linspace(0.0, 1.0, 21)
+        signal = np.sin(time)
+        self.assertEqual(low_pass_filter_first_order(signal, time).shape, signal.shape)
+        self.assertEqual(derivative_with_low_pass_filter(signal, time).shape, signal.shape)
+        x = np.arange(21, dtype=float)
+        assert_allclose(spencer_smoothing(x**3), x**3, atol=1e-10)
+
+
+class CoefficientTests(unittest.TestCase):
+    """Exercise exact affine and symmetric quadratic recovery."""
+
+    def test_affine_multioutput(self) -> None:
+        def function(points: np.ndarray) -> np.ndarray:
+            return points @ np.array([[2.0, -1.0], [3.0, 4.0]]) + [5.0, 6.0]
+
+        coefficients = extract_affine_coefficients(function, 2)
+        assert_allclose(coefficients.linear, [[2.0, 3.0], [-1.0, 4.0]])
+        assert_allclose(coefficients.constant, [5.0, 6.0])
+
+    def test_quadratic_cross_terms(self) -> None:
+        matrix = np.array([[2.0, 0.75], [0.75, -1.0]])
+
+        def function(points: np.ndarray) -> np.ndarray:
+            return (
+                np.einsum("ni,ij,nj->n", points, matrix, points)
+                + points @ [3.0, 4.0]
+                + 5.0
+            )
+
+        coefficients = extract_quadratic_coefficients(function, 2)
+        assert_allclose(coefficients.quadratic[0], matrix)
+        assert_allclose(coefficients.linear[0], [3.0, 4.0])
+        assert_allclose(coefficients.constant, [5.0])
+
+
+class SpreadsheetAndArchiveTests(unittest.TestCase):
+    """Exercise the inert literal grammar and scoped run folders."""
+
+    def test_safe_literal_grammar(self) -> None:
+        assert_allclose(parse_spreadsheet_value("[1 2; 3,4]"), [[1, 2], [3, 4]])
+        self.assertEqual(parse_spreadsheet_value("true"), True)
+        self.assertEqual(parse_spreadsheet_value("'it''s safe'"), "it's safe")
+        cell = parse_spreadsheet_value("{'red', [1 2]; false, {3, 'x'}}")
+        self.assertIsInstance(cell, list)
+        assert isinstance(cell, list)
+        self.assertEqual(cell[0][0], "red")
+        assert_allclose(cell[0][1], [[1, 2]])
+        malicious = "__import__('os').system('bad')"
+        self.assertEqual(parse_spreadsheet_value(malicious), malicious)
+
+    def test_malformed_literals_raise(self) -> None:
+        for literal in ("[1 2", "[1; 2 3]", "{1,}", "{1;2,3}"):
+            with self.subTest(literal=literal), self.assertRaises(ValueError):
+                parse_spreadsheet_value(literal)
+
+    def test_run_archive_collision_logging_and_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = create_run_directory(root, "case")
+            second = create_run_directory(root, "case")
+            self.assertNotEqual(first, second)
+            logger = logging.getLogger("sso-test-run-archive")
+            logger.setLevel(logging.INFO)
+            with RunArchive("logged", root=root, logger=logger) as archive:
+                logger.info("recorded")
+                path = archive.path
+            assert path is not None
+            self.assertIn("recorded", (path / "Console Output.txt").read_text(encoding="utf-8"))
+            with self.assertRaises(ValueError):
+                create_run_directory(root, "../escape")
+
+
+class TrussTests(unittest.TestCase):
+    """Exercise direct stiffness, prescribed DOFs, signs, and mechanisms."""
+
+    def test_one_dimensional_bar(self) -> None:
+        model = TrussModel(
+            node_positions=np.array([[0.0], [2.0]]),
+            connectivity=np.array([[0, 1]]),
+            cross_section_areas=np.array([2.0]),
+            young_moduli=np.array([100.0]),
+            node_forces=np.array([[0.0], [10.0]]),
+            prescribed_displacements=np.array([[0.0], [np.nan]]),
+        )
+        result = analyze_truss(model)
+        assert_allclose(result.displacements, [[0.0], [0.1]])
+        assert_allclose(result.reactions, [[-10.0], [0.0]])
+        assert_allclose(result.axial_forces, [[-10.0, 10.0]])
+        assert_allclose(result.strain, [0.05])
+        assert_allclose(result.stress, [5.0])
+
+    def test_prescribed_displacement_and_helpers(self) -> None:
+        model = TrussModel(
+            node_positions=np.array([[0.0], [1.0]]),
+            connectivity=np.array([[0, 1]]),
+            cross_section_areas=2.0,
+            young_moduli=10.0,
+            node_forces=np.zeros((2, 1)),
+            prescribed_displacements=np.array([[0.0], [0.1]]),
+        )
+        result = analyze_truss(model)
+        assert_allclose(result.reactions, [[-2.0], [2.0]])
+        assert_allclose(
+            truss_strain(model.node_positions, result.displacements, model.connectivity), [0.1]
+        )
+        assert_allclose(truss_stress(result.axial_forces, 2.0), [1.0])
+
+    def test_mechanism_is_rejected(self) -> None:
+        model = TrussModel(
+            node_positions=np.array([[0.0, 0.0], [1.0, 0.0]]),
+            connectivity=np.array([[0, 1]]),
+            cross_section_areas=1.0,
+            young_moduli=1.0,
+            node_forces=np.zeros((2, 2)),
+            prescribed_displacements=np.array([[0.0, 0.0], [np.nan, np.nan]]),
+        )
+        with self.assertRaises(ValueError):
+            analyze_truss(model)
+
+
+if __name__ == "__main__":
+    unittest.main()
