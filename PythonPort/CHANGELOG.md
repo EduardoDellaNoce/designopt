@@ -11,8 +11,9 @@
   Bayesian point optimizers with common plotting contracts.
 - Added native two-phase simplex pivot traces, uniform early-stop callbacks,
   and optional Gaussian-process hyperparameter fitting.
-- Added lean core geometry, sampling, numerical analysis, truss, parsing, and
-  run-archive utilities.
-- Added workbook ingestion.
+- Added lean core geometry, sampling, numerical analysis, surrogate, truss,
+  parsing, and run-archive utilities.
+- Added top-down active learning, optional SVM classification, and workbook
+  ingestion.
 - Added automated behavioral tests and executable architecture/typing/license
   checks.

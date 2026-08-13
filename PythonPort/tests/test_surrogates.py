@@ -1,0 +1,207 @@
+"""Tests for typed surrogate models and active learning.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import unittest
+from collections.abc import Callable
+
+import numpy as np
+from numpy.typing import NDArray
+
+from designopt.geometry import Box
+from designopt.surrogates import (
+    CandidateMode,
+    ExplorationCandidateStrategy,
+    GaussianProcessSurrogate,
+    LimitCandidateStrategy,
+    LinearSurrogate,
+    PolynomialSurrogate,
+    SklearnRegressorSurrogate,
+    TopDownActiveLearningResult,
+    cross_validate,
+    gaussian_misclassification_acquisition,
+    regression_metrics,
+    train_active,
+    train_svm_classifier,
+    train_top_down,
+    validate_uncertainty_threshold,
+)
+from designopt.surrogates.models import Prediction, polynomial_exponents
+
+
+class SurrogateTests(unittest.TestCase):
+    """Exercise fits, uncertainty, metrics, and deterministic orchestration."""
+
+    def test_linear_multioutput_fit_and_update(self) -> None:
+        x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+        y = np.column_stack((1 + 2 * x[:, 0] - x[:, 1], x[:, 0] + 3 * x[:, 1]))
+        model = LinearSurrogate().fit(x[:3], y[:3]).update(x[3:], y[3:])
+        np.testing.assert_allclose(model.predict(x).mean, y, atol=1e-12)
+
+    def test_polynomial_recovers_quadratic(self) -> None:
+        x = np.array([[-1.0], [-0.5], [0.0], [0.5], [1.0]])
+        y = 2 * x**2 - 3 * x + 4
+        model = PolynomialSurrogate(2).fit(x, y)
+        np.testing.assert_allclose(model.predict(x).mean, y, atol=1e-12)
+        self.assertEqual(polynomial_exponents(2, 2).shape, (6, 2))
+
+    def test_gaussian_process_interpolates_and_exposes_uncertainty(self) -> None:
+        x = np.linspace(-1, 1, 7)[:, None]
+        y = np.sin(x)
+        model = GaussianProcessSurrogate(length_scale=0.5, optimize_hyperparameters=False).fit(x, y)
+        prediction = model.predict(x)
+        np.testing.assert_allclose(prediction.mean, y, atol=1e-5)
+        assert prediction.standard_deviation is not None
+        self.assertTrue(np.all(prediction.standard_deviation < 2e-4))
+
+    def test_metrics_constant_target_is_nan(self) -> None:
+        metrics = regression_metrics(np.ones(3), np.ones(3), n_predictors=1)
+        self.assertTrue(np.isnan(metrics.r_squared[0]))
+        self.assertEqual(metrics.rmse[0], 0.0)
+
+    def test_cross_validation_is_reproducible(self) -> None:
+        x = np.arange(12, dtype=float)[:, None]
+        y = 2 * x + 1
+        first = cross_validate(LinearSurrogate, x, y, n_folds=3, rng=np.random.default_rng(4))
+        second = cross_validate(LinearSurrogate, x, y, n_folds=3, rng=np.random.default_rng(4))
+        np.testing.assert_array_equal(first.fold_index, second.fold_index)
+        np.testing.assert_allclose(first.predictions, y, atol=1e-10)
+
+    def test_misclassification_acquisition_peaks_at_limit(self) -> None:
+        prediction = Prediction(np.array([[-1.0], [0.0], [1.0]]), np.full((3, 1), 0.2))
+        acquisition = gaussian_misclassification_acquisition(
+            prediction, np.array([0.0]), np.array([np.inf])
+        )
+        self.assertEqual(int(np.argmax(acquisition)), 1)
+
+    def test_active_learning_is_seeded_and_adds_samples(self) -> None:
+        def measure(x: np.ndarray) -> np.ndarray:
+            return (x[:, 0] ** 2)[:, None]
+
+        first = train_active(
+            lambda: GaussianProcessSurrogate(optimize_hyperparameters=False),
+            measure,
+            np.array([[-1.0], [0.0], [1.0]]),
+            lower_bounds=np.array([-1.0]),
+            upper_bounds=np.array([1.0]),
+            lower_limits=np.array([-np.inf]),
+            upper_limits=np.array([0.25]),
+            iterations=2,
+            candidate_count=40,
+            rng=np.random.default_rng(3),
+        )
+        second = train_active(
+            lambda: GaussianProcessSurrogate(optimize_hyperparameters=False),
+            measure,
+            np.array([[-1.0], [0.0], [1.0]]),
+            lower_bounds=np.array([-1.0]),
+            upper_bounds=np.array([1.0]),
+            lower_limits=np.array([-np.inf]),
+            upper_limits=np.array([0.25]),
+            iterations=2,
+            candidate_count=40,
+            rng=np.random.default_rng(3),
+        )
+        self.assertEqual(first.design_samples.shape, (5, 1))
+        np.testing.assert_array_equal(first.design_samples, second.design_samples)
+
+    def test_optional_sklearn_adapter_handles_vector_updates(self) -> None:
+        try:
+            from sklearn.linear_model import LinearRegression
+        except ImportError:
+            self.skipTest("scikit-learn optional extra is not installed")
+
+        x = np.array([[0.0], [1.0], [2.0]])
+        model = SklearnRegressorSurrogate(LinearRegression()).fit(x[:2], 2 * x[:2, 0] + 1)
+        model.update(x[2:], 2 * x[2:, 0] + 1)
+        np.testing.assert_allclose(model.predict(x).mean[:, 0], 2 * x[:, 0] + 1)
+
+    def test_top_down_orchestrates_injected_limit_and_exploration_strategies(self) -> None:
+        candidates = np.array([[-0.75], [-0.5], [0.5], [0.75]])
+        optimizer_calls: list[np.ndarray] = []
+
+        def sampler(
+            design_space: Box,
+            number_candidates: int,
+            rng: np.random.Generator,
+        ) -> NDArray[np.float64]:
+            del design_space, number_candidates, rng
+            return candidates.copy()
+
+        def optimizer(
+            acquisition: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+            design_space: Box,
+            starts: NDArray[np.float64],
+            rng: np.random.Generator,
+        ) -> NDArray[np.float64]:
+            del acquisition, design_space, rng
+            optimizer_calls.append(starts.copy())
+            return starts.copy()
+
+        def measure(designs: NDArray[np.float64]) -> NDArray[np.float64]:
+            return designs**2
+
+        def model_factory() -> GaussianProcessSurrogate:
+            return GaussianProcessSurrogate(
+                length_scale=0.4, optimize_hyperparameters=False
+            )
+        result: TopDownActiveLearningResult = train_top_down(
+            model_factory,
+            measure,
+            np.array([[-1.0], [0.0], [1.0]]),
+            Box(np.array([-1.0]), np.array([1.0])),
+            upper_limits=np.array([0.25]),
+            iterations=2,
+            limit_strategy=LimitCandidateStrategy(
+                sampler=sampler, optimizer=optimizer, number_candidates=4
+            ),
+            exploration_strategy=ExplorationCandidateStrategy(
+                sampler=sampler, optimizer=optimizer, number_candidates=4
+            ),
+            pure_exploration_cadence=2,
+            rng=np.random.default_rng(8),
+        )
+        self.assertEqual(
+            [record.mode for record in result.iterations],
+            [CandidateMode.LIMIT, CandidateMode.EXPLORATION],
+        )
+        self.assertEqual(len(optimizer_calls), 2)
+        self.assertGreaterEqual(result.design_samples.shape[0], 4)
+
+    def test_uncertainty_threshold_finds_first_observed_misclassification(self) -> None:
+        model = LinearSurrogate().fit(
+            np.array([[0.0], [1.0]]), np.zeros((2, 1), dtype=float)
+        )
+        result = validate_uncertainty_threshold(
+            model,
+            np.array([[0.0], [0.5], [1.0]]),
+            np.array([[0.0], [1.0], [0.0]]),
+            upper_limits=np.array([0.5]),
+        )
+        self.assertEqual(np.count_nonzero(result.is_misclassified), 1)
+        self.assertAlmostEqual(result.threshold, 1.0)
+
+    def test_optional_svm_training_handles_two_and_one_class_data(self) -> None:
+        try:
+            import sklearn  # noqa: F401
+        except ImportError:
+            self.skipTest("scikit-learn optional extra is not installed")
+
+        designs = np.array([[-2.0], [-1.0], [1.0], [2.0]])
+        labels = np.array([False, False, True, True])
+        two_class = train_svm_classifier(
+            designs, labels, two_class_options={"C": 10.0}
+        )
+        prediction = two_class.predict(designs)
+        self.assertGreaterEqual(np.mean(prediction.labels == labels), 0.75)
+        one_class = train_svm_classifier(designs[:2], np.array([False, False]))
+        self.assertTrue(one_class.is_one_class)
+        self.assertEqual(one_class.predict(designs[:2]).labels.shape, (2,))
+
+
+if __name__ == "__main__":
+    unittest.main()
