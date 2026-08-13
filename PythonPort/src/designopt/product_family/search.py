@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -19,7 +19,7 @@ from designopt.product_family.common import AssignmentScheme
 type ScalarObjective = Callable[[FloatArray], float]
 type InequalityConstraint = Callable[[FloatArray], FloatArray]
 type FamilyCostFunction = Callable[[FloatArray, AssignmentScheme], float]
-type VariantConstraint = Callable[[FloatArray], object]
+type VariantConstraint = Callable[..., object]
 type PatternKey = tuple[int, ...]
 
 
@@ -117,6 +117,214 @@ class AssignmentMetaheuristic(Protocol):
         """Search the bounded integer assignment representation."""
 
 
+@dataclass(frozen=True, slots=True)
+class AssignmentGeneticOptions:
+    """Controls for the native integer assignment genetic search.
+
+    The defaults use a population of 10 candidates and 100 generations.  The
+    remaining controls expose the selection, crossover, mutation, elitism,
+    and early-stopping choices needed by a production outer search.
+    """
+
+    population_size: int = 10
+    generations: int = 100
+    crossover_fraction: float = 0.8
+    mutation_probability: float | None = None
+    elite_count: int = 1
+    tournament_size: int = 2
+    stall_generations: int | None = None
+    function_tolerance: float = 0.0
+
+    def __post_init__(self) -> None:
+        for name, value, minimum in (
+            ("population_size", self.population_size, 2),
+            ("generations", self.generations, 1),
+            ("tournament_size", self.tournament_size, 2),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise ValueError(f"{name} must be an integer greater than or equal to {minimum}")
+        if not 0.0 <= self.crossover_fraction <= 1.0:
+            raise ValueError("crossover_fraction must lie in [0, 1]")
+        if self.mutation_probability is not None and not (
+            0.0 <= self.mutation_probability <= 1.0
+        ):
+            raise ValueError("mutation_probability must lie in [0, 1] or be None")
+        if (
+            isinstance(self.elite_count, bool)
+            or not isinstance(self.elite_count, int)
+            or self.elite_count < 0
+            or self.elite_count >= self.population_size
+        ):
+            raise ValueError("elite_count must be a nonnegative integer below population_size")
+        if self.tournament_size > self.population_size:
+            raise ValueError("tournament_size must not exceed population_size")
+        if self.stall_generations is not None and (
+            isinstance(self.stall_generations, bool)
+            or not isinstance(self.stall_generations, int)
+            or self.stall_generations <= 0
+        ):
+            raise ValueError("stall_generations must be a positive integer or None")
+        if not np.isfinite(self.function_tolerance) or self.function_tolerance < 0.0:
+            raise ValueError("function_tolerance must be finite and nonnegative")
+
+
+@dataclass(frozen=True, slots=True)
+class AssignmentGeneticOutput:
+    """Trace and termination metadata from the native assignment GA."""
+
+    generations: int
+    evaluations: int
+    best_cost: float
+    best_cost_history: FloatArray
+    final_population: IntArray
+    final_costs: FloatArray
+    termination_reason: str
+
+
+def genetic_assignment_metaheuristic(
+    objective: Callable[[IntArray], float],
+    lower_bounds: IntArray,
+    upper_bounds: IntArray,
+    *,
+    options: AssignmentGeneticOptions | None = None,
+    rng: np.random.Generator | None = None,
+) -> AssignmentMetaheuristicResult:
+    """Minimize a bounded integer assignment objective with an elitist GA.
+
+    This solver operates on the reduced assignment representation used by
+    :func:`optimize_component_product_family_metaheuristic`: the first
+    product variant is fixed, and every remaining integer has its own
+    restricted-growth upper bound.  Canonicalization and subproblem caching
+    remain the responsibility of the nested objective.
+    """
+
+    settings = options or AssignmentGeneticOptions()
+    lower = np.asarray(lower_bounds, dtype=np.int64)
+    upper = np.asarray(upper_bounds, dtype=np.int64)
+    if lower.ndim != 1 or upper.shape != lower.shape or np.any(lower > upper):
+        raise ValueError("assignment bounds must be equally sized ordered vectors")
+    generator = rng if rng is not None else np.random.default_rng(0)
+    evaluations = 0
+
+    def evaluate(population: IntArray) -> FloatArray:
+        nonlocal evaluations
+        costs = np.empty(population.shape[0], dtype=np.float64)
+        for row, candidate in enumerate(population):
+            value = float(objective(candidate.copy()))
+            if np.isnan(value):
+                raise ValueError("assignment objective must not return NaN")
+            costs[row] = value
+        evaluations += population.shape[0]
+        return costs
+
+    if lower.size == 0:
+        population = np.empty((1, 0), dtype=np.int64)
+        costs = evaluate(population)
+        output = AssignmentGeneticOutput(
+            generations=0,
+            evaluations=evaluations,
+            best_cost=float(costs[0]),
+            best_cost_history=costs.copy(),
+            final_population=population.copy(),
+            final_costs=costs.copy(),
+            termination_reason="fixed-assignment",
+        )
+        return AssignmentMetaheuristicResult(population[0], output)
+
+    population = generator.integers(
+        lower,
+        upper + 1,
+        size=(settings.population_size, lower.size),
+        dtype=np.int64,
+    )
+    population[0] = lower
+    if settings.population_size > 1:
+        population[1] = upper
+    costs = evaluate(population)
+    best_index = int(np.argmin(costs))
+    best_values = population[best_index].copy()
+    best_cost = float(costs[best_index])
+    history = [best_cost]
+    stall_count = 0
+    completed_generations = 0
+    termination_reason = "maximum-generations"
+    mutation_probability = (
+        1.0 / lower.size
+        if settings.mutation_probability is None
+        else settings.mutation_probability
+    )
+
+    def tournament() -> IntArray:
+        competitors = generator.integers(
+            0,
+            settings.population_size,
+            size=settings.tournament_size,
+        )
+        winner = int(competitors[int(np.argmin(costs[competitors]))])
+        return np.asarray(population[winner], dtype=np.int64)
+
+    for generation in range(1, settings.generations + 1):
+        order = np.argsort(costs, kind="stable")
+        next_population = np.empty_like(population)
+        if settings.elite_count:
+            next_population[: settings.elite_count] = population[
+                order[: settings.elite_count]
+            ]
+        row = settings.elite_count
+        while row < settings.population_size:
+            first = tournament()
+            second = tournament()
+            if generator.random() < settings.crossover_fraction:
+                mask = generator.random(lower.size) < 0.5
+                children = (np.where(mask, first, second), np.where(mask, second, first))
+            else:
+                children = (first.copy(), second.copy())
+            for child in children:
+                if row >= settings.population_size:
+                    break
+                candidate = np.asarray(child, dtype=np.int64).copy()
+                mutation_mask = generator.random(lower.size) < mutation_probability
+                if np.any(mutation_mask):
+                    candidate[mutation_mask] = generator.integers(
+                        lower[mutation_mask],
+                        upper[mutation_mask] + 1,
+                        dtype=np.int64,
+                    )
+                next_population[row] = candidate
+                row += 1
+        population = next_population
+        costs = evaluate(population)
+        generation_best_index = int(np.argmin(costs))
+        generation_best_cost = float(costs[generation_best_index])
+        improvement = best_cost - generation_best_cost
+        if generation_best_cost < best_cost:
+            best_cost = generation_best_cost
+            best_values = population[generation_best_index].copy()
+        if improvement > settings.function_tolerance:
+            stall_count = 0
+        else:
+            stall_count += 1
+        history.append(best_cost)
+        completed_generations = generation
+        if (
+            settings.stall_generations is not None
+            and stall_count >= settings.stall_generations
+        ):
+            termination_reason = "stall-generations"
+            break
+
+    output = AssignmentGeneticOutput(
+        generations=completed_generations,
+        evaluations=evaluations,
+        best_cost=best_cost,
+        best_cost_history=np.asarray(history, dtype=np.float64),
+        final_population=population.copy(),
+        final_costs=costs.copy(),
+        termination_reason=termination_reason,
+    )
+    return AssignmentMetaheuristicResult(best_values, output)
+
+
 @dataclass(slots=True)
 class SearchDiagnostics:
     """Auditable counters accumulated by a product-family search cache."""
@@ -129,6 +337,11 @@ class SearchDiagnostics:
     backtracking_steps: int = 0
     singleton_fallbacks: int = 0
     cache_entries: int = 0
+    requested_method: str | None = None
+    selected_method: str | None = None
+    number_product_variants: int | None = None
+    number_component_variants: int | None = None
+    elapsed_seconds: float | None = None
 
     def snapshot(self) -> SearchDiagnostics:
         """Return an independent diagnostics value for a completed result."""
@@ -142,6 +355,11 @@ class SearchDiagnostics:
             backtracking_steps=self.backtracking_steps,
             singleton_fallbacks=self.singleton_fallbacks,
             cache_entries=self.cache_entries,
+            requested_method=self.requested_method,
+            selected_method=self.selected_method,
+            number_product_variants=self.number_product_variants,
+            number_component_variants=self.number_component_variants,
+            elapsed_seconds=self.elapsed_seconds,
         )
 
 
@@ -154,12 +372,23 @@ class SearchCache:
     superset to be rejected without another geometric search.
     """
 
-    common_designs: dict[PatternKey, CommonDesignResult] = field(default_factory=dict)
-    subproblem_optimizations: dict[PatternKey, OptimizationResult] = field(
+    common_designs: MutableMapping[PatternKey, CommonDesignResult] = field(
+        default_factory=dict
+    )
+    subproblem_optimizations: MutableMapping[PatternKey, OptimizationResult] = field(
         default_factory=dict
     )
     failed_patterns: set[PatternKey] = field(default_factory=set)
     diagnostics: SearchDiagnostics = field(default_factory=SearchDiagnostics)
+
+    def __post_init__(self) -> None:
+        for members, result in self.common_designs.items():
+            key = _pattern_key(members)
+            if not result.feasible:
+                self.failed_patterns.add(key)
+        self.diagnostics.cache_entries = (
+            len(self.common_designs) + len(self.subproblem_optimizations)
+        )
 
     def get_common_design(self, members: tuple[int, ...]) -> CommonDesignResult | None:
         """Return a cached common-design result and record a hit."""
@@ -267,6 +496,22 @@ class MetaheuristicFamilyResult:
     metaheuristic_output: object | None
     cache: SearchCache
     diagnostics: SearchDiagnostics
+
+    @property
+    def subproblem_optimization_cache(
+        self,
+    ) -> MutableMapping[PatternKey, OptimizationResult]:
+        """Return the independently reusable continuous-subproblem cache."""
+
+        return self.cache.subproblem_optimizations
+
+    @property
+    def partial_commonality_pattern_cache(
+        self,
+    ) -> MutableMapping[PatternKey, CommonDesignResult]:
+        """Return the independently reusable common-design feasibility cache."""
+
+        return self.cache.common_designs
 
 
 def scipy_bounded_optimizer(

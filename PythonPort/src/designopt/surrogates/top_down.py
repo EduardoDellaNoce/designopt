@@ -7,8 +7,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -16,9 +17,29 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import minimize_scalar
 
+from designopt.core import BottomUpMapping
 from designopt.geometry import Box
-from designopt.surrogates.active_learning import gaussian_misclassification_acquisition
-from designopt.surrogates.models import Prediction, SurrogateModel
+from designopt.surrogates.active_learning import (
+    BottomUpEvaluation,
+    BoxSamplingFunction,
+    _chosen_measure,
+    _evaluate_bottom_up,
+    _use_performance,
+    gaussian_misclassification_acquisition,
+    uniform_design_box_sampler,
+)
+from designopt.surrogates.models import (
+    CascadeForwardSurrogate,
+    GaussianProcessSurrogate,
+    Prediction,
+    SurrogateModel,
+)
+from designopt.surrogates.sampling import (
+    sample_exploration_optimal_acquisition,
+    sample_exploration_random,
+    sample_limit_optimal_acquisition,
+    sample_limit_random,
+)
 
 type FloatArray = NDArray[np.float64]
 type MeasureFunction = Callable[[FloatArray], FloatArray]
@@ -26,6 +47,8 @@ type ModelFactory = Callable[[], SurrogateModel]
 type AcquisitionFunction = Callable[[FloatArray], FloatArray]
 type LimitAcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
 type AcquisitionParameterUpdater = Callable[[object, int], object]
+type ConfigurableModelFactory = Callable[..., SurrogateModel]
+type ConfigurableRegionalSamplingFunction = Callable[..., FloatArray]
 
 
 class CandidateMode(StrEnum):
@@ -111,6 +134,8 @@ class CandidateSelection:
 
 
 class CandidateStrategy(Protocol):
+    """Select one or more active-learning candidates for a request."""
+
     def __call__(self, request: CandidateRequest) -> CandidateSelection: ...
 
 
@@ -462,6 +487,8 @@ class ExplorationCandidateStrategy:
 
 @dataclass(frozen=True, slots=True)
 class TopDownIteration:
+    """One limit/exploration iteration and its bottom-up evaluation trace."""
+
     iteration: int
     mode: CandidateMode
     selected_designs: FloatArray
@@ -470,10 +497,15 @@ class TopDownIteration:
     candidate_selections: tuple[CandidateSelection, ...]
     acquisition_parameters: object = None
     model_before_update: SurrogateModel | None = None
+    performance: FloatArray | None = None
+    physical_feasibility: FloatArray | None = None
+    mapping_metadata: object = None
 
 
 @dataclass(frozen=True, slots=True)
 class TopDownActiveLearningResult:
+    """Trained model, full data, initialization data, options, and iterations."""
+
     model: SurrogateModel
     design_samples: FloatArray
     measures: FloatArray
@@ -482,6 +514,13 @@ class TopDownActiveLearningResult:
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[TopDownIteration, ...]
     design_space: Box | None = None
+    initial_designs: FloatArray | None = None
+    initial_performance: FloatArray | None = None
+    initial_physical_feasibility: FloatArray | None = None
+    initial_mapping_metadata: object = None
+    measure_choice: str | int | None = None
+    model_type: str | None = None
+    logging_level: int | str | None = None
 
 
 def _measure(
@@ -505,10 +544,11 @@ def _measure(
 def _limits(value: object, columns: int, *, lower: bool) -> FloatArray:
     # An omitted upper bound is the conventional zero constraint.
     # An omitted lower bound leaves that side open.
-    default = -np.inf if lower else 0.0
-    array = np.asarray(default if value is None else value, dtype=float)
+    omitted_default = -np.inf if lower else 0.0
+    nan_default = -np.inf if lower else np.inf
+    array = np.asarray(omitted_default if value is None else value, dtype=float)
     result = np.broadcast_to(array, (columns,)).copy()
-    result[np.isnan(result)] = default
+    result[np.isnan(result)] = nan_default
     return result
 
 
@@ -523,8 +563,8 @@ def train_top_down(
     iterations: int = 30,
     limit_strategy: CandidateStrategy | None = None,
     exploration_strategy: CandidateStrategy | None = None,
-    individual_limit_cadence: int | None = 3,
-    pure_exploration_cadence: int | None = None,
+    individual_limit_cadence: int | float | None = 3,
+    pure_exploration_cadence: int | float | None = None,
     acquisition_parameters_initial: object = None,
     acquisition_parameters_update_function: AcquisitionParameterUpdater | None = None,
     initial_model: SurrogateModel | None = None,
@@ -538,7 +578,14 @@ def train_top_down(
         ("individual_limit_cadence", individual_limit_cadence),
         ("pure_exploration_cadence", pure_exploration_cadence),
     ):
-        if cadence is not None and cadence <= 0:
+        if (
+            cadence is not None
+            and (
+                isinstance(cadence, bool)
+                or cadence <= 0
+                or (np.isfinite(cadence) and int(cadence) != cadence)
+            )
+        ):
             raise ValueError(f"{name} must be positive or None")
     if initial_model is None:
         designs = _validate_candidates(initial_designs, design_space)
@@ -558,6 +605,7 @@ def train_top_down(
         ):
             raise ValueError("initial_model measures must be a finite aligned matrix")
         model = initial_model
+    initial_design_data = designs.copy()
     lower = _limits(lower_limits, measures.shape[1], lower=True)
     upper = _limits(upper_limits, measures.shape[1], lower=False)
     if np.any(lower > upper):
@@ -722,4 +770,279 @@ def train_top_down(
         initial_rng_state,
         tuple(records),
         design_space,
+        initial_design_data,
+    )
+
+
+def _configured_regional_strategy(
+    function: ConfigurableRegionalSamplingFunction,
+    common_options: Mapping[str, object],
+    route_options: Mapping[str, object],
+) -> RegionalCandidateStrategy:
+    options = {**common_options, **route_options}
+
+    def sample(
+        model: SurrogateModel,
+        design_space: Box,
+        measure_index: int,
+        lower_limit: object,
+        upper_limit: object,
+        acquisition_parameters: object,
+        *,
+        rng: np.random.Generator | None = None,
+    ) -> FloatArray:
+        return np.asarray(
+            function(
+                model,
+                design_space,
+                measure_index,
+                lower_limit,
+                upper_limit,
+                acquisition_parameters,
+                rng=rng,
+                **options,
+            ),
+            dtype=np.float64,
+        )
+
+    return RegionalCandidateStrategy(sample)
+
+
+def _logging_level(value: int | str | None) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value.casefold() == "off":
+            return logging.CRITICAL + 1
+        result = logging.getLevelName(value.upper())
+        if isinstance(result, int):
+            return result
+    elif isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise ValueError("logging_level must be a standard logging level, 'off', or None")
+
+
+def _initial_region(value: Box | FloatArray | None, design_space: Box) -> Box:
+    if value is None:
+        return design_space
+    if isinstance(value, Box):
+        region = value
+    else:
+        array = np.asarray(value, dtype=np.float64)
+        if array.shape != (2, design_space.dimension) or np.any(~np.isfinite(array)):
+            raise ValueError("new_model_initial_region must have shape (2, dimension)")
+        region = Box(array[0], array[1])
+    if (
+        region.dimension != design_space.dimension
+        or np.any(region.lower < design_space.lower)
+        or np.any(region.upper > design_space.upper)
+    ):
+        raise ValueError("new_model_initial_region must lie inside the design space")
+    return region
+
+
+def train_top_down_mapping(
+    bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
+    design_space_lower: FloatArray,
+    design_space_upper: FloatArray,
+    lower_limits: object = None,
+    upper_limits: object = None,
+    *,
+    model_type: str = "gaussian",
+    initial_model: SurrogateModel | None = None,
+    model_factory: ConfigurableModelFactory | None = None,
+    model_options: Mapping[str, object] | None = None,
+    new_model_initial_region: Box | FloatArray | None = None,
+    new_model_initial_region_growth: float = 0.1,
+    iterations: int = 30,
+    number_initial_evaluations: int = 10,
+    measure_choice: str | int = "performance",
+    individual_limit_cadence: int | float | None = 3,
+    pure_exploration_cadence: int | float | None = np.inf,
+    acquisition_parameters_initial: object = None,
+    acquisition_parameters_update_function: Callable[..., object] | None = None,
+    acquisition_parameters_update_options: Mapping[str, object] | None = None,
+    sampling_common_options: Mapping[str, object] | None = None,
+    sampling_limits_function: ConfigurableRegionalSamplingFunction | None = None,
+    sampling_limits_options: Mapping[str, object] | None = None,
+    sampling_exploration_function: ConfigurableRegionalSamplingFunction | None = None,
+    sampling_exploration_options: Mapping[str, object] | None = None,
+    initial_sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
+    initial_sampling_options: Mapping[str, object] | None = None,
+    limit_strategy: CandidateStrategy | None = None,
+    exploration_strategy: CandidateStrategy | None = None,
+    logging_level: int | str | None = "info",
+    logger: logging.Logger | None = None,
+    rng: np.random.Generator | None = None,
+) -> TopDownActiveLearningResult:
+    """Train top-down directly from a bottom-up mapping and design bounds.
+
+    This is the high-level top-down active-learning workflow.  The lower-level
+    :func:`train_top_down` remains available for callers that already have a
+    scalar measure callback, initial designs, and candidate strategies.
+
+    Option bundles are mappings.  Common sampling
+    options are merged with route-specific options, with route-specific values
+    taking precedence.  Backend-specific model and sampler keyword arguments
+    therefore remain available without weakening type and shape validation.
+    """
+
+    if (
+        isinstance(number_initial_evaluations, bool)
+        or not isinstance(number_initial_evaluations, int)
+        or number_initial_evaluations <= 0
+    ):
+        raise ValueError("number_initial_evaluations must be a positive integer")
+    if not np.isfinite(new_model_initial_region_growth) or new_model_initial_region_growth < 0:
+        raise ValueError("new_model_initial_region_growth must be nonnegative and finite")
+    design_space = Box(design_space_lower, design_space_upper)
+    normalized_model_type = model_type.casefold().replace("_", "-")
+    default_limit: ConfigurableRegionalSamplingFunction
+    default_exploration: ConfigurableRegionalSamplingFunction
+    if normalized_model_type == "gaussian":
+        default_factory: ConfigurableModelFactory = GaussianProcessSurrogate
+        default_limit = sample_limit_optimal_acquisition
+        default_exploration = sample_exploration_optimal_acquisition
+        default_parameters: object = 0.5
+    elif normalized_model_type in {"point", "point-prediction", "pointprediction"}:
+        normalized_model_type = "point-prediction"
+        default_factory = CascadeForwardSurrogate
+        default_limit = sample_limit_random
+        default_exploration = sample_exploration_random
+        default_parameters = 1_000_000
+    else:
+        raise ValueError("model_type must be 'gaussian' or 'point-prediction'")
+
+    level = _logging_level(logging_level)
+    output_logger = logging.getLogger(__name__) if logger is None else logger
+    generator = np.random.default_rng() if rng is None else rng
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    options = {} if model_options is None else dict(model_options)
+    factory_source = default_factory if model_factory is None else model_factory
+
+    def configured_factory() -> SurrogateModel:
+        return factory_source(**options)
+
+    evaluations: list[BottomUpEvaluation] = []
+    use_performance = _use_performance(measure_choice)
+
+    def evaluate(designs: FloatArray) -> FloatArray:
+        evaluation = _evaluate_bottom_up(bottom_up_mapping, designs)
+        evaluations.append(evaluation)
+        return _chosen_measure(evaluation, use_performance)
+
+    if initial_model is None:
+        region = _initial_region(new_model_initial_region, design_space).grown(
+            design_space, new_model_initial_region_growth
+        )
+        initial_options = {} if initial_sampling_options is None else dict(initial_sampling_options)
+        if level is not None:
+            output_logger.log(level, "Performing initial top-down sampling")
+        initial_designs = np.asarray(
+            initial_sampling_function(
+                region,
+                number_initial_evaluations,
+                generator,
+                **initial_options,
+            ),
+            dtype=np.float64,
+        )
+        initial_designs = _validate_candidates(initial_designs, region)
+        _, unique_indices = np.unique(initial_designs, axis=0, return_index=True)
+        initial_designs = initial_designs[np.sort(unique_indices)]
+    else:
+        initial_designs = np.empty((0, design_space.dimension), dtype=np.float64)
+
+    common_options = {} if sampling_common_options is None else dict(sampling_common_options)
+    if limit_strategy is None:
+        limit_selector: CandidateStrategy = _configured_regional_strategy(
+            default_limit if sampling_limits_function is None else sampling_limits_function,
+            common_options,
+            {} if sampling_limits_options is None else sampling_limits_options,
+        )
+    else:
+        limit_selector = limit_strategy
+    if exploration_strategy is None:
+        exploration_selector: CandidateStrategy = _configured_regional_strategy(
+            default_exploration
+            if sampling_exploration_function is None
+            else sampling_exploration_function,
+            common_options,
+            {} if sampling_exploration_options is None else sampling_exploration_options,
+        )
+    else:
+        exploration_selector = exploration_strategy
+
+    update_options = (
+        {} if acquisition_parameters_update_options is None
+        else dict(acquisition_parameters_update_options)
+    )
+    if acquisition_parameters_update_function is None:
+        updater = None
+    else:
+        def updater(parameters: object, iteration: int) -> object:
+            assert acquisition_parameters_update_function is not None
+            return acquisition_parameters_update_function(
+                parameters, iteration, **update_options
+            )
+
+    result = train_top_down(
+        configured_factory,
+        evaluate,
+        initial_designs,
+        design_space,
+        lower_limits=lower_limits,
+        upper_limits=upper_limits,
+        iterations=iterations,
+        limit_strategy=limit_selector,
+        exploration_strategy=exploration_selector,
+        individual_limit_cadence=individual_limit_cadence,
+        pure_exploration_cadence=pure_exploration_cadence,
+        acquisition_parameters_initial=(
+            default_parameters
+            if acquisition_parameters_initial is None
+            else acquisition_parameters_initial
+        ),
+        acquisition_parameters_update_function=updater,
+        initial_model=initial_model,
+        rng=generator,
+    )
+
+    evaluation_index = 0
+    initial_evaluation: BottomUpEvaluation | None = None
+    if initial_model is None:
+        initial_evaluation = evaluations[0]
+        evaluation_index = 1
+    enriched_iterations: list[TopDownIteration] = []
+    for record in result.iterations:
+        if record.selected_designs.shape[0] == 0:
+            enriched_iterations.append(record)
+            continue
+        evaluation = evaluations[evaluation_index]
+        evaluation_index += 1
+        enriched_iterations.append(
+            replace(
+                record,
+                performance=evaluation.performance,
+                physical_feasibility=evaluation.physical_feasibility,
+                mapping_metadata=evaluation.metadata,
+            )
+        )
+    return replace(
+        result,
+        initial_rng_state=initial_rng_state,
+        iterations=tuple(enriched_iterations),
+        initial_designs=initial_designs.copy(),
+        initial_performance=(
+            None if initial_evaluation is None else initial_evaluation.performance
+        ),
+        initial_physical_feasibility=(
+            None if initial_evaluation is None else initial_evaluation.physical_feasibility
+        ),
+        initial_mapping_metadata=(
+            None if initial_evaluation is None else initial_evaluation.metadata
+        ),
+        measure_choice=measure_choice,
+        model_type=normalized_model_type,
+        logging_level=logging_level,
     )

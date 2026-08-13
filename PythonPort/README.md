@@ -27,6 +27,24 @@ measures, and optional metadata. `MappingEvaluator` converts those two measure
 groups independently and records their normalization factors;
 `FastForwardEvaluator` provides the corresponding surrogate-model workflow.
 
+## Where to import public APIs
+
+The package root intentionally exposes the most common solution-space entry
+points: `Box`, `BoxSsoOptions`, `ComponentSsoOptions`, `optimize_box`,
+`optimize_components`, `XRayDomain`, and the mapping interfaces. Specialized APIs
+live in cohesive public subpackages:
+
+| Task | Public namespace |
+| --- | --- |
+| Candidate regions, box/component SSO, batch studies, X-Ray | `designopt.solution_spaces` |
+| Active learning, surrogate models, validation, classifiers | `designopt.surrogates` |
+| Product-family assignment and common-design optimization | `designopt.product_family` |
+| Sampling, geometry, numerics, plotting, workbooks, trusses | matching `designopt.*` subpackage |
+| Point, population, constrained, LP/QP, and wrapper optimization | `transparent_optimization` |
+
+Every public top-level function, class, protocol, and result record is required
+by the repository quality tests to carry API documentation.
+
 ## Array conventions
 
 Every collection of designs is a two-dimensional array with shape

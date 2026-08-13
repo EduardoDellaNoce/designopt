@@ -26,6 +26,8 @@ from .models import BoolArray, DesignLabels, EvaluationData, FloatArray, Require
 
 @runtime_checkable
 class DesignEvaluator(Protocol):
+    """Protocol for sample-major design evaluators returning portable evaluation data."""
+
     def evaluate(self, samples: FloatArray) -> object: ...
 
 
@@ -76,6 +78,8 @@ def evaluate(
     evaluator: DesignEvaluator | Callable[[FloatArray], object],
     samples: FloatArray,
 ) -> EvaluationData:
+    """Evaluate samples through an evaluator object or ordinary callable."""
+
     raw = evaluator.evaluate(samples) if hasattr(evaluator, "evaluate") else evaluator(samples)
     return coerce_evaluation(raw, samples.shape[0])
 
@@ -84,6 +88,8 @@ def label_evaluation(
     evaluation: EvaluationData,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
 ) -> DesignLabels:
+    """Derive performance, feasibility, acceptable, and useful labels."""
+
     good, score = deficit_to_label_score(evaluation.performance_deficit)
     feasible, _ = deficit_to_label_score(evaluation.physical_feasibility_deficit)
     acceptable, useful = requirement_space_labels(requirement_space, good, feasible)
@@ -343,6 +349,8 @@ def _outside_prediction_range(
 
 @dataclass(frozen=True, slots=True)
 class MultiFidelityOutput:
+    """Decision mask and retained low- and high-fidelity metadata."""
+
     is_uncertain: BoolArray
     low_output: object | None
     high_output: object | None
@@ -350,6 +358,8 @@ class MultiFidelityOutput:
 
 @dataclass(frozen=True, slots=True)
 class MultiFidelityEvaluator:
+    """Use high fidelity only for samples selected from a low-fidelity result."""
+
     low_fidelity: DesignEvaluator
     high_fidelity: DesignEvaluator
     decision: Callable[[EvaluationData], BoolArray]
@@ -489,6 +499,8 @@ class CompensationOptimizationStep:
 
 
 class CompensationOptimizer(Protocol):
+    """Protocol for bounded B-space optimizers used by compensation evaluation."""
+
     def __call__(
         self,
         evaluate_b_space: Callable[[FloatArray], EvaluationData],
@@ -513,6 +525,8 @@ class CompensationSampleResult:
 
 @dataclass(frozen=True, slots=True)
 class CompensationEvaluationOutput:
+    """A-space traversal information and one compensation result per sample."""
+
     a_space_path_order: np.ndarray
     a_space_path_distance: FloatArray
     samples: tuple[CompensationSampleResult, ...]

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -155,9 +155,7 @@ class ParticleSwarmOptions(PopulationOptions):
             raise ValueError("velocity_bounds must contain finite values.")
         if velocity.ndim > 2:
             raise ValueError("velocity_bounds must be a scalar, vector, or two-row matrix.")
-        if velocity.ndim == 2 and (
-            velocity.shape[0] != 2 or np.any(velocity[0] > velocity[1])
-        ):
+        if velocity.ndim == 2 and (velocity.shape[0] != 2 or np.any(velocity[0] > velocity[1])):
             raise ValueError("matrix velocity_bounds must contain ordered lower and upper rows.")
         if velocity.ndim < 2 and np.any(velocity < 0.0):
             raise ValueError("scalar or vector velocity_bounds must be nonnegative.")
@@ -175,6 +173,8 @@ class SamplingOptions:
     batch_size: int | None = None
     objective_threshold: float = -np.inf
     points: FloatArray | None = None
+    sampling_function: Callable[..., object] | None = None
+    sampling_options: Mapping[str, object] | None = None
     generator: Generator | None = None
     stop_callback: StopCallback | None = None
 
@@ -182,12 +182,17 @@ class SamplingOptions:
         _validate_integer(self.max_evaluations, "max_evaluations", 1)
         if self.batch_size is not None:
             _validate_integer(self.batch_size, "batch_size", 1)
-        if np.isnan(self.objective_threshold):
-            raise ValueError("objective_threshold must not be NaN.")
         if self.points is not None:
             points = np.asarray(self.points, dtype=np.float64)
             if points.ndim not in (1, 2) or points.size == 0 or not np.all(np.isfinite(points)):
                 raise ValueError("points must be a nonempty finite vector or matrix.")
+        if self.sampling_function is not None and not callable(self.sampling_function):
+            raise TypeError("sampling_function must be callable when supplied.")
+        if self.sampling_options is not None:
+            if not isinstance(self.sampling_options, Mapping):
+                raise TypeError("sampling_options must be a mapping when supplied.")
+            if any(not isinstance(key, str) for key in self.sampling_options):
+                raise TypeError("sampling_options keys must be strings.")
         if self.generator is not None and not isinstance(self.generator, Generator):
             raise TypeError("generator must be a numpy.random.Generator when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
@@ -223,9 +228,7 @@ class PatternSearchOptions:
             raise ValueError("mesh_tolerance must be finite and positive.")
         if self.objective_tolerance < 0.0 or not np.isfinite(self.objective_tolerance):
             raise ValueError("objective_tolerance must be finite and nonnegative.")
-        if not isinstance(self.complete_poll, bool) or not isinstance(
-            self.randomize_poll, bool
-        ):
+        if not isinstance(self.complete_poll, bool) or not isinstance(self.randomize_poll, bool):
             raise TypeError("complete_poll and randomize_poll must be booleans.")
         if self.generator is not None and not isinstance(self.generator, Generator):
             raise TypeError("generator must be a numpy.random.Generator when supplied.")
@@ -288,6 +291,8 @@ class ActiveSetOptions:
     max_iterations: int = 100
     tolerance: float = 1e-10
     lagrange_tolerance: float = 1e-10
+    save_tableau: bool = True
+    print_tableau: bool = False
 
     def __post_init__(self) -> None:
         _validate_integer(self.max_iterations, "max_iterations", 1)
@@ -295,6 +300,8 @@ class ActiveSetOptions:
             raise ValueError("tolerance must be finite and positive.")
         if self.lagrange_tolerance < 0.0 or not np.isfinite(self.lagrange_tolerance):
             raise ValueError("lagrange_tolerance must be finite and nonnegative.")
+        if not isinstance(self.save_tableau, bool) or not isinstance(self.print_tableau, bool):
+            raise TypeError("save_tableau and print_tableau must be booleans.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,9 +333,7 @@ class SlpOptions:
             raise ValueError("minimum_move_limit must be finite and positive.")
         if self.minimum_move_limit > self.move_limit:
             raise ValueError("minimum_move_limit must not exceed move_limit.")
-        if not isinstance(self.line_search, bool) or not isinstance(
-            self.normalize_direction, bool
-        ):
+        if not isinstance(self.line_search, bool) or not isinstance(self.normalize_direction, bool):
             raise TypeError("line_search and normalize_direction must be booleans.")
         if not isinstance(self.line_search_options, GoldenSectionOptions):
             raise TypeError("line_search_options must be GoldenSectionOptions.")
@@ -393,9 +398,7 @@ class MmaOptions:
 
     def __post_init__(self) -> None:
         _validate_integer(self.max_iterations, "max_iterations", 1)
-        _validate_integer(
-            self.subproblem_max_iterations, "subproblem_max_iterations", 1
-        )
+        _validate_integer(self.subproblem_max_iterations, "subproblem_max_iterations", 1)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
         if self.initial_asymptote_fraction <= 0.0 or not np.isfinite(
@@ -502,8 +505,6 @@ class BayesianOptions:
         if not isinstance(self.use_surrogate_constraints, bool) or not isinstance(
             self.fit_hyperparameters, bool
         ):
-            raise TypeError(
-                "use_surrogate_constraints and fit_hyperparameters must be booleans."
-            )
+            raise TypeError("use_surrogate_constraints and fit_hyperparameters must be booleans.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")

@@ -33,6 +33,8 @@ type BoolArray = NDArray[np.bool_]
 
 @dataclass(frozen=True, slots=True)
 class ClassificationPrediction:
+    """Boolean labels and finite signed distances from a decision boundary."""
+
     labels: BoolArray
     boundary_distance: FloatArray
 
@@ -46,6 +48,8 @@ class ClassificationPrediction:
 
 
 class ClassificationModel(Protocol):
+    """Classifier retaining its training data and returning signed predictions."""
+
     @property
     def design_samples(self) -> FloatArray: ...
 

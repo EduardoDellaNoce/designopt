@@ -15,12 +15,54 @@ from transparent_optimization.problem import (
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
+    _normalize_constraint_output,
     as_points,
 )
 from transparent_optimization.results import ObjectiveEvaluation
 
 type Scalarizer = Callable[[FloatArray], FloatArray]
 type PenaltyFunction = Callable[[FloatArray], FloatArray]
+
+
+def evaluate_optimization_constraint(
+    constraint_function: Callable[..., object],
+    design_sample: object,
+    /,
+    *args: object,
+    **kwargs: object,
+) -> tuple[FloatArray, FloatArray, bool]:
+    """Evaluate a one- or two-output constraint callback exactly once.
+
+    A single returned array is interpreted as inequality residuals.  A
+    two-item tuple is interpreted as inequality and equality residuals.  The
+    arrays are normalized to sample-major matrices and the final flag reports
+    whether the callback used the single-output form.
+    """
+
+    if not callable(constraint_function):
+        raise TypeError("constraint_function must be callable.")
+    samples = as_points(design_sample)
+    raw = constraint_function(samples, *args, **kwargs)
+    if isinstance(raw, tuple):
+        if len(raw) != 2:
+            raise ValueError("constraint_function must return one array or a two-item tuple.")
+        inequality_raw, equality_raw = raw
+        single_output = False
+    else:
+        inequality_raw = raw
+        equality_raw = np.empty((samples.shape[0], 0), dtype=np.float64)
+        single_output = True
+    inequality = _normalize_constraint_output(
+        np.asarray(inequality_raw, dtype=np.float64),
+        sample_count=samples.shape[0],
+        name="inequality",
+    )
+    equality = _normalize_constraint_output(
+        np.asarray(equality_raw, dtype=np.float64),
+        sample_count=samples.shape[0],
+        name="equality",
+    )
+    return inequality, equality, single_output
 
 
 @dataclass(frozen=True, slots=True)

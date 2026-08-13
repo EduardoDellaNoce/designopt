@@ -16,10 +16,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.animation import writers
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designopt.plotting import (
     format_figure_text,
     plot_box,
+    plot_intervals,
     plot_surrogate_boundary,
     save_figure,
     save_gif_video_3d_azimuth_rotation,
@@ -40,6 +42,87 @@ class PlottingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             created = save_figure(figure, Path(folder) / "box", formats=("png", "svg"))
             self.assertTrue(all(path.is_file() for path in created))
+
+    def test_box_dimension_renderers_preserve_geometry_and_options(self) -> None:
+        """One-, two-, and three-dimensional boxes use line or patch geometry."""
+
+        figure = plt.figure()
+        axes_1d = figure.add_subplot(131)
+        (line,) = plot_box(
+            axes_1d,
+            np.array([[2.0], [5.0]]),
+            y_value=3.0,
+            color="red",
+        )
+        np.testing.assert_allclose(line.get_xdata(), [2.0, 5.0])
+        np.testing.assert_allclose(line.get_ydata(), [3.0, 3.0])
+
+        axes_2d = figure.add_subplot(132)
+        (rectangle,) = plot_box(axes_2d, np.array([[1.0, 2.0], [4.0, 7.0]]))
+        np.testing.assert_allclose(rectangle.get_xy(), [1.0, 2.0])
+        self.assertEqual(rectangle.get_width(), 3.0)
+        self.assertEqual(rectangle.get_height(), 5.0)
+        self.assertEqual(rectangle.get_facecolor()[-1], 0.0)
+
+        axes_3d = figure.add_subplot(133, projection="3d")
+        (collection,) = plot_box(
+            axes_3d,
+            np.array([[1.0, 2.0, 3.0], [4.0, 7.0, 9.0]]),
+            alpha=0.25,
+        )
+        self.assertIsInstance(collection, Poly3DCollection)
+        self.assertIn(collection, axes_3d.collections)
+        self.assertLessEqual(axes_3d.get_xlim()[0], 1.0)
+        self.assertGreaterEqual(axes_3d.get_xlim()[1], 4.0)
+        self.assertLessEqual(axes_3d.get_ylim()[0], 2.0)
+        self.assertGreaterEqual(axes_3d.get_ylim()[1], 7.0)
+        self.assertLessEqual(axes_3d.get_zlim()[0], 3.0)
+        self.assertGreaterEqual(axes_3d.get_zlim()[1], 9.0)
+
+    def test_design_interval_plot_applies_supplied_options(self) -> None:
+        """Intervals show design ranges, corridor lines, values, and variable labels."""
+
+        _figure, axes = plt.subplots()
+        artists = plot_intervals(
+            axes,
+            np.array([[2.0, 12.0], [8.0, 18.0]]),
+            design_space_lower_bound=[0.0, 10.0],
+            design_space_upper_bound=[10.0, 20.0],
+            variable_labels=["length", "width"],
+            corridor_options={"color": "purple"},
+            design_intervals_options={"color": "cyan"},
+            text_formatting="%.1f",
+        )
+        self.assertEqual(len(axes.lines), 6)
+        self.assertEqual(len(axes.texts), 8)
+        self.assertEqual(len(artists), 14)
+        np.testing.assert_allclose(axes.lines[0].get_ydata(), [0.2, 0.2])
+        np.testing.assert_allclose(axes.lines[1].get_ydata(), [0.8, 0.8])
+        self.assertEqual(
+            [label.get_text() for label in axes.get_xticklabels()],
+            ["length", "width"],
+        )
+        self.assertEqual(
+            {text.get_text() for text in axes.texts},
+            {"0.0", "10.0", "20.0", "2.0", "8.0", "12.0", "18.0"},
+        )
+        self.assertEqual(axes.lines[0].get_color(), "purple")
+
+        with self.assertRaisesRegex(ValueError, "inside"):
+            plot_intervals(
+                axes,
+                np.array([[0.0, 0.0], [2.0, 2.0]]),
+                design_space_lower_bound=0.5,
+                design_space_upper_bound=3.0,
+            )
+        with self.assertRaisesRegex(ValueError, "labels"):
+            plot_intervals(
+                axes,
+                np.array([[0.0, 0.0], [1.0, 1.0]]),
+                design_space_lower_bound=-1.0,
+                design_space_upper_bound=2.0,
+                variable_labels=["only one"],
+            )
 
     def test_figure_activation_and_legend_filter_removed_artists(self) -> None:
         """Invalid graphics values fail and removed artists do not enter legends."""

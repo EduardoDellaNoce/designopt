@@ -43,6 +43,20 @@ class AssignmentScheme:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class AssignmentVectorization:
+    """Packed pattern-row values for one or more assignment schemes.
+
+    ``values_by_assignment[i][j]`` is the packed value vector for assignment
+    ``i`` and input value matrix ``j``.  This explicit result model covers the
+    helper's automatic scheme generation and multiple-input behavior
+    without changing the compact single-assignment helper.
+    """
+
+    assignments: tuple[AssignmentScheme, ...]
+    values_by_assignment: tuple[tuple[np.ndarray, ...], ...]
+
+
 def _validate_nonnegative_integer(value: int, name: str) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a nonnegative integer")
@@ -243,6 +257,7 @@ def assignment_schemes_from_commonality(
     is_valid: object | None = None,
     assignment_schemes: Sequence[AssignmentScheme] | None = None,
     unspecified_are_invalid: bool = True,
+    cadence_removal: int = 10,
     order: Literal["by_groups", "rgs"] = "by_groups",
 ) -> tuple[AssignmentScheme, ...]:
     """Filter assignment schemes using valid and invalid sharing patterns.
@@ -250,8 +265,16 @@ def assignment_schemes_from_commonality(
     A pattern is satisfied when all selected product variants use the same
     component variant.  Patterns marked invalid therefore reject an assignment.
     When ``unspecified_are_invalid`` is true, every non-singleton sharing pattern
-    not listed in *patterns* is also rejected.
+    not listed in *patterns* is also rejected.  ``cadence_removal`` has no effect:
+    eager filtering has the same output regardless of cadence.
     """
+
+    if (
+        isinstance(cadence_removal, bool)
+        or not isinstance(cadence_removal, int)
+        or cadence_removal <= 0
+    ):
+        raise ValueError("cadence_removal must be a positive integer")
 
     values = np.asarray(patterns)
     if values.ndim != 2 or np.any((values != 0) & (values != 1)):
@@ -328,3 +351,31 @@ def vectors_for_assignment_scheme(
             blocks.append(array[row_by_pattern[key]])
         outputs.append(np.concatenate(blocks) if blocks else np.empty(0, dtype=array.dtype))
     return tuple(outputs)
+
+
+def vectors_for_assignment_schemes(
+    patterns: object,
+    *pattern_values: object,
+    assignments: Sequence[AssignmentScheme] | None = None,
+) -> AssignmentVectorization:
+    """Pack pattern values for supplied or automatically generated schemes.
+
+    When ``assignments`` is omitted, every scheme whose memberships exactly
+    match rows in ``patterns`` is generated.  Each pattern-value input is
+    transformed independently for every scheme.
+    """
+
+    binary = np.asarray(patterns)
+    if binary.ndim != 2 or np.any((binary != 0) & (binary != 1)):
+        raise ValueError("patterns must be a two-dimensional binary matrix")
+    normalized = np.asarray(binary, dtype=np.bool_)
+    selected = (
+        restricted_assignment_schemes(normalized)
+        if assignments is None
+        else tuple(assignments)
+    )
+    packed = tuple(
+        vectors_for_assignment_scheme(normalized, assignment, *pattern_values)
+        for assignment in selected
+    )
+    return AssignmentVectorization(selected, packed)

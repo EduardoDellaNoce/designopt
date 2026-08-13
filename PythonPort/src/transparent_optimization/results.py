@@ -256,6 +256,9 @@ class OptimizationResult:
     initial_x: FloatArray
     initial_fun: float
     history: tuple[IterationRecord, ...] = field(default_factory=tuple)
+    objective_log: object | None = None
+    constraint_log: object | None = None
+    feasibility_result: OptimizationResult | None = None
 
     @property
     def point_history(self) -> FloatArray:
@@ -296,6 +299,14 @@ class PatternSearchResult(OptimizationResult):
     """Pattern-search result including final constraint residuals."""
 
     final_constraints: ConstraintValues
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SequentialOptimizationResult(OptimizationResult):
+    """Result of a search phase followed by a local-refinement phase."""
+
+    search_result: OptimizationResult
+    refinement_result: OptimizationResult
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -368,6 +379,8 @@ class MultiobjectiveOptimizationResult:
     final_population_objectives: FloatArray
     final_population_constraints: ConstraintValues
     history: tuple[ParetoIteration, ...] = field(default_factory=tuple)
+    objective_log: object | None = None
+    constraint_log: object | None = None
 
     @property
     def x(self) -> FloatArray:

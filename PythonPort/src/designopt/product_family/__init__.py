@@ -16,6 +16,7 @@ from designopt.product_family.boxes import (
 )
 from designopt.product_family.common import (
     AssignmentScheme,
+    AssignmentVectorization,
     all_assignment_schemes,
     all_binary_vectors,
     all_commonality_patterns,
@@ -27,6 +28,7 @@ from designopt.product_family.common import (
     restricted_assignment_schemes,
     stirling_numbers,
     vectors_for_assignment_scheme,
+    vectors_for_assignment_schemes,
 )
 from designopt.product_family.components import (
     CandidateRegion,
@@ -53,6 +55,8 @@ from designopt.product_family.components import (
     validate_component_commonality,
 )
 from designopt.product_family.search import (
+    AssignmentGeneticOptions,
+    AssignmentGeneticOutput,
     AssignmentMetaheuristic,
     AssignmentMetaheuristicResult,
     BoundedOptimizer,
@@ -64,13 +68,17 @@ from designopt.product_family.search import (
     OptimizationResult,
     SearchCache,
     SearchDiagnostics,
+    genetic_assignment_metaheuristic,
     scipy_bounded_optimizer,
 )
 
 __all__: list[str] = [
+    "AssignmentGeneticOptions",
+    "AssignmentGeneticOutput",
     "AssignmentMetaheuristic",
     "AssignmentMetaheuristicResult",
     "AssignmentScheme",
+    "AssignmentVectorization",
     "BoundedOptimizer",
     "BoxCommonality",
     "BoxExhaustiveResult",
@@ -106,6 +114,7 @@ __all__: list[str] = [
     "component_cumulative_score",
     "component_product_family_constraints",
     "find_common_design",
+    "genetic_assignment_metaheuristic",
     "greedy_compatible_groups",
     "group_boxes",
     "group_intervals",
@@ -122,4 +131,5 @@ __all__: list[str] = [
     "uniform_grouping_sampler",
     "validate_component_commonality",
     "vectors_for_assignment_scheme",
+    "vectors_for_assignment_schemes",
 ]

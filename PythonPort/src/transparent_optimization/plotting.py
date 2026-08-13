@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,54 @@ class PlotResult:
 
     figure: Figure
     axes: tuple[Axes, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PlotOptions:
+    """Reusable high-level figure styling and export policy.
+
+    Matplotlib keyword mappings hold the option bundles and keep figure, line, axes,
+    legend, and save choices separate.
+    A suffix-less ``save_path`` is treated as a folder and receives the plotting
+    function's descriptive default filename.
+    """
+
+    save_path: str | Path | None = None
+    close_after_saving: bool = False
+    figure_options: Mapping[str, Any] | None = None
+    save_options: Mapping[str, Any] | None = None
+    line_options: Mapping[str, Any] | None = None
+    axes_options: Mapping[str, Any] | None = None
+    legend_options: Mapping[str, Any] | None = None
+    show_grid: bool | str = True
+    axis_font_size: float = 12.0
+    title_font_size: float = 14.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.close_after_saving, bool):
+            raise TypeError("close_after_saving must be a boolean.")
+        if not isinstance(self.show_grid, (bool, str)):
+            raise TypeError("show_grid must be a boolean or 'minor'.")
+        if isinstance(self.show_grid, str) and self.show_grid.casefold() not in {
+            "on",
+            "off",
+            "minor",
+        }:
+            raise ValueError("string show_grid must be 'on', 'off', or 'minor'.")
+        for name in (
+            "figure_options",
+            "save_options",
+            "line_options",
+            "axes_options",
+            "legend_options",
+        ):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, Mapping):
+                raise TypeError(f"{name} must be a mapping when supplied.")
+        for name in ("axis_font_size", "title_font_size"):
+            value = float(getattr(self, name))
+            if value <= 0.0 or not np.isfinite(value):
+                raise ValueError(f"{name} must be finite and positive.")
 
 
 @dataclass(slots=True)
@@ -262,6 +311,7 @@ def plot_point_optimization_results(
     show_contour: bool = True,
     make_individual_design_variable_plots: bool = False,
     make_normalized_design_variable_plots: bool = False,
+    plot_options: PlotOptions | None = None,
 ) -> PlotResult:
     """Create a comprehensive native scalar-optimization result dashboard."""
 
@@ -271,11 +321,9 @@ def plot_point_optimization_results(
         show_contour=show_contour,
     )
     if not make_individual_design_variable_plots and not make_normalized_design_variable_plots:
-        return base
+        return _finalize_plot(base, plot_options, "optimization_results.png")
     history = result.point_history
-    names = design_variable_names or tuple(
-        f"x_{index + 1}" for index in range(history.shape[1])
-    )
+    names = design_variable_names or tuple(f"x_{index + 1}" for index in range(history.shape[1]))
     extra_count = int(make_individual_design_variable_plots) + int(
         make_normalized_design_variable_plots
     )
@@ -300,7 +348,11 @@ def plot_point_optimization_results(
         axis.set_xlabel("Iteration")
         axis.grid(True)
     figure.tight_layout()
-    return PlotResult(figure=figure, axes=axes)
+    return _finalize_plot(
+        PlotResult(figure=figure, axes=axes),
+        plot_options,
+        "optimization_results.png",
+    )
 
 
 def plot_point_optimization_contour_2d(
@@ -355,67 +407,151 @@ def plot_objective_value_progress_2d(
     include_legend: bool = True,
     include_arrow: bool = True,
     variable_names: tuple[str, str] | None = None,
+    plot_options: PlotOptions | None = None,
 ) -> PlotResult:
     """Plot a two-dimensional optimization path over its objective contour."""
 
     if result.problem.bounds.dimension != 2:
         raise ValueError("plot_objective_value_progress_2d requires two variables.")
-    figure, axis = plt.subplots()
-    names = variable_names or ("x_1", "x_2")
-    if show_contour:
-        contour = plot_point_optimization_contour_2d(
-            result.problem.objective,
-            result.problem.bounds,
-            figure=figure,
-            contour_levels=contour_levels,
-            design_variable_names=names,
-        )
-        axis.remove()
-        axis = contour.axes[0]
-    path = result.point_history
-    axis.plot(path[:, 0], path[:, 1], marker="o", label=algorithm or "optimization")
-    if include_arrow and path.shape[0] > 1:
-        delta = path[-1] - path[-2]
-        axis.arrow(
-            path[-2, 0],
-            path[-2, 1],
-            delta[0],
-            delta[1],
-            length_includes_head=True,
-            head_width=0.02 * max(result.problem.bounds.width),
-            color="tab:red",
-        )
-    if include_legend:
-        axis.legend()
-    figure.tight_layout()
-    return PlotResult(figure, (axis,))
+    return plot_objective_value_progress_nd(
+        result,
+        algorithm=algorithm,
+        show_contour=show_contour,
+        contour_levels=contour_levels,
+        include_legend=include_legend,
+        include_arrow=include_arrow,
+        variable_names=variable_names,
+        plot_options=plot_options,
+        default_filename="objective_progress_2d.png",
+    )
 
 
 def plot_objective_value_progress_nd(
-    result: OptimizationResult, *, algorithm: str | None = None
+    result: OptimizationResult,
+    *,
+    algorithm: str | None = None,
+    show_contour: bool = True,
+    contour_levels: int | Sequence[float] = 10,
+    include_legend: bool = True,
+    include_arrow: bool = True,
+    variable_names: tuple[str, ...] | None = None,
+    plot_options: PlotOptions | None = None,
+    default_filename: str = "objective_progress.png",
 ) -> PlotResult:
-    """Plot best scalar objective against retained iteration for any dimension."""
+    """Plot every pairwise design projection and scalar objective history."""
 
-    figure, axis = plt.subplots()
-    axis.plot(result.objective_history, marker="o", label=algorithm or "objective")
-    axis.set_xlabel("Iteration")
-    axis.set_ylabel("Objective")
-    axis.grid(True)
-    if algorithm is not None:
-        axis.legend()
+    dimension = result.problem.bounds.dimension
+    names = variable_names or tuple(f"x_{index + 1}" for index in range(dimension))
+    if len(names) != dimension:
+        raise ValueError("variable_names must match the problem dimension.")
+    pairs = tuple(combinations(range(dimension), 2))
+    panel_count = len(pairs) + 1
+    figure, axes_array = plt.subplots(
+        1,
+        panel_count,
+        figsize=(5.0 * panel_count, 4.0),
+        squeeze=False,
+    )
+    axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
+    path = result.point_history
+    objective_history = result.objective_history
+    for axis, (first, second) in zip(axes, pairs, strict=False):
+        if show_contour:
+            x_values = np.linspace(
+                *_finite_limits(
+                    result.problem.bounds.lower[first],
+                    result.problem.bounds.upper[first],
+                ),
+                60,
+            )
+            y_values = np.linspace(
+                *_finite_limits(
+                    result.problem.bounds.lower[second],
+                    result.problem.bounds.upper[second],
+                ),
+                60,
+            )
+            x_grid, y_grid = np.meshgrid(x_values, y_values)
+            grid = np.repeat(result.initial_x.reshape(1, -1), x_grid.size, axis=0)
+            grid[:, first] = x_grid.reshape(-1)
+            grid[:, second] = y_grid.reshape(-1)
+            values = np.asarray(result.problem.objective(grid), dtype=np.float64).reshape(-1)
+            if values.size != grid.shape[0] or not np.all(np.isfinite(values)):
+                raise ValueError("objective must return one finite scalar per contour point.")
+            axis.contour(
+                x_grid,
+                y_grid,
+                values.reshape(x_grid.shape),
+                levels=contour_levels,
+            )
+        if isinstance(result, PopulationOptimizationResult):
+            axis.scatter(
+                result.final_population[:, first],
+                result.final_population[:, second],
+                alpha=0.3,
+                label="final population",
+            )
+        axis.scatter(
+            path[:, first],
+            path[:, second],
+            c=objective_history,
+            label="best points",
+        )
+        axis.plot(
+            path[:, first],
+            path[:, second],
+            label=algorithm or "optimization",
+        )
+        if include_arrow and path.shape[0] > 1:
+            delta = path[-1, [first, second]] - path[-2, [first, second]]
+            axis.arrow(
+                path[-2, first],
+                path[-2, second],
+                delta[0],
+                delta[1],
+                length_includes_head=True,
+                head_width=0.02
+                * max(
+                    result.problem.bounds.width[first],
+                    result.problem.bounds.width[second],
+                ),
+                color="tab:red",
+            )
+        axis.set_xlabel(names[first])
+        axis.set_ylabel(names[second])
+        axis.grid(True)
+        if include_legend:
+            axis.legend()
+    objective_axis = axes[-1]
+    objective_axis.plot(
+        np.arange(objective_history.size),
+        objective_history,
+        marker="o",
+        label=algorithm or "objective",
+    )
+    objective_axis.set_xlabel("Iteration")
+    objective_axis.set_ylabel("Objective")
+    objective_axis.grid(True)
+    if include_legend:
+        objective_axis.legend()
     figure.tight_layout()
-    return PlotResult(figure, (axis,))
+    return _finalize_plot(
+        PlotResult(figure, axes),
+        plot_options,
+        default_filename,
+    )
 
 
 def plot_constraint_optimization_progress(
-    result: OptimizationResult, *, optimization_method: str | None = None
+    result: OptimizationResult,
+    *,
+    optimization_method: str | None = None,
+    plot_options: PlotOptions | None = None,
 ) -> PlotResult:
     """Plot objective and aggregate constraint-violation histories."""
 
     constraints = [
-        item.constraints
-        for item in result.history
-        if isinstance(item, ConstrainedIteration)
+        item.constraints for item in result.history if isinstance(item, ConstrainedIteration)
     ]
     if not constraints:
         raise ValueError("result has no constrained-iteration trace.")
@@ -423,16 +559,18 @@ def plot_constraint_optimization_progress(
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     axes[0].plot(result.objective_history[1 : len(constraints) + 1], marker="o")
     axes[0].set_ylabel("Objective")
-    axes[1].plot(
-        [float(item.violation()[0]) for item in constraints], marker="o"
-    )
+    axes[1].plot([float(item.violation()[0]) for item in constraints], marker="o")
     axes[1].set_ylabel("Aggregate constraint violation")
     for axis in axes:
         axis.set_xlabel("Iteration")
         axis.grid(True)
     figure.suptitle(optimization_method or "Constrained optimization")
     figure.tight_layout()
-    return PlotResult(figure, axes)
+    return _finalize_plot(
+        PlotResult(figure, axes),
+        plot_options,
+        "constraint_progress.png",
+    )
 
 
 def plot_point_multiobjective_optimization_results(
@@ -441,6 +579,7 @@ def plot_point_multiobjective_optimization_results(
     design_variable_names: tuple[str, ...] | None = None,
     objective_value_names: tuple[str, ...] | None = None,
     show_population: bool = True,
+    plot_options: PlotOptions | None = None,
 ) -> PlotResult:
     """Plot a Pareto archive in objective space and its first design projection."""
 
@@ -468,9 +607,7 @@ def plot_point_multiobjective_optimization_results(
     axes[0].set_ylabel(objective_names[1])
     axes[0].legend()
     dimension = result.problem.bounds.dimension
-    design_names = design_variable_names or tuple(
-        f"x_{index + 1}" for index in range(dimension)
-    )
+    design_names = design_variable_names or tuple(f"x_{index + 1}" for index in range(dimension))
     if len(design_names) != dimension:
         raise ValueError("design_variable_names must match the design dimension.")
     if dimension == 1:
@@ -483,7 +620,11 @@ def plot_point_multiobjective_optimization_results(
     for axis in axes:
         axis.grid(True)
     figure.tight_layout()
-    return PlotResult(figure, axes)
+    return _finalize_plot(
+        PlotResult(figure, axes),
+        plot_options,
+        "multiobjective_results.png",
+    )
 
 
 def plot_create_gif_video_slider(
@@ -581,6 +722,78 @@ def plot_population_progress(
         frames_per_second=frames_per_second,
         save_path=save_path,
     )
+
+
+def plot_point_gradient_progress(
+    result: OptimizationResult, *, plot_options: PlotOptions | None = None
+) -> PlotResult:
+    """Plot gradient progress with common high-level styling and export options."""
+
+    return _finalize_plot(
+        plot_gradients(result),
+        plot_options,
+        "gradient_progress.png",
+    )
+
+
+def plot_point_line_search_progress(
+    result: OptimizationResult,
+    iteration: int = -1,
+    *,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult:
+    """Plot a line-search trace with common high-level styling and export options."""
+
+    return _finalize_plot(
+        plot_line_search(result, iteration),
+        plot_options,
+        "line_search_progress.png",
+    )
+
+
+def _finalize_plot(
+    result: PlotResult, options: PlotOptions | None, default_filename: str
+) -> PlotResult:
+    """Apply local Matplotlib options and optionally save and close a figure."""
+
+    if options is None:
+        return result
+    if options.figure_options is not None:
+        result.figure.set(**dict(options.figure_options))
+    grid_mode = options.show_grid.casefold() if isinstance(options.show_grid, str) else None
+    for axis in result.axes:
+        if options.axes_options is not None:
+            axis.set(**dict(options.axes_options))
+        for line in axis.lines:
+            if options.line_options is not None:
+                line.set(**dict(options.line_options))
+        axis.tick_params(labelsize=options.axis_font_size)
+        axis.xaxis.label.set_fontsize(options.axis_font_size)
+        axis.yaxis.label.set_fontsize(options.axis_font_size)
+        axis.title.set_fontsize(options.title_font_size)
+        if grid_mode == "minor":
+            axis.minorticks_on()
+            axis.grid(True, which="both")
+        else:
+            axis.grid(
+                options.show_grid if isinstance(options.show_grid, bool) else grid_mode == "on"
+            )
+        legend = axis.get_legend()
+        if legend is not None and options.legend_options is not None:
+            legend.remove()
+            axis.legend(**dict(options.legend_options))
+    result.figure.tight_layout()
+    if options.save_path is not None:
+        target = Path(options.save_path)
+        if target.suffix == "":
+            target = target / default_filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        result.figure.savefig(
+            target, **({} if options.save_options is None else options.save_options)
+        )
+        if options.close_after_saving:
+            plt.close(result.figure)
+    return result
 
 
 def _plot_contour_and_path(result: OptimizationResult, axis: Axes, names: tuple[str, ...]) -> None:

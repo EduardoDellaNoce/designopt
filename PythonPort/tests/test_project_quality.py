@@ -102,6 +102,21 @@ class ProjectQualityTests(unittest.TestCase):
                     missing.append(f"{path}:{node.lineno} return")
         self.assertEqual(missing, [])
 
+    def test_every_public_top_level_definition_is_documented(self) -> None:
+        """Public functions, classes, protocols, and records require useful API help."""
+
+        missing: list[str] = []
+        for path in _source_files():
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in tree.body:
+                if (
+                    isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                    and not node.name.startswith("_")
+                    and ast.get_docstring(node) is None
+                ):
+                    missing.append(f"{path}:{node.lineno} {node.name}")
+        self.assertEqual(missing, [])
+
     def test_source_arguments_and_local_variables_use_snake_case(self) -> None:
         invalid: list[str] = []
         for path in _source_files():

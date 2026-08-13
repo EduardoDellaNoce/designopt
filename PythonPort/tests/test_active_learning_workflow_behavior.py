@@ -34,6 +34,7 @@ from designopt.surrogates import (
     train_bayesian_uncertainty,
     train_svm_active,
     train_top_down,
+    train_top_down_mapping,
 )
 from designopt.surrogates.models import Prediction
 
@@ -189,6 +190,58 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
                 maximum_tolerance_cutoff=0.01,
             )
 
+    def test_random_sampling_with_private_generators_is_reproducible_and_isolated(self) -> None:
+        """Explicit generators reproduce samples without touching NumPy's legacy RNG."""
+
+        np.random.seed(401)
+        legacy_before = np.random.get_state()
+        first = sample_exploration_random(
+            self.model,
+            self.box,
+            0,
+            0.25,
+            0.75,
+            20,
+            region_growth_rate=1.0,
+            rng=np.random.default_rng(41),
+        )
+        second = sample_exploration_random(
+            self.model,
+            self.box,
+            0,
+            0.25,
+            0.75,
+            {"NumberOfCandidates": 20},
+            region_growth_rate=1.0,
+            rng=np.random.default_rng(41),
+        )
+        limit_first = sample_limit_random(
+            self.model,
+            self.box,
+            0,
+            0.25,
+            0.75,
+            20,
+            region_growth_rate=1.0,
+            rng=np.random.default_rng(42),
+        )
+        limit_second = sample_limit_random(
+            self.model,
+            self.box,
+            0,
+            0.25,
+            0.75,
+            20,
+            region_growth_rate=1.0,
+            rng=np.random.default_rng(42),
+        )
+        legacy_after = np.random.get_state()
+        np.testing.assert_array_equal(first, second)
+        np.testing.assert_array_equal(limit_first, limit_second)
+        self.assertEqual(legacy_before[0], legacy_after[0])
+        np.testing.assert_array_equal(legacy_before[1], legacy_after[1])
+        self.assertEqual(legacy_before[2:], legacy_after[2:])
+
     def test_line_search_routes_find_boundaries_and_all_exploration_regions(self) -> None:
         """Line routes expose selection, direction, norm, iteration, and RNG options."""
 
@@ -312,6 +365,55 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             optimizer=optimizer,
         )
         np.testing.assert_array_equal(explored, [[0.5]])
+
+        all_infeasible = sample_exploration_optimal_acquisition(
+            self.model,
+            self.box,
+            0,
+            0.4,
+            0.6,
+            sampling_function=lambda box, count, rng: np.array([[0.8], [0.9]]),
+            batch_trial_size=2,
+            acquisition_function=lambda prediction, lower, upper, factor: prediction.mean[:, 0],
+            optimizer=optimizer,
+        )
+        np.testing.assert_array_equal(all_infeasible, [[0.9]])
+
+    def test_sampling_routes_reject_invalid_counts_parameters_and_training(self) -> None:
+        """Portable validation covers malformed acquisitions, counts, limits, and models."""
+
+        for value in (0, -1, 1.5, np.inf, np.nan, {"NumberOfCandidates": "three"}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                sample_exploration_line_search(
+                    self.model,
+                    self.box,
+                    0,
+                    0.25,
+                    0.75,
+                    value,
+                )
+        for function in (
+            sample_exploration_random,
+            sample_exploration_line_search,
+        ):
+            with self.subTest(function=function.__name__), self.assertRaisesRegex(
+                ValueError, "NumberOfCandidates"
+            ):
+                function(self.model, self.box, 0, 0.0, 1.0, {"WrongField": 1})
+        with self.assertRaisesRegex(ValueError, "ExplorationFactor"):
+            sample_limit_optimal_acquisition(
+                self.model,
+                self.box,
+                0,
+                0.0,
+                1.0,
+                {"WrongField": 1},
+            )
+        with self.assertRaisesRegex(ValueError, "must not exceed"):
+            sample_limit_random(self.model, self.box, 0, 2.0, 1.0, 1)
+        empty_model = StubSurrogate()
+        with self.assertRaisesRegex(ValueError, "fitted training data"):
+            sample_limit_random(empty_model, self.box, 0, 0.0, 1.0, 1)
 
     def test_bayesian_uncertainty_selects_one_optimized_design_per_output(self) -> None:
         """The Bayesian workflow initializes, optimizes each output, updates, and traces."""
@@ -498,6 +600,237 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(
             [record.acquisition_parameters for record in result.iterations], [2, 22]
+        )
+
+    def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping(
+        self,
+    ) -> None:
+        """The high-level facade initializes the model and forwards its options."""
+
+        mapping = RecordingMapping()
+        model_options_seen: list[Mapping[str, object]] = []
+        sampler_options_seen: list[Mapping[str, object]] = []
+
+        def model_factory(**options: object) -> StubSurrogate:
+            model_options_seen.append(options)
+            return StubSurrogate()
+
+        def initial_sampler(
+            box: Box,
+            count: int,
+            rng: np.random.Generator,
+            *,
+            marker: int,
+        ) -> FloatArray:
+            del rng
+            self.assertEqual(marker, 3)
+            self.assertEqual(count, 4)
+            np.testing.assert_array_equal(box.as_array(), [[0.4], [0.4]])
+            return np.full((count, 1), 0.4)
+
+        def limit_sampler(
+            model: StubSurrogate,
+            design_space: Box,
+            measure_index: int,
+            lower_limit: object,
+            upper_limit: object,
+            acquisition_parameters: object,
+            *,
+            rng: np.random.Generator | None,
+            common_token: int,
+            limit_token: int,
+        ) -> FloatArray:
+            del model, design_space, rng
+            self.assertEqual(measure_index, 0)
+            self.assertEqual((lower_limit, upper_limit), (0.2, 0.8))
+            self.assertEqual(acquisition_parameters, 5)
+            sampler_options_seen.append(
+                {"common_token": common_token, "limit_token": limit_token}
+            )
+            return np.array([[0.5]])
+
+        result = train_top_down_mapping(
+            mapping,
+            np.array([0.0]),
+            np.array([1.0]),
+            0.2,
+            0.8,
+            model_type="point-prediction",
+            model_factory=model_factory,
+            model_options={"constructor_token": 9},
+            new_model_initial_region=np.array([[0.4], [0.4]]),
+            new_model_initial_region_growth=0,
+            number_initial_evaluations=4,
+            measure_choice="physical-feasibility",
+            iterations=1,
+            individual_limit_cadence=2,
+            acquisition_parameters_initial=5,
+            initial_sampling_function=initial_sampler,
+            initial_sampling_options={"marker": 3},
+            sampling_limits_function=limit_sampler,
+            sampling_common_options={"common_token": 7},
+            sampling_limits_options={"limit_token": 11},
+            logging_level="off",
+            rng=np.random.default_rng(6),
+        )
+        self.assertEqual(model_options_seen, [{"constructor_token": 9}])
+        self.assertEqual(
+            sampler_options_seen,
+            [{"common_token": 7, "limit_token": 11}],
+        )
+        np.testing.assert_array_equal(result.initial_designs, [[0.4]])
+        np.testing.assert_array_equal(result.initial_performance, [[0.4]])
+        np.testing.assert_array_equal(result.initial_physical_feasibility, [[0.6]])
+        np.testing.assert_allclose(result.measures, [[0.6], [0.5]])
+        self.assertEqual(result.measure_choice, "physical-feasibility")
+        self.assertEqual(result.model_type, "point-prediction")
+        self.assertEqual(result.iterations[0].mapping_metadata, {"call": 2})
+        np.testing.assert_array_equal(result.iterations[0].performance, [[0.5]])
+
+    def test_top_down_mapping_resume_update_options_and_empty_sampling(self) -> None:
+        """Resume, acquisition-update kwargs, and no-candidate iterations are explicit."""
+
+        resumed_mapping = RecordingMapping()
+        initial = StubSurrogate().fit(
+            np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]])
+        )
+        resumed = train_top_down_mapping(
+            resumed_mapping,
+            np.array([0.0]),
+            np.array([1.0]),
+            0.2,
+            0.8,
+            model_type="point-prediction",
+            initial_model=initial,
+            iterations=0,
+            logging_level="off",
+        )
+        self.assertIs(resumed.model, initial)
+        self.assertEqual(resumed_mapping.calls, [])
+        self.assertEqual(resumed.initial_designs.shape, (0, 1))
+
+        mapping = RecordingMapping()
+
+        def sampler(
+            model: StubSurrogate,
+            design_space: Box,
+            measure_index: int,
+            lower_limit: object,
+            upper_limit: object,
+            acquisition_parameters: object,
+            *,
+            rng: np.random.Generator | None,
+        ) -> FloatArray:
+            del model, design_space, measure_index, lower_limit, upper_limit, rng
+            return np.array([[float(acquisition_parameters) / 100.0]])
+
+        updated = train_top_down_mapping(
+            mapping,
+            np.array([0.0]),
+            np.array([1.0]),
+            0.0,
+            1.0,
+            model_type="point-prediction",
+            model_factory=StubSurrogate,
+            new_model_initial_region=np.array([[0.4], [0.4]]),
+            new_model_initial_region_growth=0,
+            number_initial_evaluations=1,
+            iterations=2,
+            individual_limit_cadence=3,
+            acquisition_parameters_initial=2,
+            acquisition_parameters_update_function=(
+                lambda current, iteration, step: current + step * iteration
+            ),
+            acquisition_parameters_update_options={"step": 10},
+            sampling_limits_function=sampler,
+            logging_level="off",
+        )
+        self.assertEqual(
+            [record.acquisition_parameters for record in updated.iterations],
+            [2, 22],
+        )
+
+        empty_mapping = RecordingMapping()
+        empty = train_top_down_mapping(
+            empty_mapping,
+            np.array([0.0]),
+            np.array([1.0]),
+            0.0,
+            1.0,
+            model_type="point-prediction",
+            model_factory=StubSurrogate,
+            new_model_initial_region=np.array([[0.4], [0.4]]),
+            new_model_initial_region_growth=0,
+            number_initial_evaluations=1,
+            iterations=1,
+            sampling_limits_function=lambda *args, **kwargs: np.empty((0, 1)),
+            logging_level="off",
+        )
+        self.assertEqual(len(empty_mapping.calls), 1)
+        self.assertEqual(empty.iterations[0].selected_designs.shape, (0, 1))
+
+    def test_top_down_mapping_deduplicates_all_sampling_batches_stably(self) -> None:
+        """Duplicates within and across the five regional calls are evaluated once."""
+
+        mapping = RecordingMapping()
+
+        def limit_sampler(
+            model: StubSurrogate,
+            design_space: Box,
+            measure_index: int,
+            lower_limit: object,
+            upper_limit: object,
+            acquisition_parameters: object,
+            *,
+            rng: np.random.Generator | None,
+        ) -> FloatArray:
+            del model, design_space, measure_index, acquisition_parameters, rng
+            if lower_limit is None:
+                return np.array([[0.75], [0.5], [0.75]])
+            return np.array([[0.25], [0.5]])
+
+        def exploration_sampler(
+            model: StubSurrogate,
+            design_space: Box,
+            measure_index: int,
+            lower_limit: object,
+            upper_limit: object,
+            acquisition_parameters: object,
+            *,
+            rng: np.random.Generator | None,
+        ) -> FloatArray:
+            del model, design_space, measure_index, acquisition_parameters, rng
+            if lower_limit is None:
+                return np.array([[0.9], [0.6]])
+            if upper_limit is None:
+                return np.array([[0.1], [0.6]])
+            return np.array([[0.5], [0.6]])
+
+        result = train_top_down_mapping(
+            mapping,
+            np.array([0.0]),
+            np.array([1.0]),
+            0.2,
+            0.8,
+            model_type="point-prediction",
+            model_factory=StubSurrogate,
+            new_model_initial_region=np.array([[0.4], [0.4]]),
+            new_model_initial_region_growth=0,
+            number_initial_evaluations=1,
+            iterations=1,
+            individual_limit_cadence=1,
+            pure_exploration_cadence=1,
+            sampling_limits_function=limit_sampler,
+            sampling_exploration_function=exploration_sampler,
+            logging_level="off",
+        )
+        np.testing.assert_array_equal(
+            result.iterations[0].selected_designs,
+            [[0.75], [0.5], [0.25], [0.6], [0.9], [0.1]],
+        )
+        np.testing.assert_array_equal(
+            mapping.calls[1],
+            [[0.75], [0.5], [0.25], [0.6], [0.9], [0.1]],
         )
 
     def test_top_down_progress_plot_creates_one_figure_per_measure_iteration(self) -> None:

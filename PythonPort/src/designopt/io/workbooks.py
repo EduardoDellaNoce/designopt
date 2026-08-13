@@ -59,7 +59,7 @@ class WorkbookModelData:
 def read_workbook_model_data(
     filename: str | Path,
     *,
-    quantity_columns: Sequence[object] = (),
+    quantity_columns: Integral | Sequence[object] = (),
     has_header: bool = True,
 ) -> WorkbookModelData:
     """Read model data from a one- or two-sheet ``.xlsx`` workbook.
@@ -123,9 +123,15 @@ def read_workbook_model_data(
         workbook.close()
 
 
-def _validate_quantity_columns(value: Sequence[object]) -> tuple[int, ...]:
+def _validate_quantity_columns(value: object) -> tuple[int, ...]:
+    if isinstance(value, bool):
+        raise ValueError("quantity_columns must contain nonnegative integer indices")
+    if isinstance(value, Integral):
+        value = (value,)
     if isinstance(value, (str, bytes)):
         raise TypeError("quantity_columns must be a sequence of integers")
+    if not isinstance(value, Sequence):
+        raise TypeError("quantity_columns must be an integer or sequence of integers")
     columns = tuple(value)
     validated: list[int] = []
     for item in columns:

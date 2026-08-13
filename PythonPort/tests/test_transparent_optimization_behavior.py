@@ -31,29 +31,42 @@ from transparent_optimization import (
     ParetoSearchOptions,
     ParticleSwarmOptions,
     PatternSearchOptions,
+    PlotOptions,
     SamplingOptions,
+    SequentialOptimizationResult,
     SlpOptions,
     SqpOptions,
+    convergence_criterion_max_population_variance,
+    convergence_criterion_optimum_candidate_variance,
     differential_evolution,
+    evaluate_optimization_constraint,
     genetic_algorithm,
+    mma_subproblem,
     nondominated_mask,
     nonlinear_constraint_violation,
     optimization_constrained_local_wrapper,
     optimization_genetic_algorithm_wrapper,
+    optimization_linear_programming,
     optimization_pareto_search_wrapper,
+    optimization_pattern_search_local_wrapper,
     optimization_pattern_search_wrapper,
+    optimization_quadratic_programming,
     optimize_performance_score,
     optimize_quantities_of_interest,
     pareto_search,
     pattern_search,
+    penalty_factor_update,
     plot_constraint_optimization_progress,
     plot_create_gif_video_slider,
     plot_objective_value_progress_2d,
     plot_objective_value_progress_nd,
+    plot_point_gradient_progress,
+    plot_point_line_search_progress,
     plot_point_multiobjective_optimization_results,
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
     plot_population_progress,
+    sampling_optimization,
     sequential_linear_programming,
     solve,
     steepest_descent,
@@ -91,9 +104,7 @@ class ProblemAndDispatchTests(unittest.TestCase):
             inequality_matrix=np.array([[1.0, 1.0]]),
             inequality_rhs=np.array([1.0]),
         )
-        nonlinear = NonlinearConstraints(
-            equality=lambda points: points[:, [0]] - points[:, [1]]
-        )
+        nonlinear = NonlinearConstraints(equality=lambda points: points[:, [0]] - points[:, [1]])
         problem = OptimizationProblem.from_bounds(
             lambda points: np.sum(points**2, axis=1),
             np.array([0.25, 0.25]),
@@ -126,10 +137,7 @@ class ProblemAndDispatchTests(unittest.TestCase):
             ),
         )
         self.assertTrue(
-            np.all(
-                result.final_population[:, 0]
-                == np.rint(result.final_population[:, 0])
-            )
+            np.all(result.final_population[:, 0] == np.rint(result.final_population[:, 0]))
         )
 
     def test_dispatch_rejects_integer_local_solvers_and_runs_sampling(self) -> None:
@@ -211,9 +219,7 @@ class LoggingAndWorkflowTests(unittest.TestCase):
         assert_allclose(objective.history.objectives.reshape(-1), np.array([5.0, 25.0, 61.0]))
 
         constraints = ConstraintLogger(
-            NonlinearConstraints(
-                combined=lambda points: (points[:, [0]] - 1.0, points[:, [1]])
-            )
+            NonlinearConstraints(combined=lambda points: (points[:, [0]] - 1.0, points[:, [1]]))
         )
         constraints(np.array([[0.0, 0.5]]))
         assert_allclose(constraints.history.inequality, np.array([[-1.0]]))
@@ -264,9 +270,7 @@ class LoggingAndWorkflowTests(unittest.TestCase):
         """The score workflow returns the best physically feasible sampled design."""
 
         class Evaluator:
-            def evaluate(
-                self, samples: np.ndarray
-            ) -> tuple[np.ndarray, np.ndarray, None]:
+            def evaluate(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
                 performance = (samples[:, [0]] - 0.5) ** 2 - 0.1
                 physical = samples[:, [0]] - 0.75
                 return performance, physical, None
@@ -319,9 +323,7 @@ class PatternAndParetoSearchTests(unittest.TestCase):
             np.array([0.0]),
             np.array([0.0]),
             np.array([1.0]),
-            constraints=NonlinearConstraints(
-                inequality=lambda points: 0.5 - points[:, [0]]
-            ),
+            constraints=NonlinearConstraints(inequality=lambda points: 0.5 - points[:, [0]]),
         )
         result = solve(
             problem,
@@ -339,9 +341,7 @@ class PatternAndParetoSearchTests(unittest.TestCase):
         """The bounded population route retains both extremes of a convex front."""
 
         problem = OptimizationProblem.from_bounds(
-            lambda points: np.column_stack(
-                (points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)
-            ),
+            lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
             np.array([[0.0], [1.0]]),
             np.array([0.0]),
             np.array([1.0]),
@@ -395,6 +395,8 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             plot_point_optimization_contour_2d(problem.objective, problem.bounds),
             plot_objective_value_progress_2d(result),
             plot_objective_value_progress_nd(result),
+            plot_point_gradient_progress(result),
+            plot_point_line_search_progress(result),
         )
         for plot in plots:
             self.assertGreater(len(plot.axes), 0)
@@ -407,9 +409,7 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             np.array([0.5]),
             np.array([0.0]),
             np.array([1.0]),
-            constraints=NonlinearConstraints(
-                inequality=lambda points: points[:, [0]] - 0.75
-            ),
+            constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.75),
         )
         constrained = sequential_linear_programming(
             constrained_problem,
@@ -439,9 +439,7 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
         animation.animation._draw_was_started = True
 
         pareto_problem = OptimizationProblem.from_bounds(
-            lambda points: np.column_stack(
-                (points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)
-            ),
+            lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
             np.array([[0.0], [1.0]]),
             np.array([0.0]),
             np.array([1.0]),
@@ -519,6 +517,210 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
         self.assertTrue(np.isfinite(genetic.fun))
         self.assertTrue(np.isfinite(pattern.fun))
         self.assertEqual(pareto.fun.shape[1], 2)
+
+
+class CompletionRegressionTests(unittest.TestCase):
+    """Cover restored public workflows and option routes."""
+
+    def test_sampling_injection_receives_remaining_count_and_vectorizes_default_batch(
+        self,
+    ) -> None:
+        """Custom sampling options are forwarded and unthresholded work uses one call."""
+
+        observed: list[object] = []
+
+        def objective(points: np.ndarray) -> np.ndarray:
+            observed.append(("objective", points.shape[0]))
+            return points[:, 0] ** 2
+
+        def sampler(
+            _problem: OptimizationProblem,
+            count: int,
+            _generator: object,
+            options: object,
+        ) -> np.ndarray:
+            observed.append((count, options))
+            return np.array([[-1.0], [0.0], [1.0]])
+
+        problem = OptimizationProblem.from_bounds(
+            objective,
+            np.array([0.5]),
+            np.array([-2.0]),
+            np.array([2.0]),
+        )
+        result = sampling_optimization(
+            problem,
+            options=SamplingOptions(
+                max_evaluations=4,
+                sampling_function=sampler,
+                sampling_options={"offset": 2},
+            ),
+        )
+        self.assertEqual(observed, [(3, {"offset": 2}), ("objective", 4)])
+        self.assertEqual(result.n_iterations, 1)
+        assert_allclose(result.x, np.array([0.0]))
+
+    def test_custom_solver_supports_function_call_style_and_option_forwarding(self) -> None:
+        """Native dispatch can adapt typed problems to constrained function signatures."""
+
+        observed: list[object] = []
+
+        def custom_solver(
+            objective: object,
+            initial: np.ndarray,
+            lower: np.ndarray,
+            upper: np.ndarray,
+            constraints: object,
+            marker: str,
+            *,
+            options: object,
+        ) -> object:
+            observed.extend((objective, initial.copy(), lower.copy(), upper.copy(), constraints))
+            observed.extend((marker, options))
+            return sampling_optimization(
+                problem,
+                options=SamplingOptions(points=np.array([[0.0], [1.0]])),
+            )
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: points[:, 0] ** 2,
+            np.array([0.5]),
+            np.array([0.0]),
+            np.array([1.0]),
+            constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.8),
+        )
+        result = solve(
+            problem,
+            custom_solver,
+            call_style="constrained",
+            solver_arguments=("payload",),
+            options={"limit": 3},
+        )
+        self.assertEqual(observed[-2:], ["payload", {"limit": 3}])
+        assert_allclose(result.x, np.array([0.0]))
+
+    def test_wrappers_restore_feasible_start_logging_and_two_phase_result(self) -> None:
+        """SLSQP receives a feasible start and the combined workflow retains both phases."""
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: (points[:, 0] - 0.25) ** 2,
+            np.array([0.9]),
+            np.array([0.0]),
+            np.array([1.0]),
+        )
+        local = optimization_constrained_local_wrapper(
+            problem,
+            log_evaluations=True,
+            inequality_matrix=np.array([[1.0]]),
+            inequality_rhs=np.array([0.8]),
+            options={"maxiter": 50},
+        )
+        self.assertIsNotNone(local.objective_log)
+        self.assertLessEqual(local.x[0], 0.8 + 1e-6)
+
+        constrained = OptimizationProblem.from_bounds(
+            problem.objective,
+            np.array([0.9]),
+            np.array([0.0]),
+            np.array([1.0]),
+            constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.8),
+        )
+        combined = optimization_pattern_search_local_wrapper(
+            constrained,
+            pattern_search_options=PatternSearchOptions(max_iterations=4),
+            local_solver_options={"maxiter": 50},
+            log_evaluations=True,
+        )
+        self.assertIsInstance(combined, SequentialOptimizationResult)
+        self.assertIsNotNone(combined.objective_log)
+        self.assertTrue(np.isfinite(combined.search_result.fun))
+        self.assertTrue(np.isfinite(combined.refinement_result.fun))
+        self.assertAlmostEqual(combined.fun, 0.0, places=6)
+
+    def test_public_constraint_convergence_penalty_and_mma_helpers(self) -> None:
+        """Previously absorbed helper APIs keep their behavioral contracts."""
+
+        inequality, equality, single = evaluate_optimization_constraint(
+            lambda points, offset: points[:, [0]] - offset,
+            np.array([[0.0], [2.0]]),
+            1.0,
+        )
+        assert_allclose(inequality, np.array([[-1.0], [1.0]]))
+        self.assertEqual(equality.shape, (2, 0))
+        self.assertTrue(single)
+        self.assertEqual(penalty_factor_update(10.0, 5.0, 4), 2.5)
+        state = (
+            np.array([0.0]),
+            np.array([1.0]),
+            1.0,
+            1.0 + 1e-7,
+            np.array([[0.0], [1.0]]),
+            np.array([[0.1], [0.9]]),
+            np.array([1.0, 1.0 + 1e-7]),
+            np.array([1.2, 1.3]),
+        )
+        self.assertTrue(convergence_criterion_max_population_variance(*state))
+        self.assertTrue(convergence_criterion_optimum_candidate_variance(*state))
+
+        subproblem = mma_subproblem(
+            np.array([0.5]),
+            np.array([[1.0]]),
+            np.array([[1.0]]),
+            np.array([0.0]),
+            np.array([-2.0]),
+            np.array([2.0]),
+            np.array([-1.0]),
+            np.array([1.0]),
+            optimization_options={"maxiter": 50, "ftol": 1e-12},
+        )
+        self.assertAlmostEqual(subproblem.x[0], 0.0, places=5)
+
+    def test_callback_lp_qp_facades_and_history_controls(self) -> None:
+        """Function-based LP/QP routes recover coefficients and expose tableau policies."""
+
+        linear = optimization_linear_programming(
+            lambda points: points[:, 0],
+            np.array([0.0]),
+            np.array([0.0]),
+            np.array([2.0]),
+            lambda points: 1.0 - points[:, [0]],
+        )
+        self.assertAlmostEqual(linear.x[0], 1.0, places=7)
+        quadratic = optimization_quadratic_programming(
+            lambda points: (points[:, 0] - 1.5) ** 2,
+            np.array([0.0]),
+            np.array([-2.0]),
+            np.array([2.0]),
+            options=ActiveSetOptions(save_tableau=False),
+        )
+        self.assertAlmostEqual(quadratic.x[0], 1.5, places=7)
+        self.assertGreater(quadratic.n_iterations, 0)
+        self.assertEqual(quadratic.history, ())
+
+    def test_high_level_plot_options_style_save_and_close_locally(self) -> None:
+        """Reusable plot options route styling and automatic figure export."""
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: points[:, 0] ** 2,
+            np.array([1.0]),
+            np.array([-2.0]),
+            np.array([2.0]),
+        )
+        result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
+        with TemporaryDirectory() as folder:
+            plotted = plot_objective_value_progress_nd(
+                result,
+                plot_options=PlotOptions(
+                    save_path=folder,
+                    close_after_saving=True,
+                    line_options={"color": "tab:red", "linewidth": 3.0},
+                    axes_options={"title": "Progress"},
+                    show_grid="minor",
+                ),
+            )
+            self.assertTrue(Path(folder, "objective_progress.png").is_file())
+            self.assertEqual(plotted.axes[0].lines[0].get_color(), "tab:red")
+            self.assertFalse(plt.fignum_exists(plotted.figure.number))
 
 
 if __name__ == "__main__":

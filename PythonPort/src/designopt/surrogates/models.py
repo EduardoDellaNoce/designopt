@@ -19,6 +19,16 @@ from scipy.optimize import least_squares, minimize
 FloatArray = NDArray[np.float64]
 IntArray = NDArray[np.int64]
 NonlinearModelFunction = Callable[[FloatArray, FloatArray], FloatArray]
+GaussianKernelFunction = Callable[[FloatArray, FloatArray, FloatArray], FloatArray]
+GaussianBasisFunction = Callable[[FloatArray], FloatArray]
+GaussianKernelName = Literal[
+    "squared_exponential",
+    "exponential",
+    "matern32",
+    "matern52",
+    "rational_quadratic",
+]
+GaussianBasisName = Literal["zero", "constant", "linear", "quadratic"]
 
 
 def _matrix(value: FloatArray, name: str) -> FloatArray:
@@ -64,6 +74,41 @@ class Prediction:
             object.__setattr__(self, "standard_deviation", deviation)
 
 
+def select_prediction(
+    prediction: Prediction,
+    measure_index: int | Sequence[int] | IntArray | None = None,
+) -> Prediction:
+    """Select zero-based output measures from a prediction.
+
+    A caller can select output measures by an optional measure index.
+    Keeping selection as a shared function lets third-party Python surrogate
+    implementations retain the small ``predict(samples)`` protocol.
+    """
+
+    if measure_index is None:
+        return prediction
+    indices = np.asarray(measure_index, dtype=np.int64).reshape(-1)
+    if indices.size == 0:
+        return prediction
+    if np.any(indices < 0) or np.any(indices >= prediction.mean.shape[1]):
+        raise IndexError("measure_index contains an unavailable output column")
+    deviation = prediction.standard_deviation
+    return Prediction(
+        prediction.mean[:, indices],
+        None if deviation is None else deviation[:, indices],
+    )
+
+
+def predict_measures(
+    model: SurrogateModel,
+    design_samples: FloatArray,
+    measure_index: int | Sequence[int] | IntArray | None = None,
+) -> Prediction:
+    """Predict all or selected zero-based measures from any surrogate model."""
+
+    return select_prediction(model.predict(design_samples), measure_index)
+
+
 @runtime_checkable
 class SurrogateModel(Protocol):
     """Behavior shared by all fast-forward models."""
@@ -97,17 +142,49 @@ class LinearSurrogate:
         *,
         sample_weights: FloatArray | None = None,
     ) -> Self:
-        x, y = _training_matrices(design_samples, measures)
+        raw_x = np.asarray(design_samples, dtype=np.float64)
+        raw_y = np.asarray(measures, dtype=np.float64)
+        if raw_y.ndim == 1:
+            raw_y = raw_y[:, None]
+        if raw_x.ndim != 2 or raw_y.ndim != 2 or raw_x.shape[0] != raw_y.shape[0]:
+            raise ValueError("training data must be sample-major matrices with matching rows")
+        valid = np.all(np.isfinite(raw_x), axis=1) & np.all(np.isfinite(raw_y), axis=1)
+        x, y = raw_x[valid], raw_y[valid]
+        if x.shape[0] == 0:
+            raise ValueError("no finite training samples are available")
         design = np.column_stack((np.ones(x.shape[0]), x)) if self.include_intercept else x
         if sample_weights is not None:
-            weights = np.asarray(sample_weights, dtype=np.float64).reshape(-1)
-            if weights.shape != (x.shape[0],) or np.any(weights < 0) or not np.any(weights > 0):
-                raise ValueError(
-                    "sample_weights must be nonnegative with at least one positive entry"
+            weights = np.asarray(sample_weights, dtype=np.float64)
+            if weights.ndim == 1:
+                if weights.shape != (raw_x.shape[0],):
+                    raise ValueError("sample_weights vector must match the original sample count")
+                weights = weights[valid]
+                if np.any(~np.isfinite(weights)) or np.any(weights < 0) or not np.any(weights > 0):
+                    raise ValueError(
+                        "sample_weights must be finite, nonnegative, and contain a positive entry"
+                    )
+                root_weights = np.sqrt(weights / np.mean(weights[weights > 0]))
+                design = design * root_weights[:, None]
+                target = y * root_weights[:, None]
+            elif weights.ndim == 2:
+                if weights.shape != (raw_x.shape[0], raw_x.shape[0]):
+                    raise ValueError("sample_weights matrix must be square with one row per sample")
+                weights = weights[np.ix_(valid, valid)]
+                if np.any(~np.isfinite(weights)) or not np.allclose(weights, weights.T):
+                    raise ValueError("sample_weights matrix must be finite and symmetric")
+                eigenvalues, eigenvectors = np.linalg.eigh(weights)
+                tolerance = np.finfo(float).eps * max(weights.shape[0], 1) * max(
+                    float(np.max(np.abs(eigenvalues))), 1.0
                 )
-            root = np.sqrt(weights / np.mean(weights[weights > 0]))
-            design = design * root[:, None]
-            target = y * root[:, None]
+                if np.any(eigenvalues < -tolerance) or not np.any(eigenvalues > tolerance):
+                    raise ValueError(
+                        "sample_weights matrix must be positive semidefinite and nonzero"
+                    )
+                root_matrix = np.sqrt(np.maximum(eigenvalues, 0.0))[:, None] * eigenvectors.T
+                design = root_matrix @ design
+                target = root_matrix @ y
+            else:
+                raise ValueError("sample_weights must be a vector or square matrix")
         else:
             target = y
         self.coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
@@ -115,13 +192,23 @@ class LinearSurrogate:
         self.measures = y.copy()
         return self
 
-    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+    def update(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        *,
+        sample_weights: FloatArray | None = None,
+    ) -> Self:
         x, y = _training_matrices(design_samples, measures)
         if self.design_samples is None or self.measures is None:
-            return self.fit(x, y)
+            return self.fit(x, y, sample_weights=sample_weights)
         if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
             raise ValueError("new data dimensions must match the fitted data")
-        return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
+        return self.fit(
+            np.vstack((self.design_samples, x)),
+            np.vstack((self.measures, y)),
+            sample_weights=sample_weights,
+        )
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         if self.coefficients is None or self.design_samples is None:
@@ -164,8 +251,8 @@ class PolynomialSurrogate:
     coefficients: FloatArray | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
-        if self.degree < 0:
-            raise ValueError("degree must be nonnegative")
+        if isinstance(self.degree, bool) or not isinstance(self.degree, int) or self.degree < 0:
+            raise ValueError("degree must be a nonnegative integer")
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         x, y = _training_matrices(design_samples, measures)
@@ -636,77 +723,323 @@ class CascadeForwardSurrogate:
 
 @dataclass(slots=True)
 class GaussianProcessSurrogate:
-    """Small independent-output Gaussian process with an RBF kernel.
+    """Dependency-free multi-output Gaussian-process surrogate.
 
-    The implementation keeps Bayesian optimization available without making
-    scikit-learn a core dependency. Inputs and outputs are standardized, and a
-    single isotropic length scale and noise level are fitted by marginal
-    likelihood unless explicitly supplied.
+    The native backend supports this continuous configuration: standardization,
+    basis/mean choice, kernel choice, scalar or
+    automatic-relevance length scales, noise, hyperparameter optimization,
+    optimizer options, an observable fit-failure policy, and optional
+    A nested search over discrete basis and kernel families is not built in; this backend
+    intentionally requires those families to be selected explicitly rather
+    than pretending SciPy performs such a search.
     """
 
-    length_scale: float | None = None
+    kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
+    basis: GaussianBasisName | GaussianBasisFunction = "constant"
+    length_scale: float | Sequence[float] | None = None
     noise: float = 1e-8
-    optimize_hyperparameters: bool = True
+    standardize: bool = True
+    optimize_hyperparameters: bool | str | Sequence[str] = True
+    optimizer_method: str = "L-BFGS-B"
+    optimizer_options: Mapping[str, Any] = field(default_factory=dict)
+    length_scale_bounds: tuple[float, float] = (np.exp(-8.0), np.exp(8.0))
+    noise_bounds: tuple[float, float] = (np.exp(-25.0), 1.0)
+    rational_quadratic_alpha: float = 1.0
+    fit_failure_action: Literal["fallback", "error"] = "fallback"
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    used_fallback: tuple[bool, ...] = field(default=(), init=False)
+    fit_failures: tuple[str | None, ...] = field(default=(), init=False)
     _x_mean: FloatArray | None = field(default=None, init=False, repr=False)
     _x_scale: FloatArray | None = field(default=None, init=False, repr=False)
     _y_mean: FloatArray | None = field(default=None, init=False, repr=False)
     _y_scale: FloatArray | None = field(default=None, init=False, repr=False)
+    _basis_coefficients: FloatArray | None = field(default=None, init=False, repr=False)
     _factor: tuple[FloatArray, bool] | None = field(default=None, init=False, repr=False)
     _alpha: FloatArray | None = field(default=None, init=False, repr=False)
-    _fitted_length_scale: float | None = field(default=None, init=False)
+    _fitted_length_scale: FloatArray | None = field(default=None, init=False)
     _fitted_noise: float | None = field(default=None, init=False)
+    _fitted_kernel: str | GaussianKernelFunction | None = field(
+        default=None, init=False, repr=False
+    )
 
-    @staticmethod
-    def _kernel(left: FloatArray, right: FloatArray, length_scale: float) -> FloatArray:
-        distance_squared = np.sum((left[:, None, :] - right[None, :, :]) ** 2, axis=2)
-        return np.exp(-0.5 * distance_squared / (length_scale * length_scale))
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.noise) or self.noise < 0:
+            raise ValueError("noise must be a nonnegative finite scalar")
+        if self.fit_failure_action not in {"fallback", "error"}:
+            raise ValueError("fit_failure_action must be 'fallback' or 'error'")
+        for name, bounds in (
+            ("length_scale_bounds", self.length_scale_bounds),
+            ("noise_bounds", self.noise_bounds),
+        ):
+            if (
+                len(bounds) != 2
+                or not np.all(np.isfinite(bounds))
+                or bounds[0] <= 0
+                or bounds[0] >= bounds[1]
+            ):
+                raise ValueError(f"{name} must contain increasing positive finite values")
+        if not np.isfinite(self.rational_quadratic_alpha) or self.rational_quadratic_alpha <= 0:
+            raise ValueError("rational_quadratic_alpha must be positive and finite")
+        if not callable(self.kernel):
+            kernel_name = self.kernel.casefold().replace("_", "").replace("-", "")
+            aliases: dict[str, GaussianKernelName] = {
+                "rbf": "squared_exponential",
+                "squaredexponential": "squared_exponential",
+                "ardsquaredexponential": "squared_exponential",
+                "exponential": "exponential",
+                "ardexponential": "exponential",
+                "matern32": "matern32",
+                "ardmatern32": "matern32",
+                "matern52": "matern52",
+                "ardmatern52": "matern52",
+                "rationalquadratic": "rational_quadratic",
+                "ardrationalquadratic": "rational_quadratic",
+            }
+            if kernel_name not in aliases:
+                raise ValueError("kernel is not a supported native kernel")
+            self.kernel = aliases[kernel_name]
+        if not callable(self.basis):
+            basis_name = self.basis.casefold().replace("_", "").replace("-", "")
+            basis_aliases: dict[str, GaussianBasisName] = {
+                "none": "zero",
+                "zero": "zero",
+                "constant": "constant",
+                "linear": "linear",
+                "quadratic": "quadratic",
+                "purequadratic": "quadratic",
+            }
+            if basis_name not in basis_aliases:
+                raise ValueError(
+                    "basis must be zero, constant, linear, quadratic, or callable"
+                )
+            self.basis = basis_aliases[basis_name]
+
+    @property
+    def fitted_length_scale(self) -> FloatArray | None:
+        """Fitted scalar/ARD length scales, or ``None`` before fitting."""
+
+        return None if self._fitted_length_scale is None else self._fitted_length_scale.copy()
+
+    @property
+    def fitted_noise(self) -> float | None:
+        """Fitted diagonal noise, or ``None`` before fitting."""
+
+        return self._fitted_noise
+
+    def _initial_length_scale(self, dimension: int) -> FloatArray:
+        if self.length_scale is None:
+            return np.full(dimension, max(np.sqrt(dimension), 1.0), dtype=np.float64)
+        values = np.asarray(self.length_scale, dtype=np.float64).reshape(-1)
+        if values.size == 1:
+            values = np.full(dimension, float(values[0]), dtype=np.float64)
+        if values.shape != (dimension,) or np.any(~np.isfinite(values)) or np.any(values <= 0):
+            raise ValueError("length_scale must be positive and scalar or match the design width")
+        return values
+
+    def _basis_matrix(self, designs: FloatArray) -> FloatArray:
+        if callable(self.basis):
+            matrix = np.asarray(self.basis(designs), dtype=np.float64)
+            if matrix.ndim == 1:
+                matrix = matrix[:, None]
+        elif self.basis == "zero":
+            matrix = np.empty((designs.shape[0], 0), dtype=np.float64)
+        elif self.basis == "constant":
+            matrix = np.ones((designs.shape[0], 1), dtype=np.float64)
+        elif self.basis == "linear":
+            matrix = np.column_stack((np.ones(designs.shape[0]), designs))
+        else:
+            matrix = np.column_stack((np.ones(designs.shape[0]), designs, designs**2))
+        if matrix.ndim != 2 or matrix.shape[0] != designs.shape[0] or np.any(~np.isfinite(matrix)):
+            raise ValueError("basis callable must return a finite sample-major matrix")
+        return matrix
+
+    def _kernel_matrix(
+        self,
+        left: FloatArray,
+        right: FloatArray,
+        length_scale: FloatArray,
+        kernel: str | GaussianKernelFunction | None = None,
+    ) -> FloatArray:
+        selected = self.kernel if kernel is None else kernel
+        if callable(selected):
+            matrix = np.asarray(selected(left, right, length_scale), dtype=np.float64)
+        else:
+            scaled = (left[:, None, :] - right[None, :, :]) / length_scale
+            distance_squared = np.sum(scaled**2, axis=2)
+            distance = np.sqrt(distance_squared)
+            if selected == "squared_exponential":
+                matrix = np.exp(-0.5 * distance_squared)
+            elif selected == "exponential":
+                matrix = np.exp(-distance)
+            elif selected == "matern32":
+                scaled_distance = np.sqrt(3.0) * distance
+                matrix = (1.0 + scaled_distance) * np.exp(-scaled_distance)
+            elif selected == "matern52":
+                scaled_distance = np.sqrt(5.0) * distance
+                matrix = (
+                    1.0 + scaled_distance + 5.0 * distance_squared / 3.0
+                ) * np.exp(-scaled_distance)
+            else:
+                matrix = (
+                    1.0
+                    + distance_squared / (2.0 * self.rational_quadratic_alpha)
+                ) ** (-self.rational_quadratic_alpha)
+        if matrix.shape != (left.shape[0], right.shape[0]) or np.any(~np.isfinite(matrix)):
+            raise ValueError("kernel must return a finite left-sample by right-sample matrix")
+        return matrix
+
+    def _optimization_flags(self) -> tuple[bool, bool]:
+        if isinstance(self.optimize_hyperparameters, bool):
+            return self.optimize_hyperparameters, self.optimize_hyperparameters
+        if isinstance(self.optimize_hyperparameters, str):
+            normalized = self.optimize_hyperparameters.casefold().replace("_", "").replace("-", "")
+            if normalized in {"all", "auto"}:
+                return True, True
+            if normalized in {"none", "off"}:
+                return False, False
+            requested: Sequence[str] = (self.optimize_hyperparameters,)
+        else:
+            requested = self.optimize_hyperparameters
+        names = {
+            str(name).casefold().replace("_", "").replace("-", "")
+            for name in requested
+        }
+        recognized = {"kernelscale", "lengthscale", "sigma", "noise"}
+        unknown = names - recognized - {"basisfunction", "kernelfunction"}
+        if unknown:
+            raise ValueError(f"unrecognized hyperparameters: {sorted(unknown)}")
+        return bool(names & {"kernelscale", "lengthscale"}), bool(names & {"sigma", "noise"})
+
+    def _fit_configuration(
+        self,
+        xs: FloatArray,
+        residual: FloatArray,
+        initial_length: FloatArray,
+        initial_noise: float,
+    ) -> tuple[FloatArray, float, tuple[FloatArray, bool], FloatArray]:
+        optimize_length, optimize_noise = self._optimization_flags()
+        optimize_length = optimize_length and xs.shape[0] > 1
+        optimize_noise = optimize_noise and xs.shape[0] > 1
+        parameter_parts: list[float] = []
+        bounds: list[tuple[float, float]] = []
+        if optimize_length:
+            parameter_parts.extend(np.log(initial_length).tolist())
+            bounds.extend([tuple(np.log(self.length_scale_bounds))] * xs.shape[1])
+        if optimize_noise:
+            parameter_parts.append(float(np.log(initial_noise)))
+            bounds.append(tuple(np.log(self.noise_bounds)))
+
+        def unpack(log_parameters: FloatArray) -> tuple[FloatArray, float]:
+            cursor = 0
+            if optimize_length:
+                length = np.exp(log_parameters[: xs.shape[1]])
+                cursor = xs.shape[1]
+            else:
+                length = initial_length
+            noise = float(np.exp(log_parameters[cursor])) if optimize_noise else initial_noise
+            return np.asarray(length, dtype=np.float64), noise
+
+        def likelihood(log_parameters: FloatArray) -> float:
+            length, noise = unpack(log_parameters)
+            covariance = self._kernel_matrix(xs, xs, length)
+            covariance.flat[:: xs.shape[0] + 1] += noise
+            try:
+                factor = cho_factor(covariance, lower=True, check_finite=False)
+                alpha = cho_solve(factor, residual, check_finite=False)
+            except (np.linalg.LinAlgError, ValueError):
+                return np.inf
+            return float(
+                0.5 * np.sum(residual * alpha)
+                + residual.shape[1] * np.sum(np.log(np.diag(factor[0])))
+                + 0.5 * xs.shape[0] * residual.shape[1] * np.log(2 * np.pi)
+            )
+
+        if parameter_parts:
+            supported_methods = {
+                "nelder-mead",
+                "powell",
+                "cg",
+                "bfgs",
+                "newton-cg",
+                "l-bfgs-b",
+                "tnc",
+                "cobyla",
+                "cobyqa",
+                "slsqp",
+                "trust-constr",
+                "dogleg",
+                "trust-ncg",
+                "trust-exact",
+                "trust-krylov",
+            }
+            if self.optimizer_method.casefold() not in supported_methods:
+                raise ValueError("optimizer_method is not supported by scipy.optimize.minimize")
+            solution = minimize(
+                likelihood,
+                np.asarray(parameter_parts),
+                method=self.optimizer_method,
+                bounds=bounds,
+                options=dict(self.optimizer_options),
+            )
+            if np.any(~np.isfinite(solution.x)) or not np.isfinite(solution.fun):
+                raise RuntimeError("Gaussian-process hyperparameter optimization failed")
+            fitted_length, fitted_noise = unpack(np.asarray(solution.x, dtype=np.float64))
+        else:
+            fitted_length, fitted_noise = initial_length, initial_noise
+        covariance = self._kernel_matrix(xs, xs, fitted_length)
+        covariance.flat[:: xs.shape[0] + 1] += fitted_noise
+        factor = cho_factor(covariance, lower=True, check_finite=False)
+        alpha = cho_solve(factor, residual, check_finite=False)
+        return fitted_length, fitted_noise, factor, alpha
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         x, y = _training_matrices(design_samples, measures)
-        self._x_mean = np.mean(x, axis=0)
-        self._x_scale = np.std(x, axis=0)
+        self._x_mean = np.mean(x, axis=0) if self.standardize else np.zeros(x.shape[1])
+        self._x_scale = np.std(x, axis=0) if self.standardize else np.ones(x.shape[1])
         self._x_scale[self._x_scale <= np.finfo(float).eps] = 1.0
-        self._y_mean = np.mean(y, axis=0)
-        self._y_scale = np.std(y, axis=0)
+        self._y_mean = np.mean(y, axis=0) if self.standardize else np.zeros(y.shape[1])
+        self._y_scale = np.std(y, axis=0) if self.standardize else np.ones(y.shape[1])
         self._y_scale[self._y_scale <= np.finfo(float).eps] = 1.0
         xs = (x - self._x_mean) / self._x_scale
         ys = (y - self._y_mean) / self._y_scale
-        initial_length = self.length_scale or max(np.sqrt(x.shape[1]), 1.0)
+        basis = self._basis_matrix(xs)
+        self._basis_coefficients = (
+            np.linalg.lstsq(basis, ys, rcond=None)[0]
+            if basis.shape[1]
+            else np.empty((0, ys.shape[1]), dtype=np.float64)
+        )
+        residual = ys - basis @ self._basis_coefficients
+        initial_length = self._initial_length_scale(x.shape[1])
         initial_noise = max(self.noise, 1e-12)
-
-        def likelihood(log_parameters: FloatArray) -> float:
-            length, noise = np.exp(log_parameters)
-            covariance = self._kernel(xs, xs, float(length))
-            covariance.flat[:: x.shape[0] + 1] += float(noise)
-            try:
-                factor = cho_factor(covariance, lower=True, check_finite=False)
-                alpha = cho_solve(factor, ys, check_finite=False)
-            except np.linalg.LinAlgError:
-                return np.inf
-            return float(
-                0.5 * np.sum(ys * alpha)
-                + ys.shape[1] * np.sum(np.log(np.diag(factor[0])))
-                + 0.5 * x.shape[0] * ys.shape[1] * np.log(2 * np.pi)
+        try:
+            fitted_length, fitted_noise, factor, alpha = self._fit_configuration(
+                xs, residual, initial_length, initial_noise
             )
-
-        if self.optimize_hyperparameters and x.shape[0] > 1:
-            solution = minimize(
-                likelihood,
-                np.log([initial_length, initial_noise]),
-                method="L-BFGS-B",
-                bounds=[(-8.0, 8.0), (-25.0, 0.0)],
+            fitted_kernel: str | GaussianKernelFunction = self.kernel
+            failures: tuple[str | None, ...] = (None,) * y.shape[1]
+            fallback = (False,) * y.shape[1]
+        except Exception as error:
+            if self.fit_failure_action == "error":
+                raise RuntimeError("Gaussian-process fitting failed") from error
+            fitted_length = np.full(x.shape[1], max(np.sqrt(x.shape[1]), 1.0))
+            fitted_noise = max(1e-8, initial_noise)
+            fitted_kernel = "squared_exponential"
+            covariance = self._kernel_matrix(
+                xs, xs, fitted_length, kernel=fitted_kernel
             )
-            fitted_length, fitted_noise = np.exp(solution.x)
-        else:
-            fitted_length, fitted_noise = initial_length, initial_noise
-        covariance = self._kernel(xs, xs, float(fitted_length))
-        covariance.flat[:: x.shape[0] + 1] += float(fitted_noise)
-        self._factor = cho_factor(covariance, lower=True, check_finite=False)
-        self._alpha = cho_solve(self._factor, ys, check_finite=False)
-        self._fitted_length_scale = float(fitted_length)
+            covariance.flat[:: x.shape[0] + 1] += fitted_noise
+            factor = cho_factor(covariance, lower=True, check_finite=False)
+            alpha = cho_solve(factor, residual, check_finite=False)
+            failures = (str(error),) * y.shape[1]
+            fallback = (True,) * y.shape[1]
+        self._factor = factor
+        self._alpha = alpha
+        self._fitted_length_scale = np.asarray(fitted_length, dtype=np.float64)
         self._fitted_noise = float(fitted_noise)
+        self._fitted_kernel = fitted_kernel
+        self.fit_failures = failures
+        self.used_fallback = fallback
         self.design_samples = x.copy()
         self.measures = y.copy()
         return self
@@ -729,6 +1062,8 @@ class GaussianProcessSurrogate:
                 self._factor,
                 self._alpha,
                 self._fitted_length_scale,
+                self._basis_coefficients,
+                self._fitted_kernel,
             )
         ):
             raise RuntimeError("the surrogate has not been fitted")
@@ -737,13 +1072,20 @@ class GaussianProcessSurrogate:
         assert self._y_mean is not None and self._y_scale is not None
         assert self._factor is not None and self._alpha is not None
         assert self._fitted_length_scale is not None
+        assert self._basis_coefficients is not None
+        assert self._fitted_kernel is not None
         x = _matrix(design_samples, "design_samples")
         if x.shape[1] != self.design_samples.shape[1]:
             raise ValueError("design dimension does not match the fitted model")
         train = (self.design_samples - self._x_mean) / self._x_scale
         query = (x - self._x_mean) / self._x_scale
-        cross_covariance = self._kernel(query, train, self._fitted_length_scale)
-        normalized_mean = cross_covariance @ self._alpha
+        cross_covariance = self._kernel_matrix(
+            query, train, self._fitted_length_scale, self._fitted_kernel
+        )
+        normalized_mean = (
+            self._basis_matrix(query) @ self._basis_coefficients
+            + cross_covariance @ self._alpha
+        )
         solved = cho_solve(self._factor, cross_covariance.T, check_finite=False)
         variance = np.maximum(1.0 - np.sum(cross_covariance * solved.T, axis=1), 0.0)
         mean = normalized_mean * self._y_scale + self._y_mean

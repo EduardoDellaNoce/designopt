@@ -239,6 +239,8 @@ def plot_region(
 
 @dataclass(frozen=True, slots=True)
 class ProjectionEvaluation:
+    """Evaluated samples and labels for one two-variable projection."""
+
     dimensions: tuple[int, int]
     samples: FloatArray
     score: FloatArray
@@ -291,6 +293,8 @@ def evaluate_selective_projection(
 
 
 def plot_projection(axes: Axes, projection: ProjectionEvaluation) -> tuple[PathCollection, ...]:
+    """Plot bad, infeasible, and acceptable samples for one projection."""
+
     x, y = projection.dimensions
     bad = ~projection.is_good
     infeasible = ~projection.is_feasible
@@ -398,7 +402,7 @@ def plot_design_box_1d(
     box: object,
     *,
     color: str | None = None,
-    alpha: float = 0.2,
+    alpha: float = 0.0,
     line_width: float = 2.0,
     artist_options: Mapping[str, Any] | None = None,
 ) -> tuple[object, ...]:
@@ -420,7 +424,7 @@ def plot_design_box_2d(
     box: object,
     *,
     color: str | None = None,
-    alpha: float = 0.2,
+    alpha: float = 0.0,
     line_width: float = 2.0,
     artist_options: Mapping[str, Any] | None = None,
 ) -> tuple[object, ...]:
@@ -442,7 +446,7 @@ def plot_design_box_3d(
     box: object,
     *,
     color: str | None = None,
-    alpha: float = 0.2,
+    alpha: float = 0.0,
     line_width: float = 2.0,
     artist_options: Mapping[str, Any] | None = None,
 ) -> tuple[object, ...]:

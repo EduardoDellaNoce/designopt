@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 
 import numpy as np
@@ -58,9 +58,7 @@ ConstraintLineSearch = Callable[
     [Callable[[FloatArray], float], FloatArray, FloatArray, float], LineSearchResult
 ]
 LinearSubproblemSolver = Callable[[LinearProgram], OptimizationResult]
-QuadraticSubproblemSolver = Callable[
-    [QuadraticProgram, FloatArray], QuadraticProgrammingResult
-]
+QuadraticSubproblemSolver = Callable[[QuadraticProgram, FloatArray], QuadraticProgrammingResult]
 MmaSubproblemSolver = Callable[
     [
         Callable[[FloatArray], float],
@@ -71,6 +69,20 @@ MmaSubproblemSolver = Callable[
     ],
     FloatArray,
 ]
+
+
+def penalty_factor_update(initial_penalty: float, current_penalty: float, iteration: int) -> float:
+    """Return the toolbox's default geometric penalty-factor update.
+
+    ``initial_penalty`` and ``iteration`` remain explicit so the function can
+    be replaced by state-aware policies with the same callback contract.
+    """
+
+    del initial_penalty, iteration
+    value = float(current_penalty)
+    if value <= 0.0 or not np.isfinite(value):
+        raise ValueError("current_penalty must be finite and positive.")
+    return value / 2.0
 
 
 def _merit_value(
@@ -110,9 +122,7 @@ def _lagrangian_value(
     )
 
 
-def _initial_multipliers(
-    value: FloatArray | None, size: int, name: str
-) -> FloatArray:
+def _initial_multipliers(value: FloatArray | None, size: int, name: str) -> FloatArray:
     """Expand and validate optional initial Lagrange multipliers."""
 
     if value is None:
@@ -154,6 +164,108 @@ def _linearized_equality(
     """Evaluate a first-order equality approximation."""
 
     return initial_residual + float(gradient @ (point - center))
+
+
+def mma_subproblem(
+    initial_design: object,
+    positive_coefficients: object,
+    negative_coefficients: object,
+    constants: object,
+    lower_asymptote: object,
+    upper_asymptote: object,
+    lower_bound: object,
+    upper_bound: object,
+    equality_initial_values: object | None = None,
+    equality_gradients: object | None = None,
+    *,
+    optimization_function: Callable[..., OptimizationResult] | None = None,
+    optimization_options: Mapping[str, object] | None = None,
+) -> OptimizationResult:
+    """Solve one separable reciprocal MMA subproblem.
+
+    Row zero of the coefficient matrices defines the objective; subsequent
+    rows define inequality residuals. Equality residuals use the standard
+    first-order approximation about ``initial_design``.  A custom optimizer
+    receives the constructed :class:`OptimizationProblem` and an ``options``
+    keyword, matching the package's native solver convention.
+    """
+
+    initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
+    bounds = Bounds(
+        np.asarray(lower_bound, dtype=np.float64),
+        np.asarray(upper_bound, dtype=np.float64),
+    )
+    if initial.size != bounds.dimension:
+        raise ValueError("initial_design and subproblem bounds have incompatible dimensions.")
+    lower = np.asarray(lower_asymptote, dtype=np.float64).reshape(-1)
+    upper = np.asarray(upper_asymptote, dtype=np.float64).reshape(-1)
+    if lower.size != initial.size or upper.size != initial.size:
+        raise ValueError("asymptotes must contain one value per design variable.")
+    if np.any(lower >= bounds.lower) or np.any(upper <= bounds.upper):
+        raise ValueError("subproblem bounds must lie strictly inside the asymptotes.")
+    positive = np.asarray(positive_coefficients, dtype=np.float64)
+    negative = np.asarray(negative_coefficients, dtype=np.float64)
+    if positive.ndim == 1:
+        positive = positive.reshape(1, -1)
+    if negative.ndim == 1:
+        negative = negative.reshape(1, -1)
+    constant = np.asarray(constants, dtype=np.float64).reshape(-1)
+    expected = (constant.size, initial.size)
+    if positive.shape != expected or negative.shape != expected or constant.size < 1:
+        raise ValueError("MMA coefficient arrays have incompatible shapes.")
+    if not all(np.all(np.isfinite(value)) for value in (positive, negative, constant)):
+        raise ValueError("MMA coefficients must contain only finite values.")
+
+    equality_values = (
+        np.empty(0, dtype=np.float64)
+        if equality_initial_values is None
+        else np.asarray(equality_initial_values, dtype=np.float64).reshape(-1)
+    )
+    equality_matrix = (
+        np.empty((0, initial.size), dtype=np.float64)
+        if equality_gradients is None
+        else np.asarray(equality_gradients, dtype=np.float64)
+    )
+    if equality_matrix.ndim == 1 and equality_matrix.size:
+        equality_matrix = equality_matrix.reshape(1, -1)
+    if equality_matrix.shape != (equality_values.size, initial.size):
+        raise ValueError("equality values and gradients have incompatible shapes.")
+
+    def approximations(points: FloatArray) -> FloatArray:
+        return np.asarray(
+            np.sum(
+                positive[None, :, :] / (upper - points[:, None, :])
+                + negative[None, :, :] / (points[:, None, :] - lower),
+                axis=2,
+            )
+            + constant,
+            dtype=np.float64,
+        )
+
+    def objective(points: FloatArray) -> FloatArray:
+        return approximations(points)[:, 0]
+
+    def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        inequality = approximations(points)[:, 1:]
+        equality = equality_values + (points - initial) @ equality_matrix.T
+        return inequality, equality
+
+    problem = OptimizationProblem(
+        objective=objective,
+        initial_design=initial,
+        bounds=bounds,
+        constraints=NonlinearConstraints(combined=combined),
+        name="mma_subproblem",
+    )
+    keyword_options = {} if optimization_options is None else dict(optimization_options)
+    if optimization_function is None:
+        from transparent_optimization.adapters import scipy_minimize
+
+        return scipy_minimize(problem, method="SLSQP", options=keyword_options)
+    result = optimization_function(problem, options=keyword_options)
+    if not isinstance(result, OptimizationResult):
+        raise TypeError("optimization_function must return an OptimizationResult.")
+    return result
 
 
 def _penalized_values(
@@ -232,9 +344,7 @@ def sequential_linear_programming(
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
         objective_gradient = _objective_gradient(evaluator.scalar, current, gradient_function)
-        inequality_jacobian, equality_jacobian = _jacobians(
-            problem, current, jacobian_function
-        )
+        inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
         feasible_step: FloatArray | None = None
         next_constraints: ConstraintValues | None = None
         trial_move = move_limit
@@ -405,9 +515,7 @@ def sequential_quadratic_programming(
             )
             if hessian.shape != (dimension, dimension) or not np.all(np.isfinite(hessian)):
                 raise ValueError("hessian_function must return a finite square variable matrix.")
-        inequality_jacobian, equality_jacobian = _jacobians(
-            problem, current, jacobian_function
-        )
+        inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
         qp = QuadraticProgram(
             quadratic=0.5 * hessian,
             linear=gradient,
@@ -546,9 +654,7 @@ def method_of_moving_asymptotes(
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
         objective_gradient = _objective_gradient(evaluator.scalar, current, gradient_function)
-        inequality_jacobian, equality_jacobian = _jacobians(
-            problem, current, jacobian_function
-        )
+        inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
         values = np.concatenate(([current_fun], current_constraints.inequality.reshape(-1)))
         derivatives = np.vstack((objective_gradient, inequality_jacobian))
         if iteration > 2:
@@ -743,9 +849,7 @@ def penalty_barrier(
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
-        update = options.update or (
-            lambda _initial, current_factor, _iteration: current_factor / 2.0
-        )
+        update = options.update or penalty_factor_update
         factor = float(update(options.initial_penalty_factor, factor, iteration))
         if factor <= 0.0 or not np.isfinite(factor):
             raise ValueError("penalty update must return a finite positive value.")
@@ -835,9 +939,7 @@ def _constrained_has_converged(
     require_feasible: bool,
 ) -> bool:
     if convergence_function is not None:
-        return bool(
-            convergence_function(previous_fun, next_fun, constraints, iteration, tolerance)
-        )
+        return bool(convergence_function(previous_fun, next_fun, constraints, iteration, tolerance))
     objective_converged = abs(next_fun - previous_fun) <= tolerance
     return objective_converged and (
         not require_feasible or bool(constraints.feasible(tolerance)[0])

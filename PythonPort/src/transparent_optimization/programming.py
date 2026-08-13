@@ -6,11 +6,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import linprog
 
+from transparent_optimization.evaluation import evaluate_optimization_constraint
 from transparent_optimization.options import ActiveSetOptions, SimplexOptions
 from transparent_optimization.problem import (
     BoolArray,
@@ -126,6 +128,235 @@ class QuadraticProgram:
         object.__setattr__(self, "inequality_rhs", _rhs(self.inequality_rhs, inequality.shape[0]))
         object.__setattr__(self, "equality_matrix", equality)
         object.__setattr__(self, "equality_rhs", _rhs(self.equality_rhs, equality.shape[0]))
+
+
+def optimization_linear_programming(
+    objective_function: Callable[..., object],
+    initial_design: object,
+    lower_bound: object,
+    upper_bound: object,
+    constraint_function: Callable[..., object] | None = None,
+    *,
+    objective_options: Mapping[str, object] | None = None,
+    constraint_options: Mapping[str, object] | None = None,
+    options: SimplexOptions | None = None,
+    validate_model: bool = True,
+    validation_tolerance: float = 1e-8,
+) -> LinearProgrammingResult:
+    """Recover an affine callback problem and solve it with two-phase simplex."""
+
+    initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
+    bounds = Bounds(
+        np.asarray(lower_bound, dtype=np.float64), np.asarray(upper_bound, dtype=np.float64)
+    )
+    if initial.size != bounds.dimension:
+        raise ValueError("initial_design and bounds have incompatible dimensions.")
+    objective_kwargs = {} if objective_options is None else dict(objective_options)
+    constraint_kwargs = {} if constraint_options is None else dict(constraint_options)
+    linear, constant = _extract_affine_callback(
+        objective_function, bounds.dimension, objective_kwargs
+    )
+    if linear.shape[0] != 1:
+        raise ValueError("objective_function must return one scalar per sample.")
+    inequality, inequality_constant, equality, equality_constant = _extract_constraints(
+        constraint_function, bounds.dimension, constraint_kwargs
+    )
+    program = LinearProgram(
+        linear=linear[0],
+        constant=float(constant[0]),
+        bounds=bounds,
+        inequality_matrix=inequality,
+        inequality_rhs=-inequality_constant,
+        equality_matrix=equality,
+        equality_rhs=-equality_constant,
+    )
+    if validate_model:
+        _validate_callback_program(
+            objective_function,
+            constraint_function,
+            program,
+            objective_kwargs,
+            constraint_kwargs,
+            validation_tolerance,
+        )
+    return solve_linear_program(program, options=options)
+
+
+def optimization_quadratic_programming(
+    objective_function: Callable[..., object],
+    initial_design: object,
+    lower_bound: object,
+    upper_bound: object,
+    constraint_function: Callable[..., object] | None = None,
+    *,
+    objective_options: Mapping[str, object] | None = None,
+    constraint_options: Mapping[str, object] | None = None,
+    options: ActiveSetOptions | None = None,
+    validate_model: bool = True,
+    validation_tolerance: float = 1e-8,
+) -> QuadraticProgrammingResult:
+    """Recover a quadratic callback problem and solve it by active set."""
+
+    initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
+    bounds = Bounds(
+        np.asarray(lower_bound, dtype=np.float64), np.asarray(upper_bound, dtype=np.float64)
+    )
+    if initial.size != bounds.dimension:
+        raise ValueError("initial_design and bounds have incompatible dimensions.")
+    objective_kwargs = {} if objective_options is None else dict(objective_options)
+    constraint_kwargs = {} if constraint_options is None else dict(constraint_options)
+    quadratic, linear, constant = _extract_quadratic_callback(
+        objective_function, bounds.dimension, objective_kwargs
+    )
+    if quadratic.shape[0] != 1:
+        raise ValueError("objective_function must return one scalar per sample.")
+    inequality, inequality_constant, equality, equality_constant = _extract_constraints(
+        constraint_function, bounds.dimension, constraint_kwargs
+    )
+    program = QuadraticProgram(
+        quadratic=quadratic[0],
+        linear=linear[0],
+        constant=float(constant[0]),
+        bounds=bounds,
+        inequality_matrix=inequality,
+        inequality_rhs=-inequality_constant,
+        equality_matrix=equality,
+        equality_rhs=-equality_constant,
+    )
+    if validate_model:
+        _validate_callback_program(
+            objective_function,
+            constraint_function,
+            program,
+            objective_kwargs,
+            constraint_kwargs,
+            validation_tolerance,
+        )
+    return solve_quadratic_program(program, initial, options=options)
+
+
+def _callback_matrix(
+    function: Callable[..., object], points: FloatArray, options: Mapping[str, object]
+) -> FloatArray:
+    values = np.asarray(function(points, **dict(options)), dtype=np.float64)
+    if values.ndim == 0:
+        if points.shape[0] != 1:
+            raise ValueError("callback returned one value for multiple samples.")
+        values = values.reshape(1, 1)
+    elif values.ndim == 1:
+        values = (
+            values.reshape(points.shape[0], 1)
+            if values.size == points.shape[0]
+            else values.reshape(1, -1)
+        )
+    if values.ndim != 2 or values.shape[0] != points.shape[0]:
+        raise ValueError("callback must return one row per sample.")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("callback returned non-finite values.")
+    return values
+
+
+def _extract_affine_callback(
+    function: Callable[..., object], dimension: int, options: Mapping[str, object]
+) -> tuple[FloatArray, FloatArray]:
+    points = np.vstack((np.zeros((1, dimension)), np.eye(dimension)))
+    values = _callback_matrix(function, points, options)
+    return (values[1:] - values[0]).T, values[0].copy()
+
+
+def _extract_quadratic_callback(
+    function: Callable[..., object], dimension: int, options: Mapping[str, object]
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    points: list[FloatArray] = [np.zeros(dimension)]
+    for index in range(dimension):
+        positive = np.zeros(dimension)
+        positive[index] = 1.0
+        points.extend((positive, -positive))
+    pairs: list[tuple[int, int]] = []
+    for first in range(dimension - 1):
+        for second in range(first + 1, dimension):
+            point = np.zeros(dimension)
+            point[[first, second]] = 1.0
+            points.append(point)
+            pairs.append((first, second))
+    values = _callback_matrix(function, np.asarray(points), options)
+    output_count = values.shape[1]
+    constant = values[0].copy()
+    linear = np.empty((output_count, dimension), dtype=np.float64)
+    quadratic = np.zeros((output_count, dimension, dimension), dtype=np.float64)
+    positive_values = np.empty((dimension, output_count), dtype=np.float64)
+    cursor = 1
+    for index in range(dimension):
+        positive, negative = values[cursor], values[cursor + 1]
+        cursor += 2
+        positive_values[index] = positive
+        linear[:, index] = (positive - negative) / 2.0
+        quadratic[:, index, index] = (positive + negative) / 2.0 - constant
+    for first, second in pairs:
+        cross = values[cursor] - positive_values[first] - positive_values[second] + constant
+        cursor += 1
+        quadratic[:, first, second] = cross / 2.0
+        quadratic[:, second, first] = cross / 2.0
+    return quadratic, linear, constant
+
+
+def _extract_constraints(
+    function: Callable[..., object] | None,
+    dimension: int,
+    options: Mapping[str, object],
+) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+    if function is None:
+        empty_matrix = np.empty((0, dimension), dtype=np.float64)
+        empty_vector = np.empty(0, dtype=np.float64)
+        return empty_matrix, empty_vector, empty_matrix.copy(), empty_vector.copy()
+
+    def inequality(points: FloatArray, **kwargs: object) -> FloatArray:
+        return evaluate_optimization_constraint(function, points, **kwargs)[0]
+
+    def equality(points: FloatArray, **kwargs: object) -> FloatArray:
+        return evaluate_optimization_constraint(function, points, **kwargs)[1]
+
+    inequality_linear, inequality_constant = _extract_affine_callback(
+        inequality, dimension, options
+    )
+    equality_linear, equality_constant = _extract_affine_callback(equality, dimension, options)
+    return inequality_linear, inequality_constant, equality_linear, equality_constant
+
+
+def _validate_callback_program(
+    objective: Callable[..., object],
+    constraints: Callable[..., object] | None,
+    program: LinearProgram | QuadraticProgram,
+    objective_options: Mapping[str, object],
+    constraint_options: Mapping[str, object],
+    tolerance: float,
+) -> None:
+    if tolerance < 0.0 or not np.isfinite(tolerance):
+        raise ValueError("validation_tolerance must be finite and nonnegative.")
+    dimension = program.bounds.dimension
+    base = np.linspace(-0.73, 0.91, dimension)
+    points = np.vstack((base, -0.41 * base + 0.19, 1.37 * base - 0.23))
+    actual = _callback_matrix(objective, points, objective_options)[:, 0]
+    predicted = points @ program.linear + program.constant
+    if isinstance(program, QuadraticProgram):
+        predicted += np.einsum("ni,ij,nj->n", points, program.quadratic, points)
+    if not np.allclose(actual, predicted, rtol=tolerance, atol=tolerance):
+        raise ValueError("objective_function is not of the requested polynomial degree.")
+    if constraints is None:
+        return
+    inequality, equality, _ = evaluate_optimization_constraint(
+        constraints, points, **dict(constraint_options)
+    )
+    expected_inequality = points @ np.asarray(program.inequality_matrix).T - np.asarray(
+        program.inequality_rhs
+    )
+    expected_equality = points @ np.asarray(program.equality_matrix).T - np.asarray(
+        program.equality_rhs
+    )
+    if not np.allclose(inequality, expected_inequality, rtol=tolerance, atol=tolerance):
+        raise ValueError("inequality constraints are not affine.")
+    if not np.allclose(equality, expected_equality, rtol=tolerance, atol=tolerance):
+        raise ValueError("equality constraints are not affine.")
 
 
 def solve_linear_program(
@@ -899,9 +1130,20 @@ def solve_quadratic_program(
             + program.linear @ next_point
             + program.constant
         )
-        history.append(
-            IterationRecord(iteration=iteration, best_x=next_point.copy(), best_fun=objective)
-        )
+        if options.save_tableau:
+            history.append(
+                IterationRecord(
+                    iteration=iteration,
+                    best_x=next_point.copy(),
+                    best_fun=objective,
+                )
+            )
+        if options.print_tableau:
+            active_indices = np.flatnonzero(active).tolist()
+            print(
+                f"active-set iteration {iteration}: objective={objective:.12g}, "
+                f"active={active_indices}"
+            )
         current = next_point
         if status is OptimizationStatus.OPTIMAL:
             break
@@ -930,7 +1172,7 @@ def solve_quadratic_program(
         status=status,
         success=status is OptimizationStatus.OPTIMAL,
         message=message,
-        n_iterations=len(history),
+        n_iterations=iteration,
         counts=EvaluationCounts(),
         initial_x=initial.copy(),
         initial_fun=float(

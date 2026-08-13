@@ -46,7 +46,9 @@ from designopt.surrogates.models import (
     PolynomialSurrogate,
     Prediction,
     SurrogateModel,
+    predict_measures,
     quadratic_response,
+    select_prediction,
 )
 from designopt.surrogates.plotting import (
     plot_cross_validation_predictions,
@@ -95,9 +97,11 @@ from designopt.surrogates.top_down import (
     TopDownIteration,
     normal_direction_sampler,
     train_top_down,
+    train_top_down_mapping,
     uniform_candidate_sampler,
 )
 from designopt.surrogates.validation import (
+    CrossValidationFold,
     CrossValidationResult,
     UncertaintyScoreSearchResult,
     UncertaintyThresholdResult,
@@ -127,6 +131,7 @@ __all__: list[str] = [
     "ClassificationModel",
     "ClassificationPrediction",
     "ClassificationTrainer",
+    "CrossValidationFold",
     "CrossValidationResult",
     "DirectionSampler",
     "DirectionSamplingFunction",
@@ -171,6 +176,7 @@ __all__: list[str] = [
     "plot_data_scatter_full",
     "plot_surrogate_sections",
     "plot_top_down_iteration_progress",
+    "predict_measures",
     "quadratic_response",
     "random_initial_point_selector",
     "regression_metrics",
@@ -183,6 +189,7 @@ __all__: list[str] = [
     "sample_limit_random",
     "scipy_internal_acquisition_optimizer",
     "scipy_uncertainty_optimizer",
+    "select_prediction",
     "stepwise_linear_surrogate",
     "svm_regression_surrogate",
     "train_active",
@@ -190,6 +197,7 @@ __all__: list[str] = [
     "train_svm_active",
     "train_svm_classifier",
     "train_top_down",
+    "train_top_down_mapping",
     "uniform_box_sampler",
     "uniform_candidate_sampler",
     "uniform_design_box_sampler",

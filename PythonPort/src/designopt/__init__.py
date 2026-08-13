@@ -19,13 +19,23 @@ from designopt.core import (
     SurrogateMappingOutput,
 )
 from designopt.solution_spaces import (
+    Box,
+    BoxSsoOptions,
+    ComponentSsoOptions,
+    XRayDomain,
+    XRaySession,
+    optimize_box,
+    optimize_components,
     sso_stochastic_options,
 )
 
 __all__: list[str] = [
     "BottomUpMapping",
+    "Box",
+    "BoxSsoOptions",
     "CallableMapping",
     "CallableMappingOutput",
+    "ComponentSsoOptions",
     "ContinuousMappingSetup",
     "ContinuousVariableMapping",
     "DesignEvaluation",
@@ -35,6 +45,10 @@ __all__: list[str] = [
     "MappingResult",
     "SurrogateMapping",
     "SurrogateMappingOutput",
+    "XRayDomain",
+    "XRaySession",
+    "optimize_box",
+    "optimize_components",
     "sso_stochastic_options",
 ]
 

@@ -111,9 +111,32 @@ class WorkbookDataTests(unittest.TestCase):
         self.assertEqual(data.design_variable_names, ("B",))
         self.assertEqual(data.measure_names, ("C", "A"))
 
+    def test_scalar_quantity_column_and_heterogeneous_cells_are_supported(self) -> None:
+        """A scalar column selects one measure and conversion remains columnwise."""
+
+        workbook = _FakeWorkbook(
+            [_FakeWorksheet((("A", "B", "C"), (1, "3", True), (2, "bad", False)))]
+        )
+        module = _openpyxl_module(workbook)
+        with patch.dict(sys.modules, {"openpyxl": module}):
+            data = read_workbook_model_data("unused.xlsx", quantity_columns=1)
+        assert_allclose(data.design_samples, [[1.0, 1.0], [2.0, 0.0]])
+        assert_allclose(data.measure_samples[0], [3.0])
+        self.assertTrue(np.isnan(data.measure_samples[1, 0]))
+
     def test_quantity_validation_precedes_optional_import(self) -> None:
-        with self.assertRaises(ValueError):
-            read_workbook_model_data("unused.xlsx", quantity_columns=(1, 1))
+        for value in (-1, 1.5, np.nan, np.inf, 1 + 1j, "1", (1, 1)):
+            with self.subTest(value=value), self.assertRaises((TypeError, ValueError)):
+                read_workbook_model_data("unused.xlsx", quantity_columns=value)  # type: ignore[arg-type]
+
+    def test_out_of_range_quantity_column_is_rejected_and_workbook_closed(self) -> None:
+        """Workbook-dependent shape validation retains resource cleanup."""
+
+        workbook = _FakeWorkbook([_FakeWorksheet((("A", "B"), (1, 2)))])
+        module = _openpyxl_module(workbook)
+        with patch.dict(sys.modules, {"openpyxl": module}), self.assertRaises(ValueError):
+            read_workbook_model_data("unused.xlsx", quantity_columns=2)
+        self.assertTrue(workbook.closed)
 
     def test_three_sheets_are_rejected_and_closed(self) -> None:
         workbook = _FakeWorkbook([_FakeWorksheet(()) for _ in range(3)])
@@ -202,6 +225,32 @@ class ClassifierPlotTests(unittest.TestCase):
             support_vectors=samples_3d[[2]],
         )
         self.assertEqual(len(artists_3d), 3)
+
+    def test_training_plot_option_precedence_and_support_coordinates(self) -> None:
+        """Per-series styles override overall styles without moving support vectors."""
+
+        self.addCleanup(plt.close, "all")
+        samples = np.array([[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]])
+        labels = np.array([False, True, True])
+        support = np.array([[10.0, 20.0], [12.0, 23.0]])
+        _, axes = plt.subplots()
+        true_artist, false_artist, support_artist = plot_classifier_training_data_2d(
+            axes,
+            _PlanarClassifier(),
+            samples,
+            labels,
+            support_vectors=support,
+            overall_options={"marker": "x"},
+            true_options={"color": (0.25, 0.5, 0.75)},
+            support_options={"markersize": 9},
+        )
+        assert_allclose(true_artist.get_xdata(), [1.0, 3.0])
+        assert_allclose(false_artist.get_xdata(), [0.0])
+        assert_allclose(support_artist.get_xdata(), [10.0, 12.0])
+        assert_allclose(support_artist.get_ydata(), [20.0, 23.0])
+        self.assertEqual(true_artist.get_marker(), "x")
+        assert_allclose(true_artist.get_color(), [0.25, 0.5, 0.75])
+        self.assertEqual(support_artist.get_markersize(), 9)
 
 
 if __name__ == "__main__":

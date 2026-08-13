@@ -30,12 +30,16 @@ def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
 
 @dataclass(frozen=True, slots=True)
 class RegionClassification:
+    """Inclusive region-membership mask and signed or ranked score."""
+
     is_inside: BoolArray
     score: FloatArray
 
 
 @runtime_checkable
 class CandidateRegion(Protocol):
+    """Portable geometry protocol shared by all component candidate regions."""
+
     @property
     def bounds(self) -> Box: ...
 
@@ -55,6 +59,8 @@ class CandidateRegion(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class RegionDefinition:
+    """Samples and membership/shape labels retained as region evidence."""
+
     samples: FloatArray
     is_inside: BoolArray
     is_shape: BoolArray | None = None
@@ -74,6 +80,8 @@ class RegionDefinition:
 
 @dataclass(frozen=True, slots=True)
 class BoundingBoxRegion:
+    """Axis-aligned candidate region bounded by a containing design space."""
+
     bounds: Box
     box: Box | None = None
     definition: RegionDefinition | None = None
@@ -145,6 +153,8 @@ class BoundingBoxRegion:
 
 @dataclass(frozen=True, slots=True)
 class ConvexHullRegion:
+    """Convex candidate region represented by vertices and facet equations."""
+
     bounds: Box
     vertices: FloatArray
     equations: FloatArray
@@ -278,6 +288,8 @@ class ConvexHullRegion:
 
 @dataclass(frozen=True, slots=True)
 class PlanarCut:
+    """One normalized inward-facing half-space cut."""
+
     anchor: FloatArray
     inward_normal: FloatArray
     normalization: FloatArray
@@ -370,6 +382,8 @@ def prune_planar_cuts(
 
 @dataclass(frozen=True, slots=True)
 class PlanarRegion:
+    """Candidate region formed by a design box and a sequence of planar cuts."""
+
     bounds: Box
     cuts: tuple[PlanarCut, ...] = ()
     definition: RegionDefinition | None = None
@@ -592,6 +606,8 @@ class PlanarRegion:
 
 @dataclass(frozen=True, slots=True)
 class CornerCut:
+    """Axis-aligned corner-removal anchor and orientation."""
+
     anchor: FloatArray
     corner_direction: BoolArray
 
@@ -645,6 +661,8 @@ def prune_corner_cuts(
 
 @dataclass(frozen=True, slots=True)
 class CornerRemovalRegion:
+    """Candidate region formed by removing oriented corner boxes."""
+
     bounds: Box
     cuts: tuple[CornerCut, ...] = ()
     definition: RegionDefinition | None = None
@@ -848,6 +866,8 @@ class CornerRemovalRegion:
 
 @dataclass(frozen=True, slots=True)
 class CombinedRegion:
+    """Cartesian product of independently indexed component regions."""
+
     regions: tuple[CandidateRegion, ...]
 
     def __post_init__(self) -> None:
@@ -893,6 +913,8 @@ class CombinedRegion:
 
 @dataclass(frozen=True, slots=True)
 class ComponentLayout:
+    """Validated disjoint zero-based indices for componentwise sampling."""
+
     indices: tuple[IntArray, ...]
     dimension: int
     require_complete: bool = True
@@ -917,6 +939,8 @@ class ComponentLayout:
 
 @dataclass(frozen=True, slots=True)
 class SamplingResult:
+    """Generated feasible samples and padding-generation diagnostics."""
+
     samples: FloatArray
     padding_samples: FloatArray
     attempted_count: int
@@ -1382,6 +1406,8 @@ def _selection_distance_config(
 
 
 def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
+    """Return all Boolean corner orientations for a nonnegative dimension."""
+
     return tuple(
         np.asarray(values, dtype=bool)
         for values in product((False, True), repeat=dimension)

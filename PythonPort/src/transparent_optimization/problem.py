@@ -233,17 +233,13 @@ class LinearConstraints:
     tolerance: float = 1e-6
 
     def __post_init__(self) -> None:
-        if isinstance(self.dimension, bool) or not isinstance(
-            self.dimension, (int, np.integer)
-        ):
+        if isinstance(self.dimension, bool) or not isinstance(self.dimension, (int, np.integer)):
             raise TypeError("dimension must be an integer.")
         if self.dimension < 1:
             raise ValueError("dimension must be a positive integer.")
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("constraint tolerance must be finite and nonnegative.")
-        inequality = _constraint_matrix(
-            self.inequality_matrix, self.dimension, "inequality_matrix"
-        )
+        inequality = _constraint_matrix(self.inequality_matrix, self.dimension, "inequality_matrix")
         equality = _constraint_matrix(self.equality_matrix, self.dimension, "equality_matrix")
         object.__setattr__(self, "inequality_matrix", inequality)
         object.__setattr__(

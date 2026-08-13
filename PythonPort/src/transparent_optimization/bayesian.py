@@ -304,9 +304,8 @@ def bayesian_optimization(
     model = _train_model(points, objectives, options, model_trainer)
     history: list[BayesianIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
-    acquisition: AcquisitionFunction = (
-        acquisition_function
-        or (probability_of_improvement if use_probability_of_improvement else expected_improvement)
+    acquisition: AcquisitionFunction = acquisition_function or (
+        probability_of_improvement if use_probability_of_improvement else expected_improvement
     )
     exploration = options.initial_exploration
     for iteration in range(1, options.max_iterations + 1):
@@ -317,9 +316,7 @@ def bayesian_optimization(
             exploration = (
                 exploration / 2.0
                 if exploration_update is None
-                else float(
-                    exploration_update(options.initial_exploration, exploration, iteration)
-                )
+                else float(exploration_update(options.initial_exploration, exploration, iteration))
             )
             if exploration < 0.0 or not np.isfinite(exploration):
                 raise ValueError("exploration_update must return a finite nonnegative value.")
@@ -333,9 +330,7 @@ def bayesian_optimization(
         candidate_points = np.empty_like(trial_points)
         improvements = np.empty(options.trial_batch_size)
         bounds = list(zip(problem.bounds.lower, problem.bounds.upper, strict=True))
-        constraint_models = _constraint_models(
-            constraints, points, options, model_trainer
-        )
+        constraint_models = _constraint_models(constraints, points, options, model_trainer)
         for index, start in enumerate(trial_points):
             scipy_constraints: list[dict[str, object]] = []
             if problem.constraints is not None:
@@ -412,9 +407,7 @@ def bayesian_optimization(
                     dtype=np.float64,
                 )
                 if candidate.shape != start.shape or not np.all(np.isfinite(candidate)):
-                    raise ValueError(
-                        "acquisition_optimizer must return one finite design vector."
-                    )
+                    raise ValueError("acquisition_optimizer must return one finite design vector.")
             candidate_points[index] = np.clip(candidate, problem.bounds.lower, problem.bounds.upper)
             improvements[index] = float(
                 acquisition(candidate_points[index], model, best_fun, exploration)[0]
@@ -586,9 +579,7 @@ def _bayesian_samples(
     samples = (
         generator.uniform(bounds.lower, bounds.upper, size=(count, bounds.dimension))
         if sampling_function is None
-        else np.asarray(
-            sampling_function(bounds, count, generator, phase), dtype=np.float64
-        )
+        else np.asarray(sampling_function(bounds, count, generator, phase), dtype=np.float64)
     )
     if samples.shape != (count, bounds.dimension) or not np.all(np.isfinite(samples)):
         raise ValueError(

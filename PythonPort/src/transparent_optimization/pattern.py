@@ -43,9 +43,7 @@ def pattern_search(
     initial_x = current.copy()
     mesh_size = options.initial_mesh_size
     history: list[PatternSearchIteration] = []
-    constraint_tolerance = (
-        0.0 if problem.constraints is None else problem.constraints.tolerance
-    )
+    constraint_tolerance = 0.0 if problem.constraints is None else problem.constraints.tolerance
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
 
@@ -117,9 +115,7 @@ def pattern_search(
             )
         )
         mesh_size *= (
-            options.mesh_expansion
-            if accepted_index is not None
-            else options.mesh_contraction
+            options.mesh_expansion if accepted_index is not None else options.mesh_contraction
         )
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
@@ -134,11 +130,7 @@ def pattern_search(
             message = "Maximum objective evaluations reached."
             break
 
-    feasible = bool(
-        current_constraints.feasible(
-            constraint_tolerance
-        )[0]
-    )
+    feasible = bool(current_constraints.feasible(constraint_tolerance)[0])
     if not feasible and status in (
         OptimizationStatus.CONVERGED,
         OptimizationStatus.MAX_ITERATIONS,
@@ -165,9 +157,7 @@ def pattern_search(
     )
 
 
-def _poll_points(
-    problem: OptimizationProblem, current: FloatArray, mesh_size: float
-) -> FloatArray:
+def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: float) -> FloatArray:
     """Return unique bounded positive and negative coordinate polls."""
 
     scale = mesh_size * problem.bounds.width
@@ -208,9 +198,7 @@ def _improves(
         return candidate_feasible
     if candidate_feasible:
         return candidate_fun < current_fun - objective_tolerance
-    candidate_violation = float(
-        candidate_constraints.violation(constraint_tolerance)[0]
-    )
+    candidate_violation = float(candidate_constraints.violation(constraint_tolerance)[0])
     current_violation = float(current_constraints.violation(constraint_tolerance)[0])
     if candidate_violation < current_violation - np.finfo(np.float64).eps:
         return True

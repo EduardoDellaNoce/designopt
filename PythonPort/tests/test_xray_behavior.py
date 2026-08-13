@@ -310,3 +310,101 @@ def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path
         assert (folder / "data.npz").is_file()
     finally:
         controller.close()
+
+
+def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path: Path) -> None:
+    """Portable widget callbacks update only valid domain state and remain reusable."""
+
+    plt.switch_backend("Agg")
+    selected_values: list[np.ndarray] = []
+    domain = XRayDomain(
+        _DeficitEvaluator(),
+        _variables(),
+        (QuantityOfInterest("q", lower=-1.0, upper=0.5),),
+        (DesignParameter("p", 1.0),),
+        number_samples_per_plot=12,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = solution_space_box_xray_create_gui(
+        domain,
+        runtime,
+        show=False,
+        rng=np.random.default_rng(4),
+    )
+    try:
+        controller.selection_callbacks.append(selected_values.append)
+        selected = controller.select_nearest((0, 1), 0.0, 0.0)
+        assert selected is not None
+        assert len(selected_values) == 1
+        assert selected_values[0] is not selected
+
+        controller.set_solution_box(0, 3.0, 7.0)
+        assert_allclose(domain.get_design_box(0), [[3.0], [7.0]])
+        controller.set_design_space(0, -1.0, 11.0)
+        assert_allclose(domain.get_design_space(0), [[-1.0], [11.0]])
+        with pytest.raises(ValueError, match="contain"):
+            controller.set_design_space(0, 4.0, 6.0)
+        controller.set_qoi_limits(0, -2.0, 2.0)
+        assert_allclose(domain.get_quantities_of_interest_limits(0), [[-2.0], [2.0]])
+        with pytest.raises(ValueError, match="must not exceed"):
+            controller.set_qoi_limits(0, 3.0, 2.0)
+        controller.set_parameter(0, 5.0)
+        assert_allclose(domain.get_design_parameters(), [5.0])
+        controller._on_qoi_toggle(None)
+        assert controller.refresh(evaluate=False) == runtime.projections
+
+        axes = next(iter(controller.axes.values()))
+        pair = next(iter(controller.axes))
+        far_event = SimpleNamespace(inaxes=axes, xdata=0.0, ydata=0.0)
+        controller._on_mouse_press(far_event)  # type: ignore[arg-type]
+        assert runtime.selected_values is not None
+        lower = domain.variables[pair[0]].box_lower
+        drag_event = SimpleNamespace(inaxes=axes, xdata=lower, ydata=0.0)
+        controller._on_mouse_press(drag_event)  # type: ignore[arg-type]
+        assert controller._active_drag is not None
+        motion = SimpleNamespace(inaxes=axes, xdata=lower + 0.25, ydata=0.0)
+        controller._on_mouse_motion(motion)  # type: ignore[arg-type]
+        controller._on_mouse_release(motion)  # type: ignore[arg-type]
+        assert controller._active_drag is None
+
+        with patch.object(type(controller), "save", side_effect=RuntimeError("cannot save")):
+            controller._on_save(SimpleNamespace())  # type: ignore[arg-type]
+        assert isinstance(controller.last_error, RuntimeError)
+    finally:
+        controller.close()
+
+
+def test_controller_handles_empty_projections_and_evaluator_failures() -> None:
+    """Headless construction keeps figures usable when projections are unavailable."""
+
+    plt.switch_backend("Agg")
+    with pytest.raises(TypeError, match="XRayDomain"):
+        solution_space_box_xray_create_gui(object(), show=False)  # type: ignore[arg-type]
+    empty = XRayDomain(_DeficitEvaluator())
+    with pytest.raises(ValueError, match="at least one"):
+        solution_space_box_xray_create_gui(empty, show=False)
+
+    one_variable = XRayDomain(
+        _DeficitEvaluator(),
+        (DesignVariable("x", 0.0, 1.0, 0.25, 0.75),),
+    )
+    one_controller = solution_space_box_xray_create_gui(one_variable, show=False)
+    try:
+        assert one_controller.axes == {}
+        assert one_controller.select_nearest((0, 1), 0.0, 0.0) is None
+    finally:
+        one_controller.close()
+
+    class FailingEvaluator:
+        def evaluate(self, _samples: np.ndarray) -> EvaluationData:
+            raise RuntimeError("model unavailable")
+
+    failing = XRayDomain(FailingEvaluator(), _variables())
+    controller = solution_space_box_xray_create_gui(failing, show=False)
+    try:
+        assert isinstance(controller.last_error, RuntimeError)
+        assert controller.refresh() == ()
+        controller.optimize()
+        assert controller.last_error is not None
+    finally:
+        controller.close()

@@ -53,9 +53,7 @@ def pareto_search(
     message = "Maximum iterations reached."
     stall_iterations = 0
     offspring_size = (
-        options.population_size
-        if options.offspring_size is None
-        else options.offspring_size
+        options.population_size if options.offspring_size is None else options.offspring_size
     )
 
     for iteration in range(1, options.max_iterations + 1):
@@ -111,11 +109,7 @@ def pareto_search(
             options.front_tolerance,
         )
         front_change = _front_change(previous_front, archive_objectives)
-        stall_iterations = (
-            stall_iterations + 1
-            if front_change <= options.front_tolerance
-            else 0
-        )
+        stall_iterations = stall_iterations + 1 if front_change <= options.front_tolerance else 0
         feasible = constraints.feasible(_constraint_tolerance(problem))
         current_nondominated = np.zeros(population.shape[0], dtype=bool)
         if np.any(feasible):
@@ -209,9 +203,7 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
     return raw.copy()
 
 
-def _constraint_values(
-    problem: OptimizationProblem, points: FloatArray
-) -> ConstraintValues:
+def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
     return (
         ConstraintValues.empty(points.shape[0])
         if problem.constraints is None
@@ -336,9 +328,7 @@ def _update_archive(
         return archive_designs, archive_objectives
     designs = np.vstack((archive_designs, new_designs[feasible]))
     objectives = np.vstack((archive_objectives, new_objectives[feasible]))
-    _, unique_indices = np.unique(
-        np.hstack((designs, objectives)), axis=0, return_index=True
-    )
+    _, unique_indices = np.unique(np.hstack((designs, objectives)), axis=0, return_index=True)
     unique_indices.sort()
     designs = designs[unique_indices]
     objectives = objectives[unique_indices]

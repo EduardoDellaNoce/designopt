@@ -6,8 +6,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
+
 import numpy as np
-from numpy.random import default_rng
+from numpy.random import Generator, default_rng
 
 from transparent_optimization.evaluation import ObjectiveEvaluator
 from transparent_optimization.options import SamplingOptions
@@ -19,14 +21,30 @@ from transparent_optimization.results import (
     SamplingResult,
 )
 
+type SamplingFunction = Callable[
+    [OptimizationProblem, int, Generator, Mapping[str, object]], object
+]
+
 
 def sampling_optimization(
-    problem: OptimizationProblem, *, options: SamplingOptions | None = None
+    problem: OptimizationProblem,
+    *,
+    options: SamplingOptions | None = None,
+    sampling_function: SamplingFunction | None = None,
+    sampling_options: Mapping[str, object] | None = None,
 ) -> SamplingResult:
-    """Evaluate supplied or uniformly sampled points and return the best feasible point."""
+    """Evaluate supplied or sampled points and return the best feasible point.
+
+    A sampler receives ``(problem, remaining_count, generator, options)`` and
+    returns exactly ``remaining_count`` sample-major points.  Explicit keyword
+    arguments override the corresponding values stored in :class:`SamplingOptions`.
+    """
 
     options = SamplingOptions() if options is None else options
     generator = default_rng() if options.generator is None else options.generator
+    sampler = options.sampling_function if sampling_function is None else sampling_function
+    sampler_options = options.sampling_options if sampling_options is None else sampling_options
+    sampler_arguments = {} if sampler_options is None else dict(sampler_options)
     if options.points is not None:
         points = problem.project(as_points(options.points, dimension=problem.bounds.dimension))
     else:
@@ -37,14 +55,32 @@ def sampling_optimization(
         if problem.initial_design.shape[0] > options.max_evaluations:
             raise ValueError("initial designs cannot exceed max_evaluations.")
         remaining = options.max_evaluations - problem.initial_design.shape[0]
-        sampled = generator.uniform(
-            problem.bounds.lower,
-            problem.bounds.upper,
-            size=(remaining, problem.bounds.dimension),
+        sampled = (
+            generator.uniform(
+                problem.bounds.lower,
+                problem.bounds.upper,
+                size=(remaining, problem.bounds.dimension),
+            )
+            if sampler is None
+            else np.asarray(
+                sampler(problem, remaining, generator, sampler_arguments),
+                dtype=np.float64,
+            )
         )
+        if sampled.shape != (remaining, problem.bounds.dimension):
+            raise ValueError(
+                "sampling_function must return remaining_count rows and one column "
+                "per design variable."
+            )
+        if not np.all(np.isfinite(sampled)):
+            raise ValueError("sampling_function returned non-finite values.")
         points = problem.project(np.vstack((problem.initial_design, sampled)))
     sample_count = points.shape[0]
-    batch_size = options.batch_size or int(np.ceil(np.sqrt(sample_count)))
+    batch_size = options.batch_size or (
+        sample_count
+        if not np.isfinite(options.objective_threshold)
+        else int(np.ceil(np.sqrt(sample_count)))
+    )
     evaluator = ObjectiveEvaluator(problem)
     objectives = np.full(sample_count, np.nan)
     inequality_parts: list[np.ndarray] = []

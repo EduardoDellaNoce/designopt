@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -33,14 +34,36 @@ ModelFactory = Callable[[], SurrogateModel]
 
 
 @dataclass(frozen=True, slots=True)
+class CrossValidationFold:
+    """Training, validation, model, prediction, and metrics for one fold."""
+
+    fold: int
+    design_training: FloatArray
+    measure_training: FloatArray
+    design_validation: FloatArray
+    measure_validation: FloatArray
+    model: SurrogateModel
+    predicted_measure_validation: FloatArray
+    metrics: RegressionMetrics
+
+
+@dataclass(frozen=True, slots=True)
 class CrossValidationResult:
-    """Out-of-fold predictions, metrics, and the fitted all-data model."""
+    """Out-of-fold predictions, fold details, and the fitted all-data model.
+
+    ``folds`` is empty when ``save_only_performance_metrics`` is true.  Fold
+    metrics remain available through ``fold_metrics`` in either mode, and the compact
+    output keeps the same result type.
+    """
 
     predictions: FloatArray
     true_measures: FloatArray
     fold_index: NDArray[np.int64]
     metrics: RegressionMetrics
     model: SurrogateModel
+    fold_metrics: tuple[RegressionMetrics, ...] = ()
+    folds: tuple[CrossValidationFold, ...] = ()
+    save_only_performance_metrics: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,11 +118,20 @@ def cross_validate(
     design_samples: FloatArray,
     measures: FloatArray,
     *,
-    n_folds: int = 5,
+    n_folds: int | Sequence[int] | NDArray[np.integer] = 5,
+    data_validation_partition: int | Sequence[int] | NDArray[np.integer] | None = None,
+    save_only_performance_metrics: bool = False,
     shuffle: bool = True,
     rng: np.random.Generator | None = None,
+    logging_level: int | str | None = None,
 ) -> CrossValidationResult:
-    """Fit deterministic folds without depending on scikit-learn."""
+    """Fit deterministic folds without depending on scikit-learn.
+
+    A scalar partition specification creates that many balanced folds.  A
+    one-dimensional integer specification assigns each sample to a fold;
+    arbitrary positive labels are normalized in first-appearance order.  The
+    ``data_validation_partition`` keyword takes precedence over the legacy ``n_folds`` name.
+    """
     x = np.asarray(design_samples, dtype=np.float64)
     y = np.asarray(measures, dtype=np.float64)
     if x.ndim != 2:
@@ -108,17 +140,90 @@ def cross_validate(
         y = y[:, None]
     if y.ndim != 2 or x.shape[0] != y.shape[0]:
         raise ValueError("measures must have one row for each design sample")
-    if not 2 <= n_folds <= x.shape[0]:
-        raise ValueError("n_folds must be between two and the sample count")
-    generator = rng if rng is not None else np.random.default_rng(0)
-    order = generator.permutation(x.shape[0]) if shuffle else np.arange(x.shape[0])
-    folds = np.empty(x.shape[0], dtype=np.int64)
-    folds[order] = np.arange(x.shape[0]) % n_folds
+    if not isinstance(save_only_performance_metrics, (bool, np.bool_)):
+        raise TypeError("save_only_performance_metrics must be boolean")
+    partition = n_folds if data_validation_partition is None else data_validation_partition
+    if isinstance(partition, (int, np.integer)) and not isinstance(
+        partition, (bool, np.bool_)
+    ):
+        number_folds = int(partition)
+        if not 2 <= number_folds <= x.shape[0]:
+            raise ValueError("partition count must be between two and the sample count")
+        generator = rng if rng is not None else np.random.default_rng(0)
+        order = generator.permutation(x.shape[0]) if shuffle else np.arange(x.shape[0])
+        folds = np.empty(x.shape[0], dtype=np.int64)
+        folds[order] = np.arange(x.shape[0]) % number_folds
+    else:
+        assignments = np.asarray(partition)
+        if (
+            assignments.ndim != 1
+            or assignments.shape[0] != x.shape[0]
+            or not np.issubdtype(assignments.dtype, np.number)
+            or np.any(~np.isfinite(assignments))
+            or np.any(assignments < 1)
+            or np.any(assignments != np.floor(assignments))
+        ):
+            raise ValueError(
+                "partition assignments must be a positive integer vector with one entry "
+                "per sample"
+            )
+        normalized: dict[int, int] = {}
+        fold_values: list[int] = []
+        for raw_value in assignments:
+            value = int(raw_value)
+            if value not in normalized:
+                normalized[value] = len(normalized)
+            fold_values.append(normalized[value])
+        number_folds = len(normalized)
+        if number_folds < 2:
+            raise ValueError("partition assignments must identify at least two folds")
+        folds = np.asarray(fold_values, dtype=np.int64)
+
+    logger = logging.getLogger(__name__)
+    if logging_level is None:
+        effective_level: int | None = None
+    elif isinstance(logging_level, str):
+        candidate = logging.getLevelName(logging_level.upper())
+        if not isinstance(candidate, int):
+            raise ValueError("logging_level must be a standard logging level")
+        effective_level = candidate
+    elif isinstance(logging_level, int) and not isinstance(logging_level, bool):
+        effective_level = logging_level
+    else:
+        raise ValueError("logging_level must be an integer, string, or None")
+
     predictions = np.empty_like(y)
-    for fold in range(n_folds):
+    fold_records: list[CrossValidationFold] = []
+    fold_metrics: list[RegressionMetrics] = []
+    for fold in range(number_folds):
         held_out = folds == fold
+        if effective_level is not None:
+            logger.log(
+                effective_level,
+                "Training cross-validation fold %d/%d",
+                fold + 1,
+                number_folds,
+            )
         model = model_factory().fit(x[~held_out], y[~held_out])
-        predictions[held_out] = model.predict(x[held_out]).mean
+        fold_prediction = model.predict(x[held_out]).mean
+        predictions[held_out] = fold_prediction
+        metrics = regression_metrics(
+            y[held_out], fold_prediction, n_predictors=x.shape[1]
+        )
+        fold_metrics.append(metrics)
+        if not save_only_performance_metrics:
+            fold_records.append(
+                CrossValidationFold(
+                    fold=fold,
+                    design_training=x[~held_out].copy(),
+                    measure_training=y[~held_out].copy(),
+                    design_validation=x[held_out].copy(),
+                    measure_validation=y[held_out].copy(),
+                    model=model,
+                    predicted_measure_validation=fold_prediction.copy(),
+                    metrics=metrics,
+                )
+            )
     fitted = model_factory().fit(x, y)
     return CrossValidationResult(
         predictions=predictions,
@@ -126,6 +231,9 @@ def cross_validate(
         fold_index=folds,
         metrics=regression_metrics(y, predictions, n_predictors=x.shape[1]),
         model=fitted,
+        fold_metrics=tuple(fold_metrics),
+        folds=tuple(fold_records),
+        save_only_performance_metrics=bool(save_only_performance_metrics),
     )
 
 

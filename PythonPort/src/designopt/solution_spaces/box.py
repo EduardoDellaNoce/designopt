@@ -81,6 +81,8 @@ def grow_box(box: Box, domain: Box, growth_rate: float) -> Box:
 
 
 def sample_box(box: Box, number_samples: int, rng: np.random.Generator) -> FloatArray:
+    """Draw uniformly distributed sample-major points from a closed box."""
+
     if number_samples < 0:
         raise ValueError("number_samples must be nonnegative")
     return rng.uniform(box.lower, box.upper, size=(number_samples, box.dimension))
@@ -618,6 +620,8 @@ def optimize_box(
 
 
 def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
+    """Convert a box optimization trace into aligned cumulative run metrics."""
+
     records = result.iterations
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)
     before = np.asarray([item.measure_before_trim for item in records], dtype=float)

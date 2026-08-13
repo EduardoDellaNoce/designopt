@@ -15,15 +15,22 @@ from designopt.engineering import plot_truss_deformation, plot_truss_element_res
 from designopt.geometry import (
     Box,
     Ellipsoid,
+    boundary_samples,
     circle_2d,
+    closest_points_with_different_labels,
     compute_convex_hull,
     compute_design_space_grid_value,
     ellipse_2d,
+    ellipsoid_3d,
     find_convex_hull_facet_normal_inside,
     find_facet_reference_point_normal,
     find_triangulation_facets,
     is_in_convex_hull_linear_programming,
     is_in_convex_hull_with_facet_normal,
+    region_limit_line_search,
+    select_max_distance,
+    sort_min_distance,
+    sphere_3d,
 )
 from designopt.plotting import (
     activate_graphics_object,
@@ -39,9 +46,13 @@ from designopt.plotting import (
     is_hex_color,
     legend_valid,
     plot_circle_2d,
+    plot_convex_hull_1d,
     plot_convex_hull_2d,
+    plot_convex_hull_3d,
     plot_ellipse_2d,
+    plot_ellipsoid_3d,
     plot_line_with_shaded_region,
+    plot_sphere_3d,
     set_figure_size,
 )
 
@@ -96,6 +107,45 @@ class GeometryCompatibilityTests(unittest.TestCase):
         np.testing.assert_allclose(response, [0.0, 1.0, 4.0])
         circle_response = circle_2d(np.array([[0.0, 0.0], [2.0, 0.0]]), [0.0, 0.0, 2.0])
         np.testing.assert_allclose(circle_response, [0.0, 1.0])
+
+    def test_ellipsoid_geometry_covers_rotations_boundaries_and_validation(self) -> None:
+        """Ellipsoid factories preserve omitted rotations and inclusive boundaries."""
+
+        geometry = ellipsoid_3d([1.0, 2.0, 3.0], [2.0, 3.0, 4.0], 0.2, 0.3, 0.4)
+        self.assertIsInstance(geometry, Ellipsoid)
+        assert isinstance(geometry, Ellipsoid)
+        boundary = geometry.center + geometry.rotation @ np.array([2.0, 0.0, 0.0])
+        inside, score = geometry.classify([geometry.center, boundary])
+        np.testing.assert_array_equal(inside, [True, True])
+        np.testing.assert_allclose(score, [-1.0, 0.0], atol=1e-12)
+        self.assertEqual(geometry.dimension, 3)
+        np.testing.assert_allclose(
+            geometry.quadratic_form,
+            geometry.rotation
+            @ np.diag(1.0 / geometry.semi_axes**2)
+            @ geometry.rotation.T,
+        )
+
+        points = np.array([[1.0, 2.0, 3.0], [3.0, 2.0, 3.0]])
+        for parameters in (
+            [1.0, 2.0, 3.0, 2.0, 3.0, 4.0],
+            [1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 0.0],
+            [1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 0.0, 0.0],
+            [1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0],
+        ):
+            np.testing.assert_allclose(ellipsoid_3d(points, parameters), [0.0, 1.0])
+        np.testing.assert_allclose(
+            sphere_3d(points, [1.0, 2.0, 3.0, 2.0]),
+            [0.0, 1.0],
+        )
+        with self.assertRaisesRegex(ValueError, "positive"):
+            ellipse_2d([0.0, 0.0], [1.0, 0.0])
+        with self.assertRaisesRegex(ValueError, "orthonormal"):
+            Ellipsoid(np.zeros(2), np.ones(2), np.ones((2, 2)))
+        with self.assertRaisesRegex(ValueError, "sample width"):
+            geometry.normalized_radius_squared([[0.0, 0.0]])
+        with self.assertRaisesRegex(ValueError, "tolerance"):
+            geometry.classify([[1.0, 2.0, 3.0]], tolerance=-1.0)
 
     def test_design_space_grid_supports_fixed_variables_and_two_outputs(self) -> None:
         """Structured grid results retain complete designs and both outputs."""
@@ -176,6 +226,77 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertIsNotNone(
             plot_truss_element_response(axes, positions, connectivity, np.array([3.0]))
         )
+
+    def test_all_geometry_plot_dimensions_create_owned_native_artists(self) -> None:
+        """One- and three-dimensional hull and ellipsoid plots retain their geometry."""
+
+        figure = Figure()
+        axes_1d = figure.add_subplot(131)
+        line = plot_convex_hull_1d(axes_1d, [[0.0], [2.0]], [[0], [1]])
+        np.testing.assert_allclose(line.get_xdata(), [0.0, 2.0])
+
+        axes_3d = figure.add_subplot(132, projection="3d")
+        points = np.array(
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        )
+        hull = plot_convex_hull_3d(axes_3d, points, [[0, 1, 2], [0, 1, 3]])
+        self.assertIn(hull, axes_3d.collections)
+        surface = plot_ellipsoid_3d(
+            axes_3d,
+            [0.0, 0.0, 0.0],
+            [2.0, 1.0, 0.5],
+            resolution=8,
+            alpha=0.2,
+        )
+        self.assertIn(surface, axes_3d.collections)
+        sphere = plot_sphere_3d(axes_3d, [0.0, 0.0, 0.0], 1.0, resolution=8)
+        self.assertIn(sphere, axes_3d.collections)
+        with self.assertRaisesRegex(ValueError, "resolution"):
+            plot_ellipsoid_3d(axes_3d, np.zeros(3), np.ones(3), resolution=3)
+
+    def test_region_distance_selection_and_line_search_cover_boundary_cases(self) -> None:
+        """Distance and boundary helpers retain metric, uniqueness, and stopping contracts."""
+
+        samples = np.array([[0.0], [1.0], [3.0], [4.0]])
+        labels = np.array([False, False, True, True])
+        np.testing.assert_array_equal(
+            closest_points_with_different_labels(samples, labels),
+            [False, True, True, False],
+        )
+        self.assertTrue(np.all(boundary_samples(samples, labels)[[1, 2]]))
+        self.assertFalse(np.any(boundary_samples(samples, np.ones(4, dtype=bool))))
+        selected = select_max_distance(
+            [[0.0, 0.0]],
+            [[0.5, 0.0], [1.0, 0.0], [0.0, 2.0]],
+            3,
+        )
+        self.assertEqual(len(np.unique(selected)), 3)
+        self.assertEqual(select_max_distance([[0.0]], [[1.0]], 0).size, 0)
+        order, path = sort_min_distance([[0.0], [4.0], [1.0]], n_initial_points=3)
+        np.testing.assert_array_equal(np.sort(order), [0, 1, 2])
+        self.assertEqual(path[0], 0.0)
+        single_order, single_path = sort_min_distance([[2.0]])
+        np.testing.assert_array_equal(single_order, [0])
+        np.testing.assert_array_equal(single_path, [0.0])
+
+        space = Box(np.array([0.0]), np.array([1.0]))
+        inside, outside = region_limit_line_search(
+            lambda points: points[:, 0] <= 0.6,
+            [[0.2]],
+            [[1.0]],
+            space,
+            max_iterations=12,
+            first_search="linear",
+            tolerance=1e-3,
+        )
+        self.assertLessEqual(inside[0], 0.4)
+        assert outside is not None
+        self.assertGreaterEqual(outside[0], 0.4)
+        zero, absent = region_limit_line_search(None, [[0.2]], [[0.0]], space)
+        np.testing.assert_array_equal(zero, [0.0])
+        self.assertIsNone(absent)
+        with self.assertRaisesRegex(ValueError, "positive and finite"):
+            region_limit_line_search(None, [[0.2]], [[1.0]], space, tolerance=np.inf)
 
     def test_figure_helpers_are_local_and_validate_legend_entries(self) -> None:
         """Figure formatting and sizing do not mutate application-global defaults."""

@@ -157,28 +157,38 @@ def coerce_box(value: object) -> Box:
 
 
 class OptimizationPhase(StrEnum):
+    """Exploration or consolidation phase of stochastic SSO."""
+
     EXPLORATION = "exploration"
     CONSOLIDATION = "consolidation"
 
 
 class LeannessPolicy(StrEnum):
+    """Policy controlling when redundant candidate-space geometry is removed."""
+
     ALWAYS = "always"
     END_ONLY = "end_only"
     NEVER = "never"
 
 
 class ShapeType(StrEnum):
+    """Advanced or simple component shape-sampling policy."""
+
     ADVANCED = "advanced"
     SIMPLE = "simple"
 
 
 class TrimmingPasses(StrEnum):
+    """Number of candidate trimming passes performed in one iteration."""
+
     SINGLE = "single"
     REDUCED = "reduced"
     FULL = "full"
 
 
 class TrimmingOrderMode(StrEnum):
+    """Ordering strategy used when testing candidate cuts."""
+
     LOW_TO_HIGH = "low_to_high"
     HIGH_TO_LOW = "high_to_low"
     BOTH = "both"
@@ -191,6 +201,8 @@ EvaluationData = DesignEvaluation
 
 @dataclass(frozen=True, slots=True)
 class DesignLabels:
+    """Aligned performance, feasibility, requirement-space, and score arrays."""
+
     score: FloatArray
     is_good_performance: BoolArray
     is_physically_feasible: BoolArray
@@ -204,6 +216,8 @@ class DesignLabels:
 
 @dataclass(frozen=True, slots=True)
 class IterationTimings:
+    """Wall-clock contributions recorded for one SSO iteration."""
+
     adapt_growth_rate: float = 0.0
     grow: float = 0.0
     generate: float = 0.0
@@ -216,6 +230,8 @@ class IterationTimings:
 
 @dataclass(frozen=True, slots=True)
 class SsoIterationRecord:
+    """Common retained state and metrics for one stochastic SSO iteration."""
+
     phase: OptimizationPhase
     growth_rate: float
     number_evaluated_samples: int
@@ -235,12 +251,16 @@ class SsoIterationRecord:
 
 @dataclass(frozen=True, slots=True)
 class BoxIterationRecord(SsoIterationRecord):
+    """One box-SSO iteration with candidate geometry before and after trimming."""
+
     box_before_trim: Box | None = None
     box_after_trim: Box | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ComponentIterationRecord(SsoIterationRecord):
+    """One component-SSO iteration with per-component and padding diagnostics."""
+
     component_measure_before_trim: FloatArray = field(
         default_factory=lambda: np.empty(0, dtype=float)
     )
@@ -260,6 +280,8 @@ class ComponentIterationRecord(SsoIterationRecord):
 
 @dataclass(frozen=True, slots=True)
 class SsoOptimizationResult:
+    """Common reproducible inputs, random state, options, and iteration trace."""
+
     initial_design: object
     design_space: Box
     options: CommonSsoOptions
@@ -269,12 +291,16 @@ class SsoOptimizationResult:
 
 @dataclass(frozen=True, slots=True)
 class BoxOptimizationResult(SsoOptimizationResult):
+    """Final box candidate and its complete typed optimization trace."""
+
     candidate_box: Box
     iterations: tuple[BoxIterationRecord, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class ComponentOptimizationResult(SsoOptimizationResult):
+    """Final component regions, layout, and complete typed optimization trace."""
+
     candidate_regions: tuple[object, ...]
     component_indices: tuple[IntArray, ...]
     iterations: tuple[ComponentIterationRecord, ...]
@@ -512,6 +538,8 @@ class CommonSsoOptions:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class BoxSsoOptions(CommonSsoOptions):
+    """Box-specific trimming, measurement, sampling, and strategy controls."""
+
     trimming_slack: float = 0.5
     trimming_passes: TrimmingPasses = TrimmingPasses.FULL
     measure: Callable[[Box, float], float] | None = None
@@ -531,6 +559,8 @@ class BoxSsoOptions(CommonSsoOptions):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ComponentSsoOptions(CommonSsoOptions):
+    """Component-specific padding, shape, construction, and trimming controls."""
+
     minimum_padding: Schedule | None = None
     maximum_padding: Schedule | None = None
     use_padding: bool = True
@@ -645,6 +675,8 @@ def _iterations_within_budget(schedule: Schedule, budget: int) -> int:
 
 @dataclass(frozen=True, slots=True)
 class BoxRunMetrics:
+    """Aligned time series derived from a box optimization result."""
+
     phase: tuple[OptimizationPhase, ...]
     evaluations: IntArray
     cumulative_evaluations: IntArray
@@ -658,6 +690,8 @@ class BoxRunMetrics:
 
 @dataclass(frozen=True, slots=True)
 class ComponentRunMetrics(BoxRunMetrics):
+    """Box-style metrics augmented with component and padding time series."""
+
     generated_padding: IntArray
     used_padding: IntArray
     padding_ratio: FloatArray

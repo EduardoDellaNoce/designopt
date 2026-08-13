@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -36,12 +37,16 @@ FloatArray = NDArray[np.float64]
 
 @dataclass(frozen=True, slots=True)
 class IntervalGrouping:
+    """Assignment and shared scalar interval bounds."""
+
     assignment: AssignmentScheme
     bounds: FloatArray
 
 
 @dataclass(frozen=True, slots=True)
 class BoxCommonality:
+    """Feasible sharing patterns and their multidimensional intersections."""
+
     patterns: BoolArray
     lower_bounds: FloatArray
     upper_bounds: FloatArray
@@ -182,10 +187,16 @@ def optimize_box_product_family_exhaustive(
     cost_function: FamilyCostFunction,
     boxes: object,
     *,
-    optimizer: BoundedOptimizer = scipy_bounded_optimizer,
+    optimizer: BoundedOptimizer | Callable[..., OptimizationResult] = scipy_bounded_optimizer,
+    optimizer_options: Mapping[str, object] | None = None,
     component_indices: tuple[tuple[int, ...], ...] | None = None,
     assignment_schemes_by_component: Sequence[Sequence[AssignmentScheme]] | None = None,
+    assignment_bounds_by_component: Sequence[
+        Sequence[tuple[object, object]]
+    ]
+    | None = None,
     constraint_function: VariantConstraint | None = None,
+    constraint_options: Mapping[str, object] | None = None,
 ) -> BoxExhaustiveResult:
     """Optimize every assignment scheme independently for each box component.
 
@@ -213,16 +224,51 @@ def optimize_box_product_family_exhaustive(
         schemes_by_component = tuple(tuple(schemes) for schemes in assignment_schemes_by_component)
         if len(schemes_by_component) != len(components):
             raise ValueError("assignment scheme lists must match the number of components")
+    if assignment_bounds_by_component is None:
+        prepared_bounds: tuple[tuple[tuple[object, object], ...], ...] | None = None
+    else:
+        prepared_bounds = tuple(
+            tuple(component_bounds)
+            for component_bounds in assignment_bounds_by_component
+        )
+        if len(prepared_bounds) != len(components):
+            raise ValueError("assignment bound lists must match the number of components")
+        if any(
+            len(bounds) != len(schemes)
+            for bounds, schemes in zip(prepared_bounds, schemes_by_component, strict=True)
+        ):
+            raise ValueError("assignment bounds must contain one pair per assignment scheme")
 
     component_results: list[ExhaustiveFamilyResult] = []
     for component, schemes in zip(components, schemes_by_component, strict=True):
         diagnostics = SearchDiagnostics()
         candidates: list[FamilyOptimizationCandidate] = []
-        for assignment in schemes:
+        for assignment_index, assignment in enumerate(schemes):
             if len(assignment.groups) != values.shape[2]:
                 raise ValueError("assignment width must match the number of product variants")
             diagnostics.assignment_evaluations += 1
-            bounds = _box_assignment_bounds(values, component, assignment)
+            if prepared_bounds is None:
+                bounds = _box_assignment_bounds(values, component, assignment)
+            else:
+                raw_lower, raw_upper = prepared_bounds[len(component_results)][
+                    assignment_index
+                ]
+                lower = np.asarray(raw_lower, dtype=np.float64)
+                upper = np.asarray(raw_upper, dtype=np.float64)
+                expected = len(component) * assignment.number_of_groups
+                if (
+                    lower.ndim != 1
+                    or upper.shape != lower.shape
+                    or lower.size != expected
+                    or np.any(~np.isfinite(lower))
+                    or np.any(~np.isfinite(upper))
+                    or np.any(lower > upper)
+                ):
+                    raise ValueError(
+                        "prepared assignment bounds must be finite ordered vectors "
+                        "matching the assignment design width"
+                    )
+                bounds = lower, upper
             if bounds is None:
                 optimization = OptimizationResult(None, np.inf)
             else:
@@ -239,8 +285,20 @@ def optimize_box_product_family_exhaustive(
                     assignment,
                     len(component),
                     constraint_function,
+                    constraint_options,
                 )
-                optimization = optimizer(objective, initial, lower, upper, constraint)
+                configurable_optimizer = cast(
+                    Callable[..., OptimizationResult],
+                    optimizer,
+                )
+                optimization = configurable_optimizer(
+                    objective,
+                    initial,
+                    lower,
+                    upper,
+                    constraint,
+                    **dict(optimizer_options or {}),
+                )
                 optimization = _validate_box_optimization(
                     optimization,
                     lower,
@@ -277,9 +335,11 @@ def _box_constraint(
     assignment: AssignmentScheme,
     dimension: int,
     constraint_function: VariantConstraint | None,
+    constraint_options: Mapping[str, object] | None,
 ) -> Callable[[FloatArray], FloatArray] | None:
     if constraint_function is None:
         return None
+    constraint_kwargs = dict(constraint_options or {})
 
     def evaluate(design: FloatArray) -> FloatArray:
         values = np.asarray(design, dtype=np.float64).reshape(-1)
@@ -288,7 +348,10 @@ def _box_constraint(
             raise ValueError("design width does not match assignment component variants")
         parts = [
             np.asarray(
-                constraint_function(values[group * dimension : (group + 1) * dimension]),
+                constraint_function(
+                    values[group * dimension : (group + 1) * dimension],
+                    **constraint_kwargs,
+                ),
                 dtype=np.float64,
             ).reshape(-1)
             for group in range(assignment.number_of_groups)

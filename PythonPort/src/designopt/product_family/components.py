@@ -6,11 +6,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
-from typing import Any, Protocol, runtime_checkable
+from time import perf_counter
+from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
@@ -24,7 +25,9 @@ from designopt.product_family.common import (
     increase_binary_cardinality,
 )
 from designopt.product_family.search import (
+    AssignmentGeneticOptions,
     AssignmentMetaheuristic,
+    AssignmentMetaheuristicResult,
     BoundedOptimizer,
     CommonDesignResult,
     ExhaustiveFamilyResult,
@@ -35,15 +38,13 @@ from designopt.product_family.search import (
     SearchCache,
     SearchDiagnostics,
     VariantConstraint,
+    genetic_assignment_metaheuristic,
     scipy_bounded_optimizer,
 )
 
 FloatArray = NDArray[np.float64]
 ScoreFunction = Callable[[FloatArray], FloatArray]
-GroupingSampler = Callable[
-    [FloatArray, FloatArray, int, np.random.Generator],
-    FloatArray,
-]
+GroupingSampler = Callable[..., FloatArray]
 
 
 def uniform_grouping_sampler(
@@ -413,6 +414,7 @@ def clique_compatible_groups(
     *,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
     common_design_finder: CommonDesignFinder | None = None,
+    common_design_options: CommonDesignOptions | None = None,
     cache: SearchCache | None = None,
     rng: np.random.Generator | None = None,
     options: CliqueSearchOptions | None = None,
@@ -424,8 +426,26 @@ def clique_compatible_groups(
     is infeasible, subsets are tried in descending size and lexical order.
     """
 
+    if common_design_finder is not None and common_design_options is not None:
+        raise ValueError("provide common_design_finder or common_design_options, not both")
+    if score_function_factory is not None and common_design_options is not None:
+        raise ValueError(
+            "score_function_factory cannot be combined with common_design_options"
+        )
+    configured_finder = (
+        common_design_options.bind()
+        if common_design_options is not None
+        else common_design_finder
+    )
+    started = perf_counter()
+    settings = options or CliqueSearchOptions()
     if not regions:
         working_cache = cache if cache is not None else SearchCache()
+        working_cache.diagnostics.requested_method = settings.method.value
+        working_cache.diagnostics.selected_method = "none"
+        working_cache.diagnostics.number_product_variants = 0
+        working_cache.diagnostics.number_component_variants = 0
+        working_cache.diagnostics.elapsed_seconds = perf_counter() - started
         return CliqueGroupingResult(
             AssignmentScheme(()),
             (),
@@ -436,7 +456,7 @@ def clique_compatible_groups(
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
     generator = rng if rng is not None else np.random.default_rng(0)
-    method = (options or CliqueSearchOptions()).resolve(len(regions))
+    method = settings.resolve(len(regions))
     compatibility = np.eye(len(regions), dtype=np.bool_)
     for first in range(len(regions)):
         for second in range(first + 1, len(regions)):
@@ -444,7 +464,7 @@ def clique_compatible_groups(
                 regions,
                 (first, second),
                 working_cache,
-                common_design_finder,
+                configured_finder,
                 score_function_factory,
                 generator,
             )
@@ -461,7 +481,7 @@ def clique_compatible_groups(
             tuple(sorted(remaining)),
             compatibility,
             working_cache,
-            common_design_finder,
+            configured_finder,
             score_function_factory,
             generator,
             method,
@@ -482,8 +502,14 @@ def clique_compatible_groups(
         designs.append(design)
         bounds.append((common_lower, common_upper))
         remaining.difference_update(members)
+    assignment = canonicalize_assignment(groups)
+    working_cache.diagnostics.requested_method = settings.method.value
+    working_cache.diagnostics.selected_method = method.value
+    working_cache.diagnostics.number_product_variants = len(regions)
+    working_cache.diagnostics.number_component_variants = assignment.number_of_groups
+    working_cache.diagnostics.elapsed_seconds = perf_counter() - started
     return CliqueGroupingResult(
-        canonicalize_assignment(groups),
+        assignment,
         tuple(designs),
         tuple(bounds),
         working_cache,
@@ -497,6 +523,7 @@ def random_compatible_groups(
     options: RandomGroupingOptions | None = None,
     rng: np.random.Generator | None = None,
     sampler: GroupingSampler = uniform_grouping_sampler,
+    sampler_options: Mapping[str, object] | None = None,
 ) -> CliqueGroupingResult:
     """Group variants by repeated random maximum-coverage sampling.
 
@@ -524,7 +551,13 @@ def random_compatible_groups(
         lower, upper = all_inclusive_bounds(subset)
         for _ in range(settings.maximum_sampling_attempts):
             samples = np.asarray(
-                sampler(lower, upper, settings.number_samples, generator),
+                sampler(
+                    lower,
+                    upper,
+                    settings.number_samples,
+                    generator,
+                    **dict(sampler_options or {}),
+                ),
                 dtype=np.float64,
             )
             if (
@@ -692,12 +725,24 @@ def validate_component_commonality(
     regions: Sequence[CandidateRegion],
     *,
     common_design_finder: CommonDesignFinder | None = None,
+    common_design_options: CommonDesignOptions | None = None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
     cache: SearchCache | None = None,
     rng: np.random.Generator | None = None,
 ) -> CommonalityValidationResult:
     """Evaluate partial commonality patterns level by level with pruning."""
 
+    if common_design_finder is not None and common_design_options is not None:
+        raise ValueError("provide common_design_finder or common_design_options, not both")
+    if score_function_factory is not None and common_design_options is not None:
+        raise ValueError(
+            "score_function_factory cannot be combined with common_design_options"
+        )
+    configured_finder = (
+        common_design_options.bind()
+        if common_design_options is not None
+        else common_design_finder
+    )
     if not regions:
         working_cache = cache if cache is not None else SearchCache()
         empty_patterns = np.empty((0, 0), dtype=np.bool_)
@@ -730,7 +775,7 @@ def validate_component_commonality(
                 regions,
                 members,
                 working_cache,
-                common_design_finder,
+                configured_finder,
                 score_function_factory,
                 generator,
             )
@@ -766,6 +811,7 @@ def component_product_family_constraints(
     assignment: AssignmentScheme,
     *,
     constraint_function: VariantConstraint | None = None,
+    constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
 ) -> FloatArray:
     """Build component-region and optional user inequality constraints."""
@@ -780,10 +826,12 @@ def component_product_family_constraints(
     if assignment.number_of_groups == 0 or values.shape[1] % assignment.number_of_groups:
         raise ValueError("design width must divide evenly into assignment groups")
     width = values.shape[1] // assignment.number_of_groups
-    parts: list[FloatArray] = []
+    constraint_kwargs = dict(constraint_options or {})
+    score_parts: list[FloatArray] = []
+    constraint_parts: list[FloatArray] = []
     for group, members in enumerate(assignment.memberships):
         block = values[:, group * width : (group + 1) * width]
-        parts.append(
+        score_parts.append(
             component_cumulative_score(
                 block,
                 [regions[index] for index in members],
@@ -792,28 +840,53 @@ def component_product_family_constraints(
         )
         if constraint_function is not None:
             extra_rows = [
-                np.asarray(constraint_function(row), dtype=np.float64).reshape(-1) for row in block
+                np.asarray(
+                    constraint_function(row, **constraint_kwargs),
+                    dtype=np.float64,
+                ).reshape(-1)
+                for row in block
             ]
             if extra_rows:
                 size = extra_rows[0].size
                 if any(row.size != size for row in extra_rows):
                     raise ValueError("constraint_function returned inconsistent row sizes")
-                parts.append(np.vstack(extra_rows))
-    return np.column_stack(parts)
+                constraint_parts.append(np.vstack(extra_rows))
+    return np.column_stack((*score_parts, *constraint_parts))
 
 
 def optimize_component_product_family_exhaustive(
     cost_function: FamilyCostFunction,
     regions: Sequence[CandidateRegion],
     *,
-    optimizer: BoundedOptimizer = scipy_bounded_optimizer,
+    optimizer: BoundedOptimizer | Callable[..., OptimizationResult] = scipy_bounded_optimizer,
+    optimizer_options: Mapping[str, object] | None = None,
     assignment_schemes: Sequence[AssignmentScheme] | None = None,
+    assignment_bounds: Sequence[tuple[object, object]] | None = None,
+    initial_designs: Sequence[object] | None = None,
     constraint_function: VariantConstraint | None = None,
+    constraint_options: Mapping[str, object] | None = None,
+    use_variant_score: bool | None = None,
     common_design_finder: CommonDesignFinder | None = None,
+    common_design_options: CommonDesignOptions | None = None,
+    commonality_optimizer: Callable[..., OptimizationResult] | None = None,
+    commonality_optimizer_options: Mapping[str, object] | None = None,
     cache: SearchCache | None = None,
+    subproblem_optimization_cache: MutableMapping[
+        tuple[int, ...], OptimizationResult
+    ]
+    | None = None,
+    partial_commonality_pattern_cache: MutableMapping[
+        tuple[int, ...], CommonDesignResult
+    ]
+    | None = None,
     rng: np.random.Generator | None = None,
 ) -> ExhaustiveFamilyResult:
-    """Optimize every feasible component-family assignment scheme."""
+    """Optimize every feasible component-family assignment scheme.
+
+    The continuous cost solver and commonality-search solver have independent
+    callbacks and option mappings.  The two cache mappings can likewise be
+    supplied independently for reuse across related searches.
+    """
 
     if not regions:
         raise ValueError("at least one component candidate region is required")
@@ -823,8 +896,53 @@ def optimize_component_product_family_exhaustive(
         if assignment_schemes is not None
         else all_assignment_schemes(len(regions))
     )
-    working_cache = cache if cache is not None else SearchCache()
+    if assignment_bounds is not None and len(assignment_bounds) != len(schemes):
+        raise ValueError("assignment_bounds must contain one pair per assignment scheme")
+    if initial_designs is not None and len(initial_designs) != len(schemes):
+        raise ValueError("initial_designs must contain one design per assignment scheme")
     generator = rng if rng is not None else np.random.default_rng(0)
+    working_cache = _resolve_search_cache(
+        cache,
+        subproblem_optimization_cache,
+        partial_commonality_pattern_cache,
+    )
+    active_constraint = (
+        constraint_function
+        if constraint_function is not None
+        else (
+            common_design_options.constraint_function
+            if common_design_options is not None
+            else None
+        )
+    )
+    active_constraint_options = (
+        constraint_options
+        if constraint_options is not None
+        else (
+            common_design_options.constraint_options
+            if common_design_options is not None
+            else None
+        )
+    )
+    active_variant_score = (
+        use_variant_score
+        if use_variant_score is not None
+        else (
+            common_design_options.use_variant_score
+            if common_design_options is not None
+            else True
+        )
+    )
+    configured_finder = _configured_subproblem_finder(
+        common_design_finder,
+        common_design_options,
+        commonality_optimizer,
+        commonality_optimizer_options,
+        active_constraint,
+        active_constraint_options,
+        active_variant_score,
+        generator,
+    )
     candidates = tuple(
         FamilyOptimizationCandidate(
             assignment,
@@ -833,13 +951,22 @@ def optimize_component_product_family_exhaustive(
                 regions,
                 assignment,
                 optimizer,
-                constraint_function,
-                common_design_finder,
+                optimizer_options,
+                active_constraint,
+                active_constraint_options,
+                active_variant_score,
+                configured_finder,
                 working_cache,
                 generator,
+                precomputed_bounds=(
+                    None if assignment_bounds is None else assignment_bounds[index]
+                ),
+                precomputed_initial=(
+                    None if initial_designs is None else initial_designs[index]
+                ),
             ),
         )
-        for assignment in schemes
+        for index, assignment in enumerate(schemes)
     )
     return ExhaustiveFamilyResult(candidates, working_cache.diagnostics.snapshot())
 
@@ -848,20 +975,84 @@ def optimize_component_product_family_metaheuristic(
     cost_function: FamilyCostFunction,
     regions: Sequence[CandidateRegion],
     *,
-    metaheuristic: AssignmentMetaheuristic,
-    optimizer: BoundedOptimizer = scipy_bounded_optimizer,
+    metaheuristic: AssignmentMetaheuristic
+    | Callable[..., AssignmentMetaheuristicResult]
+    | None = None,
+    metaheuristic_options: AssignmentGeneticOptions | Mapping[str, object] | None = None,
+    optimizer: BoundedOptimizer | Callable[..., OptimizationResult] = scipy_bounded_optimizer,
+    optimizer_options: Mapping[str, object] | None = None,
     constraint_function: VariantConstraint | None = None,
+    constraint_options: Mapping[str, object] | None = None,
+    use_variant_score: bool | None = None,
     common_design_finder: CommonDesignFinder | None = None,
+    common_design_options: CommonDesignOptions | None = None,
+    commonality_optimizer: Callable[..., OptimizationResult] | None = None,
+    commonality_optimizer_options: Mapping[str, object] | None = None,
     cache: SearchCache | None = None,
+    subproblem_optimization_cache: MutableMapping[
+        tuple[int, ...], OptimizationResult
+    ]
+    | None = None,
+    partial_commonality_pattern_cache: MutableMapping[
+        tuple[int, ...], CommonDesignResult
+    ]
+    | None = None,
     rng: np.random.Generator | None = None,
 ) -> MetaheuristicFamilyResult:
-    """Run an injected integer metaheuristic over cached component subproblems."""
+    """Run an integer metaheuristic over cached component subproblems.
+
+    With no outer solver supplied, an elitist integer GA is used with the
+    defaults of ten candidates and one hundred generations.
+    Injected three-argument metaheuristics remain fully supported; a mapping
+    in ``metaheuristic_options`` is expanded as keyword arguments for them.
+    """
 
     if not regions:
         raise ValueError("at least one component candidate region is required")
     _validate_regions(regions)
-    working_cache = cache if cache is not None else SearchCache()
     generator = rng if rng is not None else np.random.default_rng(0)
+    working_cache = _resolve_search_cache(
+        cache,
+        subproblem_optimization_cache,
+        partial_commonality_pattern_cache,
+    )
+    active_constraint = (
+        constraint_function
+        if constraint_function is not None
+        else (
+            common_design_options.constraint_function
+            if common_design_options is not None
+            else None
+        )
+    )
+    active_constraint_options = (
+        constraint_options
+        if constraint_options is not None
+        else (
+            common_design_options.constraint_options
+            if common_design_options is not None
+            else None
+        )
+    )
+    active_variant_score = (
+        use_variant_score
+        if use_variant_score is not None
+        else (
+            common_design_options.use_variant_score
+            if common_design_options is not None
+            else True
+        )
+    )
+    configured_finder = _configured_subproblem_finder(
+        common_design_finder,
+        common_design_options,
+        commonality_optimizer,
+        commonality_optimizer_options,
+        active_constraint,
+        active_constraint_options,
+        active_variant_score,
+        generator,
+    )
     lower = np.zeros(len(regions) - 1, dtype=np.int64)
     upper = np.arange(1, len(regions), dtype=np.int64)
 
@@ -872,14 +1063,47 @@ def optimize_component_product_family_metaheuristic(
             regions,
             assignment,
             optimizer,
-            constraint_function,
-            common_design_finder,
+            optimizer_options,
+            active_constraint,
+            active_constraint_options,
+            active_variant_score,
+            configured_finder,
             working_cache,
             generator,
         )
         return result.cost
 
-    outer_result = metaheuristic(objective, lower.copy(), upper.copy())
+    if metaheuristic is None:
+        if metaheuristic_options is None:
+            genetic_options = AssignmentGeneticOptions()
+        elif isinstance(metaheuristic_options, AssignmentGeneticOptions):
+            genetic_options = metaheuristic_options
+        else:
+            genetic_options = AssignmentGeneticOptions(
+                **cast(Any, dict(metaheuristic_options))
+            )
+        outer_result = genetic_assignment_metaheuristic(
+            objective,
+            lower.copy(),
+            upper.copy(),
+            options=genetic_options,
+            rng=generator,
+        )
+    else:
+        if isinstance(metaheuristic_options, AssignmentGeneticOptions):
+            raise TypeError(
+                "typed AssignmentGeneticOptions apply only to the default metaheuristic"
+            )
+        configurable_metaheuristic = cast(Callable[..., object], metaheuristic)
+        raw_outer_result = configurable_metaheuristic(
+            objective,
+            lower.copy(),
+            upper.copy(),
+            **dict(metaheuristic_options or {}),
+        )
+        if not isinstance(raw_outer_result, AssignmentMetaheuristicResult):
+            raise TypeError("metaheuristic must return AssignmentMetaheuristicResult")
+        outer_result = raw_outer_result
     assignment = _assignment_from_metaheuristic(
         outer_result.assignment_values,
         len(regions),
@@ -891,8 +1115,11 @@ def optimize_component_product_family_metaheuristic(
         regions,
         assignment,
         optimizer,
-        constraint_function,
-        common_design_finder,
+        optimizer_options,
+        active_constraint,
+        active_constraint_options,
+        active_variant_score,
+        configured_finder,
         working_cache,
         generator,
     )
@@ -908,11 +1135,17 @@ def _optimize_component_assignment(
     cost_function: FamilyCostFunction,
     regions: Sequence[CandidateRegion],
     assignment: AssignmentScheme,
-    optimizer: BoundedOptimizer,
+    optimizer: BoundedOptimizer | Callable[..., OptimizationResult],
+    optimizer_options: Mapping[str, object] | None,
     constraint_function: VariantConstraint | None,
+    constraint_options: Mapping[str, object] | None,
+    use_variant_score: bool,
     common_design_finder: CommonDesignFinder | None,
     cache: SearchCache,
     rng: np.random.Generator,
+    *,
+    precomputed_bounds: tuple[object, object] | None = None,
+    precomputed_initial: object | None = None,
 ) -> OptimizationResult:
     if len(assignment.groups) != len(regions):
         raise ValueError("assignment width must match the number of product variants")
@@ -920,38 +1153,156 @@ def _optimize_component_assignment(
     if cached is not None:
         return cached
     cache.diagnostics.assignment_evaluations += 1
-    lower_parts: list[FloatArray] = []
-    upper_parts: list[FloatArray] = []
-    initial_parts: list[FloatArray] = []
-    for members in assignment.memberships:
-        common = _evaluate_common_pattern(
-            regions,
-            members,
-            cache,
-            common_design_finder,
-            None,
-            rng,
+    if precomputed_bounds is None:
+        lower_parts: list[FloatArray] = []
+        upper_parts: list[FloatArray] = []
+        initial_parts: list[FloatArray] = []
+        for members in assignment.memberships:
+            common = _evaluate_common_pattern(
+                regions,
+                members,
+                cache,
+                common_design_finder,
+                None,
+                rng,
+            )
+            if not common.feasible or common.design is None:
+                result = OptimizationResult(None, np.inf)
+                cache.store_subproblem(assignment, result)
+                return result
+            lower, upper = _result_bounds(common, [regions[index] for index in members])
+            lower_parts.append(lower)
+            upper_parts.append(upper)
+            initial_parts.append(common.design)
+        lower_bounds = np.concatenate(lower_parts)
+        upper_bounds = np.concatenate(upper_parts)
+        initial_design = (
+            np.concatenate(initial_parts)
+            if precomputed_initial is None
+            else _candidate_vector(precomputed_initial, lower_bounds.size, "initial design")
         )
-        if not common.feasible or common.design is None:
-            result = OptimizationResult(None, np.inf)
-            cache.store_subproblem(assignment, result)
-            return result
-        lower, upper = _result_bounds(common, [regions[index] for index in members])
-        lower_parts.append(lower)
-        upper_parts.append(upper)
-        initial_parts.append(common.design)
-    lower_bounds = np.concatenate(lower_parts)
-    upper_bounds = np.concatenate(upper_parts)
-    initial_design = np.concatenate(initial_parts)
+    else:
+        lower_bounds = _candidate_vector(
+            precomputed_bounds[0],
+            _region_bounds(regions[0])[0].size * assignment.number_of_groups,
+            "assignment lower bounds",
+        )
+        upper_bounds = _candidate_vector(
+            precomputed_bounds[1],
+            lower_bounds.size,
+            "assignment upper bounds",
+        )
+        if np.any(lower_bounds > upper_bounds):
+            raise ValueError("assignment bounds must be ordered")
+        initial_design = (
+            (lower_bounds + upper_bounds) / 2.0
+            if precomputed_initial is None
+            else _candidate_vector(precomputed_initial, lower_bounds.size, "initial design")
+        )
+    if np.any(initial_design < lower_bounds) or np.any(initial_design > upper_bounds):
+        raise ValueError("initial design must lie within the assignment bounds")
 
     def objective(design: FloatArray) -> float:
         return float(cost_function(np.asarray(design, dtype=np.float64), assignment))
 
-    constraint = _component_constraint(regions, assignment, constraint_function)
-    result = optimizer(objective, initial_design, lower_bounds, upper_bounds, constraint)
+    constraint = _component_constraint(
+        regions,
+        assignment,
+        constraint_function,
+        constraint_options,
+        use_variant_score,
+    )
+    result = _run_bounded_optimizer(
+        optimizer,
+        objective,
+        initial_design,
+        lower_bounds,
+        upper_bounds,
+        constraint,
+        optimizer_options,
+    )
     result = _validated_optimization_result(result, lower_bounds, upper_bounds, constraint)
     cache.store_subproblem(assignment, result)
     return result
+
+
+def _run_bounded_optimizer(
+    optimizer: BoundedOptimizer | Callable[..., OptimizationResult],
+    objective: Callable[[FloatArray], float],
+    initial_design: FloatArray,
+    lower_bounds: FloatArray,
+    upper_bounds: FloatArray,
+    constraint: Callable[[FloatArray], FloatArray] | None,
+    options: Mapping[str, object] | None,
+) -> OptimizationResult:
+    configurable_optimizer = cast(Callable[..., OptimizationResult], optimizer)
+    return configurable_optimizer(
+        objective,
+        initial_design,
+        lower_bounds,
+        upper_bounds,
+        constraint,
+        **dict(options or {}),
+    )
+
+
+def _resolve_search_cache(
+    cache: SearchCache | None,
+    subproblems: MutableMapping[tuple[int, ...], OptimizationResult] | None,
+    commonality: MutableMapping[tuple[int, ...], CommonDesignResult] | None,
+) -> SearchCache:
+    if cache is None:
+        return SearchCache(
+            common_designs={} if commonality is None else commonality,
+            subproblem_optimizations={} if subproblems is None else subproblems,
+        )
+    if subproblems is not None and subproblems is not cache.subproblem_optimizations:
+        raise ValueError(
+            "subproblem_optimization_cache must be the mapping owned by cache"
+        )
+    if commonality is not None and commonality is not cache.common_designs:
+        raise ValueError(
+            "partial_commonality_pattern_cache must be the mapping owned by cache"
+        )
+    return cache
+
+
+def _configured_subproblem_finder(
+    finder: CommonDesignFinder | None,
+    options: CommonDesignOptions | None,
+    optimizer: Callable[..., OptimizationResult] | None,
+    optimizer_options: Mapping[str, object] | None,
+    constraint_function: VariantConstraint | None,
+    constraint_options: Mapping[str, object] | None,
+    use_variant_score: bool,
+    rng: np.random.Generator,
+) -> CommonDesignFinder | None:
+    if finder is not None:
+        if options is not None or optimizer is not None or optimizer_options is not None:
+            raise ValueError(
+                "an injected common_design_finder cannot be combined with commonality options"
+            )
+        return finder
+    settings = options or CommonDesignOptions()
+    configured = CommonDesignOptions(
+        known_designs=settings.known_designs,
+        score_function=settings.score_function,
+        check_existing_samples=settings.check_existing_samples,
+        stop_when_existing_feasible=settings.stop_when_existing_feasible,
+        check_score_optimization=settings.check_score_optimization,
+        score_optimizer=optimizer if optimizer is not None else settings.score_optimizer,
+        score_optimizer_options=(
+            optimizer_options
+            if optimizer_options is not None
+            else settings.score_optimizer_options
+        ),
+        use_variant_score=use_variant_score,
+        constraint_function=constraint_function,
+        constraint_options=constraint_options,
+        rng=rng if settings.rng is None else settings.rng,
+        maximum_iterations=settings.maximum_iterations,
+    )
+    return configured.bind()
 
 
 def _evaluate_common_pattern(
@@ -1041,7 +1392,11 @@ def _select_feasible_clique(
             score_function_factory,
             rng,
         )
-    raise RuntimeError("no feasible singleton component region was found")
+    singleton = (remaining[0],)
+    fallback = cache.get_common_design(singleton)
+    if fallback is None:
+        fallback = CommonDesignResult(False, None, np.inf, 0)
+    return singleton, fallback
 
 
 def _greedy_clique(
@@ -1084,7 +1439,11 @@ def _pure_backtracking_clique(
             return tuple(sorted(clique)), result
         cache.diagnostics.backtracking_steps += 1
         clique = clique[:-1]
-    raise RuntimeError("no feasible singleton component region was found")
+    singleton = (remaining[0],)
+    fallback = cache.get_common_design(singleton)
+    if fallback is None:
+        fallback = CommonDesignResult(False, None, np.inf, 0)
+    return singleton, fallback
 
 
 def _depth_level_clique(
@@ -1124,8 +1483,11 @@ def _component_constraint(
     regions: Sequence[CandidateRegion],
     assignment: AssignmentScheme,
     constraint_function: VariantConstraint | None,
+    constraint_options: Mapping[str, object] | None,
+    use_variant_score: bool,
 ) -> Callable[[FloatArray], FloatArray]:
     dimension = _region_bounds(regions[0])[0].size
+    constraint_kwargs = dict(constraint_options or {})
 
     def evaluate(design: FloatArray) -> FloatArray:
         values = np.asarray(design, dtype=np.float64).reshape(-1)
@@ -1134,13 +1496,17 @@ def _component_constraint(
         violations: list[float] = []
         for group, members in enumerate(assignment.memberships):
             block = values[group * dimension : (group + 1) * dimension]
-            for member in members:
-                contains = _region_classification(regions[member], block[None, :])[0]
-                if contains.size != 1:
-                    raise ValueError("candidate region must return one membership per design")
-                violations.append(-1.0 if bool(contains.reshape(-1)[0]) else 1.0)
+            score = component_cumulative_score(
+                block[None, :],
+                [regions[member] for member in members],
+                use_variant_score=use_variant_score,
+            )
+            violations.append(float(score[0]))
             if constraint_function is not None:
-                extra = np.asarray(constraint_function(block), dtype=np.float64).reshape(-1)
+                extra = np.asarray(
+                    constraint_function(block, **constraint_kwargs),
+                    dtype=np.float64,
+                ).reshape(-1)
                 violations.extend(float(value) for value in extra)
         return np.asarray(violations, dtype=np.float64)
 
@@ -1265,6 +1631,13 @@ def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
     ):
         raise ValueError(f"{name} must be a finite sample-major matrix")
     return candidates
+
+
+def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
+    vector = np.asarray(value, dtype=np.float64)
+    if vector.ndim != 1 or vector.size != size or np.any(~np.isfinite(vector)):
+        raise ValueError(f"{name} must be a finite vector of length {size}")
+    return vector
 
 
 def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatArray:

@@ -7,8 +7,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from dataclasses import dataclass, replace
+from inspect import Parameter, signature
+from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -50,12 +51,18 @@ from transparent_optimization.problem import (
     Bounds,
     ConstraintValues,
     FloatArray,
+    LinearConstraints,
     NonlinearConstraints,
     ObjectiveFunction,
     OptimizationProblem,
     as_points,
 )
-from transparent_optimization.results import MultiobjectiveOptimizationResult, OptimizationResult
+from transparent_optimization.results import (
+    EvaluationCounts,
+    MultiobjectiveOptimizationResult,
+    OptimizationResult,
+    SequentialOptimizationResult,
+)
 from transparent_optimization.sampling import sampling_optimization
 
 type SolverOptions = (
@@ -74,7 +81,8 @@ type SolverOptions = (
     | Mapping[str, object]
 )
 type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
-type SolverFunction = Callable[[OptimizationProblem], SolverResult]
+type SolverFunction = Callable[..., SolverResult]
+type SolverCallStyle = Literal["auto", "problem", "unconstrained", "constrained", "custom"]
 
 
 class ResponseMapping(Protocol):
@@ -254,18 +262,29 @@ def solve(
     solver: str | SolverFunction = "scipy-minimize",
     *,
     options: SolverOptions | None = None,
+    call_style: SolverCallStyle = "problem",
+    solver_arguments: tuple[object, ...] = (),
+    solver_keyword_arguments: Mapping[str, object] | None = None,
 ) -> SolverResult:
     """Solve a problem through one normalized, explicitly dispatched contract.
 
-    String names select bundled solvers. A custom callable receives the typed
-    problem directly; close over custom options in that callable. Solvers without a
-    native implementation run through SciPy adapters.
+    String names select bundled solvers. Custom callables default to the native
+    ``solver(problem, *, options=...)`` contract, while ``call_style`` can expose
+    function-based constrained/unconstrained arguments or fully custom argument
+    lists without sacrificing the typed problem model.
     """
 
     if callable(solver):
-        if options is not None:
-            raise ValueError("close over options when supplying a custom solver callable.")
-        return solver(problem)
+        return _call_custom_solver(
+            solver,
+            problem,
+            options=options,
+            call_style=call_style,
+            solver_arguments=solver_arguments,
+            solver_keyword_arguments=solver_keyword_arguments,
+        )
+    if call_style != "problem" or solver_arguments or solver_keyword_arguments:
+        raise ValueError("call_style and solver argument forwarding apply only to custom solvers.")
     name = solver.casefold().replace("_", "-")
     aliases = {
         "optimization-constrained-local-wrapper": "scipy-minimize",
@@ -326,39 +345,168 @@ def solve(
 
 
 def optimization_constrained_local_wrapper(
-    problem: OptimizationProblem, *, options: Mapping[str, object] | None = None
+    problem: OptimizationProblem,
+    *,
+    options: Mapping[str, object] | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    return_best_feasible: bool = True,
+    inequality_matrix: object | None = None,
+    inequality_rhs: object | None = None,
+    equality_matrix: object | None = None,
+    equality_rhs: object | None = None,
 ) -> OptimizationResult:
-    """Run the SciPy constrained local minimizer on the problem."""
+    """Run SciPy constrained local optimization with the toolbox workflow rules.
 
-    return scipy_minimize(
+    Linear constraints may be supplied either on ``problem`` or through these
+    convenience keywords. Evaluation logs, feasible-start recovery, and
+    best-feasible return behavior use no persistent
+    global state.
+    """
+
+    augmented = _with_wrapper_metadata(
         problem,
-        method="SLSQP",
-        options=None if options is None else dict(options),
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+    )
+    return _run_scalar_wrapper(
+        augmented,
+        lambda current: scipy_minimize(
+            current,
+            method="SLSQP",
+            options=None if options is None else dict(options),
+        ),
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=return_best_feasible,
     )
 
 
 def optimization_genetic_algorithm_wrapper(
-    problem: OptimizationProblem, *, options: GeneticAlgorithmOptions | None = None
+    problem: OptimizationProblem,
+    *,
+    options: GeneticAlgorithmOptions | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    inequality_matrix: object | None = None,
+    inequality_rhs: object | None = None,
+    equality_matrix: object | None = None,
+    equality_rhs: object | None = None,
+    integer_variables: object | None = None,
 ) -> OptimizationResult:
     """Run the native genetic algorithm."""
 
-    return genetic_algorithm(problem, options=options)
+    augmented = _with_wrapper_metadata(
+        problem,
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+        integer_variables=integer_variables,
+    )
+    return _run_scalar_wrapper(
+        augmented,
+        lambda current: genetic_algorithm(current, options=options),
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=False,
+    )
 
 
 def optimization_pattern_search_wrapper(
-    problem: OptimizationProblem, *, options: PatternSearchOptions | None = None
+    problem: OptimizationProblem,
+    *,
+    options: PatternSearchOptions | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    return_best_feasible: bool = True,
 ) -> OptimizationResult:
     """Run the native bounded pattern search."""
 
-    return pattern_search(problem, options=options)
+    return _run_scalar_wrapper(
+        problem,
+        lambda current: pattern_search(current, options=options),
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=return_best_feasible,
+    )
+
+
+def optimization_pattern_search_local_wrapper(
+    problem: OptimizationProblem,
+    *,
+    pattern_search_options: PatternSearchOptions | None = None,
+    local_solver_options: Mapping[str, object] | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    return_best_feasible: bool = True,
+) -> SequentialOptimizationResult:
+    """Run pattern search and refine its result with constrained SLSQP.
+
+    Both phase results are retained. The normalized top-level fields describe
+    the local-refinement result.
+    """
+
+    search = optimization_pattern_search_wrapper(
+        problem,
+        options=pattern_search_options,
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=return_best_feasible,
+    )
+    refinement_problem = _problem_with_initial(problem, search.x)
+    refinement = optimization_constrained_local_wrapper(
+        refinement_problem,
+        options=local_solver_options,
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=return_best_feasible,
+    )
+    return SequentialOptimizationResult(
+        problem=problem,
+        x=refinement.x.copy(),
+        fun=refinement.fun,
+        status=refinement.status,
+        success=refinement.success,
+        message=refinement.message,
+        n_iterations=search.n_iterations + refinement.n_iterations,
+        counts=EvaluationCounts(
+            objective=search.counts.objective + refinement.counts.objective,
+            constraints=search.counts.constraints + refinement.counts.constraints,
+            gradient=search.counts.gradient + refinement.counts.gradient,
+            hessian=search.counts.hessian + refinement.counts.hessian,
+            subproblems=search.counts.subproblems + refinement.counts.subproblems,
+        ),
+        initial_x=problem.initial_design[0].copy(),
+        initial_fun=search.initial_fun,
+        history=(*search.history, *refinement.history),
+        objective_log=_merge_objective_logs(search.objective_log, refinement.objective_log),
+        constraint_log=_merge_constraint_logs(search.constraint_log, refinement.constraint_log),
+        search_result=search,
+        refinement_result=refinement,
+    )
 
 
 def optimization_pareto_search_wrapper(
-    problem: OptimizationProblem, *, options: ParetoSearchOptions | None = None
+    problem: OptimizationProblem,
+    *,
+    options: ParetoSearchOptions | None = None,
+    log_evaluations: bool = False,
 ) -> MultiobjectiveOptimizationResult:
     """Run the native bounded Pareto search."""
 
-    return pareto_search(problem, options=options)
+    prepared, objective_logger, constraint_logger = _logged_problem(
+        problem, enabled=log_evaluations
+    )
+    result = pareto_search(prepared, options=options)
+    return replace(
+        result,
+        problem=problem,
+        objective_log=None if objective_logger is None else objective_logger.history,
+        constraint_log=None if constraint_logger is None else constraint_logger.history,
+    )
 
 
 def nonlinear_constraint_violation(
@@ -563,9 +711,7 @@ def _workflow_inputs(
         raise ValueError("mapped optimization requires exactly one initial design.")
     dimension = initial.shape[1]
     fixed = (
-        np.zeros(dimension, dtype=bool)
-        if fixed_variables is None
-        else np.asarray(fixed_variables)
+        np.zeros(dimension, dtype=bool) if fixed_variables is None else np.asarray(fixed_variables)
     )
     if fixed.shape != (dimension,) or fixed.dtype != np.bool_:
         raise TypeError("fixed_variables must be one boolean per design variable.")
@@ -621,6 +767,298 @@ def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
     normalized = [np.asarray(value, dtype=np.float64) for value in values]
     normalized = [item.reshape(1, -1) if item.ndim < 2 else item for item in normalized]
     return np.vstack(normalized)
+
+
+def _call_custom_solver(
+    solver: SolverFunction,
+    problem: OptimizationProblem,
+    *,
+    options: SolverOptions | None,
+    call_style: SolverCallStyle,
+    solver_arguments: tuple[object, ...],
+    solver_keyword_arguments: Mapping[str, object] | None,
+) -> SolverResult:
+    """Invoke a custom solver through one explicit native call convention."""
+
+    if call_style not in {"auto", "problem", "unconstrained", "constrained", "custom"}:
+        raise ValueError(f"unknown custom solver call_style {call_style!r}.")
+    keywords = {} if solver_keyword_arguments is None else dict(solver_keyword_arguments)
+    if any(not isinstance(key, str) for key in keywords):
+        raise TypeError("solver_keyword_arguments keys must be strings.")
+    if options is not None:
+        if "options" in keywords:
+            raise ValueError("options was supplied twice for the custom solver.")
+        keywords["options"] = options
+    style = _infer_call_style(solver, problem) if call_style == "auto" else call_style
+    if style == "problem":
+        arguments: tuple[object, ...] = (problem, *solver_arguments)
+    elif style == "unconstrained":
+        if problem.constraints is not None:
+            raise ValueError(
+                "unconstrained custom solver call style cannot discard problem constraints."
+            )
+        arguments = (
+            problem.objective,
+            problem.initial_design.copy(),
+            problem.bounds.lower.copy(),
+            problem.bounds.upper.copy(),
+            *solver_arguments,
+        )
+    elif style == "constrained":
+        arguments = (
+            problem.objective,
+            problem.initial_design.copy(),
+            problem.bounds.lower.copy(),
+            problem.bounds.upper.copy(),
+            problem.constraints,
+            *solver_arguments,
+        )
+    else:
+        arguments = solver_arguments
+    result = solver(*arguments, **keywords)
+    if not isinstance(result, (OptimizationResult, MultiobjectiveOptimizationResult)):
+        raise TypeError("custom solver must return a normalized optimization result.")
+    return result
+
+
+def _infer_call_style(solver: SolverFunction, problem: OptimizationProblem) -> SolverCallStyle:
+    """Infer legacy function-style custom solver calls from positional arity."""
+
+    try:
+        parameters = tuple(signature(solver).parameters.values())
+    except (TypeError, ValueError):
+        return "problem"
+    positional = tuple(
+        parameter
+        for parameter in parameters
+        if parameter.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    )
+    if positional and positional[0].name.casefold() in {"problem", "optimization_problem"}:
+        return "problem"
+    if len(positional) >= 5 and problem.constraints is not None:
+        return "constrained"
+    if len(positional) >= 4:
+        return "unconstrained"
+    return "problem"
+
+
+def _with_wrapper_metadata(
+    problem: OptimizationProblem,
+    *,
+    inequality_matrix: object | None,
+    inequality_rhs: object | None,
+    equality_matrix: object | None,
+    equality_rhs: object | None,
+    integer_variables: object | None = None,
+) -> OptimizationProblem:
+    """Add wrapper-style linear and integer metadata to a typed problem."""
+
+    has_linear_override = any(
+        value is not None
+        for value in (inequality_matrix, inequality_rhs, equality_matrix, equality_rhs)
+    )
+    if not has_linear_override and integer_variables is None:
+        return problem
+    if has_linear_override and problem.linear_constraints is not None:
+        raise ValueError(
+            "linear constraints must be supplied either on problem or through wrapper keywords."
+        )
+    linear = (
+        None
+        if not has_linear_override
+        else LinearConstraints(
+            dimension=problem.bounds.dimension,
+            inequality_matrix=None
+            if inequality_matrix is None
+            else np.asarray(inequality_matrix, dtype=np.float64),
+            inequality_rhs=None
+            if inequality_rhs is None
+            else np.asarray(inequality_rhs, dtype=np.float64),
+            equality_matrix=None
+            if equality_matrix is None
+            else np.asarray(equality_matrix, dtype=np.float64),
+            equality_rhs=None
+            if equality_rhs is None
+            else np.asarray(equality_rhs, dtype=np.float64),
+        )
+    )
+    return OptimizationProblem(
+        objective=problem.objective,
+        initial_design=problem.initial_design,
+        bounds=problem.bounds,
+        constraints=problem.constraints,
+        linear_constraints=linear,
+        integer_variables=(
+            problem.integer_variables
+            if integer_variables is None
+            else np.asarray(integer_variables)
+        ),
+        name=problem.name,
+    )
+
+
+def _problem_with_initial(problem: OptimizationProblem, initial: object) -> OptimizationProblem:
+    """Rebuild a problem with one initial point without duplicating linear residuals."""
+
+    return OptimizationProblem(
+        objective=problem.objective,
+        initial_design=np.asarray(initial, dtype=np.float64),
+        bounds=problem.bounds,
+        constraints=problem.constraints,
+        integer_variables=problem.integer_variables,
+        name=problem.name,
+    )
+
+
+def _logged_problem(
+    problem: OptimizationProblem, *, enabled: bool
+) -> tuple[OptimizationProblem, ObjectiveLogger | None, ConstraintLogger | None]:
+    """Create an instance-local logged view of a problem when requested."""
+
+    if not enabled:
+        return problem, None, None
+    objective_logger = ObjectiveLogger(problem.objective)
+    original_constraints = problem.constraints
+    constraint_logger = (
+        None if original_constraints is None else ConstraintLogger(original_constraints)
+    )
+    if constraint_logger is None or original_constraints is None:
+        constraints = None
+    else:
+        constraints = NonlinearConstraints(
+            combined=constraint_logger,
+            tolerance=original_constraints.tolerance,
+        )
+    logged = OptimizationProblem(
+        objective=objective_logger,
+        initial_design=problem.initial_design,
+        bounds=problem.bounds,
+        constraints=constraints,
+        integer_variables=problem.integer_variables,
+        name=problem.name,
+    )
+    return logged, objective_logger, constraint_logger
+
+
+def _find_feasible_initial(
+    problem: OptimizationProblem,
+) -> tuple[OptimizationProblem, OptimizationResult | None]:
+    """Minimize aggregate violation only when the supplied start is infeasible."""
+
+    if problem.constraints is None:
+        return problem, None
+    tolerance = problem.constraints.tolerance
+    initial_values = problem.constraints.evaluate(problem.initial_design)
+    feasible_indices = np.flatnonzero(initial_values.feasible(tolerance))
+    if feasible_indices.size:
+        return _problem_with_initial(problem, problem.initial_design[feasible_indices[0]]), None
+
+    constraints = problem.constraints
+
+    def violation(points: FloatArray) -> FloatArray:
+        return constraints.evaluate(points).violation(tolerance)
+
+    feasibility_problem = OptimizationProblem(
+        objective=violation,
+        initial_design=problem.initial_design[:1],
+        bounds=problem.bounds,
+        integer_variables=problem.integer_variables,
+        name="initial_feasibility",
+    )
+    if problem.has_integer_variables:
+        feasibility = scipy_differential_evolution(
+            feasibility_problem,
+            options={"maxiter": 50, "popsize": 8, "polish": False},
+        )
+    else:
+        feasibility = scipy_minimize(
+            feasibility_problem,
+            method="SLSQP",
+            options={"maxiter": 200, "ftol": max(tolerance, 1e-12), "disp": False},
+        )
+    return _problem_with_initial(problem, feasibility.x), feasibility
+
+
+def _run_scalar_wrapper(
+    problem: OptimizationProblem,
+    solver: Callable[[OptimizationProblem], OptimizationResult],
+    *,
+    log_evaluations: bool,
+    find_feasible_initial_point: bool,
+    return_best_feasible: bool,
+) -> OptimizationResult:
+    """Apply common logging, feasible-start, and best-feasible wrapper behavior."""
+
+    if (
+        not isinstance(log_evaluations, bool)
+        or not isinstance(find_feasible_initial_point, bool)
+        or not isinstance(return_best_feasible, bool)
+    ):
+        raise TypeError("wrapper policy options must be booleans.")
+    prepared, objective_logger, constraint_logger = _logged_problem(
+        problem, enabled=log_evaluations
+    )
+    feasibility: OptimizationResult | None = None
+    if find_feasible_initial_point:
+        prepared, feasibility = _find_feasible_initial(prepared)
+    result = solver(prepared)
+    result = replace(
+        result,
+        problem=problem,
+        objective_log=None if objective_logger is None else objective_logger.history,
+        constraint_log=None if constraint_logger is None else constraint_logger.history,
+        feasibility_result=feasibility,
+    )
+    return _return_best_feasible(problem, result) if return_best_feasible else result
+
+
+def _return_best_feasible(
+    problem: OptimizationProblem, result: OptimizationResult
+) -> OptimizationResult:
+    """Select the best feasible point retained by logs or normalized history."""
+
+    points = [result.initial_x, *(item.best_x for item in result.history), result.x]
+    values = [result.initial_fun, *(item.best_fun for item in result.history), result.fun]
+    if isinstance(result.objective_log, ObjectiveLog):
+        logged_values = result.objective_log.objectives
+        if logged_values.ndim == 2 and logged_values.shape[1] == 1:
+            points.extend(result.objective_log.samples)
+            values.extend(logged_values[:, 0])
+    samples = as_points(np.asarray(points, dtype=np.float64), dimension=problem.bounds.dimension)
+    objectives = np.asarray(values, dtype=np.float64).reshape(-1)
+    if objectives.size != samples.shape[0]:
+        return result
+    feasible = (
+        np.ones(samples.shape[0], dtype=bool)
+        if problem.constraints is None
+        else problem.constraints.evaluate(samples).feasible(problem.constraints.tolerance)
+    )
+    if not np.any(feasible):
+        return result
+    indices = np.flatnonzero(feasible)
+    best = int(indices[np.argmin(objectives[feasible])])
+    if objectives[best] >= result.fun and (
+        problem.constraints is None
+        or bool(problem.constraints.evaluate(result.x).feasible(problem.constraints.tolerance)[0])
+    ):
+        return result
+    return replace(result, x=samples[best].copy(), fun=float(objectives[best]))
+
+
+def _merge_objective_logs(left: object | None, right: object | None) -> ObjectiveLog | None:
+    if not isinstance(left, ObjectiveLog):
+        return right if isinstance(right, ObjectiveLog) else None
+    if not isinstance(right, ObjectiveLog):
+        return left
+    return ObjectiveLog((*left.inputs, *right.inputs), (*left.values, *right.values))
+
+
+def _merge_constraint_logs(left: object | None, right: object | None) -> ConstraintLog | None:
+    if not isinstance(left, ConstraintLog):
+        return right if isinstance(right, ConstraintLog) else None
+    if not isinstance(right, ConstraintLog):
+        return left
+    return ConstraintLog((*left.inputs, *right.inputs), (*left.values, *right.values))
 
 
 def _expect[OptionT](value: SolverOptions | None, expected: type[OptionT]) -> OptionT | None:

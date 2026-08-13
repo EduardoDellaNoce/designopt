@@ -38,7 +38,68 @@ MutationFunction = Callable[..., FloatArray]
 PopulationSampler = Callable[
     [OptimizationProblem, int, Generator, Mapping[str, object]], FloatArray
 ]
-PopulationConvergence = Callable[[FloatArray, float, int, Mapping[str, object]], bool]
+PopulationConvergence = Callable[..., bool]
+
+
+def convergence_criterion_max_population_variance(
+    optimum_candidate: object,
+    optimum_candidate_previous: object | None,
+    optimum_objective_value: float,
+    optimum_objective_value_previous: float | None,
+    population: object,
+    population_previous: object | None,
+    objective_value_population: object,
+    objective_value_population_previous: object | None,
+    *,
+    tolerance: float = 1e-5,
+) -> bool:
+    """Return whether the current population objective range is within tolerance."""
+
+    del (
+        optimum_candidate,
+        optimum_candidate_previous,
+        optimum_objective_value,
+        optimum_objective_value_previous,
+        population,
+        population_previous,
+        objective_value_population_previous,
+    )
+    if tolerance < 0.0 or not np.isfinite(tolerance):
+        raise ValueError("tolerance must be finite and nonnegative.")
+    values = np.asarray(objective_value_population, dtype=np.float64).reshape(-1)
+    if values.size == 0 or not np.all(np.isfinite(values)):
+        raise ValueError("objective_value_population must contain finite values.")
+    return float(np.max(values) - np.min(values)) <= tolerance
+
+
+def convergence_criterion_optimum_candidate_variance(
+    optimum_candidate: object,
+    optimum_candidate_previous: object | None,
+    optimum_objective_value: float,
+    optimum_objective_value_previous: float | None,
+    population: object,
+    population_previous: object | None,
+    objective_value_population: object,
+    objective_value_population_previous: object | None,
+    *,
+    tolerance: float = 1e-6,
+) -> bool:
+    """Return whether successive best objective values differ by at most tolerance."""
+
+    del (
+        optimum_candidate,
+        population,
+        population_previous,
+        objective_value_population,
+        objective_value_population_previous,
+    )
+    if tolerance < 0.0 or not np.isfinite(tolerance):
+        raise ValueError("tolerance must be finite and nonnegative.")
+    if optimum_candidate_previous is None or optimum_objective_value_previous is None:
+        return False
+    return (
+        abs(float(optimum_objective_value) - float(optimum_objective_value_previous)) <= tolerance
+    )
 
 
 def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArray:
@@ -68,9 +129,7 @@ def roulette_wheel_selection(
     """Select fitness-weighted pairs with distinct parents within each pair."""
 
     raw_values = np.asarray(fitness)
-    is_vector = raw_values.ndim <= 1 or (
-        raw_values.ndim == 2 and 1 in raw_values.shape
-    )
+    is_vector = raw_values.ndim <= 1 or (raw_values.ndim == 2 and 1 in raw_values.shape)
     if (
         not np.issubdtype(raw_values.dtype, np.number)
         or np.issubdtype(raw_values.dtype, np.complexfloating)
@@ -86,9 +145,7 @@ def roulette_wheel_selection(
     if total_fitness <= 0.0:
         raise ValueError("the sum of fitness values must be positive.")
     couples = (
-        values.size // 2
-        if number_of_couples is None
-        else _number_of_couples(number_of_couples)
+        values.size // 2 if number_of_couples is None else _number_of_couples(number_of_couples)
     )
     if couples > 0 and values.size < 2:
         raise ValueError("at least two individuals are required to form a pair.")
@@ -140,9 +197,7 @@ def heuristic_crossover(
 ) -> tuple[FloatArray, FloatArray]:
     """Preserve the fitter parent and extrapolate away from the worse parent."""
 
-    two_better = np.asarray(fitness_two).reshape(-1, 1) >= np.asarray(
-        fitness_one
-    ).reshape(-1, 1)
+    two_better = np.asarray(fitness_two).reshape(-1, 1) >= np.asarray(fitness_one).reshape(-1, 1)
     better = np.where(two_better, parent_two, parent_one)
     worse = np.where(two_better, parent_one, parent_two)
     factor = generator.random((parent_one.shape[0], 1))
@@ -241,6 +296,10 @@ def genetic_algorithm(
     history: list[GeneticIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     for iteration in range(1, options.max_iterations + 1):
+        previous_population = population.copy()
+        previous_values = values.copy()
+        previous_best_x = best_x.copy()
+        previous_best_fun = best_fun
         fitness = np.asarray(
             fitness_function(values, **fitness_arguments), dtype=np.float64
         ).reshape(-1)
@@ -329,6 +388,13 @@ def genetic_algorithm(
             iteration,
             convergence_function,
             {} if convergence_options is None else convergence_options,
+            optimum_candidate=best_x,
+            optimum_candidate_previous=previous_best_x,
+            optimum_objective_value=best_fun,
+            optimum_objective_value_previous=previous_best_fun,
+            population=population,
+            population_previous=previous_population,
+            objective_value_population_previous=previous_values,
         ):
             status = OptimizationStatus.CONVERGED
             break
@@ -378,6 +444,10 @@ def differential_evolution(
     history: list[DifferentialEvolutionIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     for iteration in range(1, options.max_iterations + 1):
+        previous_population = population.copy()
+        previous_values = values.copy()
+        previous_best_x = best_x.copy()
+        previous_best_fun = best_fun
         donor_indices = np.empty((options.population_size, 3), dtype=np.int64)
         for row in range(options.population_size):
             donor_indices[row] = generator.choice(options.population_size, size=3, replace=False)
@@ -418,6 +488,13 @@ def differential_evolution(
             iteration,
             convergence_function,
             {} if convergence_options is None else convergence_options,
+            optimum_candidate=best_x,
+            optimum_candidate_previous=previous_best_x,
+            optimum_objective_value=best_fun,
+            optimum_objective_value_previous=previous_best_fun,
+            population=population,
+            population_previous=previous_population,
+            objective_value_population_previous=previous_values,
         ):
             status = OptimizationStatus.CONVERGED
             break
@@ -471,6 +548,10 @@ def particle_swarm(
     history: list[ParticleSwarmIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     for iteration in range(1, options.max_iterations + 1):
+        previous_population = population.copy()
+        previous_values = values.copy()
+        previous_best_x = best_x.copy()
+        previous_best_fun = best_fun
         if options.randomize_coefficients:
             cognitive = generator.uniform(
                 -options.cognitive, options.cognitive, (options.population_size, 1)
@@ -494,7 +575,6 @@ def particle_swarm(
         velocities = np.clip(velocities, velocity_lower, velocity_upper)
         maximum = problem.bounds.maximum_step(population, velocities)
         velocities *= np.minimum(maximum, 1.0)[:, None]
-        previous_population = population.copy()
         population = problem.project(population + velocities)
         velocities = population - previous_population
         values, _ = evaluator.evaluate(population)
@@ -525,6 +605,13 @@ def particle_swarm(
             iteration,
             convergence_function,
             {} if convergence_options is None else convergence_options,
+            optimum_candidate=best_x,
+            optimum_candidate_previous=previous_best_x,
+            optimum_objective_value=best_fun,
+            optimum_objective_value_previous=previous_best_fun,
+            population=population,
+            population_previous=previous_population,
+            objective_value_population_previous=previous_values,
         ):
             status = OptimizationStatus.CONVERGED
             break
@@ -560,9 +647,7 @@ def _number_of_couples(value: int | float) -> int:
     return int(np.floor(value))
 
 
-def _callback_arguments(
-    value: Mapping[str, object] | None, name: str
-) -> dict[str, object]:
+def _callback_arguments(value: Mapping[str, object] | None, name: str) -> dict[str, object]:
     if value is None:
         return {}
     if not isinstance(value, Mapping):
@@ -646,10 +731,51 @@ def _population_has_converged(
     iteration: int,
     convergence_function: PopulationConvergence | None,
     convergence_options: Mapping[str, object],
+    *,
+    optimum_candidate: FloatArray,
+    optimum_candidate_previous: FloatArray | None,
+    optimum_objective_value: float,
+    optimum_objective_value_previous: float | None,
+    population: FloatArray,
+    population_previous: FloatArray | None,
+    objective_value_population_previous: FloatArray | None,
 ) -> bool:
     if convergence_function is None:
         return _population_converged(values, tolerance)
+    if _accepts_full_convergence_state(convergence_function):
+        return bool(
+            convergence_function(
+                optimum_candidate.copy(),
+                None if optimum_candidate_previous is None else optimum_candidate_previous.copy(),
+                optimum_objective_value,
+                optimum_objective_value_previous,
+                population.copy(),
+                None if population_previous is None else population_previous.copy(),
+                values.copy(),
+                None
+                if objective_value_population_previous is None
+                else objective_value_population_previous.copy(),
+                **dict(convergence_options),
+            )
+        )
     return bool(convergence_function(values.copy(), tolerance, iteration, convergence_options))
+
+
+def _accepts_full_convergence_state(function: PopulationConvergence) -> bool:
+    """Recognize eight-state convergence callbacks without invoking them twice."""
+
+    try:
+        parameters = tuple(signature(function).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    positional = tuple(
+        parameter
+        for parameter in parameters
+        if parameter.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    )
+    return len(positional) >= 8 or any(
+        parameter.name == "optimum_candidate" for parameter in parameters
+    )
 
 
 def _velocity_bounds(

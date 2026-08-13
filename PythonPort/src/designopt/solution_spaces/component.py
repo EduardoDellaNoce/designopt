@@ -55,6 +55,8 @@ type SelectionCriterion = str | Callable[..., object]
 
 @dataclass(frozen=True, slots=True)
 class ComponentTrimResult:
+    """Updated component regions, measures, cuts, and optional diagnostics."""
+
     regions: tuple[CandidateRegion, ...]
     component_measure: FloatArray
     cuts: tuple[PlanarCut | CornerCut | None, ...]
@@ -1652,6 +1654,8 @@ def optimize_components(
 
 
 def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunMetrics:
+    """Convert a component optimization trace into aligned cumulative metrics."""
+
     records = result.iterations
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)
     before = np.asarray([item.measure_before_trim for item in records], dtype=float)
