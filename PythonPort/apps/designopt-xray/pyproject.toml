@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "designopt-xray"
+version = "0.1.0.dev0"
+description = "Interactive Matplotlib application for DesignOpt X-Ray sessions"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+authors = [{ name = "Eduardo Rodrigues Della Noce" }]
+dependencies = [
+    "designopt-sso[io]>=0.1.0.dev0",
+    "matplotlib>=3.8,<4",
+    "numpy>=1.26,<3",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/designopt_xray"]

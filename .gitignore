@@ -7,13 +7,19 @@ artifacts/
 # Python Cache from Python Loading Module
 __pycache__/
 .pytest_cache/
+.pytest-tmp/
 .mypy_cache/
 .ruff_cache/
 .uv-cache/
+.nox/
+.isolated/
+.wheelcheck/
 .mplconfig/
 .mpl-cache/
 .coverage
 coverage.xml
+reports/
+site/
 .venv/
 build/
 dist/

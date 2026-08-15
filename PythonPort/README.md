@@ -1,101 +1,82 @@
-# DesignOpt for Python
+# DesignOpt Python workspace
 
-This directory is an idiomatic Python implementation of solution space
-optimization (SSO). The public APIs use Python
-naming, typed dataclasses, explicit protocols, sample-major NumPy arrays, and
-injected random-number generators.
+This directory holds the idiomatic, sample-major Python implementation of
+DesignOpt: one design per row and one variable per column.
 
-The project has two deliberately separate namespaces:
+The project is a `uv` monorepo of independently buildable distributions sharing
+the PEP 420 namespace `designopt`:
 
-- `designopt` finds and studies feasible *regions* for engineering design,
-  including box and component solution spaces, evaluators, surrogate models,
-  product-family methods, and engineering utilities.
-- `transparent_optimization` finds individual optima. Its intentionally small
-  algorithms retain complete typed traces so that their behavior can be
-  inspected and visualized consistently. It has no dependency on
-  `designopt`, allowing it to become an independent project later.
+| Distribution | Import namespace | Responsibility |
+| --- | --- | --- |
+| `designopt-core` | `designopt.core` | protocols, evaluation, mappings, sampling, geometry, numerics, I/O, and common plotting |
+| `designopt-point` | `designopt.point` | inspectable point, population, constrained, and Bayesian optimization |
+| `designopt-surrogate` | `designopt.surrogate` | surrogate models, validation, and active learning |
+| `designopt-sso` | `designopt.sso` | box/component solution-space optimization, product families, batch analysis, and the X-Ray engine |
+| `designopt-truss` | `designopt.truss` | sparse truss analysis, plots, and reusable parametric models |
 
-The required dependencies are NumPy, SciPy, and Matplotlib. Scikit-learn is an
-optional extra for specialized surrogate models; openpyxl is an optional extra
-for Excel input; cmocean is an optional palette backend. Pydantic is
-intentionally not used: these are internal, trusted scientific objects, for
-which validated dataclasses provide a clearer and lighter contract.
+The existing interactive X-Ray controller is isolated in the
+`designopt-xray` application under `apps/`; its reusable state, workbook
+parser, and computation engine stay in `designopt.sso.xray`. The application
+keeps the completed Matplotlib implementation while preserving the engine/UI
+boundary proposed for a later standalone app.
 
-Bottom-up mappings and design evaluators compose directly. A mapping's
-`response()` returns separate performance measures, physical-feasibility
-measures, and optional metadata. `MappingEvaluator` converts those two measure
-groups independently and records their normalization factors;
-`FastForwardEvaluator` provides the corresponding surrogate-model workflow.
-
-## Where to import public APIs
-
-The package root intentionally exposes the most common solution-space entry
-points: `Box`, `BoxSsoOptions`, `ComponentSsoOptions`, `optimize_box`,
-`optimize_components`, `XRayDomain`, and the mapping interfaces. Specialized APIs
-live in cohesive public subpackages:
-
-| Task | Public namespace |
-| --- | --- |
-| Candidate regions, box/component SSO, batch studies, X-Ray | `designopt.solution_spaces` |
-| Active learning, surrogate models, validation, classifiers | `designopt.surrogates` |
-| Product-family assignment and common-design optimization | `designopt.product_family` |
-| Sampling, geometry, numerics, plotting, workbooks, trusses | matching `designopt.*` subpackage |
-| Point, population, constrained, LP/QP, and wrapper optimization | `transparent_optimization` |
-
-Every public top-level function, class, protocol, and result record is required
-by the repository quality tests to carry API documentation.
-
-## Array conventions
-
-Every collection of designs is a two-dimensional array with shape
-`(n_samples, n_dimensions)`. A single design is a one-dimensional array with
-shape `(n_dimensions,)`. Python indices are zero-based. Public functions do
-not silently transpose column vectors, and stochastic APIs accept an explicit
-`numpy.random.Generator`.
+`examples/` is a workspace member, while `docs/` is
+development-only. Each library package has its own metadata, tests,
+license, notice, README, and changelog so it can be split without reorganizing
+its source.
 
 ## Installation
 
-Python 3.12 or newer is required. Install the core with `pip install .`, or
-use `pip install ".[surrogates]"` for scikit-learn model adapters and
-`pip install ".[excel]"` for workbook ingestion, `pip install ".[colors]"`
-for cmocean, or `pip install ".[all]"` for every optional runtime backend. The
-default installation has only NumPy, SciPy, and Matplotlib as runtime
-dependencies.
+Python 3.12 or newer is required. From this directory, install the complete
+development workspace with:
 
-`sso_stochastic_options("box" | "component", ...)` accepts native Python field
-names and the CamelCase option spellings. Callback option payloads are
-bound into closures for custom callbacks and built-in defaults alike; nested
-callback payloads compose in the same way. `RandomStream` maps to the explicit
-Python random state instead of becoming a silent no-op.
+```shell
+uv sync --locked --all-packages --group dev --group docs
+```
 
-Batch studies accept CSV, XLSX, and XLSM case tables and return every solution,
-metric record, and optimization trace. `plot_batch_box_metrics` and
-`plot_batch_component_metrics` provide the original individual, collated,
-final-value, and option-sensitivity plot families, including component-measure
-normalization against a box result.
+Library users can install only what they need, for example:
 
-Box X-Ray is available as both a scriptable workflow and an interactive
-Matplotlib application. `solution_space_box_xray_excel_file_parser` reads the
-original five-sheet `.xlsx` format into `XRayDomain` and `XRaySession`, while
-`solution_space_box_xray_create_gui` adds sliders, draggable boundaries, QOI
-activation, point selection, optimization, and export. Pass `show=False` for
-headless rendering or embedding; workbook support is installed with the
-`excel` extra.
+```shell
+pip install designopt-core
+pip install "designopt-sso[io]"
+pip install "designopt-truss[plot]"
+```
+
+During development, normal imports cross package boundaries through the
+installed distributions; source-tree-relative imports are not used.
+
+## Python API conventions
+
+- Design collections have shape `(n_samples, n_dimensions)`.
+- Python indices are zero-based.
+- Stochastic APIs accept an explicit `numpy.random.Generator`.
+- Public APIs use typed dataclasses and protocols.
+- Missing or unprocessed data remains `None`; it is not converted to numeric zero.
+- Public names are Python-native only. Compatibility aliases are intentionally omitted.
+
+For example:
+
+```python
+from designopt.core.geometry import Box
+from designopt.point import Bounds, OptimizationProblem, solve
+from designopt.sso import BoxSsoOptions, optimize_box
+```
 
 ## Development
 
-From this directory:
-
 ```shell
-uv sync --locked --all-extras
-uv run pytest -q --cov=designopt --cov=transparent_optimization
-uv run ruff check src tests examples tutorials
-uv run mypy src
+uv run pytest -q
+uv run ruff check .
+uv run mypy
+uv run lint-imports
+uv run mkdocs build --strict
+uv run nox
 ```
 
-`uv.lock` pins the complete development and optional dependency graph. The
-GitLab pipeline repeats these checks on Python 3.12, 3.13, and 3.14, enforces
-at least 75% branch coverage, and verifies the built wheel. Plain `pip`
-installation remains supported for library users.
+Deterministic behavior is checked with tolerances. Stochastic behavior is
+checked through invariants, reproducibility with explicit seeds, and
+statistical properties.
 
-The source tree is licensed under MIT OR Apache-2.0.
+See [the architecture guide](docs/architecture.md) for details.
+
+Library packages and examples are licensed under MIT OR Apache-2.0.

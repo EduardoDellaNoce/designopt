@@ -14,21 +14,20 @@ from __future__ import annotations
 from typing import Literal
 
 import numpy as np
-from benchmark_functions import rosenbrock
-from numpy.random import default_rng
-from numpy.typing import NDArray
-
-from transparent_optimization.local import quasi_newton
-from transparent_optimization.options import (
+from designopt.point.benchmarks import rosenbrock
+from designopt.point.local import quasi_newton
+from designopt.point.options import (
     GeneticAlgorithmOptions,
     LocalOptions,
     PatternSearchOptions,
 )
-from transparent_optimization.problem import Bounds, NonlinearConstraints, OptimizationProblem
-from transparent_optimization.workflows import (
+from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
+from designopt.point.workflows import (
     optimization_genetic_algorithm_wrapper,
     optimization_pattern_search_local_wrapper,
 )
+from numpy.random import default_rng
+from numpy.typing import NDArray
 
 type ProblemFamily = Literal[
     "rosenbrock",

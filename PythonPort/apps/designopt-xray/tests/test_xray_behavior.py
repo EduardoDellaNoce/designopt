@@ -1,0 +1,423 @@
+"""Regression tests for Box X-Ray behavior.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+from designopt.sso import (
+    DesignEvaluation,
+    DesignParameter,
+    DesignVariable,
+    QuantityOfInterest,
+    XRayDomain,
+    XRaySession,
+    parse_xray_workbook,
+)
+from designopt_xray import create_xray_gui
+from designopt_xray.gui import wrap_text_to_limit
+from numpy.testing import assert_allclose
+
+
+class _DeficitEvaluator:
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        performance = (np.sum(samples**2, axis=1) - 0.5)[:, None]
+        return DesignEvaluation(performance, np.empty((samples.shape[0], 0)))
+
+
+def _variables() -> tuple[DesignVariable, ...]:
+    return (
+        DesignVariable("x", 0, 10, 2, 8, description="first", unit="m"),
+        DesignVariable("y", -1, 1, -0.5, 0.5, display_name="Y"),
+    )
+
+
+def test_wrap_text_to_limit_breaks_at_spaces_and_keeps_long_words() -> None:
+    """Text wraps at spaces, preserves long words, and validates the width."""
+
+    assert wrap_text_to_limit("alpha beta gamma", 10) == "alpha beta\ngamma"
+    assert wrap_text_to_limit("short text", 20) == "short text"
+    assert wrap_text_to_limit("", 5) == ""
+    assert wrap_text_to_limit("encyclopedia x", 5) == "encyclopedia\nx"
+    for invalid in (0, -1, 1.5, np.inf, np.nan, "five", True):
+        with pytest.raises(ValueError, match="positive integer"):
+            wrap_text_to_limit("text", invalid)  # type: ignore[arg-type]
+
+
+def test_domain_mutation_access_and_option_aliases_are_complete() -> None:
+    domain = XRayDomain(
+        _DeficitEvaluator(),
+        _variables(),
+        (
+            QuantityOfInterest("q1", -1, 1, violation_text="q1 bad"),
+            QuantityOfInterest("q2", -2, 2, violation_color=(0, 0, 1)),
+        ),
+        (DesignParameter("p", 3, description="constant", unit="s"),),
+    )
+    assert domain.get_plot_desired_pairs() == ((0, 1),)
+    assert domain.get_design_variable_display_names() == ("x", "Y")
+    assert domain.get_design_parameters_names() == ("p",)
+    assert domain.get_design_parameters_comment() == ("constant",)
+    assert_allclose(domain.get_design_box(), [[2, -0.5], [8, 0.5]])
+
+    domain.update_design_box_lower_bounds([3, -0.25])
+    domain.update_design_box_upper_bounds(0.75, 1)
+    domain.update_design_space_lower_bounds(-2, 1)
+    domain.update_design_space_upper_bounds(2, 1)
+    domain.update_quantities_of_interest_lower_limits(-4, 1)
+    domain.update_quantities_of_interest_upper_limits(6, 1)
+    domain.update_quantities_of_interest_active_status(False, 1)
+    domain.update_quantities_of_interest_color_when_violated((0.1, 0.2, 0.3), 1)
+    domain.update_design_parameters(4, 0)
+    domain.update_points_per_figure(25)
+    domain.configure(
+        {
+            "PlotOptionsGood": [["MarkerSize", 12], ["Alpha", 0.5]],
+            "SamplingOptions": ["Candidate Fraction", 0.25],
+            "OptimizationOptions": [["MaximumIterations", 3]],
+        }
+    )
+    assert_allclose(domain.get_design_box(), [[3, -0.25], [8, 0.75]])
+    assert_allclose(domain.get_design_space(), [[0, -2], [10, 2]])
+    assert_allclose(domain.get_quantities_of_interest_limits(1), [[-4], [6]])
+    assert not domain.get_quantities_of_interest_active_status()[1]
+    assert_allclose(domain.get_quantities_of_interest_colors_when_violated(1), [[0.1, 0.2, 0.3]])
+    assert_allclose(domain.get_design_parameters(), [4])
+    assert domain.number_samples_per_plot == 25
+    assert domain.plot_options_good == {"s": 12, "alpha": 0.5}
+    assert domain.sampling_options == {"candidate_fraction": 0.25}
+    assert domain.optimization_options == {"MaximumIterations": 3}
+    assert np.isneginf(domain.active_qoi_limits[0, 1])
+    assert np.isposinf(domain.active_qoi_limits[1, 1])
+
+    before = domain.get_design_box().copy()
+    with pytest.raises(ValueError):
+        domain.update_design_box_lower_bounds([9, 2])
+    assert_allclose(domain.get_design_box(), before)
+    assert XRaySession is XRaySession
+
+
+def test_raw_function_mapping_receives_parameters_and_active_qoi_limits() -> None:
+    calls: list[np.ndarray] = []
+
+    def mapping(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
+        calls.append(parameters.copy())
+        return (samples[:, 0] + parameters[0])[:, None]
+
+    domain = XRayDomain(
+        mapping,
+        _variables(),
+        (QuantityOfInterest("response", upper=4),),
+        (DesignParameter("offset", 2),),
+    )
+    evaluation = domain.effective_evaluator().evaluate(np.array([[1.0, 0.0], [3.0, 0.0]]))
+    assert_allclose(evaluation.performance_deficit[:, 0], [-0.25, 0.25])
+    assert_allclose(calls[0], [2])
+
+    domain.update_quantities_of_interest_active_status(False)
+    disabled = domain.effective_evaluator().evaluate(np.array([[100.0, 0.0]]))
+    assert disabled.performance_deficit[0, 0] <= 0
+
+
+def test_session_honors_sampling_method_options_and_resets_runtime() -> None:
+    calls: list[tuple[int, float]] = []
+
+    def midpoint_sampler(
+        box: object,
+        count: int,
+        _rng: np.random.Generator,
+        *,
+        fraction: float,
+    ) -> np.ndarray:
+        bounds = box
+        calls.append((count, fraction))
+        return np.repeat(
+            (bounds.lower + fraction * bounds.lengths).reshape(1, -1),
+            count,
+            axis=0,
+        )
+
+    domain = XRayDomain(
+        _DeficitEvaluator(),
+        _variables(),
+        sampling_method=midpoint_sampler,
+        sampling_options={"fraction": 0.25},
+        number_samples_per_plot=12,
+    )
+    session = XRaySession(domain, save_directory=Path("preferred"))
+    projections = session.evaluate_projections(rng=np.random.default_rng(1))
+    assert projections[0].samples.shape == (12, 2)
+    assert calls == [(12, 0.25)]
+    session.selected_values = np.ones(2)
+    session.controls["stale"] = object()
+    session.reset_for_new_domain()
+    assert session.save_directory == Path("preferred")
+    assert session.projections == ()
+    assert session.selected_values is None
+    assert session.controls == {}
+
+
+class _Cell:
+    def __init__(self, value: object) -> None:
+        self.value = value
+        color = SimpleNamespace(type=None, rgb=None, indexed=None, theme=None, tint=0.0)
+        self.fill = SimpleNamespace(fill_type=None, fgColor=color)
+
+
+class _Sheet:
+    def __init__(self, values: list[list[object]]) -> None:
+        self._rows = tuple(tuple(_Cell(value) for value in row) for row in values)
+
+    def iter_rows(self) -> tuple[tuple[_Cell, ...], ...]:
+        return self._rows
+
+
+class _Workbook:
+    def __init__(self) -> None:
+        self._sheets = {
+            "Design Variables": _Sheet(
+                [
+                    [
+                        "Variable Name",
+                        "Display Name",
+                        "Description",
+                        "Unit",
+                        "Design Space Lower Bound",
+                        "Design Space Upper Bound",
+                        "Solution Box Lower Bound",
+                        "Solution Box Upper Bound",
+                    ],
+                    ["x", "", "test", "m", "0", "10", "", "8"],
+                    ["y", "Y", "", "", "-1", "1", "-0,5", "0,5"],
+                ]
+            ),
+            "Constant Parameters": _Sheet(
+                [
+                    ["Variable Name", "Display Name", "Description", "Unit", "Value"],
+                    ["p", "P", "constant", "s", "2,5"],
+                ]
+            ),
+            "Quantities of Interest": _Sheet(
+                [
+                    [
+                        "Variable Name",
+                        "Display Name",
+                        "Description",
+                        "Unit",
+                        "Critical Lower Value",
+                        "Critical Upper Value",
+                        "Text when violated",
+                        "Color of points where violated",
+                    ],
+                    ["q", "Q", "response", "N", "", "1", "too high", None],
+                ]
+            ),
+            "Desired Plots": _Sheet(
+                [
+                    ["Design Variable x-axis", "Design Variable y-axis"],
+                    ["x", "y"],
+                ]
+            ),
+            "Other Options": _Sheet(
+                [
+                    ["Description", "Value"],
+                    ["Number Of Samples Per Plot", "11"],
+                    ["Monitor", "2"],
+                ]
+            ),
+        }
+        self.sheetnames = list(self._sheets)
+        self.closed = False
+        color_cell = self._sheets["Quantities of Interest"]._rows[1][7]
+        color_cell.fill.fill_type = "solid"
+        color_cell.fill.fgColor.type = "theme"
+        color_cell.fill.fgColor.theme = 4
+        self.loaded_theme = b"""
+        <a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <a:themeElements><a:clrScheme name="fixture">
+            <a:dk1><a:srgbClr val="000000"/></a:dk1>
+            <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+            <a:dk2><a:srgbClr val="111111"/></a:dk2>
+            <a:lt2><a:srgbClr val="EEEEEE"/></a:lt2>
+            <a:accent1><a:srgbClr val="336699"/></a:accent1>
+          </a:clrScheme></a:themeElements>
+        </a:theme>
+        """
+
+    def __getitem__(self, name: str) -> _Sheet:
+        return self._sheets[name]
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Path) -> None:
+    workbook = _Workbook()
+    module = ModuleType("openpyxl")
+    module.load_workbook = lambda *_args, **_kwargs: workbook  # type: ignore[attr-defined]
+    filename = tmp_path / "box.xlsx"
+    filename.write_bytes(b"fixture")
+    existing = XRayDomain(_DeficitEvaluator())
+    runtime = XRaySession(existing, save_directory=tmp_path)
+    runtime.projections = cast_projection_sentinel = (object(),)
+
+    with patch.dict(sys.modules, {"openpyxl": module}):
+        domain, parsed_runtime = parse_xray_workbook(
+            filename.with_suffix(""),
+            existing,
+            runtime,
+        )
+
+    assert domain is existing
+    assert parsed_runtime is runtime
+    assert workbook.closed
+    assert_allclose(domain.get_design_box(), [[2.5, -0.5], [8, 0.5]])
+    assert domain.get_design_variable_display_names() == ("x", "Y")
+    assert_allclose(domain.get_design_parameters(), [2.5])
+    assert_allclose(domain.get_quantities_of_interest_limits(), [[-np.inf], [1]])
+    assert_allclose(domain.get_quantities_of_interest_colors_when_violated(), [[0.2, 0.4, 0.6]])
+    assert domain.number_samples_per_plot == 11
+    assert domain.monitor == 2
+    assert parsed_runtime.projections == ()
+    assert parsed_runtime.save_directory == tmp_path
+    assert cast_projection_sentinel != parsed_runtime.projections
+
+
+def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path) -> None:
+    plt.switch_backend("Agg")
+    domain = XRayDomain(
+        _DeficitEvaluator(),
+        _variables(),
+        (QuantityOfInterest("q", upper=0.5),),
+        number_samples_per_plot=20,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = create_xray_gui(
+        domain,
+        runtime,
+        show=False,
+        rng=np.random.default_rng(2),
+    )
+    try:
+        assert tuple(controller.axes) == ((0, 1),)
+        assert len(controller.sliders) == 2
+        assert runtime.figure is controller.figure
+        assert runtime.draggable_vertical_lines[0]
+        controller.sliders[0].set_val((3, 7))
+        assert_allclose(domain.get_design_box(0), [[3], [7]])
+        selected = controller.select_nearest((0, 1), 0, 0)
+        assert selected is not None
+        assert runtime.selected_values is not None
+        controller.set_qoi_active(0, False)
+        folder = controller.save(tmp_path)
+        assert (folder / "projections.png").is_file()
+        assert (folder / "data.npz").is_file()
+    finally:
+        controller.close()
+
+
+def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path: Path) -> None:
+    """Portable widget callbacks update only valid domain state and remain reusable."""
+
+    plt.switch_backend("Agg")
+    selected_values: list[np.ndarray] = []
+    domain = XRayDomain(
+        _DeficitEvaluator(),
+        _variables(),
+        (QuantityOfInterest("q", lower=-1.0, upper=0.5),),
+        (DesignParameter("p", 1.0),),
+        number_samples_per_plot=12,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = create_xray_gui(
+        domain,
+        runtime,
+        show=False,
+        rng=np.random.default_rng(4),
+    )
+    try:
+        controller.selection_callbacks.append(selected_values.append)
+        selected = controller.select_nearest((0, 1), 0.0, 0.0)
+        assert selected is not None
+        assert len(selected_values) == 1
+        assert selected_values[0] is not selected
+
+        controller.set_solution_box(0, 3.0, 7.0)
+        assert_allclose(domain.get_design_box(0), [[3.0], [7.0]])
+        controller.set_design_space(0, -1.0, 11.0)
+        assert_allclose(domain.get_design_space(0), [[-1.0], [11.0]])
+        with pytest.raises(ValueError, match="contain"):
+            controller.set_design_space(0, 4.0, 6.0)
+        controller.set_qoi_limits(0, -2.0, 2.0)
+        assert_allclose(domain.get_quantities_of_interest_limits(0), [[-2.0], [2.0]])
+        with pytest.raises(ValueError, match="must not exceed"):
+            controller.set_qoi_limits(0, 3.0, 2.0)
+        controller.set_parameter(0, 5.0)
+        assert_allclose(domain.get_design_parameters(), [5.0])
+        controller._on_qoi_toggle(None)
+        assert controller.refresh(evaluate=False) == runtime.projections
+
+        axes = next(iter(controller.axes.values()))
+        pair = next(iter(controller.axes))
+        far_event = SimpleNamespace(inaxes=axes, xdata=0.0, ydata=0.0)
+        controller._on_mouse_press(far_event)  # type: ignore[arg-type]
+        assert runtime.selected_values is not None
+        lower = domain.variables[pair[0]].box_lower
+        drag_event = SimpleNamespace(inaxes=axes, xdata=lower, ydata=0.0)
+        controller._on_mouse_press(drag_event)  # type: ignore[arg-type]
+        assert controller._active_drag is not None
+        motion = SimpleNamespace(inaxes=axes, xdata=lower + 0.25, ydata=0.0)
+        controller._on_mouse_motion(motion)  # type: ignore[arg-type]
+        controller._on_mouse_release(motion)  # type: ignore[arg-type]
+        assert controller._active_drag is None
+
+        with patch.object(type(controller), "save", side_effect=RuntimeError("cannot save")):
+            controller._on_save(SimpleNamespace())  # type: ignore[arg-type]
+        assert isinstance(controller.last_error, RuntimeError)
+    finally:
+        controller.close()
+
+
+def test_controller_handles_empty_projections_and_evaluator_failures() -> None:
+    """Headless construction keeps figures usable when projections are unavailable."""
+
+    plt.switch_backend("Agg")
+    with pytest.raises(TypeError, match="XRayDomain"):
+        create_xray_gui(object(), show=False)  # type: ignore[arg-type]
+    empty = XRayDomain(_DeficitEvaluator())
+    with pytest.raises(ValueError, match="at least one"):
+        create_xray_gui(empty, show=False)
+
+    one_variable = XRayDomain(
+        _DeficitEvaluator(),
+        (DesignVariable("x", 0.0, 1.0, 0.25, 0.75),),
+    )
+    one_controller = create_xray_gui(one_variable, show=False)
+    try:
+        assert one_controller.axes == {}
+        assert one_controller.select_nearest((0, 1), 0.0, 0.0) is None
+    finally:
+        one_controller.close()
+
+    class FailingEvaluator:
+        def evaluate(self, _samples: np.ndarray) -> DesignEvaluation:
+            raise RuntimeError("model unavailable")
+
+    failing = XRayDomain(FailingEvaluator(), _variables())
+    controller = create_xray_gui(failing, show=False)
+    try:
+        assert isinstance(controller.last_error, RuntimeError)
+        assert controller.refresh() == ()
+        controller.optimize()
+        assert controller.last_error is not None
+    finally:
+        controller.close()

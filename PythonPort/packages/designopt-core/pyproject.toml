@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "designopt-core"
+version = "0.1.0.dev0"
+description = "Shared contracts and numerical foundations for DesignOpt"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+authors = [{ name = "Eduardo Rodrigues Della Noce" }]
+dependencies = ["numpy>=1.26,<3", "scipy>=1.11,<2"]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.8,<4"]
+io = ["openpyxl>=3.1,<4"]
+colors = ["cmocean>=4,<5"]
+all = ["matplotlib>=3.8,<4", "openpyxl>=3.1,<4", "cmocean>=4,<5"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/designopt"]

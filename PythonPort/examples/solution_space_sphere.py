@@ -7,8 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
-
-from designopt.solution_spaces import Box, BoxSsoOptions, MappingEvaluator, optimize_box
+from designopt.sso import Box, BoxSsoOptions, MappingEvaluator, optimize_box
 
 
 def run() -> tuple[Box, float]:

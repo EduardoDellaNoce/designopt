@@ -1,11 +1,11 @@
 # Python examples
 
-The examples use sample-major NumPy arrays and the two public namespaces. They
+The examples use sample-major NumPy arrays and the public `designopt` family. They
 are ordinary Python modules, so each
 problem can be imported by tests or run directly.
 
-- `benchmark_functions.py` contains vectorized analytical objectives used for
-  optimizer and surrogate comparisons.
+- Analytical objectives used by optimizer and surrogate comparisons live in
+  the library at `designopt.point.benchmarks`.
 - `data_to_model_to_solution_space.py` trains and cross-validates a surrogate
   from noisy data, finds a feasible seed, grows a box solution space, and
   independently validates it against the noise-free system.

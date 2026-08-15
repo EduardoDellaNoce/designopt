@@ -15,12 +15,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from designopt.core.geometry import ellipse_2d
+from designopt.core.numdiff import signal_derivative
 from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import root
-
-from designopt.geometry import ellipse_2d
-from designopt.numerics import signal_derivative
 
 type FloatArray = NDArray[np.float64]
 type Curve = Callable[[FloatArray], FloatArray]

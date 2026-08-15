@@ -1,0 +1,5 @@
+# Changelog
+
+## 0.1.0.dev0
+
+- Established `designopt.surrogate` as the independently installable surrogate-model package.

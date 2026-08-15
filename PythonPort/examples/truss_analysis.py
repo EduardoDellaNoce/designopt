@@ -7,8 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
-
-from designopt.engineering import TrussModel, TrussResult, analyze_truss
+from designopt.truss import TrussModel, TrussResult, analyze_truss
 
 
 def run() -> TrussResult:

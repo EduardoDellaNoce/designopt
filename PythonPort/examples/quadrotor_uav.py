@@ -19,9 +19,8 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+from designopt.core.geometry import is_in_convex_hull_with_facet_normal
 from numpy.typing import NDArray
-
-from designopt.geometry import is_in_convex_hull_with_facet_normal
 
 type FloatArray = NDArray[np.float64]
 type ComponentName = Literal["motor", "frame", "esc", "battery", "propeller"]

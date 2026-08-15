@@ -13,17 +13,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
-
-from designopt.geometry import Box
-from designopt.solution_spaces import (
+from designopt.core.geometry import Box
+from designopt.point import MappedOptimizationResult, optimize_performance_score
+from designopt.sso import (
     BoxOptimizationResult,
     BoxSsoOptions,
     FastForwardEvaluator,
     optimize_box,
 )
-from designopt.surrogates import CrossValidationResult, LinearSurrogate, cross_validate
-from transparent_optimization import MappedOptimizationResult, optimize_performance_score
+from designopt.surrogate import CrossValidationResult, LinearSurrogate, cross_validate
+from numpy.typing import NDArray
 
 FloatArray = NDArray[np.float64]
 

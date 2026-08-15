@@ -1,0 +1,19 @@
+site_name: DesignOpt
+site_description: Engineering optimization package family
+theme:
+  name: material
+nav:
+  - Home: index.md
+  - Architecture: architecture.md
+  - Examples: examples.md
+  - Point optimization: point-optimization.md
+  - API reference: api.md
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          options:
+            docstring_style: numpy
+            show_source: false
+strict: true

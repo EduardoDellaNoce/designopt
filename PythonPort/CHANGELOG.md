@@ -2,8 +2,16 @@
 
 ## 0.1.0.dev0
 
-- Established an MIT OR Apache-2.0 Python distribution with separately extractable
-  `designopt` and `transparent_optimization` namespaces.
+- Reorganized the project as a `uv` workspace of five independently versioned,
+  MIT OR Apache-2.0 distributions sharing the PEP 420 `designopt` namespace.
+- Split common, point optimization, surrogate, solution-space, and truss code
+  into `designopt-core`, `designopt-point`, `designopt-surrogate`,
+  `designopt-sso`, and `designopt-truss` with enforced dependency direction.
+- Isolated the completed Matplotlib X-Ray controller as the `designopt-xray`
+  application while retaining its reusable engine in `designopt.sso.xray`.
+- Made the examples an independent workspace member and moved whole-family
+  documentation into development-only owners.
+- Removed legacy import namespaces.
 - Added typed, sample-major dataclasses for records and typed result traces for
   solver returns.
 - Added explicit random-generator injection throughout stochastic workflows.

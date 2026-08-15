@@ -1,0 +1,634 @@
+"""Tests for commonality enumeration and shared component design.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import unittest
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+from designopt.sso.family import (
+    AssignmentGeneticOptions,
+    AssignmentGeneticOutput,
+    AssignmentMetaheuristicResult,
+    AssignmentScheme,
+    CommonDesignResult,
+    OptimizationResult,
+    SearchCache,
+    all_assignment_schemes,
+    all_binary_vectors,
+    all_commonality_patterns,
+    bell_number,
+    box_commonality,
+    clique_compatible_groups,
+    find_common_design,
+    genetic_assignment_metaheuristic,
+    group_intervals,
+    interval_commonality,
+    optimize_box_product_family_exhaustive,
+    optimize_component_product_family_exhaustive,
+    optimize_component_product_family_metaheuristic,
+    restricted_assignment_schemes,
+    stirling_numbers,
+)
+from numpy.typing import NDArray
+
+
+@dataclass(frozen=True)
+class BoxRegion:
+    """Small test region implementing the candidate-region protocol."""
+
+    lower_bounds: NDArray[np.float64]
+    upper_bounds: NDArray[np.float64]
+
+    def contains(self, designs: NDArray[np.float64]) -> NDArray[np.bool_]:
+        return np.all((designs >= self.lower_bounds) & (designs <= self.upper_bounds), axis=1)
+
+
+@dataclass(frozen=True)
+class SampledIntervalRegion:
+    """Analytical interval with a wider search envelope and active samples."""
+
+    lower_bounds: NDArray[np.float64]
+    upper_bounds: NDArray[np.float64]
+    feasible_lower: float
+    feasible_upper: float
+    active_design: NDArray[np.float64]
+
+    def classify(
+        self, designs: NDArray[np.float64]
+    ) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
+        """Return exact continuous interval membership scores."""
+
+        score = np.maximum(self.feasible_lower - designs[:, 0], designs[:, 0] - self.feasible_upper)
+        return score <= 0.0, score
+
+
+def midpoint_optimizer(
+    objective: Callable[[NDArray[np.float64]], float],
+    initial_design: NDArray[np.float64],
+    lower_bounds: NDArray[np.float64],
+    upper_bounds: NDArray[np.float64],
+    constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+) -> OptimizationResult:
+    """Return the supplied midpoint while exercising the injected contracts."""
+
+    del lower_bounds, upper_bounds
+    if constraint is not None and np.any(constraint(initial_design) > 0.0):
+        return OptimizationResult(None, np.inf, "infeasible")
+    return OptimizationResult(initial_design.copy(), objective(initial_design), "midpoint")
+
+
+class ProductFamilyTests(unittest.TestCase):
+    """Verify combinatorial counts, ordering, geometry, and sharing."""
+
+    def test_stirling_and_bell_numbers(self) -> None:
+        self.assertEqual(stirling_numbers(4), (1, 7, 6, 1))
+        self.assertEqual(bell_number(5), 52)
+        self.assertEqual(len(all_assignment_schemes(4)), 15)
+
+    def test_assignment_schemes_are_zero_based_rgs(self) -> None:
+        schemes = all_assignment_schemes(3)
+        self.assertEqual(schemes[0].groups, (0, 0, 0))
+        self.assertEqual(schemes[-1].groups, (0, 1, 2))
+
+    def test_binary_vectors_and_patterns(self) -> None:
+        self.assertEqual(all_binary_vectors(4, 2).shape, (6, 4))
+        self.assertEqual(all_commonality_patterns(3, exclude_singletons=True).shape, (4, 3))
+
+    def test_restricted_assignments(self) -> None:
+        allowed = np.array([[1, 1, 0], [0, 0, 1]], dtype=bool)
+        schemes = restricted_assignment_schemes(allowed)
+        self.assertEqual(tuple(scheme.groups for scheme in schemes), ((0, 0, 1),))
+
+    def test_interval_commonality_and_grouping(self) -> None:
+        intervals = np.array([[0.0, 0.5, 2.0], [1.0, 1.5, 3.0]])
+        pattern = np.array([[1, 1, 0], [1, 0, 1]], dtype=bool)
+        valid, intersection = interval_commonality(intervals, pattern)
+        np.testing.assert_array_equal(valid, [True, False])
+        np.testing.assert_allclose(intersection[0], [0.5, 1.0])
+        grouping = group_intervals(intervals)
+        self.assertEqual(grouping.assignment.number_of_groups, 2)
+
+    def test_box_commonality_uses_every_component_dimension(self) -> None:
+        boxes = np.array(
+            [
+                [[0.0, 0.5], [0.0, 2.0]],
+                [[1.0, 1.5], [1.0, 3.0]],
+            ]
+        )
+        result = box_commonality(boxes, ((0, 1),), np.array([[1, 1]], dtype=bool))[0]
+        self.assertEqual(result.patterns.shape[0], 0)
+
+    def test_common_design(self) -> None:
+        regions = [
+            BoxRegion(np.array([0.0]), np.array([1.0])),
+            BoxRegion(np.array([0.5]), np.array([1.5])),
+        ]
+        result = find_common_design(regions)
+        self.assertTrue(result.feasible)
+        assert result.design is not None
+        self.assertTrue(0.5 <= result.design[0] <= 1.0)
+
+    def test_common_design_uses_active_samples_and_can_stop_before_optimization(self) -> None:
+        """The pooled minimax sample honors the early-stop option."""
+
+        regions = (
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])
+            ),
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
+            ),
+        )
+
+        def unexpected_optimizer(*args: object, **kwargs: object) -> OptimizationResult:
+            raise AssertionError("score optimization should have been skipped")
+
+        result = find_common_design(
+            regions,
+            stop_when_existing_feasible=True,
+            score_optimizer=unexpected_optimizer,
+        )
+        self.assertTrue(result.feasible)
+        np.testing.assert_allclose(result.design, [0.75])
+        self.assertEqual(result.evaluations, 1)
+
+    def test_common_design_binds_optimizer_score_and_constraint_options(self) -> None:
+        """Injected callbacks receive keyword options and the best sample start."""
+
+        regions = (
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])
+            ),
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
+            ),
+        )
+        calls: list[int] = []
+
+        def optimizer(
+            objective: Callable[[NDArray[np.float64]], float],
+            initial_design: NDArray[np.float64],
+            lower_bounds: NDArray[np.float64],
+            upper_bounds: NDArray[np.float64],
+            constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+            *,
+            marker: int,
+        ) -> OptimizationResult:
+            calls.append(marker)
+            np.testing.assert_allclose(initial_design, [0.75])
+            np.testing.assert_allclose([lower_bounds, upper_bounds], [[0.0], [2.0]])
+            assert constraint is not None
+            self.assertLessEqual(constraint(initial_design)[0], 0.0)
+            return OptimizationResult(initial_design, objective(initial_design), "injected")
+
+        result = find_common_design(
+            regions,
+            score_optimizer=optimizer,
+            score_optimizer_options={"marker": 17},
+            constraint_function=lambda design, *, limit: design - limit,
+            constraint_options={"limit": 1.0},
+            use_variant_score=False,
+        )
+        self.assertTrue(result.feasible)
+        self.assertEqual(calls, [17])
+
+    def test_common_design_can_disable_both_search_stages(self) -> None:
+        """Disabling score search retains the best infeasible existing sample."""
+
+        regions = (
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([3.0]), 0.0, 0.5, np.array([[0.25]])
+            ),
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([3.0]), 2.5, 3.0, np.empty((0, 1))
+            ),
+        )
+        result = find_common_design(regions, check_score_optimization=False)
+        self.assertFalse(result.feasible)
+        np.testing.assert_allclose(result.design, [0.25])
+
+
+class ProductFamilyOptimizationTests(unittest.TestCase):
+    """Verify exhaustive optimality, injection, pruning, reuse, and fallback."""
+
+    def test_box_exhaustive_selects_global_assignment_optimum(self) -> None:
+        boxes = np.array([[[0.0, 0.0]], [[2.0, 2.0]]])
+
+        def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+            return float(np.sum((design - 1.0) ** 2) + assignment.number_of_groups)
+
+        result = optimize_box_product_family_exhaustive(
+            cost,
+            boxes,
+            optimizer=midpoint_optimizer,
+        )
+        self.assertEqual(result.components[0].best.assignment.groups, (0, 0))
+        self.assertEqual(result.components[0].best.optimization.cost, 1.0)
+        self.assertEqual(len(result.components[0].candidates), 2)
+
+    def test_component_exhaustive_rejects_infeasible_sharing(self) -> None:
+        regions = (
+            BoxRegion(np.array([0.0]), np.array([1.0])),
+            BoxRegion(np.array([2.0]), np.array([3.0])),
+        )
+
+        def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+            del design
+            return float(assignment.number_of_groups)
+
+        result = optimize_component_product_family_exhaustive(
+            cost,
+            regions,
+            optimizer=midpoint_optimizer,
+        )
+        self.assertTrue(np.isinf(result.candidates[0].optimization.cost))
+        self.assertEqual(result.best.assignment.groups, (0, 1))
+        self.assertEqual(result.best.optimization.cost, 2.0)
+
+    def test_component_exhaustive_accepts_precomputed_bounds_and_initial_designs(self) -> None:
+        """Prepared subproblem inputs bypass commonality discovery."""
+
+        regions = (
+            BoxRegion(np.array([0.0]), np.array([1.0])),
+            BoxRegion(np.array([0.5]), np.array([1.5])),
+        )
+        schemes = (AssignmentScheme((0, 0)), AssignmentScheme((0, 1)))
+        starts = (np.array([0.75]), np.array([0.25, 1.25]))
+        result = optimize_component_product_family_exhaustive(
+            lambda design, assignment: float(
+                np.sum(design) + 10 * assignment.number_of_groups
+            ),
+            regions,
+            optimizer=midpoint_optimizer,
+            assignment_schemes=schemes,
+            assignment_bounds=(
+                (np.array([0.5]), np.array([1.0])),
+                (np.array([0.0, 0.5]), np.array([1.0, 1.5])),
+            ),
+            initial_designs=starts,
+            use_variant_score=False,
+        )
+        np.testing.assert_allclose(result.candidates[0].optimization.design, starts[0])
+        np.testing.assert_allclose(result.candidates[1].optimization.design, starts[1])
+        self.assertEqual(result.candidates[0].optimization.cost, 10.75)
+        self.assertEqual(result.candidates[1].optimization.cost, 21.5)
+
+    def test_metaheuristic_is_injected_and_reuses_subproblem_cache(self) -> None:
+        regions = (
+            BoxRegion(np.array([0.0]), np.array([2.0])),
+            BoxRegion(np.array([0.0]), np.array([2.0])),
+            BoxRegion(np.array([0.0]), np.array([2.0])),
+        )
+        calls = {"outer": 0, "inner": 0}
+
+        def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+            del design
+            return float(assignment.number_of_groups)
+
+        def optimizer(
+            objective: Callable[[NDArray[np.float64]], float],
+            initial_design: NDArray[np.float64],
+            lower_bounds: NDArray[np.float64],
+            upper_bounds: NDArray[np.float64],
+            constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+        ) -> OptimizationResult:
+            calls["inner"] += 1
+            return midpoint_optimizer(
+                objective,
+                initial_design,
+                lower_bounds,
+                upper_bounds,
+                constraint,
+            )
+
+        def metaheuristic(
+            objective: Callable[[NDArray[np.int64]], float],
+            lower_bounds: NDArray[np.int64],
+            upper_bounds: NDArray[np.int64],
+        ) -> AssignmentMetaheuristicResult:
+            calls["outer"] += 1
+            np.testing.assert_array_equal(lower_bounds, [0, 0])
+            np.testing.assert_array_equal(upper_bounds, [1, 2])
+            candidate = np.array([0, 0], dtype=np.int64)
+            self.assertEqual(objective(candidate), 1.0)
+            self.assertEqual(objective(candidate), 1.0)
+            return AssignmentMetaheuristicResult(candidate, "injected")
+
+        result = optimize_component_product_family_metaheuristic(
+            cost,
+            regions,
+            metaheuristic=metaheuristic,
+            optimizer=optimizer,
+        )
+        self.assertEqual(result.candidate.assignment.groups, (0, 0, 0))
+        self.assertEqual(result.metaheuristic_output, "injected")
+        self.assertEqual(calls, {"outer": 1, "inner": 1})
+        self.assertGreaterEqual(result.diagnostics.cache_hits, 2)
+
+    def test_native_assignment_ga_is_default_and_returns_complete_trace(self) -> None:
+        """The public nested workflow works without an injected outer solver."""
+
+        regions = tuple(
+            BoxRegion(np.array([0.0]), np.array([2.0])) for _ in range(3)
+        )
+
+        def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
+            lower = np.max(np.vstack([region.lower_bounds for region in selected]), axis=0)
+            upper = np.min(np.vstack([region.upper_bounds for region in selected]), axis=0)
+            return CommonDesignResult(
+                True,
+                (lower + upper) / 2.0,
+                -1.0,
+                1,
+                lower,
+                upper,
+            )
+
+        result = optimize_component_product_family_metaheuristic(
+            lambda design, assignment: float(
+                assignment.number_of_groups + np.sum((design - 1.0) ** 2)
+            ),
+            regions,
+            metaheuristic_options=AssignmentGeneticOptions(
+                population_size=6,
+                generations=4,
+            ),
+            optimizer=midpoint_optimizer,
+            common_design_finder=finder,
+            rng=np.random.default_rng(13),
+        )
+        self.assertEqual(result.candidate.assignment.groups, (0, 0, 0))
+        self.assertEqual(result.candidate.optimization.cost, 1.0)
+        self.assertIsInstance(result.metaheuristic_output, AssignmentGeneticOutput)
+        output = result.metaheuristic_output
+        assert isinstance(output, AssignmentGeneticOutput)
+        self.assertEqual(output.generations, 4)
+        self.assertEqual(output.evaluations, 30)
+        self.assertEqual(output.best_cost_history.shape, (5,))
+        self.assertEqual(output.final_population.shape, (6, 2))
+        self.assertEqual(output.termination_reason, "maximum-generations")
+
+    def test_native_assignment_ga_handles_fixed_single_variant(self) -> None:
+        """The empty reduced assignment is evaluated exactly once."""
+
+        result = genetic_assignment_metaheuristic(
+            lambda values: float(values.size + 7),
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+        )
+        np.testing.assert_array_equal(result.assignment_values, [])
+        output = result.output
+        assert isinstance(output, AssignmentGeneticOutput)
+        self.assertEqual(output.evaluations, 1)
+        self.assertEqual(output.generations, 0)
+        self.assertEqual(output.termination_reason, "fixed-assignment")
+
+    def test_metaheuristic_forwards_all_solver_options_and_separate_caches(self) -> None:
+        """Outer, commonality, cost, and constraint options remain independent."""
+
+        regions = (
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([3.0]), 0.0, 1.0, np.empty((0, 1))
+            ),
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([3.0]), 0.5, 1.5, np.empty((0, 1))
+            ),
+            SampledIntervalRegion(
+                np.array([0.0]), np.array([3.0]), 2.0, 3.0, np.empty((0, 1))
+            ),
+        )
+        calls: dict[str, list[int]] = {"outer": [], "commonality": [], "cost": []}
+
+        def outer(
+            objective: Callable[[NDArray[np.int64]], float],
+            lower: NDArray[np.int64],
+            upper: NDArray[np.int64],
+            *,
+            marker: int,
+        ) -> AssignmentMetaheuristicResult:
+            calls["outer"].append(marker)
+            np.testing.assert_array_equal(lower, [0, 0])
+            np.testing.assert_array_equal(upper, [1, 2])
+            candidate = np.array([0, 1], dtype=np.int64)
+            objective(candidate)
+            return AssignmentMetaheuristicResult(candidate, {"marker": marker})
+
+        def commonality_optimizer(
+            objective: Callable[[NDArray[np.float64]], float],
+            initial: NDArray[np.float64],
+            lower: NDArray[np.float64],
+            upper: NDArray[np.float64],
+            constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+            *,
+            marker: int,
+        ) -> OptimizationResult:
+            calls["commonality"].append(marker)
+            candidates = np.array([[0.75], [2.5]])
+            candidates = candidates[
+                np.all((candidates >= lower) & (candidates <= upper), axis=1)
+            ]
+            candidate_costs = np.asarray(
+                [objective(candidate) for candidate in candidates],
+                dtype=np.float64,
+            )
+            design = candidates[int(np.argmin(candidate_costs))]
+            assert constraint is not None
+            self.assertTrue(np.all(constraint(design) <= 0.0))
+            return OptimizationResult(design, objective(design), initial.copy())
+
+        def cost_optimizer(
+            objective: Callable[[NDArray[np.float64]], float],
+            initial: NDArray[np.float64],
+            lower: NDArray[np.float64],
+            upper: NDArray[np.float64],
+            constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+            *,
+            token: int,
+        ) -> OptimizationResult:
+            del lower, upper
+            calls["cost"].append(token)
+            assert constraint is not None
+            self.assertTrue(np.all(constraint(initial) <= 0.0))
+            return OptimizationResult(initial, objective(initial), {"token": token})
+
+        subproblems: dict[tuple[int, ...], OptimizationResult] = {}
+        commonality: dict[tuple[int, ...], CommonDesignResult] = {}
+        result = optimize_component_product_family_metaheuristic(
+            lambda design, assignment: float(
+                10 * assignment.number_of_groups + np.sum(design)
+            ),
+            regions,
+            metaheuristic=outer,
+            metaheuristic_options={"marker": 9},
+            optimizer=cost_optimizer,
+            optimizer_options={"token": 42},
+            commonality_optimizer=commonality_optimizer,
+            commonality_optimizer_options={"marker": 31},
+            constraint_function=lambda design, *, limit: design - limit,
+            constraint_options={"limit": 3.0},
+            use_variant_score=False,
+            subproblem_optimization_cache=subproblems,
+            partial_commonality_pattern_cache=commonality,
+        )
+        self.assertEqual(result.candidate.assignment.groups, (0, 0, 1))
+        self.assertEqual(result.metaheuristic_output, {"marker": 9})
+        self.assertEqual(calls, {"outer": [9], "commonality": [31, 31], "cost": [42]})
+        self.assertIs(result.subproblem_optimization_cache, subproblems)
+        self.assertIs(result.partial_commonality_pattern_cache, commonality)
+        self.assertIn((0, 0, 1), subproblems)
+        self.assertEqual(set(commonality), {(0, 1), (2,)})
+
+    def test_box_optimizer_forwards_optimizer_and_constraint_options(self) -> None:
+        """Box exhaustive optimization expands both callback option mappings."""
+
+        calls: list[tuple[int, float]] = []
+
+        def optimizer(
+            objective: Callable[[NDArray[np.float64]], float],
+            initial: NDArray[np.float64],
+            lower: NDArray[np.float64],
+            upper: NDArray[np.float64],
+            constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+            *,
+            token: int,
+        ) -> OptimizationResult:
+            del lower, upper
+            assert constraint is not None
+            violation = float(constraint(initial)[0])
+            calls.append((token, violation))
+            return OptimizationResult(initial, objective(initial), token)
+
+        result = optimize_box_product_family_exhaustive(
+            lambda design, assignment: float(design.sum() + assignment.number_of_groups),
+            np.array([[[0.0, 0.0]], [[1.0, 1.0]]]),
+            optimizer=optimizer,
+            optimizer_options={"token": 17},
+            constraint_function=lambda design, *, limit: design - limit,
+            constraint_options={"limit": 1.0},
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls, [(17, -0.5), (17, -0.5)])
+        self.assertEqual(result.best_by_component[0].optimization.output, 17)
+
+    def test_box_exhaustive_accepts_precomputed_assignment_bounds(self) -> None:
+        """Precomputed assignment bounds reach the optimizer with the forwarded options."""
+
+        calls: list[tuple[NDArray[np.float64], int, NDArray[np.float64]]] = []
+
+        def optimizer(
+            objective: Callable[[NDArray[np.float64]], float],
+            initial: NDArray[np.float64],
+            lower: NDArray[np.float64],
+            upper: NDArray[np.float64],
+            constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
+            *,
+            sentinel: int,
+        ) -> OptimizationResult:
+            del lower, upper
+            violation = (
+                np.empty(0, dtype=np.float64)
+                if constraint is None
+                else constraint(initial)
+            )
+            calls.append((initial.copy(), sentinel, violation.copy()))
+            return OptimizationResult(initial, objective(initial), violation)
+
+        schemes = (AssignmentScheme((0, 0)), AssignmentScheme((0, 1)))
+        result = optimize_box_product_family_exhaustive(
+            lambda design, assignment: float(
+                np.sum(design) + 10 * assignment.number_of_groups + assignment.groups[1]
+            ),
+            np.array([[[0.0, 0.0]], [[12.0, 12.0]]]),
+            optimizer=optimizer,
+            optimizer_options={"sentinel": 7},
+            assignment_schemes_by_component=(schemes,),
+            assignment_bounds_by_component=(
+                ((np.array([0.0]), np.array([2.0])),
+                 (np.array([0.0, 10.0]), np.array([2.0, 12.0]))),
+            ),
+            constraint_function=lambda design, *, offset: design - offset,
+            constraint_options={"offset": 5.0},
+        )
+        np.testing.assert_allclose(calls[0][0], [1.0])
+        np.testing.assert_allclose(calls[1][0], [1.0, 11.0])
+        self.assertEqual([entry[1] for entry in calls], [7, 7])
+        np.testing.assert_allclose(calls[0][2], [-4.0])
+        np.testing.assert_allclose(calls[1][2], [-4.0, 6.0])
+        self.assertEqual(
+            [candidate.optimization.cost for candidate in result.components[0].candidates],
+            [11.0, np.inf],
+        )
+        self.assertIsNone(result.components[0].candidates[1].optimization.design)
+        np.testing.assert_allclose(
+            result.components[0].candidates[1].optimization.output,
+            [-4.0, 6.0],
+        )
+
+    def test_failed_pattern_prunes_superset_without_finder_call(self) -> None:
+        cache = SearchCache()
+        cache.store_common_design((0, 1), CommonDesignResult(False, None, np.inf, 1))
+        regions = tuple(
+            BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3)
+        )
+        finder_calls = 0
+
+        def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
+            nonlocal finder_calls
+            finder_calls += 1
+            return CommonDesignResult(
+                True,
+                np.array([0.5]),
+                -1.0,
+                1,
+                selected[0].lower_bounds,
+                selected[0].upper_bounds,
+            )
+
+        def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+            del design, assignment
+            return 0.0
+
+        result = optimize_component_product_family_exhaustive(
+            cost,
+            regions,
+            optimizer=midpoint_optimizer,
+            assignment_schemes=(AssignmentScheme((0, 0, 0)),),
+            common_design_finder=finder,
+            cache=cache,
+        )
+        self.assertTrue(np.isinf(result.best.optimization.cost))
+        self.assertEqual(finder_calls, 0)
+        self.assertEqual(result.diagnostics.failed_superset_prunes, 1)
+
+    def test_clique_search_backtracks_from_infeasible_triple(self) -> None:
+        regions = tuple(
+            BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3)
+        )
+
+        def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
+            if len(selected) == 3:
+                return CommonDesignResult(False, None, np.inf, 1)
+            return CommonDesignResult(
+                True,
+                np.array([0.5]),
+                -1.0,
+                1,
+                np.array([0.0]),
+                np.array([1.0]),
+            )
+
+        result = clique_compatible_groups(regions, common_design_finder=finder)
+        self.assertEqual(result.assignment.number_of_groups, 2)
+        self.assertEqual(result.assignment.groups, (0, 0, 1))
+        self.assertGreaterEqual(result.diagnostics.backtracking_steps, 1)
+        self.assertEqual(len(result.designs), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

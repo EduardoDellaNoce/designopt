@@ -1,0 +1,17 @@
+[project]
+name = "designopt-examples"
+version = "0.1.0.dev0"
+description = "Runnable tutorials and engineering examples for the DesignOpt package family"
+requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+dependencies = [
+    "designopt-core[all]>=0.1.0.dev0",
+    "designopt-point>=0.1.0.dev0",
+    "designopt-surrogate>=0.1.0.dev0",
+    "designopt-sso[io]>=0.1.0.dev0",
+    "designopt-truss[plot]>=0.1.0.dev0",
+]
+
+[tool.uv]
+package = false
