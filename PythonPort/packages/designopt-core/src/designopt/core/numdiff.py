@@ -20,7 +20,24 @@ FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 @dataclass(frozen=True, slots=True)
 class DerivativeResult:
-    """A derivative tensor and the evaluations used to compute it."""
+    """A derivative tensor and the evaluations used to compute it.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Gradient values with shape ``(n_samples, n_outputs, n_dimensions)`` or
+        Hessian values with two trailing dimension axes.
+    evaluation_points : numpy.ndarray
+        Flattened sample-major stencil points passed to the function.
+    function_values : numpy.ndarray
+        Function values corresponding row-for-row to ``evaluation_points``.
+    relative_points : numpy.ndarray
+        Dimensionless stencil offsets requested by the caller.
+    step_sizes : numpy.ndarray
+        Absolute perturbation sizes of shape ``(n_samples, n_dimensions)``.
+    gradient_values : numpy.ndarray, optional
+        Gradients computed alongside a Hessian, otherwise ``None``.
+    """
 
     values: FloatArray
     evaluation_points: FloatArray
@@ -35,7 +52,31 @@ def finite_difference_coefficients(
     derivative_order: int,
     conditioning_threshold: float = 1e-12,
 ) -> FloatArray:
-    """Solve the Vandermonde system for an arbitrary integer stencil."""
+    """Compute finite-difference weights for an arbitrary integer stencil.
+
+    Parameters
+    ----------
+    sampled_points : array_like
+        Distinct integer offsets relative to the differentiation point.
+    derivative_order : int
+        Positive derivative order smaller than the number of stencil points.
+    conditioning_threshold : float, default=1e-12
+        Minimum acceptable reciprocal condition number in ``[0, 1]``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Coefficients in the same order as ``sampled_points``. Divide their
+        weighted sum by ``step**derivative_order``.
+
+    Raises
+    ------
+    ValueError
+        If offsets, derivative order, or threshold are invalid.
+    RuntimeWarning
+        Emitted when the stencil Vandermonde matrix has a reciprocal condition
+        number below ``conditioning_threshold``.
+    """
 
     points = as_vector(sampled_points, name="sampled_points")
     if points.size == 0 or np.any(points != np.floor(points)):
@@ -65,7 +106,27 @@ def signal_derivative(
     derivative_order: int = 1,
     n_point: int = 7,
 ) -> FloatArray:
-    """Differentiate a uniformly sampled one-dimensional signal."""
+    """Differentiate a uniformly sampled one-dimensional signal.
+
+    Parameters
+    ----------
+    signal_values : array_like
+        Finite one-dimensional samples.
+    signal_step : float or array_like, default=1.0
+        Positive uniform spacing, or a finite, strictly increasing coordinate
+        vector whose spacing is uniform to floating-point tolerance.
+    derivative_order : int, default=1
+        Positive derivative order.
+    n_point : int, default=7
+        Odd stencil size, at least three, no larger than the signal, and larger
+        than ``derivative_order``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Derivative estimate at every signal sample. Centered stencils are used
+        in the interior and shifted one-sided stencils at the boundaries.
+    """
 
     signal = as_vector(signal_values, name="signal_values")
     if not isinstance(derivative_order, int) or derivative_order < 1:
@@ -114,8 +175,38 @@ def gradient(
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Compute sample-first gradients for a batched scalar/vector function.
 
-    Returned values have shape ``(n_samples, n_outputs, n_dimensions)``.
-    Tuple-valued functions return a tuple of independent results.
+    Parameters
+    ----------
+    function : callable
+        Vectorized callable accepting all generated points with shape
+        ``(n_evaluations, n_dimensions)``. Each output must have one row per
+        evaluation; tuple outputs are differentiated independently.
+    design_sample : array_like
+        Base points with shape ``(n_samples, n_dimensions)``.
+    step_size : array_like, optional
+        Positive scalar or one positive value per dimension. If omitted, a
+        truncation/roundoff balance is inferred from the stencil.
+    use_relative_step_size : bool, default=False
+        Scale each dimensional step by the absolute base value, with the
+        supplied step retained as the minimum near zero.
+    relative_points : array_like, default=(-1, 0, 1)
+        Distinct integer stencil offsets.
+    evaluation_adapter : callable, optional
+        Called as ``adapter(function, evaluation_points)`` instead of invoking
+        ``function`` directly.
+
+    Returns
+    -------
+    DerivativeResult or tuple of DerivativeResult
+        Gradients with shape ``(n_samples, n_outputs, n_dimensions)`` and the
+        flattened evaluation data. Tuple-valued functions produce one result
+        per tuple element.
+
+    Notes
+    -----
+    The evaluation order is sample-first: an optional base point, then
+    perturbations grouped by dimension. Coefficients numerically equal to zero
+    are omitted from the evaluation set.
     """
 
     samples = as_samples(design_sample)
@@ -160,9 +251,7 @@ def gradient(
             ordered_coefficients,
             steps,
         )
-        results.append(
-            DerivativeResult(values, evaluation_points, function_values, stencil, steps)
-        )
+        results.append(DerivativeResult(values, evaluation_points, function_values, stencil, steps))
     return results[0] if len(results) == 1 else tuple(results)
 
 
@@ -177,8 +266,37 @@ def hessian(
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Compute sample-first Hessians with tensor-product mixed stencils.
 
-    Returned values have shape
-    ``(n_samples, n_outputs, n_dimensions, n_dimensions)``.
+    Parameters
+    ----------
+    function : callable
+        Vectorized callable evaluated for the generated sample-major points.
+        Tuple outputs are differentiated independently.
+    design_sample : array_like
+        Base points with shape ``(n_samples, n_dimensions)``.
+    step_size : array_like, default=1e-4
+        Positive scalar or one positive value per dimension.
+    use_relative_step_size : bool, default=False
+        Scale each dimensional step by the absolute base value, retaining the
+        supplied step as the minimum near zero.
+    relative_points : array_like, default=(-1, 0, 1)
+        Distinct integer stencil offsets supporting both first- and
+        second-derivative coefficients.
+    evaluation_adapter : callable, optional
+        Called as ``adapter(function, evaluation_points)`` instead of invoking
+        ``function`` directly.
+
+    Returns
+    -------
+    DerivativeResult or tuple of DerivativeResult
+        Symmetric Hessians with shape ``(n_samples, n_outputs, n_dimensions,
+        n_dimensions)``. ``gradient_values`` contains first derivatives from
+        the same axial stencil.
+
+    Notes
+    -----
+    Mixed partials use the tensor product of non-base perturbation points.
+    Tuple-valued functions produce independent result objects while sharing
+    the same evaluation points.
     """
 
     samples = as_samples(design_sample)
@@ -251,9 +369,7 @@ def hessian(
                 cursor += 1
             diagonal_values: list[FloatArray] = []
             for first_dimension in range(samples.shape[1]):
-                perturbation_values = function_values[
-                    cursor : cursor + perturbation_points.size
-                ]
+                perturbation_values = function_values[cursor : cursor + perturbation_points.size]
                 cursor += perturbation_points.size
                 diagonal_values.append(perturbation_values)
                 subset = (
@@ -282,8 +398,7 @@ def hessian(
                     else:
                         subset = mixed_nonbase
                     derivative = np.einsum("i,j,ijo->o", first, first, subset) / (
-                        steps[sample_index, first_dimension]
-                        * steps[sample_index, second_dimension]
+                        steps[sample_index, first_dimension] * steps[sample_index, second_dimension]
                     )
                     values[sample_index, :, first_dimension, second_dimension] = derivative
                     values[sample_index, :, second_dimension, first_dimension] = derivative
@@ -308,6 +423,26 @@ def gradient_from_function_values(
 ) -> FloatArray:
     """Assemble sample-first gradients from already evaluated stencil blocks.
 
+    Parameters
+    ----------
+    function_values : array_like
+        Finite rows produced at flattened stencil points.
+    is_base_point_included : bool
+        Whether each sample block starts with its unperturbed function value.
+    active_coefficients : array_like
+        Finite coefficients ordered with the base coefficient first when
+        included, followed by perturbation coefficients.
+    step_sizes : array_like
+        Positive matrix of shape ``(n_samples, n_dimensions)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Gradient array of shape ``(n_samples, n_outputs, n_dimensions)``. A
+        completely empty input returns an empty vector for compatibility.
+
+    Notes
+    -----
     Blocks must use the same ordering returned in :class:`DerivativeResult`:
     optional base point first, followed by perturbations grouped by dimension.
     """
@@ -361,6 +496,12 @@ def _step_sizes(
     relative: FloatArray,
     coefficients: FloatArray,
 ) -> FloatArray:
+    """Resolve absolute perturbation sizes for each sample and dimension.
+
+    When ``step_size`` is omitted, the floating-point epsilon exponent is
+    chosen from the stencil's leading truncation-error degree. Relative steps
+    never become smaller than the configured base step.
+    """
     if step_size is None:
         leading_degree = relative.size
         terms = coefficients * relative**leading_degree
@@ -382,6 +523,7 @@ def _step_sizes(
 
 
 def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
+    """Coerce one or more batched function outputs to finite sample matrices."""
     values = value if isinstance(value, tuple) else (value,)
     result: list[FloatArray] = []
     for output in values:

@@ -18,7 +18,18 @@ from designopt.sso import (
 
 
 def run() -> ComponentOptimizationResult:
-    """Find component regions for a separable two-variable requirement."""
+    """Find separate candidate regions for two coupled design variables.
+
+    The system reports ``x[0] ** 2`` and ``x[1] ** 2`` with upper limits one
+    and 0.25. A :class:`ComponentLayout` assigns each design variable to its
+    own one-dimensional component while SSO assesses their Cartesian product.
+
+    Returns
+    -------
+    ComponentOptimizationResult
+        Candidate region for each component, combined feasibility estimates,
+        phase history, and termination information from the seeded run.
+    """
     evaluator = MappingEvaluator(
         lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),
         performance_upper=np.array([1.0, 0.25]),

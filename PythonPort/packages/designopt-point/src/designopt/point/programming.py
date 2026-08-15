@@ -53,6 +53,7 @@ class _TableauSolve:
 
 
 def _matrix(value: object | None, columns: int) -> FloatArray:
+    """Coerce an optional coefficient matrix to the requested column count."""
     if value is None:
         return np.empty((0, columns), dtype=np.float64)
     array = np.asarray(value, dtype=np.float64)
@@ -66,6 +67,7 @@ def _matrix(value: object | None, columns: int) -> FloatArray:
 
 
 def _rhs(value: object | None, rows: int) -> FloatArray:
+    """Coerce a right-hand-side vector and validate its row count."""
     if value is None:
         array = np.empty(0, dtype=np.float64)
     else:
@@ -77,7 +79,25 @@ def _rhs(value: object | None, rows: int) -> FloatArray:
 
 @dataclass(frozen=True, slots=True)
 class LinearProgram:
-    """A bounded linear program ``linear @ x + constant``."""
+    """A bounded linear program ``linear @ x + constant``.
+
+    Attributes
+    ----------
+    linear : FloatArray
+        Linear coefficient vector.
+    constant : float
+        Constant offset in the coefficient model.
+    bounds : Bounds
+        Stored bounds.
+    inequality_matrix : FloatArray | None
+        Stored inequality matrix.
+    inequality_rhs : FloatArray | None
+        Stored inequality rhs.
+    equality_matrix : FloatArray | None
+        Stored equality matrix.
+    equality_rhs : FloatArray | None
+        Stored equality rhs.
+    """
 
     linear: FloatArray
     constant: float
@@ -102,7 +122,27 @@ class LinearProgram:
 
 @dataclass(frozen=True, slots=True)
 class QuadraticProgram:
-    """A bounded quadratic program ``x.T @ quadratic @ x + linear @ x + constant``."""
+    """A bounded quadratic program ``x.T @ quadratic @ x + linear @ x + constant``.
+
+    Attributes
+    ----------
+    quadratic : FloatArray
+        Symmetric quadratic coefficient matrix.
+    linear : FloatArray
+        Linear coefficient vector.
+    constant : float
+        Constant offset in the coefficient model.
+    bounds : Bounds
+        Stored bounds.
+    inequality_matrix : FloatArray | None
+        Stored inequality matrix.
+    inequality_rhs : FloatArray | None
+        Stored inequality rhs.
+    equality_matrix : FloatArray | None
+        Stored equality matrix.
+    equality_rhs : FloatArray | None
+        Stored equality rhs.
+    """
 
     quadratic: FloatArray
     linear: FloatArray
@@ -142,7 +182,39 @@ def optimization_linear_programming(
     validate_model: bool = True,
     validation_tolerance: float = 1e-8,
 ) -> LinearProgrammingResult:
-    """Recover an affine callback problem and solve it with two-phase simplex."""
+    """Recover an affine callback problem and solve it with two-phase simplex.
+
+    Parameters
+    ----------
+    objective_function : Callable[..., object]
+        Sample-major scalar callback assumed affine in the design variables.
+    initial_design : object
+        Initial design point or sample-major starting population.
+    lower_bound : object
+        Per-variable lower bounds.
+    upper_bound : object
+        Per-variable upper bounds.
+    constraint_function : Callable[..., object] | None
+        Constraint callback returning inequality and equality values.
+    objective_options : Mapping[str, object] | None
+        Keyword arguments forwarded whenever the objective callback is probed.
+    constraint_options : Mapping[str, object] | None
+        Keyword arguments forwarded whenever the constraint callback is probed.
+    options : SimplexOptions | None
+        Two-phase simplex iteration budget and pivot tolerance;
+        :class:`SimplexOptions` defaults are used when omitted.
+    validate_model : bool
+        Re-evaluate callbacks at independent points and reject non-affine behavior.
+    validation_tolerance : float
+        Relative and absolute tolerance for callback-versus-coefficient comparisons.
+
+    Returns
+    -------
+    LinearProgrammingResult
+        Optimal design/objective, slack values, phase-one/phase-two statuses,
+        evaluation counts, and simplex pivot history.
+
+    """
 
     initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
     bounds = Bounds(
@@ -194,7 +266,41 @@ def optimization_quadratic_programming(
     validate_model: bool = True,
     validation_tolerance: float = 1e-8,
 ) -> QuadraticProgrammingResult:
-    """Recover a quadratic callback problem and solve it by active set."""
+    """Recover a quadratic callback problem and solve it by active set.
+
+    Parameters
+    ----------
+    objective_function : Callable[..., object]
+        Sample-major scalar callback assumed quadratic in the design variables.
+    initial_design : object
+        Initial design point or sample-major starting population.
+    lower_bound : object
+        Per-variable lower bounds.
+    upper_bound : object
+        Per-variable upper bounds.
+    constraint_function : Callable[..., object] | None
+        Constraint callback returning inequality and equality values.
+    objective_options : Mapping[str, object] | None
+        Keyword arguments forwarded whenever the objective callback is probed.
+    constraint_options : Mapping[str, object] | None
+        Keyword arguments forwarded whenever the constraint callback is probed.
+    options : ActiveSetOptions | None
+        Active-set iteration budget, feasibility/Lagrange tolerances, and
+        tableau retention/printing controls; :class:`ActiveSetOptions` defaults
+        are used when omitted.
+    validate_model : bool
+        Re-evaluate callbacks at independent points and reject objective terms
+        above degree two or non-affine constraints.
+    validation_tolerance : float
+        Relative and absolute tolerance for callback-versus-coefficient comparisons.
+
+    Returns
+    -------
+    QuadraticProgrammingResult
+        Optimal design/objective, inequality/equality multipliers, active-set
+        mask, termination data, and tableau history when retained.
+
+    """
 
     initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
     bounds = Bounds(
@@ -237,6 +343,7 @@ def optimization_quadratic_programming(
 def _callback_matrix(
     function: Callable[..., object], points: FloatArray, options: Mapping[str, object]
 ) -> FloatArray:
+    """Evaluate callbacks and stack their outputs as matrix columns."""
     values = np.asarray(function(points, **dict(options)), dtype=np.float64)
     if values.ndim == 0:
         if points.shape[0] != 1:
@@ -258,6 +365,7 @@ def _callback_matrix(
 def _extract_affine_callback(
     function: Callable[..., object], dimension: int, options: Mapping[str, object]
 ) -> tuple[FloatArray, FloatArray]:
+    """Extract affine coefficients from one callback, preserving empty input."""
     points = np.vstack((np.zeros((1, dimension)), np.eye(dimension)))
     values = _callback_matrix(function, points, options)
     return (values[1:] - values[0]).T, values[0].copy()
@@ -266,6 +374,7 @@ def _extract_affine_callback(
 def _extract_quadratic_callback(
     function: Callable[..., object], dimension: int, options: Mapping[str, object]
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Extract quadratic coefficients from one callback, preserving empties."""
     points: list[FloatArray] = [np.zeros(dimension)]
     for index in range(dimension):
         positive = np.zeros(dimension)
@@ -304,15 +413,46 @@ def _extract_constraints(
     dimension: int,
     options: Mapping[str, object],
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+    """Extract linear or quadratic coefficients for each constraint group."""
     if function is None:
         empty_matrix = np.empty((0, dimension), dtype=np.float64)
         empty_vector = np.empty(0, dtype=np.float64)
         return empty_matrix, empty_vector, empty_matrix.copy(), empty_vector.copy()
 
     def inequality(points: FloatArray, **kwargs: object) -> FloatArray:
+        """Evaluate the locally assembled inequality constraints.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+        **kwargs : object
+            Additional keyword arguments forwarded to the wrapped callback.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_inequalities)
+            Inequality portion of the normalized callback output.
+
+        """
         return evaluate_optimization_constraint(function, points, **kwargs)[0]
 
     def equality(points: FloatArray, **kwargs: object) -> FloatArray:
+        """Evaluate the locally assembled equality constraints.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+        **kwargs : object
+            Additional keyword arguments forwarded to the wrapped callback.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_equalities)
+            Equality portion of the normalized callback output.
+
+        """
         return evaluate_optimization_constraint(function, points, **kwargs)[1]
 
     inequality_linear, inequality_constant = _extract_affine_callback(
@@ -330,6 +470,7 @@ def _validate_callback_program(
     constraint_options: Mapping[str, object],
     tolerance: float,
 ) -> None:
+    """Compare coefficient-model and callback values at representative points."""
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("validation_tolerance must be finite and nonnegative.")
     dimension = program.bounds.dimension
@@ -361,7 +502,23 @@ def _validate_callback_program(
 def solve_linear_program(
     program: LinearProgram, *, options: SimplexOptions | None = None
 ) -> LinearProgrammingResult:
-    """Solve a coefficient-form LP and return normalized explicit termination."""
+    """Solve a coefficient-form LP and return normalized explicit termination.
+
+    Parameters
+    ----------
+    program : LinearProgram
+        Validated coefficient-form objective, affine constraints, and bounds.
+    options : SimplexOptions | None
+        Two-phase simplex iteration budget and pivot tolerance;
+        :class:`SimplexOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    LinearProgrammingResult
+        Optimal design/objective, slack values, phase summaries, termination
+        data, and simplex pivot history.
+
+    """
 
     options = SimplexOptions() if options is None else options
     inequality_matrix, inequality_rhs, equality_matrix, equality_rhs = _constraints(program)
@@ -441,6 +598,35 @@ def simplex(
     Empty lower bounds use the classical nonnegative-variable convention.
     Empty upper bounds leave every variable unbounded above. Every completed
     Gauss--Jordan pivot is retained as a :class:`SimplexIteration`.
+
+    Parameters
+    ----------
+    linear : object
+        One objective coefficient per design variable.
+    constant : float
+        Additive objective offset, excluded from pivot decisions but included in ``fun``.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
+    lower : object
+        Per-variable lower bounds.
+    upper : object
+        Per-variable upper bounds.
+    options : SimplexOptions | None
+        Two-phase simplex iteration budget and pivot tolerance;
+        :class:`SimplexOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    LinearProgrammingResult
+        Optimal design/objective, slack values, phase summaries, termination
+        data, and simplex pivot history.
+
     """
 
     simplex_options = SimplexOptions() if options is None else options
@@ -974,6 +1160,19 @@ def _simplex_result(
             final_message = feasibility_message
 
     def objective_callback(points: FloatArray) -> FloatArray:
+        """Evaluate the quadratic objective for the solver.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Linear objective ``points @ linear + constant`` for every row.
+
+        """
         return np.asarray(points @ linear + constant, dtype=np.float64)
 
     problem = OptimizationProblem(
@@ -1045,7 +1244,26 @@ def solve_quadratic_program(
     *,
     options: ActiveSetOptions | None = None,
 ) -> QuadraticProgrammingResult:
-    """Solve a convex QP with a feasible-start active-set method."""
+    """Solve a convex QP with a feasible-start active-set method.
+
+    Parameters
+    ----------
+    program : QuadraticProgram
+        Convex quadratic coefficients, affine constraints, and variable bounds.
+    initial_design : object
+        Initial design point or sample-major starting population.
+    options : ActiveSetOptions | None
+        Active-set iteration budget, feasibility/Lagrange tolerances, and
+        tableau retention/printing controls; :class:`ActiveSetOptions` defaults
+        are used when omitted.
+
+    Returns
+    -------
+    QuadraticProgrammingResult
+        Optimal design/objective, final multipliers and active inequalities,
+        termination data, and tableau history when retained.
+
+    """
 
     options = ActiveSetOptions() if options is None else options
     dimension = program.bounds.dimension
@@ -1151,6 +1369,19 @@ def solve_quadratic_program(
     )
 
     def objective_callback(points: FloatArray) -> FloatArray:
+        """Evaluate the quadratic objective for the solver.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Quadratic objective value for every sample-major point.
+
+        """
         return np.asarray(
             np.einsum("ij,jk,ik->i", points, program.quadratic, points)
             + points @ program.linear
@@ -1187,6 +1418,7 @@ def solve_quadratic_program(
 def _repair_feasible_start(
     program: QuadraticProgram, initial: FloatArray, tolerance: float
 ) -> FloatArray:
+    """Project an infeasible quadratic-program start toward linear feasibility."""
     inequality_matrix, inequality_rhs, equality_matrix, equality_rhs = _constraints(program)
     clipped = np.clip(initial, program.bounds.lower, program.bounds.upper)
     inequality_ok = not inequality_matrix.size or np.all(

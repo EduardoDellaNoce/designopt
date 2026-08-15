@@ -11,7 +11,26 @@ from designopt.sso import Box, BoxSsoOptions, MappingEvaluator, optimize_box
 
 
 def run() -> tuple[Box, float]:
-    """Return a seeded solution box and its independently estimated purity."""
+    """Optimize and independently validate a box inside the unit sphere.
+
+    The performance mapping is squared distance from the origin, so good
+    designs satisfy ``sum(x**2) <= 1``. Box SSO searches inside
+    ``[-1.25, 1.25] ** 3`` using a reproducible generator. A second generator
+    samples the returned box to keep validation independent of optimization.
+
+    Returns
+    -------
+    solution : Box
+        Candidate three-dimensional axis-aligned solution box.
+    validation_purity : float
+        Fraction of 10,000 independent uniform box samples inside the unit
+        sphere.
+
+    Notes
+    -----
+    ``validation_purity`` is a Monte Carlo estimate rather than a geometric
+    guarantee that every point in the box is feasible.
+    """
 
     evaluator = MappingEvaluator(
         lambda designs: np.sum(designs**2, axis=1, keepdims=True),

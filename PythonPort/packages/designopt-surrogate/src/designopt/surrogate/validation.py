@@ -126,6 +126,41 @@ def cross_validate(
 ) -> CrossValidationResult:
     """Fit deterministic folds without depending on scikit-learn.
 
+    Parameters
+    ----------
+    model_factory : callable
+        Zero-argument factory creating a fresh unfitted surrogate for each fold
+        and for the final all-data fit.
+    design_samples : array_like
+        Sample-major design matrix.
+    measures : array_like
+        Measure matrix with one row per design. A vector is promoted to one
+        output column.
+    n_folds : int or array_like of int, default=5
+        Balanced fold count or one positive fold label per sample. Arbitrary
+        labels are normalized in first-appearance order.
+    data_validation_partition : int or array_like of int, optional
+        Explicit partition specification taking precedence over ``n_folds``.
+    save_only_performance_metrics : bool, default=False
+        Omit the data-heavy :class:`CrossValidationFold` records when true;
+        aggregate and per-fold metrics are still retained.
+    shuffle : bool, default=True
+        Randomize sample order before assigning balanced scalar-count folds.
+        Explicit assignment vectors are never shuffled.
+    rng : numpy.random.Generator, optional
+        Generator used only for shuffled scalar-count folds. Omission uses a
+        new generator seeded with zero for deterministic partitions.
+    logging_level : int or str, optional
+        Standard logging severity used for one progress message per fold. No
+        progress messages are emitted when omitted.
+
+    Returns
+    -------
+    CrossValidationResult
+        Out-of-fold predictions in original sample order, normalized zero-based
+        fold indices, aggregate and fold metrics, optional fold records, and a
+        model refitted to all supplied data.
+
     A scalar partition specification creates that many balanced folds.  A
     one-dimensional integer specification assigns each sample to a fold;
     arbitrary positive labels are normalized in first-appearance order.  The
@@ -142,9 +177,7 @@ def cross_validate(
     if not isinstance(save_only_performance_metrics, (bool, np.bool_)):
         raise TypeError("save_only_performance_metrics must be boolean")
     partition = n_folds if data_validation_partition is None else data_validation_partition
-    if isinstance(partition, (int, np.integer)) and not isinstance(
-        partition, (bool, np.bool_)
-    ):
+    if isinstance(partition, (int, np.integer)) and not isinstance(partition, (bool, np.bool_)):
         number_folds = int(partition)
         if not 2 <= number_folds <= x.shape[0]:
             raise ValueError("partition count must be between two and the sample count")
@@ -163,8 +196,7 @@ def cross_validate(
             or np.any(assignments != np.floor(assignments))
         ):
             raise ValueError(
-                "partition assignments must be a positive integer vector with one entry "
-                "per sample"
+                "partition assignments must be a positive integer vector with one entry per sample"
             )
         normalized: dict[int, int] = {}
         fold_values: list[int] = []
@@ -206,9 +238,7 @@ def cross_validate(
         model = model_factory().fit(x[~held_out], y[~held_out])
         fold_prediction = model.predict(x[held_out]).mean
         predictions[held_out] = fold_prediction
-        metrics = regression_metrics(
-            y[held_out], fold_prediction, n_predictors=x.shape[1]
-        )
+        metrics = regression_metrics(y[held_out], fold_prediction, n_predictors=x.shape[1])
         fold_metrics.append(metrics)
         if not save_only_performance_metrics:
             fold_records.append(
@@ -245,6 +275,27 @@ def validate_uncertainty_threshold(
     upper_limits: object = np.inf,
 ) -> UncertaintyThresholdResult:
     """Find the smallest absolute predicted score with observed misclassification.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted model used to predict the validation designs.
+    validation_designs : array_like
+        Nonempty finite sample-major design matrix.
+    evaluated_measures : array_like
+        Finite bottom-up measures aligned with the validation rows. A vector is
+        promoted to one output column and must match prediction shape.
+    lower_limits, upper_limits : array_like, optional
+        Inclusive measure limits accepted by :func:`measure_to_deficit`; NaN
+        retains its unavailable-limit sentinel semantics.
+
+    Returns
+    -------
+    UncertaintyThresholdResult
+        Copied validation data, predictions, evaluated/predicted labels and
+        scores, the misclassification mask, and the minimum absolute predicted
+        score among errors. ``threshold`` is positive infinity when no error is
+        observed.
 
     ``np.inf`` is returned when the supplied validation data contains no
     classification errors, explicitly signaling that no finite uncertainty
@@ -303,6 +354,40 @@ def find_uncertainty_score(
 ) -> UncertaintyScoreSearchResult:
     """Find the predicted score where classification errors begin.
 
+    Parameters
+    ----------
+    bottom_up_mapping : BottomUpMapping or callable
+        Evaluator used only for candidate rows selected by the binary search.
+    model : SurrogateModel
+        Fitted model retaining aligned training designs and measures.
+    lower_limits, upper_limits : array_like
+        Inclusive limits used consistently for training, predicted, and
+        evaluated deficits.
+    measure_choice : str or int, default="solution"
+        Select performance/solution measures (``1``) or physical-feasibility
+        measures (``2``) from bottom-up evaluations.
+    sampling_function : BoxSamplingFunction, optional
+        Candidate generator receiving the relaxed training-data box, requested
+        count, generator, and sampling options.
+    sampling_options : mapping, optional
+        Keyword arguments forwarded to ``sampling_function``.
+    number_candidate_samples : int, default=100000
+        Positive candidate-pool size.
+    number_neighbor_evaluations : int, default=3
+        Nonnegative number of adjacent score-ranked candidates checked on each
+        side of the binary-search midpoint.
+    rng : numpy.random.Generator, optional
+        Random source for candidate sampling; a new default generator is created
+        when omitted.
+
+    Returns
+    -------
+    UncertaintyScoreSearchResult
+        Sampling box, candidates sorted by absolute predicted score, predicted
+        deficits/scores/labels, sparse evaluated scores and labels, search
+        threshold, and complete iteration trace. Unchecked entries in both
+        evaluated arrays remain NaN.
+
     Candidates are generated in the relaxed bounding box of the model's
     feasible training data, sorted by absolute predicted score, and checked
     using a binary search that also evaluates the neighbors of each checked candidate.
@@ -312,11 +397,7 @@ def find_uncertainty_score(
         ("number_candidate_samples", number_candidate_samples, False),
         ("number_neighbor_evaluations", number_neighbor_evaluations, True),
     ):
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, int)
-            or value < int(not allow_zero)
-        ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < int(not allow_zero):
             qualifier = "nonnegative" if allow_zero else "positive"
             raise ValueError(f"{name} must be a {qualifier} integer")
     use_performance = _use_performance(measure_choice)
@@ -357,9 +438,8 @@ def find_uncertainty_score(
         ),
         dtype=float,
     )
-    if (
-        candidates.shape != (number_candidate_samples, training_designs.shape[1])
-        or np.any(~np.isfinite(candidates))
+    if candidates.shape != (number_candidate_samples, training_designs.shape[1]) or np.any(
+        ~np.isfinite(candidates)
     ):
         raise ValueError(
             "sampling_function must return a finite number_candidate_samples-by-dimension matrix"

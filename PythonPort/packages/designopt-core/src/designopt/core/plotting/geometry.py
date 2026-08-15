@@ -20,6 +20,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 
 def _indices(value: object, dimension: int) -> IntArray:
+    """Coerce hull indices to a matrix with one vertex per dimension."""
     indices = np.asarray(value, dtype=np.int64)
     if indices.ndim == 1:
         indices = indices[:, None]
@@ -34,7 +35,26 @@ def plot_convex_hull_1d(
     hull_indices: object,
     **line_options: object,
 ) -> Line2D:
-    """Plot a one-dimensional convex hull on a horizontal axis."""
+    """Plot a one-dimensional convex hull on a horizontal axis.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Destination axes.
+    hull_samples, hull_indices : array_like
+        One-dimensional samples and zero-based hull indices.
+    **line_options : object
+        Options forwarded to ``axes.plot``.
+
+    Returns
+    -------
+    matplotlib.lines.Line2D
+        Created line artist.
+
+    ``hull_indices`` contains zero-based point indices with one column. Keyword
+    options are forwarded to :meth:`Axes.plot`; markers default to circles.
+    Returns the created :class:`~matplotlib.lines.Line2D`.
+    """
 
     samples = as_samples(hull_samples)
     indices = _indices(hull_indices, 1).reshape(-1)
@@ -51,7 +71,26 @@ def plot_convex_hull_2d(
     hull_indices: object,
     **collection_options: object,
 ) -> LineCollection:
-    """Plot two-dimensional convex-hull edges."""
+    """Plot two-dimensional convex-hull edges.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Destination axes.
+    hull_samples, hull_indices : array_like
+        Two-dimensional vertices and two-column zero-based edge indices.
+    **collection_options : object
+        Line-collection properties.
+
+    Returns
+    -------
+    matplotlib.collections.LineCollection
+        Collection added to ``axes``.
+
+    Each row of ``hull_indices`` selects two zero-based vertices from the
+    sample-major ``hull_samples`` matrix. Collection options are forwarded to
+    :class:`~matplotlib.collections.LineCollection`.
+    """
 
     samples = as_samples(hull_samples)
     indices = _indices(hull_indices, 2)
@@ -68,7 +107,25 @@ def plot_convex_hull_3d(
     hull_indices: object,
     **collection_options: object,
 ) -> Poly3DCollection:
-    """Plot triangular facets of a three-dimensional convex hull."""
+    """Plot triangular facets of a three-dimensional convex hull.
+
+    Parameters
+    ----------
+    axes : Axes3D
+        Destination 3-D axes.
+    hull_samples, hull_indices : array_like
+        Three-dimensional vertices and triangular zero-based facet indices.
+    **collection_options : object
+        Surface-collection properties.
+
+    Returns
+    -------
+    Poly3DCollection
+        Collection added to ``axes``.
+
+    Each index row selects three zero-based vertices. The collection defaults
+    to alpha 0.25, is added to ``axes``, and the view limits are autoscaled.
+    """
 
     samples = as_samples(hull_samples)
     indices = _indices(hull_indices, 3)
@@ -88,7 +145,30 @@ def plot_circle_2d(
     number_points: int = 1_000,
     **patch_options: object,
 ) -> Polygon:
-    """Plot a circle using an exact, caller-controlled number of vertices."""
+    """Plot a circle using an exact, caller-controlled number of vertices.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Destination axes.
+    center : array_like
+        Two-value center.
+    radius : float
+        Positive finite radius.
+    number_points : int, default=1000
+        Polygon vertex count.
+    **patch_options : object
+        Polygon properties.
+
+    Returns
+    -------
+    matplotlib.patches.Polygon
+        Circle patch added to ``axes``.
+
+    ``center`` contains x/y coordinates, ``radius`` is positive and finite,
+    and ``number_points`` is at least three. Patch options are forwarded to
+    :func:`plot_ellipse_2d`.
+    """
 
     if not np.isfinite(radius) or radius <= 0:
         raise ValueError("radius must be finite and positive")
@@ -115,6 +195,30 @@ def plot_ellipse_2d(
 ) -> Polygon:
     """Plot a counterclockwise-rotated ellipse and return its polygon patch.
 
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Destination axes.
+    center : array_like
+        Two finite center coordinates.
+    semi_axes : float or array_like
+        Positive scalar radius or two positive semi-axis lengths.
+    theta : float, default=0.0
+        Counterclockwise rotation in radians.
+    rotation_angle : float, optional
+        Compatibility alias for ``theta``.
+    number_points : int, default=1000
+        Exact generated vertex count, including coincident first/last points.
+    **patch_options : object
+        Polygon properties. Aliases such as ``FaceColor`` map to Matplotlib names.
+
+    Returns
+    -------
+    matplotlib.patches.Polygon
+        Created patch already added to ``axes``.
+
+    Notes
+    -----
     A scalar ``semi_axes`` value creates a circle. ``rotation_angle`` and the
     ``RotationAngle``/``NumberPoints`` keys are accepted
     aliases; ``theta`` and ``number_points`` remain the idiomatic names.
@@ -181,6 +285,32 @@ def plot_ellipsoid_3d(
 ) -> object:
     """Plot a rotated ellipsoid as an exact ``N``-by-``N`` surface.
 
+    Parameters
+    ----------
+    axes : mpl_toolkits.mplot3d.axes3d.Axes3D
+        Destination 3-D axes.
+    center : array_like
+        Three finite center coordinates.
+    semi_axes : float or array_like
+        Positive scalar radius or three positive semi-axis lengths.
+    alpha, beta, gamma : float
+        x/y/z rotation angles in radians.
+    rotation_angle : array_like, optional
+        Three-value compatibility alias for the separate angles.
+    number_points : int, default=100
+        Exact azimuth and polar grid size.
+    resolution : int, optional
+        Deprecated compatibility alias for ``number_points``.
+    **surface_options : object
+        Surface properties forwarded to :meth:`Axes3D.plot_surface`.
+
+    Returns
+    -------
+    matplotlib.collections.Collection
+        Surface artist returned by Matplotlib.
+
+    Notes
+    -----
     ``rotation_angle`` accepts an x/y/z angle vector. For positional
     compatibility, a three-value ``alpha`` argument is interpreted the same
     way when ``beta`` and ``gamma`` retain their defaults. ``resolution`` is
@@ -203,9 +333,7 @@ def plot_ellipsoid_3d(
             raise ValueError("a rotation vector cannot be combined with beta or gamma")
         selected_rotation = alpha_array
     if selected_rotation is not None:
-        alpha_is_default = alpha_is_vector or (
-            alpha_array.ndim == 0 and float(alpha_array) == 0.0
-        )
+        alpha_is_default = alpha_is_vector or (alpha_array.ndim == 0 and float(alpha_array) == 0.0)
         if not alpha_is_default or beta != 0.0 or gamma != 0.0:
             raise ValueError("provide separate angles or rotation_angle, not both")
         angles = as_vector(selected_rotation, name="rotation_angle", size=3)
@@ -225,11 +353,7 @@ def plot_ellipsoid_3d(
     else:
         count = _number_points(number_points, minimum=2)
     raw_axes = np.asarray(semi_axes)
-    axes_value = (
-        np.full(3, float(raw_axes), dtype=np.float64)
-        if raw_axes.ndim == 0
-        else semi_axes
-    )
+    axes_value = np.full(3, float(raw_axes), dtype=np.float64) if raw_axes.ndim == 0 else semi_axes
     geometry = ellipsoid_3d(
         center,
         axes_value,
@@ -270,7 +394,29 @@ def plot_sphere_3d(
     resolution: int | None = None,
     **surface_options: object,
 ) -> object:
-    """Plot a sphere as a Matplotlib 3-D surface."""
+    """Plot a sphere as a Matplotlib 3-D surface.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Three-dimensional destination axes modified in place.
+    center : array_like
+        Finite three-value sphere center.
+    radius : float
+        Positive finite sphere radius.
+    number_points, resolution : int, optional
+        Surface grid size and compatibility alias.
+    **surface_options : object
+        Options forwarded to :func:`plot_ellipsoid_3d`.
+
+    Returns
+    -------
+    object
+        Matplotlib surface artist.
+
+    This convenience wrapper passes three equal semi-axes to
+    :func:`plot_ellipsoid_3d`; resolution and surface options are unchanged.
+    """
 
     options = cast(dict[str, Any], surface_options)
     return plot_ellipsoid_3d(
@@ -284,7 +430,7 @@ def plot_sphere_3d(
 
 
 def _number_points(value: object, *, minimum: int, name: str = "number_points") -> int:
-    """Return a validated integer plotting resolution."""
+    """Return a validated integer plotting resolution at least ``minimum``."""
 
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
         raise ValueError(f"{name} must be an integer")
@@ -312,7 +458,19 @@ def shaded_region_polygon(
     lower: object,
     upper: object,
 ) -> FloatArray:
-    """Build a closed polygon for a line-wise shaded interval."""
+    """Build a closed polygon for a line-wise shaded interval.
+
+    Parameters
+    ----------
+    x, lower, upper : array_like
+        Equal-length finite vectors.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``(2 * n_points, 2)`` vertices: lower curve forward followed by upper
+        curve in reverse.
+    """
 
     x_values = as_vector(x, name="x")
     lower_values = as_vector(lower, name="lower", size=x_values.size)
@@ -335,7 +493,30 @@ def plot_line_with_shaded_region(
     line_options: dict[str, Any] | None = None,
     region_options: dict[str, Any] | None = None,
 ) -> tuple[Line2D, PolyCollection]:
-    """Plot a line with upper/lower difference bands."""
+    """Plot a line with upper and lower difference bands.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Destination axes.
+    x, line, upper_difference, lower_difference : array_like
+        Equal-length coordinates, center line, and difference bands.
+        ``lower_difference`` defaults to ``upper_difference``.
+    line_options, region_options : dict, optional
+        Properties for the line and filled collection.
+
+    Returns
+    -------
+    line_artist : matplotlib.lines.Line2D
+        Center-line artist.
+    region : matplotlib.collections.PolyCollection
+        Shaded-band collection.
+
+    ``x``, ``line``, and differences are equal-length finite vectors. When
+    ``lower_difference`` is omitted, the upper difference is used symmetrically.
+    The region defaults to alpha 0.25. Returns the line and filled-region
+    collection after adding both to ``axes``.
+    """
 
     x_values = as_vector(x, name="x")
     y_values = as_vector(line, name="line", size=x_values.size)

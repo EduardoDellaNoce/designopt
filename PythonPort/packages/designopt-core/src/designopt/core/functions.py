@@ -18,7 +18,37 @@ def evaluate_samples(
     *,
     vectorized: bool = True,
 ) -> FloatArray:
-    """Evaluate a vectorized or single-sample callable and return sample-major values."""
+    """Evaluate a callable for a collection of design samples.
+
+    Parameters
+    ----------
+    function : callable
+        Function that accepts either the complete sample matrix when
+        ``vectorized`` is true or one one-dimensional sample at a time.
+    samples : array_like
+        Design points with shape ``(n_samples, n_dimensions)``. A
+        one-dimensional value is interpreted as one sample.
+    vectorized : bool, default=True
+        Whether to call ``function`` once with all samples. If false, the
+        function is called once per row.
+
+    Returns
+    -------
+    numpy.ndarray
+        Finite floating-point values with shape ``(n_samples, n_outputs)``
+        (or additional trailing output dimensions returned by a vectorized
+        function). A one-dimensional result is promoted to a single column.
+
+    Raises
+    ------
+    ValueError
+        If the samples are invalid, the function returns a mismatched number
+        of rows, or any returned value is non-finite.
+
+    Notes
+    -----
+    A scalar result is accepted only when exactly one sample is evaluated.
+    """
 
     points = as_samples(samples, name="samples")
     if vectorized:

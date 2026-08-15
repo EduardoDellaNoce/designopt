@@ -16,6 +16,7 @@ FloatArray = NDArray[np.float64]
 
 
 def _weighted_median(values: FloatArray, weights: FloatArray) -> float:
+    """Return the 50th weighted percentile after sorting finite values."""
     positive = weights > 0
     selected_values = values[positive]
     selected_weights = weights[positive]
@@ -52,7 +53,13 @@ class RegressionMetrics:
 
     @property
     def mean_error(self) -> FloatArray:
-        """Mean residual, identical to ``mean_bias_error`` by definition."""
+        """Mean residual, identical to ``mean_bias_error`` by definition.
+
+        Returns
+        -------
+        numpy.ndarray
+            One signed mean residual per output measure.
+        """
 
         return self.mean_bias_error
 
@@ -65,6 +72,24 @@ def regression_metrics(
     n_predictors: int = 0,
 ) -> RegressionMetrics:
     """Compute robust multi-output regression metrics.
+
+    Parameters
+    ----------
+    true_measures, predicted_measures : array_like
+        Equal finite arrays with shape ``(n_samples, n_outputs)``. Vectors are
+        interpreted as a single output.
+    sample_weights : array_like, optional
+        Nonnegative finite weight per sample with at least one positive entry.
+        Weights are rescaled to sum to ``n_samples``.
+    n_predictors : int, default=0
+        Nonnegative predictor count used for adjusted R-squared.
+
+    Returns
+    -------
+    RegressionMetrics
+        One value per output for each regression diagnostic. Logarithmic
+        metrics are NaN for outputs containing negative values; constant-output
+        R-squared quantities and unavailable adjusted R-squared are also NaN.
 
     Weights are normalized to have a sum equal to the sample count.
     """
@@ -106,9 +131,7 @@ def regression_metrics(
     tolerance = np.spacing(np.max(np.abs(truth), axis=0))
     denominator = np.maximum(np.abs(truth), tolerance)
     mape = np.sum(weighted * absolute / denominator, axis=0) * 100 / n_samples
-    symmetric_scale = np.max(
-        np.vstack((np.abs(truth), np.abs(prediction))), axis=0
-    )
+    symmetric_scale = np.max(np.vstack((np.abs(truth), np.abs(prediction))), axis=0)
     symmetric_tolerance = np.spacing(symmetric_scale)
     symmetric_denominator = np.maximum(
         (np.abs(truth) + np.abs(prediction)) / 2, symmetric_tolerance
@@ -149,9 +172,9 @@ def regression_metrics(
     positive_weights = weights[positive, None]
     scaled_residual = residual[positive][:, nonconstant] / scale
     scaled_truth = centered_truth[positive][:, nonconstant] / scale
-    r_squared[nonconstant] = 1 - np.sum(
-        positive_weights * scaled_residual**2, axis=0
-    ) / np.sum(positive_weights * scaled_truth**2, axis=0)
+    r_squared[nonconstant] = 1 - np.sum(positive_weights * scaled_residual**2, axis=0) / np.sum(
+        positive_weights * scaled_truth**2, axis=0
+    )
     adjusted = np.full(truth.shape[1], np.nan)
     if n_samples > n_predictors + 1:
         adjusted = 1 - (1 - r_squared) * (n_samples - 1) / (n_samples - n_predictors - 1)

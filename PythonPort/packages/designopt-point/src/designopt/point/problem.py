@@ -70,7 +70,23 @@ def _constraint_rhs(value: object | None, rows: int, name: str) -> FloatArray:
 
 
 def as_float_array(value: object, *, ndim: int | None = None, name: str = "value") -> FloatArray:
-    """Convert a numeric value to a finite float array and validate its rank."""
+    """Convert a numeric value to a finite float array and validate its rank.
+
+    Parameters
+    ----------
+    value : object
+        Numeric scalar or array converted with ``numpy.asarray``.
+    ndim : int | None
+        Required array rank; no rank restriction is applied when omitted.
+    name : str
+        Name used in validation error messages or plot labels.
+
+    Returns
+    -------
+    ndarray
+        Finite float representation with the input shape preserved.
+
+    """
 
     array = np.asarray(value, dtype=np.float64)
     if ndim is not None and array.ndim != ndim:
@@ -81,7 +97,23 @@ def as_float_array(value: object, *, ndim: int | None = None, name: str = "value
 
 
 def as_points(value: object, *, dimension: int | None = None, name: str = "points") -> FloatArray:
-    """Return a sample-major two-dimensional point array."""
+    """Return a sample-major two-dimensional point array.
+
+    Parameters
+    ----------
+    value : object
+        Numeric design vector or sample-major design matrix.
+    dimension : int | None
+        Required number of design columns when supplied.
+    name : str
+        Name used in validation error messages or plot labels.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_dimensions)
+        Sample-major points; a one-dimensional input becomes a single row.
+
+    """
 
     points = np.asarray(value, dtype=np.float64)
     if points.ndim == 1:
@@ -97,7 +129,15 @@ def as_points(value: object, *, dimension: int | None = None, name: str = "point
 
 @dataclass(frozen=True, slots=True)
 class Bounds:
-    """Closed lower and upper bounds for a design vector."""
+    """Closed lower and upper bounds for a design vector.
+
+    Attributes
+    ----------
+    lower : FloatArray
+        Per-variable lower bounds.
+    upper : FloatArray
+        Per-variable upper bounds.
+    """
 
     lower: FloatArray
     upper: FloatArray
@@ -120,24 +160,64 @@ class Bounds:
 
     @property
     def dimension(self) -> int:
-        """Number of design variables."""
+        """Number of design variables.
+
+        Returns
+        -------
+        int
+            Number of entries in the lower and upper bound vectors.
+
+        """
 
         return int(self.lower.size)
 
     @property
     def width(self) -> FloatArray:
-        """Per-variable design-space widths."""
+        """Per-variable design-space widths.
+
+        Returns
+        -------
+        ndarray of shape (n_dimensions,)
+            Elementwise ``upper - lower`` widths, which may be infinite.
+
+        """
 
         return self.upper - self.lower
 
     def clip(self, points: object) -> FloatArray:
-        """Clip one or more points to the bounds."""
+        """Clip one or more points to the bounds.
+
+        Parameters
+        ----------
+        points : object
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_dimensions)
+            Points clipped elementwise to the closed bounds.
+
+        """
 
         values = as_points(points, dimension=self.dimension)
         return np.clip(values, self.lower, self.upper)
 
     def contains(self, points: object, *, tolerance: float = 0.0) -> BoolArray:
-        """Return one containment flag per supplied point."""
+        """Return one containment flag per supplied point.
+
+        Parameters
+        ----------
+        points : object
+            Sample-major design points to evaluate.
+        tolerance : float
+            Additive slack applied below each lower bound and above each upper bound.
+
+        Returns
+        -------
+        ndarray of bool, shape (n_samples,)
+            True for rows lying within the bounds expanded by ``tolerance``.
+
+        """
 
         values = as_points(points, dimension=self.dimension)
         return np.all(
@@ -145,7 +225,21 @@ class Bounds:
         )
 
     def maximum_step(self, points: object, directions: object) -> FloatArray:
-        """Largest nonnegative step along each direction that remains bounded."""
+        """Largest nonnegative step along each direction that remains bounded.
+
+        Parameters
+        ----------
+        points : object
+            Sample-major design points to evaluate.
+        directions : object
+            One direction per point, or one row broadcast to every point.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Largest feasible nonnegative scalar step for each point/direction row.
+
+        """
 
         x = as_points(points, dimension=self.dimension)
         direction = as_points(directions, dimension=self.dimension, name="directions")
@@ -170,14 +264,35 @@ class Bounds:
 
 @dataclass(frozen=True, slots=True)
 class ConstraintValues:
-    """Sample-major inequality and equality residuals."""
+    """Sample-major inequality and equality residuals.
+
+    Attributes
+    ----------
+    inequality : FloatArray
+        Inequality values or coefficients; nonpositive values are feasible.
+    equality : FloatArray
+        Equality values or coefficients; zero values are feasible.
+    """
 
     inequality: FloatArray
     equality: FloatArray
 
     @classmethod
     def empty(cls, sample_count: int) -> ConstraintValues:
-        """Construct empty constraint values for a sample batch."""
+        """Construct empty constraint values for a sample batch.
+
+        Parameters
+        ----------
+        sample_count : int
+            Nonnegative number of sample rows in both empty matrices.
+
+        Returns
+        -------
+        ConstraintValues
+            Residual container with inequality and equality shapes
+            ``(sample_count, 0)``.
+
+        """
 
         return cls(
             inequality=np.empty((sample_count, 0), dtype=np.float64),
@@ -202,19 +317,53 @@ class ConstraintValues:
 
     @property
     def sample_count(self) -> int:
-        """Number of evaluated samples."""
+        """Number of evaluated samples.
+
+        Returns
+        -------
+        int
+            Shared row count of the inequality and equality matrices.
+
+        """
 
         return int(self.inequality.shape[0])
 
     def feasible(self, tolerance: float = 1e-6) -> BoolArray:
-        """Return feasibility flags under the standard residual convention."""
+        """Return feasibility flags under the standard residual convention.
+
+        Parameters
+        ----------
+        tolerance : float
+            Maximum inequality residual and maximum absolute equality residual
+            accepted as feasible.
+
+        Returns
+        -------
+        ndarray of bool, shape (n_samples,)
+            True where every inequality is at most ``tolerance`` and every
+            equality magnitude is at most ``tolerance``.
+
+        """
 
         inequality_ok = np.all(self.inequality <= tolerance, axis=1)
         equality_ok = np.all(np.abs(self.equality) <= tolerance, axis=1)
         return inequality_ok & equality_ok
 
     def violation(self, tolerance: float = 0.0) -> FloatArray:
-        """Return a nonnegative aggregate violation for each sample."""
+        """Return a nonnegative aggregate violation for each sample.
+
+        Parameters
+        ----------
+        tolerance : float
+            Residual allowance subtracted before positive inequality and
+            absolute-equality excesses are accumulated.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Sum of inequality excess and absolute equality excess beyond tolerance.
+
+        """
 
         inequality = np.sum(np.maximum(self.inequality - tolerance, 0.0), axis=1)
         equality = np.sum(np.maximum(np.abs(self.equality) - tolerance, 0.0), axis=1)
@@ -223,7 +372,23 @@ class ConstraintValues:
 
 @dataclass(frozen=True, slots=True)
 class LinearConstraints:
-    """Linear residuals ``A @ x - b <= 0`` and ``Aeq @ x - beq == 0``."""
+    """Linear residuals ``A @ x - b <= 0`` and ``Aeq @ x - beq == 0``.
+
+    Attributes
+    ----------
+    dimension : int
+        Stored dimension.
+    inequality_matrix : FloatArray | None
+        Stored inequality matrix.
+    inequality_rhs : FloatArray | None
+        Stored inequality rhs.
+    equality_matrix : FloatArray | None
+        Stored equality matrix.
+    equality_rhs : FloatArray | None
+        Stored equality rhs.
+    tolerance : float
+        Stored tolerance.
+    """
 
     dimension: int
     inequality_matrix: FloatArray | None = None
@@ -255,7 +420,20 @@ class LinearConstraints:
         )
 
     def evaluate(self, points: object) -> ConstraintValues:
-        """Evaluate both linear residual families for a sample-major batch."""
+        """Evaluate both linear residual families for a sample-major batch.
+
+        Parameters
+        ----------
+        points : object
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        ConstraintValues
+            Inequality matrix ``points @ A.T - b`` and equality matrix
+            ``points @ Aeq.T - beq``, retaining one row per point.
+
+        """
 
         samples = as_points(points, dimension=self.dimension)
         inequality_matrix = np.asarray(self.inequality_matrix, dtype=np.float64)
@@ -269,7 +447,19 @@ class LinearConstraints:
 
 @dataclass(frozen=True, slots=True)
 class NonlinearConstraints:
-    """Explicit callbacks for nonlinear inequality and equality residuals."""
+    """Explicit callbacks for nonlinear inequality and equality residuals.
+
+    Attributes
+    ----------
+    inequality : ConstraintFunction | None
+        Inequality values or coefficients; nonpositive values are feasible.
+    equality : ConstraintFunction | None
+        Equality values or coefficients; zero values are feasible.
+    combined : CombinedConstraintFunction | None
+        Stored combined.
+    tolerance : float
+        Stored tolerance.
+    """
 
     inequality: ConstraintFunction | None = None
     equality: ConstraintFunction | None = None
@@ -283,7 +473,19 @@ class NonlinearConstraints:
             raise ValueError("combined constraints cannot be mixed with separate callbacks.")
 
     def evaluate(self, points: object) -> ConstraintValues:
-        """Evaluate constraints and normalize their sample-major layout."""
+        """Evaluate constraints and normalize their sample-major layout.
+
+        Parameters
+        ----------
+        points : object
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        ConstraintValues
+            Normalized finite inequality and equality matrices with one row per point.
+
+        """
 
         samples = as_points(points)
         sample_count = samples.shape[0]
@@ -312,6 +514,7 @@ class NonlinearConstraints:
 def _normalize_constraint_output(
     value: FloatArray | float, *, sample_count: int, name: str
 ) -> FloatArray:
+    """Normalize a constraint callback result to one row per input sample."""
     array = np.asarray(value, dtype=np.float64)
     if array.size == 0:
         return np.empty((sample_count, 0), dtype=np.float64)
@@ -335,7 +538,25 @@ def _normalize_constraint_output(
 
 @dataclass(frozen=True, slots=True)
 class OptimizationProblem:
-    """A bounded callable optimization problem."""
+    """A bounded callable optimization problem.
+
+    Attributes
+    ----------
+    objective : ObjectiveFunction
+        Objective callback or evaluated objective data.
+    initial_design : FloatArray
+        Initial point or sample-major starting population.
+    bounds : Bounds
+        Stored bounds.
+    constraints : NonlinearConstraints | None
+        Stored constraints.
+    linear_constraints : LinearConstraints | None
+        Stored linear constraints.
+    integer_variables : IntArray | None
+        Stored integer variables.
+    name : str | None
+        Stored name.
+    """
 
     objective: ObjectiveFunction
     initial_design: FloatArray
@@ -358,6 +579,20 @@ class OptimizationProblem:
             linear = self.linear_constraints
 
             def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+                """Evaluate and concatenate the configured constraint groups.
+
+                Parameters
+                ----------
+                points : FloatArray
+                    Sample-major design points to evaluate.
+
+                Returns
+                -------
+                tuple[FloatArray, FloatArray]
+                    Sample-major inequality and equality matrices formed by
+                    horizontally concatenating linear and nonlinear residuals.
+
+                """
                 linear_values = linear.evaluate(points)
                 if nonlinear is None:
                     return linear_values.inequality, linear_values.equality
@@ -398,12 +633,31 @@ class OptimizationProblem:
 
     @property
     def has_integer_variables(self) -> bool:
-        """Whether any zero-based variable index is constrained to integer values."""
+        """Whether any zero-based variable index is constrained to integer values.
+
+        Returns
+        -------
+        bool
+            True when at least one zero-based integer-variable index is declared.
+
+        """
 
         return bool(np.asarray(self.integer_variables).size)
 
     def project(self, points: object) -> FloatArray:
-        """Clip points to the bounds and round declared integer variables."""
+        """Clip points to the bounds and round declared integer variables.
+
+        Parameters
+        ----------
+        points : object
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_dimensions)
+            Bounded designs with declared integer columns rounded and re-clipped.
+
+        """
 
         projected = self.bounds.clip(points)
         if self.has_integer_variables:
@@ -413,7 +667,13 @@ class OptimizationProblem:
         return projected
 
     def require_continuous(self, solver_name: str) -> None:
-        """Reject integer metadata for a solver that only handles continuous variables."""
+        """Reject integer metadata for a solver that only handles continuous variables.
+
+        Parameters
+        ----------
+        solver_name : str
+            Solver label inserted into the error message when integer metadata exists.
+        """
 
         if self.has_integer_variables:
             raise ValueError(
@@ -434,7 +694,34 @@ class OptimizationProblem:
         integer_variables: object | None = None,
         name: str | None = None,
     ) -> OptimizationProblem:
-        """Construct a problem from separate lower and upper vectors."""
+        """Construct a problem from separate lower and upper vectors.
+
+        Parameters
+        ----------
+        objective : ObjectiveFunction
+            Objective callback evaluated at sample-major points.
+        initial_design : object
+            Initial design point or sample-major starting population.
+        lower : object
+            Per-variable lower bounds.
+        upper : object
+            Per-variable upper bounds.
+        constraints : NonlinearConstraints | None
+            Constraint callbacks or evaluated constraint values.
+        linear_constraints : LinearConstraints | None
+            Optional affine residual matrices merged with nonlinear constraints.
+        integer_variables : object | None
+            Unique zero-based indices of variables rounded by :meth:`project`.
+        name : str | None
+            Name used in validation error messages or plot labels.
+
+        Returns
+        -------
+        OptimizationProblem
+            Validated problem with a :class:`Bounds` instance constructed from
+            ``lower`` and ``upper``.
+
+        """
 
         return cls(
             objective=objective,

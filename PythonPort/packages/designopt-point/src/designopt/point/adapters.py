@@ -35,7 +35,25 @@ def scipy_minimize(
     method: str = "SLSQP",
     options: dict[str, Any] | None = None,
 ) -> OptimizationResult:
-    """Run ``scipy.optimize.minimize`` through the unified result contract."""
+    """Run ``scipy.optimize.minimize`` through the unified result contract.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    method : str
+        SciPy minimization algorithm, such as ``"SLSQP"`` or ``"trust-constr"``.
+    options : dict[str, Any] | None
+        Keyword controls forwarded to :func:`scipy.optimize.minimize`; an empty
+        mapping is used when omitted.
+
+    Returns
+    -------
+    OptimizationResult
+        Final design and objective, translated SciPy termination status,
+        evaluation counts, and callback iteration history.
+
+    """
 
     problem.require_continuous("scipy_minimize")
     if problem.initial_design.shape[0] != 1:
@@ -45,6 +63,14 @@ def scipy_minimize(
     history: list[IterationRecord] = []
 
     def callback(intermediate: object) -> None:
+        """Record the optimizer's current intermediate state.
+
+        Parameters
+        ----------
+        intermediate : object
+            Current SciPy iterate, provided either as an array-like design vector
+            or as a rich result exposing ``x`` and ``fun``.
+        """
         if isinstance(intermediate, _IntermediateResult):
             point = np.asarray(intermediate.x, dtype=np.float64)
             value = float(intermediate.fun)
@@ -109,12 +135,45 @@ def scipy_differential_evolution(
     seed: int | None = None,
     options: dict[str, Any] | None = None,
 ) -> OptimizationResult:
-    """Run SciPy differential evolution through the unified result contract."""
+    """Run SciPy differential evolution through the unified result contract.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    seed : int | None
+        Seed or random generator controlling reproducible sampling.
+    options : dict[str, Any] | None
+        Keyword controls forwarded to
+        :func:`scipy.optimize.differential_evolution`; an empty mapping is used
+        when omitted.
+
+    Returns
+    -------
+    OptimizationResult
+        Best population design and objective, translated SciPy termination
+        status, evaluation counts, and generation history.
+
+    """
 
     keyword_options = {} if options is None else dict(options)
     history: list[IterationRecord] = []
 
     def callback(intermediate_result: _IntermediateResult) -> bool:
+        """Record the optimizer's current intermediate state.
+
+        Parameters
+        ----------
+        intermediate_result : _IntermediateResult
+            Current SciPy result exposing the best design in ``x`` and its
+            objective value in ``fun``.
+
+        Returns
+        -------
+        bool
+            Always ``False`` so SciPy continues the differential-evolution run.
+
+        """
         point = np.asarray(intermediate_result.x, dtype=np.float64)
         value = float(intermediate_result.fun)
         history.append(
@@ -173,6 +232,7 @@ def scipy_differential_evolution(
 
 
 def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
+    """Return the sole scalar objective value and reject vector objectives."""
     value = np.asarray(problem.objective(np.asarray(point).reshape(1, -1)), dtype=np.float64)
     if value.size != 1:
         raise ValueError("SciPy adapters require a scalar objective.")

@@ -12,6 +12,7 @@ import numpy as np
 
 
 def _real_array(value: object) -> np.ndarray:
+    """Convert a value to an array without propagating conversion exceptions."""
     try:
         return np.asarray(value)
     except (TypeError, ValueError):
@@ -19,10 +20,12 @@ def _real_array(value: object) -> np.ndarray:
 
 
 def _is_numeric(array: np.ndarray) -> bool:
+    """Return whether an array has a real numeric dtype."""
     return np.issubdtype(array.dtype, np.number) and not np.iscomplexobj(array)
 
 
 def _nonnegative_integer(value: object) -> int | None:
+    """Return an exact nonnegative scalar integer, or ``None`` if invalid."""
     array = _real_array(value)
     if (
         array.ndim != 0
@@ -38,15 +41,29 @@ def _nonnegative_integer(value: object) -> int | None:
 
 
 def is_binary_label_array(value: object) -> bool:
-    """Return whether an array is boolean or contains only finite zeros and ones."""
+    """Return whether an array contains binary labels.
+
+    Parameters
+    ----------
+    value : object
+        Candidate label array.
+
+    Returns
+    -------
+    bool
+        Whether all entries meet the binary-label contract.
+
+    Boolean arrays of any shape are accepted. Otherwise the array must have a
+    real numeric dtype and contain only finite zeros and ones. This predicate
+    never raises merely because ``value`` cannot be converted to a numeric
+    array.
+    """
 
     array = _real_array(value)
     if array.dtype == np.bool_:
         return True
     return bool(
-        _is_numeric(array)
-        and np.all(np.isfinite(array))
-        and np.all((array == 0) | (array == 1))
+        _is_numeric(array) and np.all(np.isfinite(array)) and np.all((array == 0) | (array == 1))
     )
 
 
@@ -55,7 +72,26 @@ def is_valid_component_index(
     n_dimension: object = None,
     require_complete_partition: object = True,
 ) -> tuple[bool, str]:
-    """Validate a zero-based, non-overlapping component partition."""
+    """Validate a zero-based, non-overlapping component partition.
+
+    Parameters
+    ----------
+    component_index : sequence of array_like
+        Component groups containing finite nonnegative integer indices.
+    n_dimension : int, optional
+        Expected number of design variables. If omitted, it is inferred as one
+        plus the maximum index.
+    require_complete_partition : bool, default=True
+        Whether every index in ``range(n_dimension)`` must occur exactly once.
+
+    Returns
+    -------
+    is_valid : bool
+        True when the partition satisfies the requested contract.
+    message : str
+        Empty on success; otherwise a human-readable explanation identifying
+        invalid, duplicate, extra, or missing indices.
+    """
 
     if not isinstance(require_complete_partition, (bool, np.bool_)):
         return False, "require_complete_partition must be a boolean scalar"
@@ -101,7 +137,24 @@ def is_valid_design_box(
     design_box: object,
     n_dimension: object = None,
 ) -> tuple[bool, str]:
-    """Validate a finite two-row lower/upper-bound design box."""
+    """Validate a finite two-row lower/upper-bound design box.
+
+    Parameters
+    ----------
+    design_box : array_like
+        Candidate matrix whose first row contains lower bounds and second row
+        upper bounds.
+    n_dimension : int, optional
+        Required column count. When omitted, the matrix width is used.
+
+    Returns
+    -------
+    is_valid : bool
+        Whether the value is a real finite ``(2, n_dimension)`` matrix with
+        inclusive ``lower <= upper`` bounds.
+    message : str
+        Empty on success, otherwise a diagnostic string.
+    """
 
     box = _real_array(design_box)
     if not _is_numeric(box) or box.ndim != 2:

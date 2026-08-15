@@ -24,7 +24,12 @@ type Metadata = object
 
 
 class RequirementSpace(StrEnum):
-    """Supported requirement-space label definitions."""
+    """Definitions for combining performance and physical feasibility.
+
+    The four spaces correspond to the toolbox's ``Omega0`` through
+    ``Omega3`` conventions. Use :meth:`parse` to accept either enum members or
+    their case-insensitive string values.
+    """
 
     OMEGA_0 = "Omega0"
     OMEGA_1 = "Omega1"
@@ -33,7 +38,23 @@ class RequirementSpace(StrEnum):
 
     @classmethod
     def parse(cls, value: RequirementSpace | str) -> RequirementSpace:
-        """Parse a requirement-space value without case sensitivity."""
+        """Parse a requirement-space value without case sensitivity.
+
+        Parameters
+        ----------
+        value : RequirementSpace or str
+            Enumeration member or one of ``"Omega0"`` through ``"Omega3"``.
+
+        Returns
+        -------
+        RequirementSpace
+            Normalized enumeration member.
+
+        Raises
+        ------
+        ValueError
+            If ``value`` is not a supported requirement-space name.
+        """
 
         if isinstance(value, cls):
             return value
@@ -45,13 +66,34 @@ class RequirementSpace(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class DesignEvaluation:
-    """Deficits computed for a batch of designs."""
+    """Deficits computed for a batch of designs.
+
+    Parameters
+    ----------
+    performance_deficit : array_like
+        Sample-major performance deficits of shape
+        ``(n_samples, n_performance_requirements)``.
+    physical_feasibility_deficit : array_like
+        Sample-major physical-feasibility deficits of shape
+        ``(n_samples, n_feasibility_requirements)``. Its row count must match
+        ``performance_deficit``.
+    metadata : object, optional
+        Caller-defined information associated with the evaluation.
+
+    Notes
+    -----
+    Non-positive deficits satisfy their corresponding requirements. Negative
+    infinity may represent an unbounded or automatically satisfied
+    requirement; NaN and positive infinity are rejected. Arrays are copied
+    into read-only ``float64`` snapshots.
+    """
 
     performance_deficit: FloatArray
     physical_feasibility_deficit: FloatArray
     metadata: Metadata | None = None
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and freeze the two deficit matrices."""
         performance = as_samples(
             self.performance_deficit,
             name="performance_deficit",
@@ -81,14 +123,25 @@ class DesignEvaluation:
 
 
 class DesignEvaluator(Protocol):
-    """Protocol implemented by objects that evaluate design samples."""
+    """Structural interface implemented by design evaluators."""
 
     def evaluate(self, design_sample: FloatArray) -> DesignEvaluation:
-        """Evaluate a sample-major design array."""
+        """Evaluate a sample-major design array.
+
+        Parameters
+        ----------
+        design_sample : numpy.ndarray
+            Design matrix with shape ``(n_samples, n_dimensions)``.
+
+        Returns
+        -------
+        DesignEvaluation
+            Performance and physical-feasibility deficits for every row.
+        """
 
 
 class ScoreFunction(Protocol):
-    """Custom good/bad deficit scoring callback."""
+    """Structural interface for custom good/bad deficit scorers."""
 
     def __call__(
         self,
@@ -97,7 +150,22 @@ class ScoreFunction(Protocol):
         *args: object,
         **kwargs: object,
     ) -> object:
-        """Return one finite score per row."""
+        """Return one finite score per deficit row.
+
+        Parameters
+        ----------
+        deficits : numpy.ndarray
+            Deficit matrix for either the good or bad subset.
+        weights : numpy.ndarray
+            One positive weight per deficit column.
+        *args, **kwargs : object
+            User options forwarded by :func:`deficit_to_label_score`.
+
+        Returns
+        -------
+        array_like
+            One finite scalar score per input row.
+        """
 
 
 type ScoreOptions = Sequence[object] | Mapping[str, object] | None
@@ -112,9 +180,33 @@ def measure_normalization_factor(
 ) -> FloatArray:
     """Compute one stable normalization factor per measure column.
 
-    The fallback order is: limit span, absolute upper
-    limit, absolute lower limit, optionally observed range and absolute mean,
-    then one.
+    Parameters
+    ----------
+    measure : array_like
+        Observations with shape ``(n_samples, n_measures)``.
+    lower_limit, upper_limit : array_like, optional
+        Scalar or one value per measure. NaN is interpreted as an unbounded
+        lower or upper limit, respectively.
+    normalize_with_measure : bool, default=False
+        Whether observed range and absolute mean may be used when neither
+        limit supplies a usable scale.
+
+    Returns
+    -------
+    numpy.ndarray
+        Positive normalization factors with shape ``(n_measures,)``.
+
+    Raises
+    ------
+    ValueError
+        If the input shapes are incompatible or a finite lower limit exceeds
+        its corresponding upper limit.
+
+    Notes
+    -----
+    The fallback order is: finite limit span,
+    absolute upper limit, absolute lower limit, optionally observed range and
+    absolute mean, then one.
     """
 
     values = as_samples(measure, name="measure", finite=False)
@@ -129,6 +221,19 @@ def measure_normalization_factor(
     factor = upper - lower
 
     def unsuitable(candidate: FloatArray) -> BoolArray:
+        """Mark non-finite or non-positive scale candidates.
+
+        Parameters
+        ----------
+        candidate : numpy.ndarray
+            Candidate normalization factors, normally one per measure column.
+
+        Returns
+        -------
+        numpy.ndarray
+            Boolean mask with the same shape as ``candidate``; true entries
+            require another normalization fallback.
+        """
         return (~np.isfinite(candidate)) | (candidate <= 0.0)
 
     mask = unsuitable(factor)
@@ -158,7 +263,39 @@ def measure_to_deficit(
     weight_upper_limit: object | None = None,
     normalize_with_measure: bool = False,
 ) -> tuple[FloatArray, FloatArray]:
-    """Convert observed measures into normalized weighted deficits."""
+    """Convert observed measures into normalized weighted deficits.
+
+    Parameters
+    ----------
+    measure : array_like
+        Finite observations of shape ``(n_samples, n_measures)``.
+    lower_limit, upper_limit : array_like, optional
+        Scalar or per-measure admissible limits. NaN denotes an absent limit.
+    normalization_factor : array_like, optional
+        Positive factor per measure. NaN entries are computed with
+        :func:`measure_normalization_factor`.
+    weight : array_like, default=1.0
+        Common scalar or per-measure penalty weight used for both limits.
+    weight_lower_limit, weight_upper_limit : array_like, optional
+        Direction-specific weights overriding ``weight``.
+    normalize_with_measure : bool, default=False
+        Permit observed statistics when an automatic factor cannot be derived
+        from the limits.
+
+    Returns
+    -------
+    deficit : numpy.ndarray
+        Weighted signed deficit matrix matching ``measure``. Positive entries
+        violate at least one limit; non-positive entries satisfy both.
+    normalization_factor : numpy.ndarray
+        Factors actually used, with shape ``(n_measures,)``.
+
+    Raises
+    ------
+    ValueError
+        If measures are non-finite, shapes are incompatible, limits are
+        reversed, factors are invalid, or weights are not positive and finite.
+    """
 
     values = as_samples(measure, name="measure")
     if values.size == 0:
@@ -213,6 +350,40 @@ def deficit_to_label_score(
 ) -> tuple[BoolArray, FloatArray]:
     """Label and score designs from their requirement deficits.
 
+    Parameters
+    ----------
+    measure_deficit : array_like
+        Signed deficits with shape ``(n_samples, n_requirements)``.
+        Non-positive rows are labeled good. Negative infinity denotes an
+        automatically satisfied requirement.
+    deficit_weight : array_like, default=1.0
+        Positive scalar or one positive weight per requirement.
+    score_good, score_bad : callable or {"worst-case", "max"}, optional
+        Scoring rule for satisfying and violating rows. Without callbacks,
+        good rows use a negative weighted geometric mean of margins and bad
+        rows use the weighted Euclidean norm of violations.
+    score_good_options, score_bad_options : sequence or mapping, optional
+        Positional or keyword arguments forwarded to the matching callback.
+
+    Returns
+    -------
+    label : numpy.ndarray
+        Boolean vector of shape ``(n_samples,)``; true means every deficit is
+        non-positive.
+    score : numpy.ndarray
+        One finite score per sample. Default scores are non-positive for good
+        samples and positive for bad samples.
+
+    Raises
+    ------
+    TypeError
+        If callback options are neither a mapping, non-string sequence, nor
+        ``None``.
+    ValueError
+        If deficits, weights, scoring modes, or callback results are invalid.
+
+    Notes
+    -----
     Callback options may be keyword mappings or ordered
     positional sequences. Existing two-argument callbacks remain unchanged.
     """
@@ -264,6 +435,7 @@ def deficit_to_label_score(
 
 
 def _validate_custom_score(value: object, expected_size: int) -> FloatArray:
+    """Coerce a custom scorer result to one finite value per selected sample."""
     result = np.asarray(value, dtype=np.float64).reshape(-1)
     if result.size != expected_size or not np.all(np.isfinite(result)):
         raise ValueError("custom score must return one finite value per sample")
@@ -276,7 +448,11 @@ def _invoke_score(
     weights: FloatArray,
     options: ScoreOptions,
 ) -> object:
-    """Invoke a custom score with typed positional or keyword payloads."""
+    """Invoke a custom score with positional or keyword option payloads.
+
+    ``None`` adds no arguments, mappings are expanded as keyword arguments,
+    and non-string sequences are expanded as positional arguments.
+    """
 
     if options is None:
         return function(deficits, weights)
@@ -292,7 +468,29 @@ def requirement_space_labels(
     is_good_performance: object,
     is_physically_feasible: object,
 ) -> tuple[BoolArray, BoolArray]:
-    """Convert performance/feasibility labels to acceptable/useful labels."""
+    """Convert performance and feasibility labels to requirement-space labels.
+
+    Parameters
+    ----------
+    requirement_space : RequirementSpace or str
+        Combination convention, accepted case-insensitively.
+    is_good_performance, is_physically_feasible : array_like of bool
+        Equally shaped Boolean labels.
+
+    Returns
+    -------
+    is_acceptable, is_useful : numpy.ndarray
+        Boolean arrays with the input shape. Their definitions are: ``Omega0``
+        uses ``(good, true)``, ``Omega1`` uses ``(good & feasible, true)``,
+        ``Omega2`` uses ``(good, feasible)``, and ``Omega3`` uses
+        ``(good | ~feasible, feasible)``.
+
+    Raises
+    ------
+    ValueError
+        If labels are not equally shaped Boolean arrays or the requirement
+        space is unknown.
+    """
 
     good = np.asarray(is_good_performance)
     feasible = np.asarray(is_physically_feasible)

@@ -17,13 +17,44 @@ from designopt.sso.family import (
 
 
 def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
-    """Penalize component variants, then prefer smaller feasible designs."""
+    """Score a product-family design by commonality and design magnitude.
+
+    Parameters
+    ----------
+    design : ndarray
+        Candidate values selected for all component groups in the assignment.
+        The exhaustive optimizer determines its exact flattened shape.
+    assignment : AssignmentScheme
+        Product-to-group allocation whose number of distinct groups measures
+        how many component variants the family must manufacture.
+
+    Returns
+    -------
+    float
+        Number of component groups plus ``0.01`` times the squared Euclidean
+        norm of ``design``. Commonality is therefore the primary objective and
+        smaller feasible component values break ties.
+    """
 
     return float(assignment.number_of_groups + 0.01 * np.sum(design**2))
 
 
 def run() -> tuple[BoxGrouping, BoxExhaustiveResult]:
-    """Group compatible product intervals and optimize every assignment."""
+    """Compare heuristic interval grouping with exhaustive family design.
+
+    Three products are represented by one-dimensional feasible intervals. The
+    heuristic groups mutually compatible intervals, while the exhaustive
+    optimizer evaluates every allowed sharing assignment using
+    :func:`sharing_cost`.
+
+    Returns
+    -------
+    grouping : BoxGrouping
+        First heuristic grouping proposed for the single component.
+    optimization : BoxExhaustiveResult
+        Exhaustive results, including the best assignment and continuous
+        component design for each requested component count.
+    """
 
     boxes = np.array(
         [

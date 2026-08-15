@@ -16,7 +16,19 @@ from designopt.sso import (
 
 
 def run() -> DesignEvaluation:
-    """Correct uncertain low-fidelity samples with a high-fidelity model."""
+    """Correct uncertain low-fidelity samples with a high-fidelity model.
+
+    The low-fidelity model underestimates squared radius by ten percent. The
+    decision policy forwards samples whose performance score lies within 0.15
+    of the feasibility boundary to the exact high-fidelity model.
+
+    Returns
+    -------
+    DesignEvaluation
+        Combined evaluation for three two-dimensional designs. Its metadata
+        records fidelity selection, and its performance deficits use the
+        high-fidelity result where the decision policy requested correction.
+    """
     low = MappingEvaluator(
         lambda designs: (0.9 * np.sum(designs**2, axis=1))[:, None],
         performance_upper=1.0,

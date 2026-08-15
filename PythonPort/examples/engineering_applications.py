@@ -27,7 +27,21 @@ type Curve = Callable[[FloatArray], FloatArray]
 
 @dataclass(frozen=True, slots=True)
 class BrachistochroneSolution:
-    """Cycloid radius and terminal angle connecting a prescribed endpoint."""
+    """Cycloid parameters connecting the origin to a lower endpoint.
+
+    Attributes
+    ----------
+    radius : float
+        Radius of the generating circle, in the same length unit as the
+        endpoint distances.
+    terminal_angle : float
+        Cycloid parameter at the endpoint, in radians and between zero and
+        ``2*pi``.
+    horizontal_distance : float
+        Positive horizontal displacement from the origin to the endpoint.
+    vertical_distance : float
+        Positive downward displacement from the origin to the endpoint.
+    """
 
     radius: float
     terminal_angle: float
@@ -36,12 +50,45 @@ class BrachistochroneSolution:
 
     @property
     def travel_time(self) -> float:
-        """Return the analytical frictionless travel time in seconds."""
+        """Return the analytical frictionless travel time under gravity.
+
+        Returns
+        -------
+        float
+            Descent time in seconds, computed with gravitational acceleration
+            ``9.80 m/s²``. Endpoint distances and ``radius`` must therefore be
+            expressed in metres for the time to be physically consistent.
+        """
 
         return float(np.sqrt(self.radius / 9.80) * self.terminal_angle)
 
     def absolute_height(self, horizontal_positions: FloatArray) -> FloatArray:
-        """Evaluate height above the final point at horizontal positions."""
+        """Evaluate the cycloid height above its final point.
+
+        Parameters
+        ----------
+        horizontal_positions : array_like
+            Positions between zero and :attr:`horizontal_distance`, expressed
+            in the same length unit as the solved endpoint.
+
+        Returns
+        -------
+        ndarray
+            Interpolated heights with the same shape as
+            ``horizontal_positions``. The final point has height zero and the
+            origin has height :attr:`vertical_distance`.
+
+        Raises
+        ------
+        ValueError
+            If any requested position lies outside the solved horizontal
+            interval.
+
+        Notes
+        -----
+        The cycloid is parameterized on a dense angular grid and inverted with
+        shape-preserving cubic interpolation.
+        """
 
         positions = np.asarray(horizontal_positions, dtype=np.float64)
         if np.any((positions < 0.0) | (positions > self.horizontal_distance)):
@@ -56,7 +103,32 @@ def brachistochrone_endpoint_squared_error(
     radius_angle: object,
     distance_xy: object,
 ) -> FloatArray:
-    """Return squared endpoint errors for cycloid parameters."""
+    """Compute squared cycloid endpoint residuals for a nonlinear solver.
+
+    Parameters
+    ----------
+    radius_angle : array_like of shape (2,)
+        Candidate generating-circle radius and terminal angle in radians.
+    distance_xy : array_like of shape (2,)
+        Required positive horizontal and downward endpoint displacements.
+
+    Returns
+    -------
+    ndarray of shape (2,)
+        Squared horizontal and vertical endpoint errors. A zero vector means
+        the candidate cycloid connects the requested points.
+
+    Raises
+    ------
+    ValueError
+        If either input is not a finite two-element vector.
+
+    Notes
+    -----
+    This function returns each component squared;
+    :func:`solve_brachistochrone` instead solves unsquared residuals for better
+    numerical conditioning.
+    """
 
     candidate = _vector(radius_angle, size=2, name="radius_angle")
     distance = _vector(distance_xy, size=2, name="distance_xy")
@@ -76,7 +148,37 @@ def solve_brachistochrone(
     *,
     initial_angle: float = np.pi,
 ) -> BrachistochroneSolution:
-    """Solve the cycloid joining the origin to a lower positive-distance point."""
+    """Solve the brachistochrone joining the origin to a lower endpoint.
+
+    Parameters
+    ----------
+    horizontal_distance : float
+        Positive horizontal endpoint displacement.
+    vertical_distance : float
+        Positive downward endpoint displacement.
+    initial_angle : float, default=pi
+        Initial terminal-angle guess in radians. It must lie strictly between
+        zero and ``2*pi``.
+
+    Returns
+    -------
+    BrachistochroneSolution
+        Positive cycloid radius, terminal angle, endpoint distances, and
+        derived travel-time/height evaluators.
+
+    Raises
+    ------
+    ValueError
+        If an endpoint distance is nonpositive or the angle guess is outside
+        its finite open interval.
+    RuntimeError
+        If the nonlinear solve fails or converges to a nonphysical cycloid.
+
+    Notes
+    -----
+    The solve enforces the parametric equations
+    ``x = r(theta - sin(theta))`` and ``y = r(1 - cos(theta))``.
+    """
 
     if horizontal_distance <= 0.0 or vertical_distance <= 0.0:
         raise ValueError("endpoint distances must be positive")
@@ -84,6 +186,20 @@ def solve_brachistochrone(
         raise ValueError("initial_angle must lie in (0, 2*pi)")
 
     def residual(values: FloatArray) -> FloatArray:
+        """Return signed horizontal and vertical endpoint residuals.
+
+        Parameters
+        ----------
+        values : ndarray of shape (2,)
+            Candidate cycloid radius and terminal angle.
+
+        Returns
+        -------
+        ndarray of shape (2,)
+            Signed difference between the candidate and requested horizontal
+            and downward endpoint displacements.
+        """
+
         radius, angle = values
         return np.array(
             [
@@ -111,7 +227,43 @@ def bead_slide_time(
     curves: Sequence[Curve],
     system_parameters: object,
 ) -> FloatArray:
-    """Evaluate bead travel time for height functions."""
+    """Estimate bead descent time along one or more height curves.
+
+    Each curve is sampled on an equally spaced horizontal grid. Its slope is
+    estimated by finite differences and the frictionless time derivative is
+    integrated with the trapezoidal rule under ``9.80 m/s²`` gravity.
+
+    Parameters
+    ----------
+    curves : sequence of callable
+        Curve functions ``height = f(horizontal_position)``. Each callable
+        must accept a one-dimensional grid and return one finite height per
+        grid point. Heights are absolute: ``distance_y`` is subtracted before
+        applying the equations of motion.
+    system_parameters : array_like of shape (3,)
+        ``[distance_x, distance_y, number_points]``. Distances must be positive
+        and ``number_points`` must be an integer of at least five. Use metres
+        for distances to obtain times in seconds.
+
+    Returns
+    -------
+    ndarray of shape (n_curves,)
+        Estimated descent time for every curve, in seconds when lengths are in
+        metres.
+
+    Raises
+    ------
+    ValueError
+        If the configuration is invalid, a curve returns the wrong shape or
+        non-finite values, or a curve does not remain below its start after the
+        first point.
+
+    Notes
+    -----
+    The physical expression is singular at the zero-drop start point.
+    This value is replaced by a shape-preserving extrapolation from
+    downstream samples before integration.
+    """
 
     parameters = _vector(system_parameters, size=3, name="system_parameters")
     distance_x, distance_y, raw_count = parameters
@@ -138,7 +290,38 @@ def bead_slide_time(
 
 
 def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
-    """Evaluate the two-force simplified car-crash model."""
+    """Evaluate the two-force simplified frontal car-crash model.
+
+    The vehicle has two energy-absorbing structures with constant collapse
+    forces ``F1`` and ``F2`` over critical displacements ``d1`` and ``d2``.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 2)
+        Compression forces ``[F1, F2]`` for each design, normally in newtons.
+    system_parameters : array_like of shape (4,)
+        Shared ``[mass, d1, d2, initial_speed]``, normally in kilograms,
+        metres, metres, and metres per second.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 3)
+        Columns are remaining kinetic energy after deformation ``[J]``,
+        maximum acceleration ``F2 / mass`` ``[m/s²]``, and deformation-order
+        signal ``F1 - F2`` ``[N]``.
+
+    Raises
+    ------
+    ValueError
+        If the designs/configuration have invalid shapes or non-finite values,
+        or if vehicle mass is nonpositive.
+
+    References
+    ----------
+    Zimmermann, M. and von Hoessle, J. E. (2013), "Computing solution spaces
+    for robust design", *International Journal for Numerical Methods in
+    Engineering*, 94, 290-307.
+    """
 
     samples = _samples(designs, width=2, name="designs")
     mass, displacement_1, displacement_2, speed = _vector(
@@ -160,7 +343,28 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
 
 
 def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
-    """Evaluate the force, mass, and displacement car-crash model."""
+    """Evaluate force and vehicle choices in the five-variable crash model.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 5)
+        Rows contain ``[F1, F2, mass, d1, d2]``. The usual consistent units are
+        newtons, newtons, kilograms, metres, and metres.
+    initial_vehicle_speed : float
+        Shared impact speed, normally in metres per second.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 3)
+        Remaining energy, maximum acceleration, and deformation-order signal,
+        with the same column definitions as :func:`car_crash_2d`.
+
+    Raises
+    ------
+    ValueError
+        If the design matrix is invalid, speed is non-finite, or any mass is
+        nonpositive.
+    """
 
     samples = _samples(designs, width=5, name="designs")
     speed = float(initial_vehicle_speed)
@@ -183,7 +387,37 @@ def two_ellipses_requirement_space(
     designs: object,
     system_parameters: object | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Evaluate performance and physical-feasibility ellipse scores."""
+    """Evaluate overlapping performance and physical-feasibility ellipses.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 2)
+        Two-dimensional design coordinates.
+    system_parameters : array_like of shape (2, 5), optional
+        One ellipse per row, encoded as ``[center_x, center_y, semi_axis_x,
+        semi_axis_y, rotation_angle]``. The first row defines performance and
+        the second physical feasibility. Angles are in radians. Defaults are
+        ``[11, 5, 7, 2, 1.8]`` and ``[5, 6, 7, 2, 0.2]``.
+
+    Returns
+    -------
+    performance : ndarray of shape (n_samples,)
+        Normalized performance ellipse score.
+    physical_feasibility : ndarray of shape (n_samples,)
+        Normalized catalogue/physical ellipse score.
+
+    Raises
+    ------
+    ValueError
+        If designs or parameters have invalid dimensions or contain non-finite
+        values.
+
+    Notes
+    -----
+    A score no greater than one denotes membership in the corresponding
+    ellipse. Keeping the two scores separate supports Omega requirement-space
+    studies of performance goodness versus physical feasibility.
+    """
 
     samples = _samples(designs, width=2, name="designs")
     parameters = (
@@ -199,7 +433,30 @@ def two_ellipses_requirement_space(
 
 
 def distance_to_centers(designs: object, centers: object | None = None) -> FloatArray:
-    """Return one Euclidean-distance column per center."""
+    """Compute the Euclidean distance from every design to every center.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, n_variables)
+        Sample-major design coordinates.
+    centers : array_like of shape (n_centers, n_variables), optional
+        Reference centers. If omitted, the origin is used as a single center.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_centers)
+        L2 distance from design row ``i`` to center row ``j`` at ``[i, j]``.
+
+    Raises
+    ------
+    ValueError
+        If designs/centers are not finite matrices with matching widths.
+
+    Notes
+    -----
+    Applying lower and upper limits to a distance column creates spherical or
+    hollow-spherical requirement regions.
+    """
 
     samples = _samples(designs, name="designs")
     reference = (
@@ -218,6 +475,12 @@ def _car_crash_outputs(
     displacement_2: FloatArray,
     speed: float,
 ) -> FloatArray:
+    """Assemble the three shared crash measures from validated vectors.
+
+    All arguments have shape ``(n_samples,)`` except scalar ``speed``. The
+    returned columns are remaining energy, acceleration, and force order.
+    """
+
     energy = 0.5 * mass * speed**2 - (
         force_1 * displacement_1 + force_2 * displacement_2
     )
@@ -230,6 +493,23 @@ def _samples(
     width: int | None = None,
     name: str,
 ) -> FloatArray:
+    """Normalize and validate a finite sample-major matrix.
+
+    Parameters
+    ----------
+    value : object
+        Value coercible to a floating-point NumPy array.
+    width : int or None, optional
+        Required number of columns, or ``None`` to accept any matrix width.
+    name : str
+        Input name used in validation errors.
+
+    Returns
+    -------
+    ndarray
+        Finite, two-dimensional ``float64`` view or copy.
+    """
+
     samples = np.asarray(value, dtype=np.float64)
     if samples.ndim != 2 or (width is not None and samples.shape[1] != width):
         expected = "a matrix" if width is None else f"a sample-major matrix with {width} columns"
@@ -240,6 +520,8 @@ def _samples(
 
 
 def _vector(value: object, *, size: int, name: str) -> FloatArray:
+    """Normalize and validate a finite one-dimensional vector of fixed size."""
+
     vector = np.asarray(value, dtype=np.float64)
     if vector.shape != (size,) or np.any(~np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector with {size} entries")

@@ -37,6 +37,25 @@ def sampling_optimization(
     A sampler receives ``(problem, remaining_count, generator, options)`` and
     returns exactly ``remaining_count`` sample-major points.  Explicit keyword
     arguments override the corresponding values stored in :class:`SamplingOptions`.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : SamplingOptions | None
+        Sample count, feasibility tolerance, and random-generator controls;
+        :class:`SamplingOptions` defaults are used when omitted.
+    sampling_function : SamplingFunction | None
+        Callback used to generate candidate design points.
+    sampling_options : Mapping[str, object] | None
+        Keyword options forwarded to the sampling callback.
+
+    Returns
+    -------
+    SamplingResult
+        Best feasible sampled design, all evaluated points/objectives/
+        constraints, evaluation counts, and one recorded sampling iteration.
+
     """
 
     options = SamplingOptions() if options is None else options

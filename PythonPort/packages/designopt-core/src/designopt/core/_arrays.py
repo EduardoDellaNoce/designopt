@@ -17,7 +17,23 @@ type IntArray = NDArray[np.int64]
 
 
 def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray[Any]:
-    """Return an owning read-only array snapshot suitable for frozen records."""
+    """Return an owning read-only array snapshot suitable for frozen records.
+
+    Parameters
+    ----------
+    value : array_like
+        Source data.
+    dtype : numpy.dtype, optional
+        Requested output dtype.
+
+    Returns
+    -------
+    numpy.ndarray
+        Owning non-writeable snapshot.
+
+    The input is always copied, optionally converted to ``dtype``, and marked
+    non-writeable so later mutation of the original cannot affect the result.
+    """
 
     result = np.array(value, dtype=dtype, copy=True)
     result.setflags(write=False)
@@ -25,7 +41,25 @@ def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray
 
 
 def as_float_array(value: object, *, name: str, ndim: int | None = None) -> FloatArray:
-    """Return *value* as a real floating-point array after validating its rank."""
+    """Return a real ``float64`` array after optionally validating its rank.
+
+    Parameters
+    ----------
+    value : array_like
+        Source value.
+    name : str
+        Argument name used in errors.
+    ndim : int, optional
+        Exact required rank.
+
+    Returns
+    -------
+    numpy.ndarray
+        Real ``float64`` array.
+
+    Raises :class:`ValueError` for complex data or a rank different from
+    ``ndim``. Finite-value validation is intentionally left to callers.
+    """
 
     array = np.asarray(value)
     if np.iscomplexobj(array):
@@ -37,7 +71,22 @@ def as_float_array(value: object, *, name: str, ndim: int | None = None) -> Floa
 
 
 def as_samples(value: object, *, name: str = "samples", finite: bool = True) -> FloatArray:
-    """Validate a sample-major ``(n_samples, n_dimensions)`` array."""
+    """Validate a sample-major ``(n_samples, n_dimensions)`` array.
+
+    Parameters
+    ----------
+    value : array_like
+        Candidate two-dimensional real array.
+    name : str, default="samples"
+        Argument name used in exception messages.
+    finite : bool, default=True
+        Whether NaN and infinity are rejected.
+
+    Returns
+    -------
+    numpy.ndarray
+        Validated two-dimensional ``float64`` array.
+    """
 
     result = as_float_array(value, name=name, ndim=2)
     if finite and not np.all(np.isfinite(result)):
@@ -52,7 +101,27 @@ def as_vector(
     size: int | None = None,
     finite: bool = True,
 ) -> FloatArray:
-    """Validate and return a one-dimensional floating-point array."""
+    """Validate and return a one-dimensional floating-point array.
+
+    Parameters
+    ----------
+    value : array_like
+        Candidate vector.
+    name : str
+        Argument name used in errors.
+    size : int, optional
+        Exact required entry count.
+    finite : bool, default=True
+        Whether to reject NaN and infinity.
+
+    Returns
+    -------
+    numpy.ndarray
+        Validated one-dimensional ``float64`` array.
+
+    ``size`` optionally requires an exact entry count and ``finite`` controls
+    whether NaN and infinity are accepted.
+    """
 
     result = as_float_array(value, name=name)
     if result.ndim != 1:
@@ -65,7 +134,26 @@ def as_vector(
 
 
 def expand_row(value: object, size: int, *, name: str) -> FloatArray:
-    """Expand a scalar or validate a vector with one entry per column."""
+    """Expand a scalar or validate a vector with one entry per column.
+
+    Parameters
+    ----------
+    value : array_like
+        Scalar or vector-like source.
+    size : int
+        Required output length.
+    name : str
+        Argument name used in errors.
+
+    Returns
+    -------
+    numpy.ndarray
+        Flattened ``float64`` vector of length ``size``.
+
+    Scalars and single-entry arrays are repeated ``size`` times. Otherwise a
+    one- or two-dimensional value must contain exactly ``size`` entries and is
+    flattened in NumPy's default row-major order.
+    """
 
     array = as_float_array(value, name=name)
     if array.ndim == 0 or array.size == 1:

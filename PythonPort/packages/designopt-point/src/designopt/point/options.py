@@ -29,7 +29,25 @@ def _validate_integer(value: object, name: str, minimum: int) -> None:
 
 @dataclass(frozen=True, slots=True)
 class LocalOptions:
-    """Shared controls for local derivative-based methods."""
+    """Shared controls for local derivative-based methods.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    objective_tolerance : float
+        Absolute objective-change convergence tolerance.
+    gradient_step : float
+        Configured gradient step.
+    normalize_direction : bool
+        Configured normalize direction.
+    line_search : GoldenSectionOptions
+        Configured line search.
+    evaluation : EvaluationOptions
+        Configured evaluation.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     max_iterations: int = 100
     objective_tolerance: float = 1e-6
@@ -57,7 +75,15 @@ class LocalOptions:
 
 @dataclass(frozen=True, slots=True)
 class ModifiedNewtonOptions(LocalOptions):
-    """Modified-Newton controls."""
+    """Modified-Newton controls.
+
+    Attributes
+    ----------
+    check_positive_definite : bool
+        Configured check positive definite.
+    gradient_fallback : bool
+        Configured gradient fallback.
+    """
 
     check_positive_definite: bool = True
     gradient_fallback: bool = True
@@ -72,7 +98,23 @@ class ModifiedNewtonOptions(LocalOptions):
 
 @dataclass(frozen=True, slots=True)
 class PopulationOptions:
-    """Shared controls for population methods."""
+    """Shared controls for population methods.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    population_size : int
+        Configured population size.
+    population_tolerance : float
+        Configured population tolerance.
+    evaluation : EvaluationOptions
+        Configured evaluation.
+    generator : Generator | None
+        Random seed or generator controlling stochastic operations.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     max_iterations: int = 100
     population_size: int = 40
@@ -96,7 +138,17 @@ class PopulationOptions:
 
 @dataclass(frozen=True, slots=True)
 class GeneticAlgorithmOptions(PopulationOptions):
-    """Genetic algorithm controls."""
+    """Genetic algorithm controls.
+
+    Attributes
+    ----------
+    crossover_rate : float
+        Configured crossover rate.
+    mutation_rate : float
+        Configured mutation rate.
+    maximum_population_age : int
+        Configured maximum population age.
+    """
 
     crossover_rate: float = 1.0
     mutation_rate: float = 0.5
@@ -113,7 +165,15 @@ class GeneticAlgorithmOptions(PopulationOptions):
 
 @dataclass(frozen=True, slots=True)
 class DifferentialEvolutionOptions(PopulationOptions):
-    """Differential evolution controls."""
+    """Differential evolution controls.
+
+    Attributes
+    ----------
+    mutation_factor : float
+        Configured mutation factor.
+    crossover_probability : float
+        Configured crossover probability.
+    """
 
     mutation_factor: float = 0.8
     crossover_probability: float = 0.5
@@ -130,7 +190,25 @@ class DifferentialEvolutionOptions(PopulationOptions):
 
 @dataclass(frozen=True, slots=True)
 class ParticleSwarmOptions(PopulationOptions):
-    """Particle swarm controls."""
+    """Particle swarm controls.
+
+    Attributes
+    ----------
+    population_size : int
+        Configured population size.
+    inertia : float
+        Configured inertia.
+    cognitive : float
+        Configured cognitive.
+    social : float
+        Configured social.
+    normalize_coefficients : bool
+        Configured normalize coefficients.
+    velocity_bounds : FloatArray | float
+        Configured velocity bounds.
+    randomize_coefficients : bool
+        Configured randomize coefficients.
+    """
 
     population_size: int = 10
     inertia: float = 0.5
@@ -166,7 +244,27 @@ class ParticleSwarmOptions(PopulationOptions):
 
 @dataclass(frozen=True, slots=True)
 class SamplingOptions:
-    """Brute-force/random sampling controls."""
+    """Brute-force/random sampling controls.
+
+    Attributes
+    ----------
+    max_evaluations : int
+        Maximum number of objective evaluations.
+    batch_size : int | None
+        Configured batch size.
+    objective_threshold : float
+        Configured objective threshold.
+    points : FloatArray | None
+        Sample-major design points.
+    sampling_function : Callable[..., object] | None
+        Configured sampling function.
+    sampling_options : Mapping[str, object] | None
+        Configured sampling options.
+    generator : Generator | None
+        Random seed or generator controlling stochastic operations.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     max_evaluations: int = 1000
     batch_size: int | None = None
@@ -200,7 +298,33 @@ class SamplingOptions:
 
 @dataclass(frozen=True, slots=True)
 class PatternSearchOptions:
-    """Bounded coordinate pattern-search controls."""
+    """Bounded coordinate pattern-search controls.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    max_evaluations : int
+        Maximum number of objective evaluations.
+    initial_mesh_size : float
+        Configured initial mesh size.
+    mesh_expansion : float
+        Configured mesh expansion.
+    mesh_contraction : float
+        Configured mesh contraction.
+    mesh_tolerance : float
+        Configured mesh tolerance.
+    objective_tolerance : float
+        Absolute objective-change convergence tolerance.
+    complete_poll : bool
+        Configured complete poll.
+    randomize_poll : bool
+        Configured randomize poll.
+    generator : Generator | None
+        Random seed or generator controlling stochastic operations.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     max_iterations: int = 100
     max_evaluations: int = 10_000
@@ -237,7 +361,31 @@ class PatternSearchOptions:
 
 @dataclass(frozen=True, slots=True)
 class ParetoSearchOptions:
-    """Bounded nondominated population-search controls."""
+    """Bounded nondominated population-search controls.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    population_size : int
+        Configured population size.
+    offspring_size : int | None
+        Configured offspring size.
+    crossover_rate : float
+        Configured crossover rate.
+    mutation_rate : float
+        Configured mutation rate.
+    mutation_scale : float
+        Configured mutation scale.
+    max_stall_iterations : int
+        Configured max stall iterations.
+    front_tolerance : float
+        Configured front tolerance.
+    generator : Generator | None
+        Random seed or generator controlling stochastic operations.
+    stop_callback : ParetoStopCallback | None
+        Configured stop callback.
+    """
 
     max_iterations: int = 100
     population_size: int = 100
@@ -272,7 +420,15 @@ class ParetoSearchOptions:
 
 @dataclass(frozen=True, slots=True)
 class SimplexOptions:
-    """Dense two-phase simplex controls."""
+    """Dense two-phase simplex controls.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    tolerance : float
+        Configured tolerance.
+    """
 
     max_iterations: int = 100
     tolerance: float = 1e-10
@@ -285,7 +441,21 @@ class SimplexOptions:
 
 @dataclass(frozen=True, slots=True)
 class ActiveSetOptions:
-    """Active-set quadratic programming controls."""
+    """Active-set quadratic programming controls.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    tolerance : float
+        Configured tolerance.
+    lagrange_tolerance : float
+        Configured lagrange tolerance.
+    save_tableau : bool
+        Configured save tableau.
+    print_tableau : bool
+        Configured print tableau.
+    """
 
     max_iterations: int = 100
     tolerance: float = 1e-10
@@ -305,7 +475,33 @@ class ActiveSetOptions:
 
 @dataclass(frozen=True, slots=True)
 class SlpOptions:
-    """Sequential linear programming controls."""
+    """Sequential linear programming controls.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    tolerance : float
+        Configured tolerance.
+    move_limit : float
+        Configured move limit.
+    move_limit_update : float
+        Configured move limit update.
+    minimum_move_limit : float
+        Configured minimum move limit.
+    max_feasibility_retries : int
+        Configured max feasibility retries.
+    line_search : bool
+        Configured line search.
+    normalize_direction : bool
+        Configured normalize direction.
+    line_search_options : GoldenSectionOptions
+        Configured line search options.
+    linear_program_options : SimplexOptions
+        Configured linear program options.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     max_iterations: int = 100
     tolerance: float = 1e-6
@@ -344,7 +540,31 @@ class SlpOptions:
 
 @dataclass(frozen=True, slots=True)
 class SqpOptions:
-    """Sequential quadratic programming controls."""
+    """Sequential quadratic programming controls.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    tolerance : float
+        Configured tolerance.
+    use_lagrangian_quadratic_formulation : bool
+        Configured use lagrangian quadratic formulation.
+    use_bfgs : bool
+        Configured use bfgs.
+    normalize_direction : bool
+        Configured normalize direction.
+    initial_inequality_multipliers : FloatArray | None
+        Configured initial inequality multipliers.
+    initial_equality_multipliers : FloatArray | None
+        Configured initial equality multipliers.
+    line_search_options : GoldenSectionOptions
+        Configured line search options.
+    quadratic_program_options : ActiveSetOptions
+        Configured quadratic program options.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     max_iterations: int = 100
     tolerance: float = 1e-6
@@ -384,7 +604,27 @@ class SqpOptions:
 
 @dataclass(frozen=True, slots=True)
 class MmaOptions:
-    """Method of Moving Asymptotes controls."""
+    """Method of Moving Asymptotes controls.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    tolerance : float
+        Configured tolerance.
+    initial_asymptote_fraction : float
+        Configured initial asymptote fraction.
+    asymptote_update : float
+        Configured asymptote update.
+    asymptote_relaxation_exponent : float
+        Configured asymptote relaxation exponent.
+    move_limit_fraction : float
+        Configured move limit fraction.
+    subproblem_max_iterations : int
+        Configured subproblem max iterations.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     max_iterations: int = 1000
     tolerance: float = 1e-6
@@ -418,7 +658,21 @@ class MmaOptions:
 
 @dataclass(frozen=True, slots=True)
 class PenaltyOptions:
-    """Outer penalty/barrier method controls."""
+    """Outer penalty/barrier method controls.
+
+    Attributes
+    ----------
+    initial_penalty_factor : float
+        Configured initial penalty factor.
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    tolerance : float
+        Configured tolerance.
+    update : Callable[[float, float, int], float] | None
+        Configured update.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     initial_penalty_factor: float = 1.0
     max_iterations: int = 100
@@ -440,7 +694,45 @@ class PenaltyOptions:
 
 @dataclass(frozen=True, slots=True)
 class BayesianOptions:
-    """Compact Gaussian-process Bayesian optimization controls."""
+    """Compact Gaussian-process Bayesian optimization controls.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    initial_evaluations : int
+        Configured initial evaluations.
+    trial_batch_size : int
+        Configured trial batch size.
+    evaluate_from_batch : int
+        Configured evaluate from batch.
+    initial_exploration : float
+        Configured initial exploration.
+    objective_threshold : float
+        Configured objective threshold.
+    constraint_tolerance : float
+        Maximum constraint violation considered feasible.
+    generator : Generator | None
+        Random seed or generator controlling stochastic operations.
+    kernel_length_scale : float
+        Configured kernel length scale.
+    noise : float
+        Configured noise.
+    use_surrogate_constraints : bool
+        Configured use surrogate constraints.
+    fit_hyperparameters : bool
+        Configured fit hyperparameters.
+    length_scale_bounds : tuple[float, float]
+        Configured length scale bounds.
+    noise_bounds : tuple[float, float]
+        Configured noise bounds.
+    hyperparameter_max_iterations : int
+        Configured hyperparameter max iterations.
+    acquisition_max_iterations : int
+        Configured acquisition max iterations.
+    stop_callback : StopCallback | None
+        Configured stop callback.
+    """
 
     max_iterations: int = 30
     initial_evaluations: int = 10

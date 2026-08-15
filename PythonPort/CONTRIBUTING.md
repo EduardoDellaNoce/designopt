@@ -12,6 +12,18 @@ validated dataclasses. Stochastic functions receive an explicit
 tests to the owning package for every behavior change; cross-package workflows
 belong in `examples/tests`.
 
+Document modules and callables with PEP 257 docstrings in the NumPy style used
+by the API reference. A public function, class, method, or property must explain
+its purpose and contract rather than merely restate its name. Include
+`Parameters`, `Returns` or `Yields`, and verified `Raises` sections whenever
+they apply. Record array orientation and shape, units, accepted conventions,
+sentinel values, side effects, and important algorithmic semantics. Add
+`Notes`, `Examples`, `References`, and `See Also` when they help a caller use
+the API correctly. Nontrivial private helpers and executable example entry
+points require the same practical explanations, even when they are omitted
+from the public API reference. Verify every documented statement against the
+Python implementation.
+
 From `PythonPort`, run the relevant Nox sessions or the equivalent commands:
 
 ```shell

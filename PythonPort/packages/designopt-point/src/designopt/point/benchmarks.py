@@ -17,6 +17,7 @@ FloatArray = NDArray[np.float64]
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
+    """Validate a finite sample-major benchmark input and optional width."""
     points = np.asarray(value, dtype=np.float64)
     if points.ndim == 1:
         points = points[None, :]
@@ -28,14 +29,36 @@ def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
 
 
 def sphere(points: FloatArray) -> FloatArray:
-    """Evaluate the sphere benchmark."""
+    """Evaluate the sphere benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Sum of squared coordinates for each sample.
+    """
 
     x = _samples(points)
     return np.sum(x**2, axis=1)
 
 
 def rosenbrock(points: FloatArray) -> FloatArray:
-    """Evaluate the Rosenbrock benchmark."""
+    """Evaluate the Rosenbrock benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates; at least two dimensions are required.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Rosenbrock objective for every row.
+    """
 
     x = _samples(points)
     if x.shape[1] < 2:
@@ -44,14 +67,36 @@ def rosenbrock(points: FloatArray) -> FloatArray:
 
 
 def rastrigin(points: FloatArray) -> FloatArray:
-    """Evaluate the Rastrigin benchmark."""
+    """Evaluate the Rastrigin benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Rastrigin objective for every row.
+    """
 
     x = _samples(points)
     return np.sum(x**2 - 10 * np.cos(2 * np.pi * x) + 10, axis=1)
 
 
 def ackley(points: FloatArray) -> FloatArray:
-    """Evaluate the Ackley benchmark."""
+    """Evaluate the Ackley benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Ackley objective for every row.
+    """
 
     x = _samples(points)
     return (
@@ -63,7 +108,18 @@ def ackley(points: FloatArray) -> FloatArray:
 
 
 def griewank(points: FloatArray) -> FloatArray:
-    """Evaluate the Griewank benchmark."""
+    """Evaluate the Griewank benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Griewank objective for every row.
+    """
 
     x = _samples(points)
     indices = np.arange(1, x.shape[1] + 1)
@@ -71,14 +127,36 @@ def griewank(points: FloatArray) -> FloatArray:
 
 
 def schwefel(points: FloatArray) -> FloatArray:
-    """Evaluate the Schwefel benchmark."""
+    """Evaluate the Schwefel benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Schwefel objective for every row.
+    """
 
     x = _samples(points)
     return 418.9829 * x.shape[1] - np.sum(x * np.sin(np.sqrt(np.abs(x))), axis=1)
 
 
 def levy(points: FloatArray) -> FloatArray:
-    """Evaluate the Levy benchmark."""
+    """Evaluate the Levy benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates; at least two dimensions are required.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Levy objective for every row.
+    """
 
     x = _samples(points)
     w = 1 + (x - 1) / 4
@@ -90,7 +168,20 @@ def levy(points: FloatArray) -> FloatArray:
 
 
 def michalewicz(points: FloatArray, *, steepness: float = 10.0) -> FloatArray:
-    """Evaluate the Michalewicz benchmark."""
+    """Evaluate the Michalewicz benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+    steepness : float, default=10.0
+        Positive exponent controlling valley sharpness.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Michalewicz objective for every row.
+    """
 
     x = _samples(points)
     indices = np.arange(1, x.shape[1] + 1)
@@ -98,35 +189,90 @@ def michalewicz(points: FloatArray, *, steepness: float = 10.0) -> FloatArray:
 
 
 def styblinski_tang(points: FloatArray) -> FloatArray:
-    """Evaluate the Styblinski-Tang benchmark."""
+    """Evaluate the Styblinski--Tang benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Styblinski--Tang objective for every row.
+    """
 
     x = _samples(points)
     return 0.5 * np.sum(x**4 - 16 * x**2 + 5 * x, axis=1)
 
 
 def sum_squares(points: FloatArray) -> FloatArray:
-    """Evaluate the weighted sum-squares benchmark."""
+    """Evaluate the dimension-weighted sum-squares benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Weighted squared-coordinate sum for every row.
+    """
 
     x = _samples(points)
     return np.sum(np.arange(1, x.shape[1] + 1) * x**2, axis=1)
 
 
 def sum_of_different_powers(points: FloatArray) -> FloatArray:
-    """Evaluate the sum-of-different-powers benchmark."""
+    """Evaluate the sum-of-different-powers benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Dimension-dependent absolute-power sum for every row.
+    """
 
     x = _samples(points)
     return np.sum(np.abs(x) ** np.arange(2, x.shape[1] + 2), axis=1)
 
 
 def rotated_hyper_ellipsoid(points: FloatArray) -> FloatArray:
-    """Evaluate the rotated hyper-ellipsoid benchmark."""
+    """Evaluate the rotated hyper-ellipsoid benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Sum of cumulative squared-coordinate sums for every row.
+    """
 
     x = _samples(points)
     return np.sum(np.arange(x.shape[1], 0, -1) * x**2, axis=1)
 
 
 def dixon_price(points: FloatArray) -> FloatArray:
-    """Evaluate the Dixon-Price benchmark."""
+    """Evaluate the Dixon--Price benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates; at least two dimensions are required.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Dixon--Price objective for every row.
+    """
 
     x = _samples(points)
     indices = np.arange(2, x.shape[1] + 1)
@@ -134,7 +280,18 @@ def dixon_price(points: FloatArray) -> FloatArray:
 
 
 def zakharov(points: FloatArray) -> FloatArray:
-    """Evaluate the Zakharov benchmark."""
+    """Evaluate the Zakharov benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Zakharov objective for every row.
+    """
 
     x = _samples(points)
     weighted = np.sum(0.5 * np.arange(1, x.shape[1] + 1) * x, axis=1)
@@ -142,14 +299,36 @@ def zakharov(points: FloatArray) -> FloatArray:
 
 
 def trid(points: FloatArray) -> FloatArray:
-    """Evaluate the Trid benchmark."""
+    """Evaluate the Trid benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates; at least two dimensions are required.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Trid objective for every row.
+    """
 
     x = _samples(points)
     return np.sum((x - 1) ** 2, axis=1) - np.sum(x[:, 1:] * x[:, :-1], axis=1)
 
 
 def powell(points: FloatArray) -> FloatArray:
-    """Evaluate the Powell singular benchmark."""
+    """Evaluate the Powell singular benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates with a positive dimension divisible by four.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Powell objective for every row.
+    """
 
     x = _samples(points)
     if x.shape[1] % 4:
@@ -162,52 +341,114 @@ def powell(points: FloatArray) -> FloatArray:
 
 
 def beale(points: FloatArray) -> FloatArray:
-    """Evaluate the two-dimensional Beale benchmark."""
+    """Evaluate the two-dimensional Beale benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Beale objective values.
+    """
 
     x = _samples(points, 2)
     x1, x2 = x.T
     return (
-        (1.5 - x1 + x1 * x2) ** 2
-        + (2.25 - x1 + x1 * x2**2) ** 2
-        + (2.625 - x1 + x1 * x2**3) ** 2
+        (1.5 - x1 + x1 * x2) ** 2 + (2.25 - x1 + x1 * x2**2) ** 2 + (2.625 - x1 + x1 * x2**3) ** 2
     )
 
 
 def booth(points: FloatArray) -> FloatArray:
-    """Evaluate the two-dimensional Booth benchmark."""
+    """Evaluate the two-dimensional Booth benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Booth objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return (x1 + 2 * x2 - 7) ** 2 + (2 * x1 + x2 - 5) ** 2
 
 
 def matyas(points: FloatArray) -> FloatArray:
-    """Evaluate the two-dimensional Matyas benchmark."""
+    """Evaluate the two-dimensional Matyas benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Matyas objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return 0.26 * (x1**2 + x2**2) - 0.48 * x1 * x2
 
 
 def three_hump_camel(points: FloatArray) -> FloatArray:
-    """Evaluate the three-hump camel benchmark."""
+    """Evaluate the two-dimensional three-hump camel benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Three-hump camel objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return 2 * x1**2 - 1.05 * x1**4 + x1**6 / 6 + x1 * x2 + x2**2
 
 
 def six_hump_camel(points: FloatArray) -> FloatArray:
-    """Evaluate the six-hump camel benchmark."""
+    """Evaluate the two-dimensional six-hump camel benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Six-hump camel objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return (4 - 2.1 * x1**2 + x1**4 / 3) * x1**2 + x1 * x2 + (-4 + 4 * x2**2) * x2**2
 
 
 def goldstein_price(points: FloatArray) -> FloatArray:
-    """Evaluate the Goldstein-Price benchmark."""
+    """Evaluate the two-dimensional Goldstein--Price benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Goldstein--Price objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
-    first = 1 + (x1 + x2 + 1) ** 2 * (
-        19 - 14 * x1 + 3 * x1**2 - 14 * x2 + 6 * x1 * x2 + 3 * x2**2
-    )
+    first = 1 + (x1 + x2 + 1) ** 2 * (19 - 14 * x1 + 3 * x1**2 - 14 * x2 + 6 * x1 * x2 + 3 * x2**2)
     second = 30 + (2 * x1 - 3 * x2) ** 2 * (
         18 - 32 * x1 + 12 * x1**2 + 48 * x2 - 36 * x1 * x2 + 27 * x2**2
     )
@@ -215,7 +456,18 @@ def goldstein_price(points: FloatArray) -> FloatArray:
 
 
 def branin(points: FloatArray) -> FloatArray:
-    """Evaluate the Branin benchmark."""
+    """Evaluate the two-dimensional Branin benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Branin objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return (
@@ -226,21 +478,54 @@ def branin(points: FloatArray) -> FloatArray:
 
 
 def mccormick(points: FloatArray) -> FloatArray:
-    """Evaluate the McCormick benchmark."""
+    """Evaluate the two-dimensional McCormick benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        McCormick objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return np.sin(x1 + x2) + (x1 - x2) ** 2 - 1.5 * x1 + 2.5 * x2 + 1
 
 
 def easom(points: FloatArray) -> FloatArray:
-    """Evaluate the Easom benchmark."""
+    """Evaluate the two-dimensional Easom benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Easom objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return -np.cos(x1) * np.cos(x2) * np.exp(-((x1 - np.pi) ** 2 + (x2 - np.pi) ** 2))
 
 
 def drop_wave(points: FloatArray) -> FloatArray:
-    """Evaluate the drop-wave benchmark."""
+    """Evaluate the two-dimensional drop-wave benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Drop-wave objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     radius = np.sqrt(x1**2 + x2**2)
@@ -248,33 +533,73 @@ def drop_wave(points: FloatArray) -> FloatArray:
 
 
 def holder_table(points: FloatArray) -> FloatArray:
-    """Evaluate the Holder-table benchmark."""
+    """Evaluate the two-dimensional Holder-table benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Holder-table objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return -np.abs(np.sin(x1) * np.cos(x2) * np.exp(np.abs(1 - np.sqrt(x1**2 + x2**2) / np.pi)))
 
 
 def cross_in_tray(points: FloatArray) -> FloatArray:
-    """Evaluate the cross-in-tray benchmark."""
+    """Evaluate the two-dimensional cross-in-tray benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Cross-in-tray objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     exponential = np.exp(np.abs(100 - np.sqrt(x1**2 + x2**2) / np.pi))
-    return (
-        -1e-4
-        * (np.abs(np.sin(x1) * np.sin(x2) * exponential) + 1)
-        ** 0.1
-    )
+    return -1e-4 * (np.abs(np.sin(x1) * np.sin(x2) * exponential) + 1) ** 0.1
 
 
 def schaffer_2(points: FloatArray) -> FloatArray:
-    """Evaluate the Schaffer N.2 benchmark."""
+    """Evaluate the two-dimensional Schaffer N.2 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Schaffer N.2 objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return 0.5 + (np.sin(x1**2 - x2**2) ** 2 - 0.5) / (1 + 0.001 * (x1**2 + x2**2)) ** 2
 
 
 def schaffer_4(points: FloatArray) -> FloatArray:
-    """Evaluate the Schaffer N.4 benchmark."""
+    """Evaluate the two-dimensional Schaffer N.4 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Schaffer N.4 objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return (
@@ -284,14 +609,36 @@ def schaffer_4(points: FloatArray) -> FloatArray:
 
 
 def bukin_6(points: FloatArray) -> FloatArray:
-    """Evaluate the Bukin N.6 benchmark."""
+    """Evaluate the two-dimensional Bukin N.6 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Bukin N.6 objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return 100 * np.sqrt(np.abs(x2 - 0.01 * x1**2)) + 0.01 * np.abs(x1 + 10)
 
 
 def eggholder(points: FloatArray) -> FloatArray:
-    """Evaluate the Eggholder benchmark."""
+    """Evaluate the two-dimensional Eggholder benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Eggholder objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return -(x2 + 47) * np.sin(np.sqrt(np.abs(x2 + x1 / 2 + 47))) - x1 * np.sin(
@@ -300,7 +647,18 @@ def eggholder(points: FloatArray) -> FloatArray:
 
 
 def shubert(points: FloatArray) -> FloatArray:
-    """Evaluate the Shubert benchmark."""
+    """Evaluate the two-dimensional Shubert benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Shubert objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     indices = np.arange(1, 6)
@@ -310,20 +668,36 @@ def shubert(points: FloatArray) -> FloatArray:
 
 
 def bohachevsky_1(points: FloatArray) -> FloatArray:
-    """Evaluate the Bohachevsky N.1 benchmark."""
+    """Evaluate the two-dimensional Bohachevsky N.1 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Bohachevsky N.1 objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
-    return (
-        x1**2
-        + 2 * x2**2
-        - 0.3 * np.cos(3 * np.pi * x1)
-        - 0.4 * np.cos(4 * np.pi * x2)
-        + 0.7
-    )
+    return x1**2 + 2 * x2**2 - 0.3 * np.cos(3 * np.pi * x1) - 0.4 * np.cos(4 * np.pi * x2) + 0.7
 
 
 def bohachevsky_2(points: FloatArray) -> FloatArray:
-    """Evaluate the Bohachevsky N.2 benchmark."""
+    """Evaluate the two-dimensional Bohachevsky N.2 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Bohachevsky N.2 objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     cosine_product = np.cos(3 * np.pi * x1) * np.cos(4 * np.pi * x2)
@@ -331,14 +705,36 @@ def bohachevsky_2(points: FloatArray) -> FloatArray:
 
 
 def bohachevsky_3(points: FloatArray) -> FloatArray:
-    """Evaluate the Bohachevsky N.3 benchmark."""
+    """Evaluate the two-dimensional Bohachevsky N.3 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Bohachevsky N.3 objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return x1**2 + 2 * x2**2 - 0.3 * np.cos(3 * np.pi * x1 + 4 * np.pi * x2) + 0.3
 
 
 def levy_13(points: FloatArray) -> FloatArray:
-    """Evaluate the Levy N.13 benchmark."""
+    """Evaluate the two-dimensional Levy N.13 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Levy N.13 objective values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return (
@@ -349,14 +745,36 @@ def levy_13(points: FloatArray) -> FloatArray:
 
 
 def forrester_2008(points: FloatArray) -> FloatArray:
-    """Evaluate the one-dimensional Forrester 2008 benchmark."""
+    """Evaluate the one-dimensional Forrester 2008 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 1)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Forrester objective values.
+    """
 
     x = _samples(points, 1)[:, 0]
     return (6 * x - 2) ** 2 * np.sin(12 * x - 4)
 
 
 def gramacy_lee_2012(points: FloatArray) -> FloatArray:
-    """Evaluate the one-dimensional Gramacy-Lee 2012 benchmark."""
+    """Evaluate the one-dimensional Gramacy--Lee 2012 benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 1)
+        Finite nonzero coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Gramacy--Lee objective values.
+    """
 
     x = _samples(points, 1)[:, 0]
     if np.any(x == 0):
@@ -365,7 +783,18 @@ def gramacy_lee_2012(points: FloatArray) -> FloatArray:
 
 
 def colville(points: FloatArray) -> FloatArray:
-    """Evaluate the four-dimensional Colville benchmark."""
+    """Evaluate the four-dimensional Colville benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 4)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Colville objective values.
+    """
 
     x1, x2, x3, x4 = _samples(points, 4).T
     return (
@@ -379,13 +808,22 @@ def colville(points: FloatArray) -> FloatArray:
 
 
 def dejong5(points: FloatArray) -> FloatArray:
-    """Evaluate De Jong's fifth function over its canonical 25 centers."""
+    """Evaluate De Jong's fifth function over its canonical 25 centers.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        De Jong N.5 objective values.
+    """
 
     x = _samples(points, 2)
     coordinates = np.array([-32.0, -16.0, 0.0, 16.0, 32.0])
-    centers = np.column_stack(
-        (np.tile(coordinates, 5), np.repeat(coordinates, 5))
-    )
+    centers = np.column_stack((np.tile(coordinates, 5), np.repeat(coordinates, 5)))
     squared_distance_power = np.sum(
         (x[:, None, :] - centers[None, :, :]) ** 6,
         axis=2,
@@ -408,12 +846,21 @@ def _hartman_terms(
 
 
 def hartman3(points: FloatArray) -> FloatArray:
-    """Evaluate the canonical three-dimensional Hartman benchmark."""
+    """Evaluate the canonical three-dimensional Hartman benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 3)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Hartman-3 objective values.
+    """
 
     x = _samples(points, 3)
-    weights = np.array(
-        [[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 36.0]]
-    )
+    weights = np.array([[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 36.0]])
     centers = np.array(
         [
             [0.3689, 0.1170, 0.2673],
@@ -445,7 +892,18 @@ _HARTMAN_COEFFICIENTS = np.array([1.0, 1.2, 3.0, 3.2])
 
 
 def hartman4(points: FloatArray) -> FloatArray:
-    """Evaluate the normalized four-dimensional Hartman benchmark."""
+    """Evaluate the normalized four-dimensional Hartman benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 4)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Normalized Hartman-4 objective values.
+    """
 
     x = _samples(points, 4)
     centers = _HARTMAN_SIX_CENTERS[:, :4].copy()
@@ -460,7 +918,18 @@ def hartman4(points: FloatArray) -> FloatArray:
 
 
 def hartman6(points: FloatArray) -> FloatArray:
-    """Evaluate the canonical six-dimensional Hartman benchmark."""
+    """Evaluate the canonical six-dimensional Hartman benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 6)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Hartman-6 objective values.
+    """
 
     x = _samples(points, 6)
     return -_hartman_terms(
@@ -478,7 +947,25 @@ def langermann(
     coefficients: FloatArray | None = None,
     centers: FloatArray | None = None,
 ) -> FloatArray:
-    """Evaluate a configurable Langermann benchmark."""
+    """Evaluate a configurable Langermann benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+    number_peaks : int, default=5
+        Positive number of coefficient/center terms. Values other than five
+        require both explicit ``coefficients`` and ``centers``.
+    coefficients : array_like, optional
+        One coefficient per center; defaults to the canonical five values.
+    centers : array_like, optional
+        Center matrix with one column per point dimension.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Langermann objective values.
+    """
 
     x = _samples(points)
     if isinstance(number_peaks, bool) or not isinstance(number_peaks, int) or number_peaks <= 0:
@@ -514,7 +1001,18 @@ def langermann(
 
 
 def peaks(points: FloatArray) -> FloatArray:
-    """Evaluate the two-dimensional ``peaks`` surface."""
+    """Evaluate the two-dimensional ``peaks`` surface.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Peaks surface values.
+    """
 
     x1, x2 = _samples(points, 2).T
     return (
@@ -525,7 +1023,20 @@ def peaks(points: FloatArray) -> FloatArray:
 
 
 def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
-    """Evaluate the Perm 0, d, beta benchmark."""
+    """Evaluate the Perm 0, d, beta benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates.
+    beta : float, default=10.0
+        Finite coupling coefficient.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Perm 0,d,beta objective values.
+    """
 
     x = _samples(points)
     if not np.isfinite(beta):
@@ -540,7 +1051,20 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
 
 
 def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
-    """Evaluate the Perm d, beta benchmark."""
+    """Evaluate the Perm d, beta benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates.
+    beta : float, default=0.5
+        Finite coupling coefficient.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Perm d,beta objective values.
+    """
 
     x = _samples(points)
     if not np.isfinite(beta):
@@ -555,7 +1079,21 @@ def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
 
 
 def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> FloatArray:
-    """Evaluate the dimension-dependent power-sum benchmark."""
+    """Evaluate the dimension-dependent power-sum benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite coordinates.
+    targets : array_like, optional
+        One target power sum per dimension; canonical targets are available for
+        dimensions one through four.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Sum of squared power-sum residuals.
+    """
 
     x = _samples(points)
     dimensions = x.shape[1]
@@ -573,7 +1111,18 @@ def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> Float
 
 
 def shekel(points: FloatArray) -> FloatArray:
-    """Evaluate the five-well, four-dimensional Shekel benchmark."""
+    """Evaluate the five-well, four-dimensional Shekel benchmark.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 4)
+        Finite coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Shekel objective values using five canonical wells.
+    """
 
     x = _samples(points, 4)
     centers = np.array(

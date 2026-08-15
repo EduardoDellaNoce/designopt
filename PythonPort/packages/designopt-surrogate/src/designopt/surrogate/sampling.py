@@ -84,7 +84,24 @@ def random_initial_point_selector(
     rng: np.random.Generator,
     **options: object,
 ) -> IntArray:
-    """Select indices uniformly with replacement."""
+    """Select candidate indices uniformly at random.
+
+    Parameters
+    ----------
+    number_available : int
+        Number of candidate indices in the selection pool.
+    number_selected : int
+        Number of indices to draw.
+    rng : numpy.random.Generator
+        Generator controlling the random draw.
+    **options : object
+        Supports Boolean ``replace``; replacement defaults to true.
+
+    Returns
+    -------
+    ndarray of int, shape (number_selected,)
+        Selected zero-based indices, potentially repeated.
+    """
 
     replace = options.pop("replace", True)
     if not isinstance(replace, bool):
@@ -104,7 +121,25 @@ def uniform_direction_sampler(
     rng: np.random.Generator,
     **options: object,
 ) -> FloatArray:
-    """Draw directions component-wise from [-1, 1]."""
+    """Draw direction components independently from a uniform interval.
+
+    Parameters
+    ----------
+    number_directions : int
+        Number of direction rows to generate.
+    dimension : int
+        Number of components per direction.
+    rng : numpy.random.Generator
+        Generator controlling the draw.
+    **options : object
+        Optional finite scalar ``lower`` and ``upper`` interval endpoints;
+        defaults are -1 and 1.
+
+    Returns
+    -------
+    ndarray of shape (number_directions, dimension)
+        Unnormalized sampled directions.
+    """
 
     lower_value = options.pop("lower", -1.0)
     upper_value = options.pop("upper", 1.0)
@@ -134,11 +169,44 @@ def scipy_internal_acquisition_optimizer(
     rng: np.random.Generator,
     **options: object,
 ) -> tuple[FloatArray, float]:
-    """Use bounded SLSQP as the native constrained optimizer."""
+    """Optimize a scalar acquisition within box and optional constraints.
+
+    Parameters
+    ----------
+    acquisition : callable
+        Sample-major acquisition to maximize.
+    design_space : Box
+        Finite lower and upper design bounds.
+    initial_design : ndarray of shape (n_dimensions,)
+        Starting point for SciPy's local optimizer.
+    constraint : callable, optional
+        Sample-major residual constrained to be nonpositive.
+    rng : numpy.random.Generator
+        Accepted for optimizer protocol compatibility; this backend is deterministic.
+    **options : object
+        Optional SciPy ``method``, ``tol``, and nested ``options`` mapping.
+
+    Returns
+    -------
+    ndarray of shape (n_dimensions,), float
+        Optimized design and the minimized negative acquisition value.
+    """
 
     del rng
 
     def objective(point: FloatArray) -> float:
+        """Negate the acquisition for SciPy minimization.
+
+        Parameters
+        ----------
+        point : ndarray of shape (n_dimensions,)
+            Candidate design.
+
+        Returns
+        -------
+        float
+            Negative scalar acquisition at the candidate.
+        """
         return -float(np.asarray(acquisition(point[None, :]), dtype=float).reshape(-1)[0])
 
     constraints: tuple[dict[str, object], ...] = ()
@@ -146,9 +214,11 @@ def scipy_internal_acquisition_optimizer(
         constraints = (
             {
                 "type": "ineq",
-                "fun": lambda point: -np.asarray(
-                    constraint(np.asarray(point, dtype=float)[None, :]), dtype=float
-                ).reshape(-1),
+                "fun": lambda point: (
+                    -np.asarray(
+                        constraint(np.asarray(point, dtype=float)[None, :]), dtype=float
+                    ).reshape(-1)
+                ),
             },
         )
     method = str(options.pop("method", "SLSQP"))
@@ -174,12 +244,14 @@ def scipy_internal_acquisition_optimizer(
 
 
 def _positive_integer(value: object, name: str) -> int:
+    """Validate a positive non-Boolean integer sampling option."""
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
         raise ValueError(f"{name} must be a positive integer")
     return int(value)
 
 
 def _candidate_count(parameters: object) -> int:
+    """Resolve the requested positive number of candidate designs from acquisition options."""
     value = parameters
     if isinstance(parameters, Mapping):
         for name in ("NumberOfCandidates", "number_of_candidates"):
@@ -192,6 +264,7 @@ def _candidate_count(parameters: object) -> int:
 
 
 def _exploration_factor(parameters: object) -> float:
+    """Extract a finite nonnegative uncertainty-expansion factor from options."""
     value = parameters
     if isinstance(parameters, Mapping):
         for name in ("ExplorationFactor", "exploration_factor"):
@@ -200,9 +273,7 @@ def _exploration_factor(parameters: object) -> float:
                 break
         else:
             raise ValueError("acquisition_parameters must contain ExplorationFactor")
-    if isinstance(value, bool) or not isinstance(
-        value, (int, float, np.integer, np.floating)
-    ):
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
         raise ValueError("ExplorationFactor must be a nonnegative scalar or infinity")
     factor = float(value)
     if factor < 0 or np.isnan(factor):
@@ -211,6 +282,7 @@ def _exploration_factor(parameters: object) -> float:
 
 
 def _limit(value: object, measure_index: int, default: float) -> float:
+    """Broadcast one lower or upper measure limit to the selected output width."""
     if value is None:
         return default
     array = np.asarray(value, dtype=float).reshape(-1)
@@ -230,6 +302,7 @@ def _training(
     design_space: Box,
     measure_index: int,
 ) -> tuple[FloatArray, FloatArray]:
+    """Read compatible finite retained training designs and measures from a surrogate."""
     if isinstance(measure_index, bool) or not isinstance(measure_index, int) or measure_index < 0:
         raise ValueError("measure_index must be a nonnegative integer")
     designs = model.design_samples
@@ -261,6 +334,7 @@ def _sample(
     rng: np.random.Generator,
     options: Mapping[str, object] | None = None,
 ) -> FloatArray:
+    """Validate one candidate design row and preserve its sample-major layout."""
     candidates = np.asarray(sampler(box, count, rng, **dict(options or {})), dtype=float)
     if (
         candidates.shape != (count, box.dimension)
@@ -272,6 +346,7 @@ def _sample(
 
 
 def _predict_measure(model: SurrogateModel, designs: FloatArray, index: int) -> FloatArray:
+    """Predict one selected output measure and its optional marginal deviation."""
     prediction = model.predict(designs).mean
     if index >= prediction.shape[1]:
         raise ValueError("model prediction does not contain the requested measure")
@@ -279,11 +354,10 @@ def _predict_measure(model: SurrogateModel, designs: FloatArray, index: int) -> 
 
 
 def _grown_training_box(points: FloatArray, design_space: Box, growth_rate: float) -> Box:
+    """Return the bounded design box enclosing training data after configured growth."""
     if not np.isfinite(growth_rate) or growth_rate < 0:
         raise ValueError("region_growth_rate must be nonnegative and finite")
-    return Box(np.min(points, axis=0), np.max(points, axis=0)).grown(
-        design_space, growth_rate
-    )
+    return Box(np.min(points, axis=0), np.max(points, axis=0)).grown(design_space, growth_rate)
 
 
 def _region_membership_and_margin(
@@ -291,6 +365,7 @@ def _region_membership_and_margin(
     lower_limit: float | None,
     upper_limit: float | None,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
+    """Classify predicted measures in a requested interval and compute signed regional margins."""
     if lower_limit is None and upper_limit is None:
         raise ValueError("an exploration region requires at least one limit")
     if lower_limit is None:
@@ -307,11 +382,13 @@ def _region_membership_and_margin(
 
 
 def _margin_to_limits(measure: FloatArray, lower: float, upper: float) -> FloatArray:
+    """Convert predicted mean/deviation to signed distance from requested measure limits."""
     factor = float(measure_normalization_factor(measure[:, None], lower, upper)[0])
     return np.minimum(np.abs(lower - measure) / factor, np.abs(measure - upper) / factor)
 
 
 def _cutoff(margin: FloatArray, minimum: float, maximum: float) -> NDArray[np.bool_]:
+    """Resolve the scalar acquisition cutoff for a limit or exploration request."""
     if not np.isfinite(minimum) or minimum <= 0 or not np.isfinite(maximum) or maximum <= 0:
         raise ValueError("cutoff tolerances must be positive and finite")
     if minimum > maximum:
@@ -347,7 +424,40 @@ def sample_limit_random(
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> FloatArray:
-    """Sample a maximin design near either requested measure limit."""
+    """Sample a maximin design near either requested measure limit.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted model containing compatible training data.
+    design_space : Box
+        Bounds for candidate designs.
+    measure_index : int
+        Zero-based predicted output column.
+    lower_limit, upper_limit : array_like or None
+        Scalar or per-measure interval bounds; omitted sides are unbounded.
+    acquisition_parameters : int or mapping
+        Positive candidate count or mapping containing ``NumberOfCandidates``.
+    sampling_function : callable
+        Candidate sampler receiving a box, count, and generator.
+    sampling_options : mapping, optional
+        Options forwarded to ``sampling_function``.
+    region_growth_rate : float
+        Nonnegative growth applied to the training-data bounding box.
+    minimum_tolerance_cutoff, maximum_tolerance_cutoff : float
+        Positive adaptive limits for closeness to the response boundary.
+    distance_metric : str
+        Metric used for maximin selection from training designs.
+    distance_options : mapping, optional
+        Options forwarded to the distance calculation.
+    rng : numpy.random.Generator, optional
+        Generator controlling candidate sampling.
+
+    Returns
+    -------
+    ndarray of shape (1, n_dimensions)
+        Boundary-near candidate farthest from retained training points.
+    """
 
     count = _candidate_count(acquisition_parameters)
     lower = _limit(lower_limit, measure_index, -np.inf)
@@ -387,7 +497,38 @@ def sample_exploration_random(
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> FloatArray:
-    """Sample a maximin design in the requested predicted-measure region."""
+    """Sample a maximin design in the requested predicted-measure region.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted surrogate retaining training designs and measures.
+    design_space : Box
+        Bounded design region containing the retained training designs.
+    measure_index : int
+        Zero-based predicted-output column defining the requested region.
+    lower_limit, upper_limit : array_like or None
+        Region bounds; at least one side must be supplied.
+    acquisition_parameters : int or mapping
+        Positive candidate count or mapping containing ``NumberOfCandidates``.
+    sampling_function : BoxSamplingFunction, optional
+        Candidate sampler receiving the grown regional box.
+    sampling_options : mapping, optional
+        Keyword settings forwarded to ``sampling_function``.
+    region_growth_rate : float
+        Nonnegative growth applied to the relevant training-data box.
+    distance_metric : str, default="euclidean"
+        SciPy distance name used for maximin selection.
+    distance_options : mapping, optional
+        Metric-specific settings forwarded to the distance calculation.
+    rng : numpy.random.Generator, optional
+        Generator controlling sampling.
+
+    Returns
+    -------
+    ndarray of shape (1, n_dimensions)
+        Maximin in-region candidate, or the candidate closest to the region.
+    """
 
     count = _candidate_count(acquisition_parameters)
     lower = None if lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
@@ -430,14 +571,15 @@ def _line_inputs(
     *,
     exploration: bool,
 ) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None]:
+    """Build validated ray-search inputs from a model, selected measure, and options."""
     count = _candidate_count(acquisition_parameters)
     if np.isnan(vector_norm) or vector_norm < 1:
         raise ValueError("vector_norm must be at least one or positive infinity")
-    lower = None if exploration and lower_limit is None else _limit(
-        lower_limit, measure_index, -np.inf
+    lower = (
+        None if exploration and lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
     )
-    upper = None if exploration and upper_limit is None else _limit(
-        upper_limit, measure_index, np.inf
+    upper = (
+        None if exploration and upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     )
     if lower is not None and upper is not None and lower > upper:
         raise ValueError("lower_limit must not exceed upper_limit")
@@ -501,7 +643,46 @@ def sample_limit_line_search(
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> FloatArray:
-    """Search both ray directions for predicted limit-boundary points."""
+    """Search both ray directions for predicted limit-boundary points.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted surrogate retaining training designs and measures.
+    design_space : Box
+        Bounded design region containing the retained training designs.
+    measure_index : int
+        Zero-based predicted-output column used for limit classification.
+    lower_limit, upper_limit : array_like
+        Requested finite or infinite response interval.
+    acquisition_parameters : int or mapping
+        Number of start/direction pairs.
+    vector_norm : float
+        Norm used to normalize sampled directions; at least one.
+    max_line_search_iterations : int
+        Iteration limit for each regional ray search.
+    initial_point_selector : InitialPointSelector, optional
+        Callback choosing distinct training-row indices as ray starts.
+    initial_point_selection_options : mapping, optional
+        Keyword settings forwarded to ``initial_point_selector``.
+    direction_sampling_function : DirectionSamplingFunction, optional
+        Callback generating one direction vector per selected start.
+    direction_sampling_options : mapping, optional
+        Keyword settings forwarded to ``direction_sampling_function``.
+    minimum_tolerance_cutoff, maximum_tolerance_cutoff : float
+        Adaptive response-boundary tolerance range.
+    distance_metric : str, default="euclidean"
+        SciPy distance name used for the final maximin selection.
+    distance_options : mapping, optional
+        Metric-specific settings forwarded to the distance calculation.
+    rng : numpy.random.Generator, optional
+        Generator controlling start and direction choices.
+
+    Returns
+    -------
+    ndarray of shape (1, n_dimensions)
+        Boundary candidate maximizing distance from training designs.
+    """
 
     generator = np.random.default_rng() if rng is None else rng
     training, starts, directions, lower, upper = _line_inputs(
@@ -522,6 +703,18 @@ def sample_limit_line_search(
     assert lower is not None and upper is not None
 
     def criterion(designs: FloatArray) -> NDArray[np.bool_]:
+        """Classify ray-search designs inside the requested response interval.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Trial designs.
+
+        Returns
+        -------
+        ndarray of bool, shape (n_samples,)
+            True where the selected predicted measure lies within both limits.
+        """
         measure = _predict_measure(model, designs, measure_index)
         return (measure >= lower) & (measure <= upper)
 
@@ -574,7 +767,44 @@ def sample_exploration_line_search(
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> FloatArray:
-    """Interpolate across predicted regional chords and select maximin."""
+    """Interpolate across predicted regional chords and select maximin.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted surrogate retaining training designs and measures.
+    design_space : Box
+        Bounded design region containing the retained training designs.
+    measure_index : int
+        Zero-based predicted-output column defining regional membership.
+    lower_limit, upper_limit : array_like or None
+        Bounds defining the prediction region; at least one is required.
+    acquisition_parameters : int or mapping
+        Number of start/direction pairs.
+    vector_norm : float, default=2.0
+        Norm used to normalize sampled directions; must be at least one.
+    max_line_search_iterations : int, default=20
+        Positive iteration limit for each regional ray search.
+    initial_point_selector : InitialPointSelector, optional
+        Callback choosing distinct training-row indices as ray starts.
+    initial_point_selection_options : mapping, optional
+        Keyword settings forwarded to ``initial_point_selector``.
+    direction_sampling_function : DirectionSamplingFunction, optional
+        Callback generating one direction vector per selected start.
+    direction_sampling_options : mapping, optional
+        Keyword settings forwarded to ``direction_sampling_function``.
+    distance_metric : str, default="euclidean"
+        SciPy distance name used for the final maximin selection.
+    distance_options : mapping, optional
+        Metric-specific settings forwarded to the distance calculation.
+    rng : numpy.random.Generator, optional
+        Generator controlling random choices and chord interpolation.
+
+    Returns
+    -------
+    ndarray of shape (1, n_dimensions)
+        Maximin in-region chord point, or the point closest to the region.
+    """
 
     generator = np.random.default_rng() if rng is None else rng
     training, starts, directions, lower, upper = _line_inputs(
@@ -594,6 +824,18 @@ def sample_exploration_line_search(
     )
 
     def criterion(designs: FloatArray) -> NDArray[np.bool_]:
+        """Classify ray-search designs inside the requested response region.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Trial designs.
+
+        Returns
+        -------
+        ndarray of bool, shape (n_samples,)
+            Regional membership for each trial.
+        """
         return _region_membership_and_margin(
             _predict_measure(model, designs, measure_index), lower, upper
         )[0]
@@ -621,13 +863,15 @@ def sample_exploration_line_search(
     )
     if np.any(valid):
         valid_candidates = candidates[valid]
-        selected = int(select_max_distance(
-            training,
-            valid_candidates,
-            1,
-            metric=distance_metric,
-            distance_options=distance_options,
-        )[0])
+        selected = int(
+            select_max_distance(
+                training,
+                valid_candidates,
+                1,
+                metric=distance_metric,
+                distance_options=distance_options,
+            )[0]
+        )
         return valid_candidates[selected : selected + 1].copy()
     selected = int(np.argmax(margin))
     return candidates[selected : selected + 1].copy()
@@ -638,6 +882,7 @@ def _single_measure_prediction(
     designs: FloatArray,
     measure_index: int,
 ) -> Prediction:
+    """Extract one output column from a surrogate prediction with aligned uncertainty."""
     prediction = model.predict(designs)
     deviation = prediction.standard_deviation
     return Prediction(
@@ -663,7 +908,42 @@ def sample_limit_optimal_acquisition(
     optimizer_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> FloatArray:
-    """Optimize Gaussian limit acquisition from a batch of trial starts."""
+    """Optimize Gaussian limit acquisition from a batch of trial starts.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted probabilistic surrogate retaining training data.
+    design_space : Box
+        Bounded domain for trial starts and local optimization.
+    measure_index : int
+        Zero-based prediction column used by the limit acquisition.
+    lower_limit, upper_limit : array_like or None
+        Response limits used by the acquisition.
+    acquisition_parameters : float or mapping
+        Nonnegative exploration factor or mapping containing ``ExplorationFactor``.
+    sampling_function : BoxSamplingFunction, optional
+        Trial-start sampler receiving ``design_space``.
+    sampling_options : mapping, optional
+        Keyword settings forwarded to ``sampling_function``.
+    batch_trial_size : int
+        Positive number of independently optimized starts.
+    acquisition_function : LimitAcquisition, optional
+        Callback scoring selected-output predictions relative to both limits.
+    acquisition_options : mapping, optional
+        Keyword settings forwarded to ``acquisition_function``.
+    optimizer : InternalAcquisitionOptimizer, optional
+        Bounded optimizer invoked independently for every trial start.
+    optimizer_options : mapping, optional
+        Keyword settings forwarded to ``optimizer``.
+    rng : numpy.random.Generator, optional
+        Generator controlling trial starts and stochastic optimizers.
+
+    Returns
+    -------
+    ndarray of shape (1, n_dimensions)
+        Optimized candidate with the smallest optimizer objective.
+    """
 
     _training(model, design_space, measure_index)
     factor = _exploration_factor(acquisition_parameters)
@@ -676,6 +956,18 @@ def sample_limit_optimal_acquisition(
     starts = _sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
+        """Evaluate limit acquisition for the selected predicted measure.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Candidate designs.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Acquisition score for each candidate.
+        """
         return np.asarray(
             acquisition_function(
                 _single_measure_prediction(model, designs, measure_index),
@@ -719,7 +1011,44 @@ def sample_exploration_optimal_acquisition(
     optimizer_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
 ) -> FloatArray:
-    """Optimize pure uncertainty subject to the requested prediction region."""
+    """Optimize pure uncertainty subject to a predicted response region.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted probabilistic surrogate retaining training data.
+    design_space : Box
+        Bounded domain for trial starts and constrained local optimization.
+    measure_index : int
+        Zero-based prediction column defining uncertainty and feasibility.
+    lower_limit, upper_limit : array_like or None
+        Region bounds; omitted sides define one-sided exploration.
+    acquisition_parameters : object, optional
+        Accepted for the common strategy signature and otherwise ignored.
+    sampling_function : BoxSamplingFunction, optional
+        Trial-start sampler receiving ``design_space``.
+    sampling_options : mapping, optional
+        Keyword settings forwarded to ``sampling_function``.
+    batch_trial_size : int
+        Positive number of independently optimized starts.
+    acquisition_function : LimitAcquisition, optional
+        Callback evaluated with infinite limits and exploration factor infinity
+        to obtain pure predictive uncertainty.
+    acquisition_options : mapping, optional
+        Keyword settings forwarded to ``acquisition_function``.
+    optimizer : InternalAcquisitionOptimizer, optional
+        Constrained optimizer invoked independently for every trial start.
+    optimizer_options : mapping, optional
+        Keyword settings forwarded to ``optimizer``.
+    rng : numpy.random.Generator, optional
+        Generator controlling starts and stochastic optimization.
+
+    Returns
+    -------
+    ndarray of shape (1, n_dimensions)
+        Best nonviolating optimized candidate; if all violate, the optimizer's
+        lowest-objective candidate is retained.
+    """
 
     del acquisition_parameters
     _training(model, design_space, measure_index)
@@ -730,6 +1059,18 @@ def sample_exploration_optimal_acquisition(
     starts = _sample(sampling_function, design_space, count, generator, sampling_options)
 
     def acquisition(designs: FloatArray) -> FloatArray:
+        """Evaluate pure predictive-uncertainty acquisition.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Candidate designs.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Uncertainty acquisition score for each candidate.
+        """
         return np.asarray(
             acquisition_function(
                 _single_measure_prediction(model, designs, measure_index),
@@ -742,12 +1083,22 @@ def sample_exploration_optimal_acquisition(
         ).reshape(-1)
 
     def constraint(designs: FloatArray) -> FloatArray:
+        """Return predicted-region constraint residuals.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Candidate designs.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Residuals using the optimizer convention ``<= 0`` for feasibility.
+        """
         predicted = _predict_measure(model, designs, measure_index)
         effective_lower = -np.inf if lower is None else lower
         effective_upper = np.inf if upper is None else upper
-        deficit = measure_to_deficit(
-            predicted[:, None], effective_lower, effective_upper
-        )[0][:, 0]
+        deficit = measure_to_deficit(predicted[:, None], effective_lower, effective_upper)[0][:, 0]
         if lower is None or upper is None:
             deficit = -deficit
         return deficit

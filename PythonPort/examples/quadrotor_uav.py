@@ -36,7 +36,18 @@ _COMPONENT_FILES: dict[ComponentName, tuple[str, tuple[str, ...]]] = {
 
 @dataclass(frozen=True, slots=True)
 class QuadrotorResult:
-    """System measures and five component-catalogue feasibility scores."""
+    """Outputs of the quadrotor performance and feasibility model.
+
+    Attributes
+    ----------
+    performance : ndarray of shape (n_samples, 5)
+        Thrust-to-weight ratio ``[-]``, hover time ``[min]``, maximum speed
+        ``[m/s]``, propeller collision clearance ``[m]``, and package size
+        ``[inch]``.
+    physical_feasibility : ndarray of shape (n_samples, 5)
+        Signed convex-hull feasibility scores for motor, frame, ESC, battery,
+        and propeller catalogues. Nonpositive values are inside their hulls.
+    """
 
     performance: FloatArray
     physical_feasibility: FloatArray
@@ -44,42 +55,113 @@ class QuadrotorResult:
 
 @dataclass(frozen=True, slots=True)
 class IndividualDesignResult:
-    """Fleet component costs, system measures, and feasibility scores."""
+    """Outputs of the fleet-level individual-design model.
+
+    Attributes
+    ----------
+    performance : ndarray of shape (n_samples, 10)
+        Fleet motor, frame, ESC, battery, and propeller costs followed by the
+        five columns of :class:`QuadrotorResult.performance`.
+    physical_feasibility : ndarray of shape (n_samples, 5)
+        Component-catalogue scores inherited from the system model.
+    """
 
     performance: FloatArray
     physical_feasibility: FloatArray
 
 
 def motor_cost(designs: object) -> FloatArray:
-    """Return the fitted single-motor cost from motor speed constant."""
+    """Estimate single-motor cost from its speed constant.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 3)
+        Motor speed constant ``[rpm/V]``, maximum current ``[A]``, and mass
+        ``[g]``. The empirical cost fit uses only speed constant, while the
+        complete shape maintains the component-model interface.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Fitted single-motor costs in the source catalogue's monetary units.
+    """
 
     speed_constant = _component_samples(designs, 3, "motor designs")[:, 0]
     return 1.5922e5 * speed_constant**-1.3409 + 578.5293 * speed_constant**-0.4142
 
 
 def frame_cost(designs: object) -> FloatArray:
-    """Return the fitted single-frame cost from frame size."""
+    """Estimate single-frame cost from frame size.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 2)
+        Frame size ``[inch]`` and mass ``[g]``. Only size enters the empirical
+        cost fit.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Fitted single-frame costs in the source catalogue's monetary units.
+    """
 
     size = _component_samples(designs, 2, "frame designs")[:, 0]
     return 2.7722 * size**2 + 18.553
 
 
 def esc_cost(designs: object) -> FloatArray:
-    """Return the fitted single-ESC cost from current rating."""
+    """Estimate single electronic-speed-controller cost.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 2)
+        ESC current rating ``[A]`` and mass ``[g]``. Only current rating enters
+        the empirical exponential fit.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Fitted single-ESC costs in the source catalogue's monetary units.
+    """
 
     current = _component_samples(designs, 2, "ESC designs")[:, 0]
     return 54.4346 * np.exp(0.0177 * current)
 
 
 def battery_cost(designs: object) -> FloatArray:
-    """Return the fitted single-battery cost from capacity."""
+    """Estimate single-battery cost from capacity.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 3)
+        Capacity ``[mAh]``, maximum discharge current ``[A]``, and mass ``[g]``.
+        Only capacity enters the empirical linear fit.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Fitted single-battery costs in the source catalogue's monetary units.
+    """
 
     capacity = _component_samples(designs, 3, "battery designs")[:, 0]
     return 0.0255 * capacity + 16.5971
 
 
 def propeller_cost(designs: object) -> FloatArray:
-    """Return the fitted single-propeller cost from diameter."""
+    """Estimate single-propeller cost from diameter.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 3)
+        Propeller diameter ``[inch]``, pitch ``[inch]``, and four-propeller
+        mass ``[g]``. Only diameter enters the empirical fit; division by four
+        converts the fitted set cost to a single-propeller cost.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Fitted single-propeller costs in the source catalogue's monetary units.
+    """
 
     diameter = _component_samples(designs, 3, "propeller designs")[:, 0]
     return 4.6038 * np.exp(0.1687 * diameter) / 4.0
@@ -91,7 +173,37 @@ def component_physical_feasibility(
     *,
     data_folder: Path | None = None,
 ) -> FloatArray:
-    """Score component designs against the original catalogue convex hull."""
+    """Score component designs against an original catalogue convex hull.
+
+    Parameters
+    ----------
+    component : {"motor", "frame", "esc", "battery", "propeller"}
+        Component catalogue and expected design schema to use.
+    designs : array_like of shape (n_samples, n_component_variables)
+        Positive component designs. Expected widths are three for motor,
+        battery, and propeller and two for frame and ESC.
+    data_folder : pathlib.Path, optional
+        Directory that contains compatible ``<component>_facets.csv`` files.
+        By default the adjacent catalogue snapshots are used.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Signed facet-normal score for each design. Scores no greater than zero
+        lie inside or on the catalogue convex hull.
+
+    Raises
+    ------
+    KeyError
+        If ``component`` is not one of the supported component names.
+    ValueError
+        If designs have the wrong width or contain nonpositive/non-finite data.
+    FileNotFoundError
+        If the selected component catalogue is absent from ``data_folder``.
+    ValueError
+        If the catalogue file has other headers, a row with another column count, a value
+        that is not a finite number, or no facet rows.
+    """
 
     widths: dict[ComponentName, int] = {
         "motor": 3,
@@ -113,12 +225,44 @@ def quadrotor_uav_model(
     *,
     feasibility_data_folder: Path | None = None,
 ) -> QuadrotorResult:
-    """Evaluate thrust, endurance, speed, packaging, and catalogue feasibility.
+    """Evaluate quadrotor performance and component physical feasibility.
 
-    The 13 sample columns are: motor ``Kv/current/mass``, frame
-    ``size/mass``, ESC ``current/mass``, battery
-    ``capacity/discharge-current/mass``, and propeller
-    ``diameter/pitch/four-propeller-mass``.
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 13)
+        Rows follow the model column order: motor speed constant ``[rpm/V]``,
+        maximum current ``[A]``, and mass ``[g]``; frame size ``[inch]`` and
+        mass ``[g]``; ESC current rating ``[A]`` and mass ``[g]``; battery
+        capacity ``[mAh]``, maximum discharge current ``[A]``, and mass ``[g]``;
+        and propeller diameter ``[inch]``, pitch ``[inch]``, and total mass of
+        four propellers ``[g]``.
+    payload_mass : float
+        Payload mass in grams. It must be finite and nonnegative.
+    feasibility_data_folder : pathlib.Path, optional
+        Alternate folder that contains the five compatible ``<component>_facets.csv``
+        catalogue files. By default the adjacent catalogue snapshots are used.
+
+    Returns
+    -------
+    QuadrotorResult
+        Five performance measures and five component feasibility scores for
+        every design row. See :class:`QuadrotorResult` for column definitions.
+
+    Raises
+    ------
+    ValueError
+        If the design matrix contains nonpositive/non-finite values, has the
+        wrong width, or payload mass is invalid.
+    FileNotFoundError
+        If a required component catalogue file cannot be found.
+
+    Notes
+    -----
+    The model limits current by motor, ESC, and one quarter of battery discharge
+    current. It uses fixed sea-level air density, 24 V battery voltage, simple
+    propeller coefficient fits, momentum-theory hover power, and a quadratic
+    frame drag-area approximation. A design unable to hover receives zero
+    horizontal force and maximum speed.
     """
 
     samples = _component_samples(designs, 13, "quadrotor designs")
@@ -207,7 +351,40 @@ def drone_individual_design_model(
     economies_of_scale_factor: float,
     feasibility_data_folder: Path | None = None,
 ) -> IndividualDesignResult:
-    """Evaluate fleet costs followed by the five system performance measures."""
+    """Evaluate fleet component costs and quadrotor performance.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 13)
+        Quadrotor component variables described by :func:`quadrotor_uav_model`.
+    payload_mass : float
+        Payload mass per aircraft in grams.
+    number_units : int
+        Positive number of aircraft in the fleet.
+    economies_of_scale_factor : float
+        Finite exponent applied to component quantity. Negative values model
+        lower effective unit costs at larger quantities; zero removes the
+        economies-of-scale adjustment.
+    feasibility_data_folder : pathlib.Path, optional
+        Alternate component-catalogue directory.
+
+    Returns
+    -------
+    IndividualDesignResult
+        Five fleet component costs, five system performance measures, and the
+        corresponding component feasibility scores.
+
+    Raises
+    ------
+    ValueError
+        If ``number_units`` is not positive, the scale exponent is non-finite,
+        or an input fails validation in :func:`quadrotor_uav_model`.
+
+    Notes
+    -----
+    Each aircraft uses four motors and four propellers but one frame, ESC, and
+    battery.
+    """
 
     if isinstance(number_units, bool) or number_units < 1:
         raise ValueError("number_units must be a positive integer")
@@ -239,7 +416,14 @@ def drone_individual_design_model(
 
 
 def reference_design() -> FloatArray:
-    """Return the reference design of the quadrotor model."""
+    """Return the reference design of the quadrotor model.
+
+    Returns
+    -------
+    ndarray of shape (1, 13)
+        One reference row in the exact unit and column convention accepted by
+        :func:`quadrotor_uav_model`.
+    """
 
     return np.array(
         [[2600.0, 48.0, 28.0, 5.0, 120.0, 60.0, 27.0, 2600.0, 210.0, 250.0,
@@ -249,17 +433,49 @@ def reference_design() -> FloatArray:
 
 
 def run() -> QuadrotorResult:
-    """Evaluate the reference unmanned aerial vehicle (UAV) design with a 200-gram payload."""
+    """Evaluate the reference unmanned aerial vehicle (UAV) with a 200-gram payload.
+
+    Returns
+    -------
+    QuadrotorResult
+        Performance and catalogue feasibility for the single reference row.
+    """
 
     return quadrotor_uav_model(reference_design(), 200.0)
 
 
 def _default_data_folder() -> Path:
+    """Return the catalogue snapshot folder ``data/quadrotor_catalogues`` beside this module."""
+
     return Path(__file__).resolve().parent / "data" / "quadrotor_catalogues"
 
 
 @lru_cache(maxsize=10)
 def _load_hull(component: ComponentName, resolved_folder: str) -> tuple[FloatArray, FloatArray]:
+    """Load and cache immutable facet points and normals for one catalogue.
+
+    Parameters
+    ----------
+    component : ComponentName
+        Component catalogue to load.
+    resolved_folder : str
+        Absolute catalogue directory. Including it in the cache key keeps
+        alternate injected data folders independent.
+
+    Returns
+    -------
+    points, normals : tuple of ndarray
+        Read-only facet-point and inward-normal matrices from the catalogue file.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the component's catalogue file does not exist.
+    ValueError
+        If the headers differ from the expected names, a row has another column count, a
+        value is not a finite number, or the file has no facet rows.
+    """
+
     filename, properties = _COMPONENT_FILES[component]
     path = Path(resolved_folder) / filename
     if not path.is_file():
@@ -297,6 +513,28 @@ def _load_hull(component: ComponentName, resolved_folder: str) -> tuple[FloatArr
 
 
 def _component_samples(value: object, width: int, name: str) -> FloatArray:
+    """Validate a positive, finite component design matrix.
+
+    Parameters
+    ----------
+    value : object
+        Value coercible to a floating-point array.
+    width : int
+        Required number of component-variable columns.
+    name : str
+        Descriptive input name used in errors.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, width)
+        Positive ``float64`` component samples.
+
+    Raises
+    ------
+    ValueError
+        If the value has the wrong shape or any entry is nonpositive/non-finite.
+    """
+
     samples = np.asarray(value, dtype=np.float64)
     if samples.ndim != 2 or samples.shape[1] != width:
         raise ValueError(f"{name} must be a sample-major matrix with {width} columns")

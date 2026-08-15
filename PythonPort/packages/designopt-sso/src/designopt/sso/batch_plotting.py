@@ -1,5 +1,10 @@
 """Batch-analysis plots for box and component solution spaces.
 
+Cases and metric objects are aligned by position.  Plot functions return
+figure collections and do not call ``show``.  Iteration times are seconds,
+normalized measures and ratios are dimensionless, and case ``reference_id``
+values drive reference/test comparisons.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -31,10 +36,12 @@ type PlotOptions = Mapping[str, Any]
 
 
 def _box_metrics(value: BoxMetricsInput) -> BoxRunMetrics:
+    """Return box metrics directly or postprocess an optimization result."""
     return value if isinstance(value, BoxRunMetrics) else postprocess_box(value)
 
 
 def _component_metrics(value: ComponentMetricsInput) -> ComponentRunMetrics:
+    """Return component metrics directly or postprocess an optimization result."""
     return value if isinstance(value, ComponentRunMetrics) else postprocess_components(value)
 
 
@@ -42,6 +49,7 @@ def _plot_options(
     supplied: PlotOptions | None,
     defaults: Mapping[str, object],
 ) -> dict[str, object]:
+    """Resolve supplied per-case plotting options over fixed defaults."""
     return {**defaults, **({} if supplied is None else supplied)}
 
 
@@ -53,6 +61,7 @@ def _retain_figure(
     close_after_saving: bool,
     save_options: PlotOptions,
 ) -> None:
+    """Retain, optionally save, and optionally close one figure."""
     figures.append(figure)
     if save_folder is None:
         return
@@ -64,6 +73,7 @@ def _retain_figure(
 
 
 def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> None:
+    """Require a nonempty, one-to-one case/metric pairing."""
     if not cases:
         raise ValueError("at least one batch case is required")
     if len(cases) != len(metrics):
@@ -71,21 +81,22 @@ def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> N
 
 
 def _last(values: np.ndarray, name: str) -> float:
+    """Return the last element of a required nonempty metric series."""
     if values.size == 0:
         raise ValueError(f"cannot plot batch results with empty {name}")
     return float(values[-1])
 
 
 def _same_value(left: object, right: object) -> bool:
+    """Compare scalar or array option values, treating aligned NaNs as equal."""
     try:
-        return bool(
-            np.array_equal(cast(Any, left), cast(Any, right), equal_nan=True)
-        )
+        return bool(np.array_equal(cast(Any, left), cast(Any, right), equal_nan=True))
     except TypeError:
         return left == right
 
 
 def _numeric_scalar(value: object) -> float | None:
+    """Return a finite numeric scalar, or ``None`` when unsupported."""
     if isinstance(value, bool) or not isinstance(value, Real):
         return None
     result = float(value)
@@ -93,6 +104,7 @@ def _numeric_scalar(value: object) -> float | None:
 
 
 def _required_numeric(value: object) -> float:
+    """Return a finite numeric option value or raise ``TypeError``."""
     result = _numeric_scalar(value)
     if result is None:
         raise TypeError("expected a finite real option value")
@@ -111,6 +123,7 @@ def _sensitivity_figures(
     all_options: PlotOptions,
     individual_options: PlotOptions,
 ) -> list[Figure]:
+    """Create option-sensitivity figures grouped by reference case."""
     figures: list[Figure] = []
     option_names = tuple(dict.fromkeys(name for case in cases for name in case.options))
     by_id = {case.id.casefold(): index for index, case in enumerate(cases)}
@@ -136,9 +149,7 @@ def _sensitivity_figures(
             ]
             if not related:
                 continue
-            related.sort(
-                key=lambda index: _required_numeric(cases[index].options[option_name])
-            )
+            related.sort(key=lambda index: _required_numeric(cases[index].options[option_name]))
 
             other_names = tuple(name for name in option_names if name != option_name)
             individual = [reference_index]
@@ -159,19 +170,14 @@ def _sensitivity_figures(
                 for index in individual
                 if _numeric_scalar(cases[index].options.get(option_name)) is not None
             ]
-            individual.sort(
-                key=lambda index: _required_numeric(cases[index].options[option_name])
-            )
+            individual.sort(key=lambda index: _required_numeric(cases[index].options[option_name]))
 
             for suffix, selected, style in (
                 ("All", related, all_options),
                 ("Individual", individual, individual_options),
             ):
                 x = np.asarray(
-                    [
-                        _required_numeric(cases[index].options[option_name])
-                        for index in selected
-                    ],
+                    [_required_numeric(cases[index].options[option_name]) for index in selected],
                     dtype=float,
                 )
                 series = (
@@ -220,6 +226,7 @@ def _comparison_figures(
     close_after_saving: bool,
     save_options: PlotOptions,
 ) -> list[Figure]:
+    """Create reference/test comparison figures for aligned batch metrics."""
     figures: list[Figure] = []
     labelled = [
         *prefix_metrics,
@@ -316,7 +323,36 @@ def plot_batch_box_metrics(
     sensitivity_all_options: PlotOptions | None = None,
     sensitivity_individual_options: PlotOptions | None = None,
 ) -> tuple[Figure, ...]:
-    """Plot individual, collated, and option-sensitivity box batch metrics."""
+    """Plot individual, collated, and option-sensitivity box batch metrics.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases in execution and output order.
+    results : Sequence[BoxMetricsInput]
+        Optimization results aligned with the supplied batch cases.
+    save_folder : str | Path | None
+        Directory in which figures are saved; ``None`` disables saving.
+    close_after_saving : bool
+        Whether figures are closed after a successful save.
+    save_options : PlotOptions | None
+        Keyword options forwarded to the figure save operation.
+    individual_options : PlotOptions | None
+        Keyword options applied to each individual-run metric plot.
+    collated_options : PlotOptions | None
+        Keyword options applied to the collated metric plot.
+    scatter_options : PlotOptions | None
+        Matplotlib keyword options applied to scatter artists.
+    sensitivity_all_options : PlotOptions | None
+        Options for the aggregate sensitivity plot.
+    sensitivity_individual_options : PlotOptions | None
+        Options for per-run sensitivity plots.
+
+    Returns
+    -------
+    tuple[Figure, ...]
+        Figures in creation order for individual, collated, scatter, and sensitivity plots.
+    """
 
     _require_lengths(cases, results)
     metrics = tuple(_box_metrics(item) for item in results)
@@ -391,16 +427,47 @@ def plot_batch_component_metrics(
     box_measure_comparison: float | None = None,
     box_result: BoxMetricsInput | None = None,
 ) -> tuple[Figure, ...]:
-    """Plot component batch metrics, optionally normalized against a box run."""
+    """Plot component batch metrics, optionally normalized against a box run.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases in execution and output order.
+    results : Sequence[ComponentMetricsInput]
+        Optimization results aligned with the supplied batch cases.
+    save_folder : str | Path | None
+        Directory in which figures are saved; ``None`` disables saving.
+    close_after_saving : bool
+        Whether figures are closed after a successful save.
+    save_options : PlotOptions | None
+        Keyword options forwarded to the figure save operation.
+    individual_options : PlotOptions | None
+        Keyword options applied to each individual-run metric plot.
+    collated_options : PlotOptions | None
+        Keyword options applied to the collated metric plot.
+    scatter_options : PlotOptions | None
+        Matplotlib keyword options applied to scatter artists.
+    sensitivity_all_options : PlotOptions | None
+        Options for the aggregate sensitivity plot.
+    sensitivity_individual_options : PlotOptions | None
+        Options for per-run sensitivity plots.
+    box_measure_comparison : float | None
+        Geometric or sampled candidate-space measure in the underlying design units.
+    box_result : BoxMetricsInput | None
+        Optional box-run result whose metrics are overlaid for comparison.
+
+    Returns
+    -------
+    tuple[Figure, ...]
+        Figures in creation order for individual, collated, scatter, and sensitivity plots.
+    """
 
     _require_lengths(cases, results)
     metrics = tuple(_component_metrics(item) for item in results)
     box_metrics = None if box_result is None else _box_metrics(box_result)
     if box_measure_comparison is None:
         normalization = (
-            1.0
-            if box_metrics is None
-            else _last(box_metrics.measure_before_trim, "box measure")
+            1.0 if box_metrics is None else _last(box_metrics.measure_before_trim, "box measure")
         )
         measure_label = "measure" if box_metrics is None else "normalized measure"
     else:
@@ -476,12 +543,11 @@ def _series_styles(
     line_styles: Sequence[str] | str | None,
     common: PlotOptions,
 ) -> tuple[dict[str, Any], ...]:
+    """Broadcast and validate line styles and colors for every plotted series."""
     shown_labels = (
         tuple(str(index + 1) for index in range(count)) if labels is None else tuple(labels)
     )
-    shown_colors: tuple[object | None, ...] = (
-        (None,) * count if colors is None else tuple(colors)
-    )
+    shown_colors: tuple[object | None, ...] = (None,) * count if colors is None else tuple(colors)
     shown_markers = (
         (markers,) * count
         if isinstance(markers, str)
@@ -493,8 +559,7 @@ def _series_styles(
         else (("-",) * count if line_styles is None else tuple(line_styles))
     )
     if not all(
-        len(values) == count
-        for values in (shown_labels, shown_colors, shown_markers, shown_lines)
+        len(values) == count for values in (shown_labels, shown_colors, shown_markers, shown_lines)
     ):
         raise ValueError("labels, colors, markers, and line styles must match run count")
     output: list[dict[str, Any]] = []
@@ -536,7 +601,48 @@ def plot_sso_comparison_box_component_metrics(
     box_options: PlotOptions | None = None,
     component_options: PlotOptions | None = None,
 ) -> tuple[Figure, ...]:
-    """Create the eight comparison views for box and component runs."""
+    """Create the eight comparison views for box and component runs.
+
+    Parameters
+    ----------
+    box_results : Sequence[BoxMetricsInput]
+        Ordered box collection aligned with the corresponding variants or runs.
+    component_results : Sequence[ComponentMetricsInput]
+        Component data in layout order.
+    save_folder : str | Path | None
+        Directory in which figures are saved; ``None`` disables saving.
+    close_after_saving : bool
+        Whether figures are closed after a successful save.
+    save_options : PlotOptions | None
+        Keyword options forwarded to the figure save operation.
+    box_labels : Sequence[str] | None
+        Display labels aligned with the corresponding box labels entries.
+    component_labels : Sequence[str] | None
+        Component data in layout order.
+    box_colors : Sequence[object] | None
+        Matplotlib-compatible color value or aligned color sequence.
+    component_colors : Sequence[object] | None
+        Component data in layout order.
+    box_markers : Sequence[str] | str | None
+        Marker styles used for the box-run series.
+    component_markers : Sequence[str] | str | None
+        Component data in layout order.
+    box_line_styles : Sequence[str] | str | None
+        Line styles used for the box-run series.
+    component_line_styles : Sequence[str] | str | None
+        Component data in layout order.
+    general_options : PlotOptions | None
+        Plot options shared by the box and component series.
+    box_options : PlotOptions | None
+        Matplotlib keyword options applied to box geometry or metrics.
+    component_options : PlotOptions | None
+        Matplotlib keyword options applied to component metrics.
+
+    Returns
+    -------
+    tuple[Figure, ...]
+        Comparison figures in metric-order, each containing box and component series.
+    """
 
     boxes = tuple(_box_metrics(item) for item in box_results)
     components = tuple(_component_metrics(item) for item in component_results)
@@ -572,6 +678,17 @@ def plot_sso_comparison_box_component_metrics(
     figures: list[Figure] = []
 
     def finish(figure: Figure, axes: object, name: str) -> None:
+        """Apply common formatting and retain the completed comparison figure.
+
+        Parameters
+        ----------
+        figure : Figure
+            Matplotlib figure being formatted, saved, or retained.
+        axes : object
+            Caller-owned Matplotlib axes to draw into.
+        name : str
+            Stable programmatic name used for lookup and serialization.
+        """
         axis = cast(Any, axes)
         axis.grid(visible=True, which="both", alpha=0.25)
         axis.legend()
@@ -584,9 +701,7 @@ def plot_sso_comparison_box_component_metrics(
             save_style,
         )
 
-    iteration_views: tuple[
-        tuple[str, str, Callable[[BoxRunMetrics], np.ndarray]], ...
-    ] = (
+    iteration_views: tuple[tuple[str, str, Callable[[BoxRunMetrics], np.ndarray]], ...] = (
         ("Measure", "measure", lambda item: item.measure_before_trim),
         ("NormalizedMeasure", "normalized measure", lambda item: item.normalized_measure),
         ("GrowthRate", "growth rate", lambda item: item.growth_rate),
@@ -648,5 +763,3 @@ def plot_sso_comparison_box_component_metrics(
     )
     finish(figure, axes_3d, "EvaluationsPurityNormalizedMeasure")
     return tuple(figures)
-
-

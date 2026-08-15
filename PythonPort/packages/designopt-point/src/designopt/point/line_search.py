@@ -22,6 +22,21 @@ class GoldenSectionOptions:
     ``tolerance`` retains the original Python keyword.  The explicit
     ``sectioning_relative_tolerance`` takes precedence when supplied.  New
     code should use the more descriptive field.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    tolerance : float
+        Configured tolerance.
+    evaluate_final_step : bool
+        Configured evaluate final step.
+    initial_step_relative_factor : float
+        Configured initial step relative factor.
+    bracketing_update_factor : float
+        Configured bracketing update factor.
+    sectioning_relative_tolerance : float | None
+        Configured sectioning relative tolerance.
     """
 
     max_iterations: int = 20
@@ -60,7 +75,15 @@ class GoldenSectionOptions:
 
     @property
     def effective_sectioning_tolerance(self) -> float:
-        """Return the explicit tolerance or the legacy alias when supplied."""
+        """Return the explicit tolerance or the legacy alias when supplied.
+
+        Returns
+        -------
+        float
+            Positive relative sectioning tolerance. The legacy
+            ``sectioning_relative_tolerance`` overrides ``tolerance`` when set.
+
+        """
 
         return (
             self.tolerance
@@ -71,7 +94,17 @@ class GoldenSectionOptions:
 
 @dataclass(frozen=True, slots=True)
 class BacktrackingOptions:
-    """Armijo backtracking controls."""
+    """Armijo backtracking controls.
+
+    Attributes
+    ----------
+    alpha : float
+        Configured alpha.
+    beta : float
+        Configured beta.
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    """
 
     alpha: float = 0.3
     beta: float = 0.707
@@ -104,6 +137,27 @@ def golden_section_search(
     brackets a local minimum, sections that bracket with the golden ratio,
     and finally uses a guarded quadratic interpolation.  The trace retains
     every objective call and labels all three phases.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float]
+        Objective callback evaluated at sample-major points.
+    starting_point : object
+        Point from which the line search begins.
+    direction : object
+        Search direction applied to the starting point.
+    maximum_step : float
+        Largest admissible scalar step along the direction.
+    options : GoldenSectionOptions | None
+        Step tolerance and evaluation-budget controls;
+        :class:`GoldenSectionOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    LineSearchResult
+        Accepted scalar step, convergence flag, and every bracketing interval
+        and objective evaluation recorded during the search.
+
     """
 
     options = GoldenSectionOptions() if options is None else options
@@ -346,7 +400,31 @@ def backtracking_search(
     gradient: FloatArray | None = None,
     options: BacktrackingOptions | None = None,
 ) -> LineSearchResult:
-    """Perform an Armijo sufficient-decrease line search."""
+    """Perform an Armijo sufficient-decrease line search.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float]
+        Objective callback evaluated at sample-major points.
+    starting_point : object
+        Point from which the line search begins.
+    direction : object
+        Search direction applied to the starting point.
+    maximum_step : float
+        Largest admissible scalar step along the direction.
+    gradient : FloatArray | None
+        Objective gradient at the current point.
+    options : BacktrackingOptions | None
+        Armijo constant, contraction factor, minimum step, and iteration-budget
+        controls; :class:`BacktrackingOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    LineSearchResult
+        Accepted scalar step, convergence flag, and every rejected or accepted
+        trial evaluation in order.
+
+    """
 
     options = BacktrackingOptions() if options is None else options
     start = np.asarray(starting_point, dtype=np.float64).reshape(-1)

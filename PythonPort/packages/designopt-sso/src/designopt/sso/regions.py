@@ -1,4 +1,13 @@
-"""Candidate-region models and sampling algorithms.
+"""Candidate-region geometry, lifecycle operations, and sampling algorithms.
+
+Component SSO represents each component by an independent region embedded in
+the full design domain.  This module provides bounding-box, convex-hull,
+planar-cut, corner-removal, and combined region implementations plus uniform
+and hit-and-run samplers.  Point arrays are sample major with shape
+``(n_samples, dimension)``.  Region tests include their boundaries, use
+zero-based indices, and return a signed/ranked score whose nonpositive values
+are inside.  Geometry and distances inherit design-variable units unless a
+region explicitly normalizes coordinates.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,6 +31,7 @@ from .models import BoolArray, Box, FloatArray, IntArray
 
 
 def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
+    """Coerce finite sample-major points with a required column count."""
     points = np.asarray(value, dtype=float)
     if points.ndim != 2 or points.shape[1] != dimension or np.any(~np.isfinite(points)):
         raise ValueError(f"{name} must be finite with shape (n_samples, {dimension})")
@@ -145,7 +155,18 @@ def _bounding_box_shape_definition(
 
 @dataclass(frozen=True, slots=True)
 class RegionClassification:
-    """Inclusive region-membership mask and signed or ranked score."""
+    """Inclusive region-membership mask and signed or ranked score.
+
+    Both arrays have shape ``(n_samples,)``.  ``is_inside`` is authoritative;
+    implemented region scores use nonpositive values for inside points.
+
+    Attributes
+    ----------
+    is_inside : BoolArray
+        Row-aligned inclusive region-membership mask.
+    score : FloatArray
+        Scalar or row-aligned ranking score.
+    """
 
     is_inside: BoolArray
     score: FloatArray
@@ -160,39 +181,117 @@ class SamplingMethod(Protocol):
         number_samples: int,
         rng: np.random.Generator,
         **options: object,
-    ) -> object: ...
+    ) -> object:
+        """Generate the requested number of sample-major points inside a box."""
+        ...
 
 
 @runtime_checkable
 class CandidateRegion(Protocol):
-    """Portable geometry protocol shared by all component candidate regions."""
+    """Portable geometry protocol shared by component candidate regions.
+
+    ``bounds`` is the immutable outer design domain, while ``sampling_box`` is
+    a possibly tighter proposal box.  ``measure`` may be ``None`` when no
+    candidate geometry has yet been generated.  ``active_design`` returns
+    retained inside evidence with shape ``(n_active, dimension)``.
+    """
 
     @property
-    def bounds(self) -> Box: ...
+    def bounds(self) -> Box:
+        """Return the immutable outer design-space box.
+
+        Returns
+        -------
+        Box
+            Lower and upper limits shared by all geometry in the region.
+        """
+        ...
 
     @property
-    def sampling_box(self) -> Box: ...
+    def sampling_box(self) -> Box:
+        """Return the box from which new candidate points should be sampled.
+
+        Returns
+        -------
+        Box
+            Proposal limits, which may be tighter than :attr:`bounds`.
+        """
+        ...
 
     @property
-    def measure(self) -> float | None: ...
+    def measure(self) -> float | None:
+        """Return the region's geometric measure when available.
+
+        Returns
+        -------
+        float | None
+            Region volume, or ``None`` when it has not been computed.
+        """
+        ...
 
     @property
-    def active_design(self) -> FloatArray: ...
+    def active_design(self) -> FloatArray:
+        """Return retained design points classified inside the region.
 
-    def classify(self, samples: object) -> RegionClassification: ...
+        Returns
+        -------
+        FloatArray
+            Inside evidence with shape ``(n_active, dimension)``.
+        """
+        ...
 
-    def expanded(self, growth_rate: float) -> Self: ...
+    def classify(self, samples: object) -> RegionClassification:
+        """Classify sample rows against the candidate-region geometry.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+
+        Returns
+        -------
+        RegionClassification
+            Inclusive membership mask and nonpositive-inside score for each row.
+        """
+        ...
+
+    def expanded(self, growth_rate: float) -> Self:
+        """Return a copy whose geometry is expanded within ``bounds``.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Nonnegative fractional or absolute growth amount defined by the
+            concrete region type.
+
+        Returns
+        -------
+        Self
+            New immutable region expanded within its design bounds.
+        """
+        ...
 
 
 @dataclass(frozen=True, slots=True)
 class RegionDefinition:
-    """Samples and membership/shape labels retained as region evidence."""
+    """Samples and membership/shape labels retained as region evidence.
+
+    Parameters
+    ----------
+    samples : array-like, shape (n_samples, dimension)
+        Finite evaluated or constructed points.
+    is_inside : array-like of bool, shape (n_samples,)
+        Region-membership evidence.
+    is_shape : array-like of bool, optional
+        Rows defining the boundary.  Defaults to ``is_inside``.
+    """
 
     samples: FloatArray
     is_inside: BoolArray
     is_shape: BoolArray | None = None
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         samples = np.asarray(self.samples, dtype=float)
         inside = np.asarray(self.is_inside, dtype=bool)
         if samples.ndim != 2 or inside.shape != (samples.shape[0],):
@@ -207,7 +306,24 @@ class RegionDefinition:
 
 @dataclass(frozen=True, slots=True)
 class BoundingBoxRegion:
-    """Axis-aligned candidate region bounded by a containing design space."""
+    """Axis-aligned candidate region bounded by a containing design space.
+
+    ``box=None`` denotes an uninitialized region and classifies every in-shape
+    point as inside.  ``sampling_box_slack`` interpolates the strict candidate
+    bounds toward relaxed evidence/design bounds: zero is tight and one is
+    maximally relaxed.
+
+    Attributes
+    ----------
+    bounds : Box
+        Immutable outer design bounds.
+    box : Box | None
+        Current axis-aligned candidate bounds; ``None`` means uninitialized.
+    definition : RegionDefinition | None
+        Retained region evidence; ``None`` means not yet generated.
+    sampling_box_slack : float
+        Fraction used to relax the tight evidence box toward outer bounds.
+    """
 
     bounds: Box
     box: Box | None = None
@@ -215,6 +331,7 @@ class BoundingBoxRegion:
     sampling_box_slack: float = 0.0
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
         if not 0 <= self.sampling_box_slack <= 1:
             raise ValueError("sampling_box_slack must lie in [0, 1]")
@@ -232,6 +349,13 @@ class BoundingBoxRegion:
 
     @property
     def sampling_box(self) -> Box:
+        """Return the proposal box interpolated by sampling-box slack.
+
+        Returns
+        -------
+        Box
+            Axis-aligned proposal limits in design-variable order.
+        """
         if self.box is None:
             return self.bounds
         if self.definition is None:
@@ -249,10 +373,24 @@ class BoundingBoxRegion:
 
     @property
     def measure(self) -> float | None:
+        """Return candidate hypervolume, or ``None`` before generation.
+
+        Returns
+        -------
+        float | None
+            Geometric measure, or ``None`` when no measure is available.
+        """
         return None if self.box is None else float(np.prod(self.box.lengths))
 
     @property
     def active_design(self) -> FloatArray:
+        """Return retained inside definition points.
+
+        Returns
+        -------
+        FloatArray
+            Retained inside evidence with shape ``(n_active, dimension)``.
+        """
         if self.definition is None:
             return np.empty((0, self.bounds.dimension), dtype=float)
         return self.definition.samples[self.definition.is_inside]
@@ -266,6 +404,27 @@ class BoundingBoxRegion:
         *,
         sampling_box_slack: float = 0.0,
     ) -> BoundingBoxRegion:
+        """Fit the tight bounding box of labeled inside samples.
+
+        Parameters are sample-major and ``is_inside`` must align by row.  At
+        least one inside sample is required.
+
+        Parameters
+        ----------
+        bounds : Box
+            Lower and upper design bounds.
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object
+            Boolean membership label for each sample row.
+        sampling_box_slack : float
+            Fraction used to relax the tight evidence box toward outer bounds.
+
+        Returns
+        -------
+        BoundingBoxRegion
+            Region fitted to the supplied sample classifications.
+        """
         points = _points(samples, bounds.dimension)
         labels = np.asarray(is_inside, dtype=bool)
         if labels.shape != (points.shape[0],):
@@ -290,7 +449,21 @@ class BoundingBoxRegion:
         samples: object,
         is_inside: object | None = None,
     ) -> BoundingBoxRegion:
-        """Replace the definition from labeled samples, preserving options."""
+        """Replace the definition from labeled samples, preserving options.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+
+        Returns
+        -------
+        BoundingBoxRegion
+            New region generated from the supplied samples and trimming cuts.
+        """
 
         points = _points(samples, self.bounds.dimension)
         labels = (
@@ -310,7 +483,21 @@ class BoundingBoxRegion:
         samples: object,
         is_inside: object | None = None,
     ) -> BoundingBoxRegion:
-        """Compatibility spelling for :meth:`generated`."""
+        """Compatibility spelling for :meth:`generated`.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+
+        Returns
+        -------
+        BoundingBoxRegion
+            Candidate-space record containing the generated region and diagnostics.
+        """
 
         return self.generated(samples, is_inside)
 
@@ -320,12 +507,40 @@ class BoundingBoxRegion:
         is_inside: object | None = None,
         trimming_information: object | None = None,
     ) -> BoundingBoxRegion:
-        """Replace the definition with a region generated from the samples."""
+        """Replace the definition, following the base-region lifecycle.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+        trimming_information : object | None
+            Structured trimming information consumed by ``update_candidate_space``.
+
+        Returns
+        -------
+        BoundingBoxRegion
+            Newly generated immutable region fitted to the supplied samples.
+        """
 
         del trimming_information
         return self.generated(samples, is_inside)
 
     def classify(self, samples: object) -> RegionClassification:
+        """Classify points against the fitted box, inclusively.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+
+        Returns
+        -------
+        RegionClassification
+            Box-membership mask and signed boundary score for each sample row.
+        """
         points = _points(samples, self.bounds.dimension)
         if self.box is None:
             return RegionClassification(
@@ -336,6 +551,18 @@ class BoundingBoxRegion:
         return RegionClassification(inside, score)
 
     def expanded(self, growth_rate: float) -> BoundingBoxRegion:
+        """Grow the fitted box by a fraction of full design-domain widths.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Nonnegative expansion amount interpreted by the concrete region type.
+
+        Returns
+        -------
+        BoundingBoxRegion
+            New immutable region expanded within its design bounds.
+        """
         from .box import grow_box
 
         if self.box is None:
@@ -347,7 +574,34 @@ class BoundingBoxRegion:
 
 @dataclass(frozen=True, slots=True)
 class ConvexHullRegion:
-    """Convex candidate region represented by vertices and facet equations."""
+    """Convex candidate region represented by vertices and facet equations.
+
+    Facet rows follow SciPy's ``normal @ point + offset <= 0`` convention.
+    ``vertices/equations/volume=None`` together denote an uninitialized region.
+    When ``normalize_variables`` is true, fitting occurs in unit-domain
+    coordinates but stored equations are transformed back to physical space.
+
+    Attributes
+    ----------
+    bounds : Box
+        Immutable outer design bounds.
+    vertices : FloatArray | None
+        Row-aligned collection of vertices.
+    equations : FloatArray | None
+        Hull half-space equations with shape ``(n_facets, dimension + 1)``.
+    volume : float | None
+        Convex-hull volume, or ``None`` when no full-dimensional hull exists.
+    definition : RegionDefinition | None
+        Retained region evidence; ``None`` means not yet generated.
+    sampling_box_slack : float
+        Fraction used to relax the tight evidence box toward outer bounds.
+    normalize_variables : bool
+        If true, fit the hull in unit-domain coordinates before transforming
+        its facet equations back to physical design coordinates.
+    normalize_growth_direction : bool
+        If true, scale vertex-to-center directions by the design-domain widths
+        before normalizing hull-growth directions.
+    """
 
     bounds: Box
     vertices: FloatArray | None = None
@@ -359,6 +613,7 @@ class ConvexHullRegion:
     normalize_growth_direction: bool = False
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
         if not 0 <= self.sampling_box_slack <= 1:
             raise ValueError("sampling_box_slack must lie in [0, 1]")
@@ -400,6 +655,30 @@ class ConvexHullRegion:
         normalize_variables: bool = False,
         normalize_growth_direction: bool = False,
     ) -> ConvexHullRegion:
+        """Fit a full-dimensional convex hull to labeled inside samples.
+
+        Parameters
+        ----------
+        bounds : Box
+            Lower and upper design bounds.
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object
+            Boolean membership mask with exactly one entry per sample row.
+        sampling_box_slack : float
+            Fraction used to relax the tight evidence box toward outer bounds.
+        normalize_variables : bool
+            If true, fit the hull in unit-domain coordinates before transforming
+            its facet equations back to physical design coordinates.
+        normalize_growth_direction : bool
+            If true, scale vertex-to-center directions by the design-domain
+            widths before normalizing hull-growth directions.
+
+        Returns
+        -------
+        ConvexHullRegion
+            Fitted hull and retained labeled evidence.
+        """
         points = _points(samples, bounds.dimension)
         labels = np.asarray(is_inside, dtype=bool)
         if labels.shape != (points.shape[0],):
@@ -433,6 +712,13 @@ class ConvexHullRegion:
 
     @property
     def sampling_box(self) -> Box:
+        """Return a slack-relaxed box around the active hull evidence.
+
+        Returns
+        -------
+        Box
+            Axis-aligned proposal limits around the retained hull evidence.
+        """
         if self.vertices is None:
             return self.bounds
         if self.definition is not None:
@@ -448,10 +734,24 @@ class ConvexHullRegion:
 
     @property
     def measure(self) -> float | None:
+        """Return hull volume, or ``None`` for an uninitialized region.
+
+        Returns
+        -------
+        float | None
+            Geometric measure, or ``None`` when no measure is available.
+        """
         return self.volume
 
     @property
     def active_design(self) -> FloatArray:
+        """Return retained inside definition points.
+
+        Returns
+        -------
+        FloatArray
+            Retained inside evidence with shape ``(n_active, dimension)``.
+        """
         if self.definition is None:
             return np.empty((0, self.bounds.dimension), dtype=float)
         return self.definition.samples[self.definition.is_inside]
@@ -461,7 +761,21 @@ class ConvexHullRegion:
         samples: object,
         is_inside: object | None = None,
     ) -> ConvexHullRegion:
-        """Replace the convex-hull definition while preserving options."""
+        """Replace the convex-hull definition while preserving options.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+
+        Returns
+        -------
+        ConvexHullRegion
+            New region generated from the supplied samples and trimming cuts.
+        """
 
         points = _points(samples, self.bounds.dimension)
         labels = (
@@ -483,7 +797,21 @@ class ConvexHullRegion:
         samples: object,
         is_inside: object | None = None,
     ) -> ConvexHullRegion:
-        """Compatibility spelling for :meth:`generated`."""
+        """Compatibility spelling for :meth:`generated`.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+
+        Returns
+        -------
+        ConvexHullRegion
+            Candidate-space record containing the generated region and diagnostics.
+        """
 
         return self.generated(samples, is_inside)
 
@@ -493,12 +821,40 @@ class ConvexHullRegion:
         is_inside: object | None = None,
         trimming_information: object | None = None,
     ) -> ConvexHullRegion:
-        """Replace the definition with a region generated from the samples."""
+        """Replace the definition, following the base-region lifecycle.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+        trimming_information : object | None
+            Structured trimming information consumed by ``update_candidate_space``.
+
+        Returns
+        -------
+        ConvexHullRegion
+            Newly generated immutable hull fitted to the supplied samples.
+        """
 
         del trimming_information
         return self.generated(samples, is_inside)
 
     def classify(self, samples: object) -> RegionClassification:
+        """Classify points by the maximum signed facet violation.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+
+        Returns
+        -------
+        RegionClassification
+            Hull-membership mask and maximum half-space residual per row.
+        """
         points = _points(samples, self.bounds.dimension)
         if self.equations is None:
             return RegionClassification(
@@ -510,6 +866,18 @@ class ConvexHullRegion:
         return RegionClassification(score <= 10 * np.finfo(float).eps, score)
 
     def expanded(self, growth_rate: float) -> ConvexHullRegion:
+        """Move hull vertices outward, clip to bounds, and refit the hull.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Nonnegative expansion amount interpreted by the concrete region type.
+
+        Returns
+        -------
+        ConvexHullRegion
+            New immutable region expanded within its design bounds.
+        """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
         if self.vertices is None:
@@ -559,13 +927,28 @@ class ConvexHullRegion:
 
 @dataclass(frozen=True, slots=True)
 class PlanarCut:
-    """One normalized inward-facing half-space cut."""
+    """One normalized inward-facing half-space cut.
+
+    A point is inside when ``point @ direction >= threshold``, where
+    ``direction = inward_normal / normalization``.  All vectors have shape
+    ``(dimension,)``; near-zero normalization entries are replaced by one.
+
+    Attributes
+    ----------
+    anchor : FloatArray
+        Point on the cutting plane with shape ``(dimension,)``.
+    inward_normal : FloatArray
+        Plane normal directed toward the retained half-space.
+    normalization : FloatArray
+        Per-dimension scale factors used when evaluating signed distances.
+    """
 
     anchor: FloatArray
     inward_normal: FloatArray
     normalization: FloatArray
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         anchor = np.asarray(self.anchor, dtype=float)
         normal = np.asarray(self.inward_normal, dtype=float)
         normalization = np.asarray(self.normalization, dtype=float)
@@ -578,13 +961,25 @@ class PlanarCut:
 
     @property
     def direction(self) -> FloatArray:
-        """Return the scaled inward direction used by the half-space test."""
+        """Return the scaled inward direction used by the half-space test.
+
+        Returns
+        -------
+        FloatArray
+            Normalized cut direction pointing away from the removed corner.
+        """
 
         return self.inward_normal / self.normalization
 
     @property
     def threshold(self) -> float:
-        """Return the threshold in ``point @ direction >= threshold`` form."""
+        """Return the threshold in ``point @ direction >= threshold`` form.
+
+        Returns
+        -------
+        float
+            Signed threshold used by the corner-cut half-space test.
+        """
 
         return float(self.anchor @ self.direction)
 
@@ -603,6 +998,24 @@ def prune_planar_cuts(
     Parallel half-spaces are reduced analytically. When ``detailed`` is true,
     a bounded linear program checks whether each remaining half-space can be
     violated while satisfying every other one.
+
+    Parameters
+    ----------
+    cuts : sequence of PlanarCut
+        Candidate half-spaces in a common dimension.
+    bounds : Box
+        Bounded domain used by the redundancy linear programs.
+    parallel_tolerance, redundancy_tolerance : float
+        Nonnegative numerical tolerances.
+    detailed : bool, default=True
+        Enable bounded geometric redundancy checks after parallel pruning.
+    digit_rounding : int, optional
+        Decimal rounding applied for compatibility before comparison.
+
+    Returns
+    -------
+    tuple of PlanarCut
+        Nonzero, nondominated cuts in stable input-derived order.
     """
 
     if parallel_tolerance < 0 or redundancy_tolerance < 0:
@@ -705,7 +1118,66 @@ def _detailed_planar_prune(
 
 @dataclass(frozen=True, slots=True)
 class PlanarRegion:
-    """Candidate region formed by a design box and a sequence of planar cuts."""
+    """Candidate region formed by a design box and planar half-space cuts.
+
+    The region is the intersection of ``bounds``, retained-definition bounds,
+    and every :class:`PlanarCut`.  ``definition=None`` denotes an uninitialized
+    region.  ``measure`` is a deterministic Monte Carlo estimate (local seed
+    zero), not an analytic polytope volume.  Redundancy options control cheap
+    parallel pruning and periodic detailed projection checks during immutable
+    update/growth operations.
+
+    Attributes
+    ----------
+    bounds : Box
+        Immutable outer design bounds.
+    cuts : tuple[PlanarCut, ...]
+        Selected or accumulated planar/corner cuts in component order.
+    definition : RegionDefinition | None
+        Retained region evidence; ``None`` means not yet generated.
+    tolerance : float | None
+        Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+    measure_samples : int | None
+        Monte Carlo sample count for measure estimation; ``None`` disables estimation.
+    sampling_bounds : Box | None
+        Axis-aligned lower and upper limits in design-variable order.
+    normalize_growth_direction : bool
+        If true, scale position-based growth directions by the design-domain
+        widths before Euclidean normalization.
+    check_redundant_trimming_growth : bool
+        If true, prune parallel and geometrically redundant cuts after moving
+        them during :meth:`expanded`.
+    check_redundant_trimming_update : bool
+        If true, honor ``prune_redundant`` during :meth:`updated`; if false,
+        append cuts without update-time redundancy pruning.
+    check_duplicate_points_growth : bool
+        If true, remove duplicate evidence rows after generating grown points
+        and cut anchors.
+    check_duplicate_points_update : bool
+        If true, remove duplicate evidence rows after merging an update with
+        prior samples and cut anchors.
+    check_redundancy_cadence : int
+        Number of update-time pruning events between detailed redundancy
+        checks; the counter resets after each detailed-check opportunity.
+    perform_detailed_redundancy_check : bool
+        If true, run geometric point-to-plane redundancy pruning after the
+        cheap cut checks when growth or cadence permits it.
+    use_only_other_anchors_in_redundancy_check : bool
+        If true, use cut anchors rather than all retained evidence as movable
+        points in the detailed redundancy check.
+    measure_estimation_factor : int
+        Multiplier used to derive the measure-estimation sample count.
+    redundancy_digit_rounding_tolerance : int
+        Numerical tolerance used for redundancy digit rounding comparisons.
+    growth_direction_type : str
+        Strategy identifier selecting the growth direction type behavior.
+    compute_variant_score : bool
+        Finite scalar or row-aligned score used for ranking candidates.
+    redundancy_batch_size : int
+        Nonnegative count controlling redundancy batch size.
+    redundancy_check_count : int
+        Nonnegative count controlling redundancy check count.
+    """
 
     bounds: Box
     cuts: tuple[PlanarCut, ...] = ()
@@ -729,6 +1201,7 @@ class PlanarRegion:
     redundancy_check_count: int = 0
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
         if self.tolerance is not None and (not np.isfinite(self.tolerance) or self.tolerance < 0):
             raise ValueError("tolerance must be finite and nonnegative or None")
@@ -786,6 +1259,13 @@ class PlanarRegion:
 
     @property
     def sampling_box(self) -> Box:
+        """Return explicit sampling bounds or the tight definition box.
+
+        Returns
+        -------
+        Box
+            Explicit proposal limits, or bounds inferred from retained evidence.
+        """
         if self.sampling_bounds is not None:
             return self.sampling_bounds
         if self.definition is None:
@@ -794,12 +1274,26 @@ class PlanarRegion:
 
     @property
     def active_design(self) -> FloatArray:
+        """Return retained definition points currently classified inside.
+
+        Returns
+        -------
+        FloatArray
+            Retained inside evidence with shape ``(n_active, dimension)``.
+        """
         if self.definition is None:
             return np.empty((0, self.bounds.dimension), dtype=float)
         return self.definition.samples[self.definition.is_inside]
 
     @property
     def measure(self) -> float | None:
+        """Estimate region volume, or return ``None`` before generation.
+
+        Returns
+        -------
+        float | None
+            Geometric measure, or ``None`` when no measure is available.
+        """
         if self.definition is None:
             return None
         # A deterministic local generator makes querying measure side-effect free.
@@ -825,6 +1319,27 @@ class PlanarRegion:
         *,
         distance_to_plane_tolerance: float | None = None,
     ) -> RegionClassification:
+        """Classify sample-major points against cuts and optional tight bounds.
+
+        ``distance_to_plane_tolerance`` is a nonnegative additive tolerance in
+        projected plane coordinates.  If omitted, the configured tolerance or
+        a scale-aware floating-point tolerance is used.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        include_bounding_box : bool
+            If true, also restrict membership to the tight box around retained
+            definition evidence; if false, apply only outer bounds and cuts.
+        distance_to_plane_tolerance : float | None
+            Numerical tolerance used for distance to plane comparisons.
+
+        Returns
+        -------
+        RegionClassification
+            Planar-cut membership mask and worst cut residual per sample row.
+        """
         points = _points(samples, self.bounds.dimension)
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
         if self.definition is None and not self.cuts:
@@ -885,8 +1400,23 @@ class PlanarRegion:
         samples: object,
         trimming_information: Sequence[PlanarCut] | None = None,
     ) -> PlanarRegion:
-        """Generate a complete immutable definition from samples and planar cuts."""
+        """Append cuts/evidence and return a pruned immutable region.
 
+        New evidence is combined with prior definition samples and cut anchors.
+        ``redundancy_check_count`` tracks cadence for detailed checks.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        trimming_information : Sequence[PlanarCut] | None
+            Structured trimming information consumed by ``generated``.
+
+        Returns
+        -------
+        PlanarRegion
+            New region generated from the supplied samples and trimming cuts.
+        """
         points = _points(samples, self.bounds.dimension)
         cuts = () if trimming_information is None else tuple(trimming_information)
         provisional = replace(
@@ -905,7 +1435,20 @@ class PlanarRegion:
         samples: object,
         trimming_information: Sequence[PlanarCut] | None = None,
     ) -> PlanarRegion:
-        """Compatibility spelling for :meth:`generated`."""
+        """Compatibility spelling for :meth:`generated`.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        trimming_information : Sequence[PlanarCut] | None
+            Structured trimming information consumed by ``generate_candidate_space``.
+
+        Returns
+        -------
+        PlanarRegion
+            Candidate-space record containing the generated region and diagnostics.
+        """
 
         return self.generated(samples, trimming_information)
 
@@ -915,7 +1458,23 @@ class PlanarRegion:
         is_inside: object | None = None,
         trimming_information: Sequence[PlanarCut] | None = None,
     ) -> PlanarRegion:
-        """Update samples and cuts while preserving the immutable lifecycle."""
+        """Update samples and cuts while preserving the immutable lifecycle.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Compatibility argument ignored by planar updates; all supplied
+            sample rows become inside evidence.
+        trimming_information : Sequence[PlanarCut] | None
+            Structured trimming information consumed by ``update_candidate_space``.
+
+        Returns
+        -------
+        PlanarRegion
+            New immutable region containing the supplied cuts and sample evidence.
+        """
 
         del is_inside
         points = _points(samples, self.bounds.dimension)
@@ -933,6 +1492,28 @@ class PlanarRegion:
         redundancy_tolerance: float = 1e-10,
         detailed_redundancy: bool = True,
     ) -> PlanarRegion:
+        """Return a planar region with new cuts and refreshed evidence.
+
+        Parameters
+        ----------
+        cuts : Sequence[PlanarCut]
+            Selected or accumulated planar/corner cuts in component order.
+        definition : RegionDefinition | None
+            Evidence associated with the new cuts; ``None`` supplies no new points.
+        prune_redundant : bool
+            Whether to discard cuts made redundant by the combined geometry.
+        parallel_tolerance : float
+            Absolute tolerance used to identify parallel planar cuts.
+        redundancy_tolerance : float
+            Numerical feasibility tolerance used by redundancy checks.
+        detailed_redundancy : bool
+            Whether cadence-triggered pruning may run the detailed check.
+
+        Returns
+        -------
+        PlanarRegion
+            Immutable region containing the retained cuts and merged evidence.
+        """
         combined = self.cuts + tuple(cuts)
         new_points = (
             np.empty((0, self.bounds.dimension), dtype=float)
@@ -985,6 +1566,18 @@ class PlanarRegion:
         return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
 
     def expanded(self, growth_rate: float) -> PlanarRegion:
+        """Move cuts and evidence outward within the immutable design bounds.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Nonnegative expansion amount interpreted by the concrete region type.
+
+        Returns
+        -------
+        PlanarRegion
+            New immutable region expanded within its design bounds.
+        """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
         if self.definition is None:
@@ -1086,7 +1679,20 @@ class PlanarRegion:
         tolerance: float = 1e-9,
         fixed_variables: object | None = None,
     ) -> tuple[FloatArray, IntArray, float | None]:
-        """Reconstruct the clipped convex region, optionally at a fixed slice."""
+        """Reconstruct the clipped convex region, optionally at a fixed slice.
+
+        Parameters
+        ----------
+        tolerance : float
+            Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+        fixed_variables : object | None
+            Optional variable values used to lift a lower-dimensional hull.
+
+        Returns
+        -------
+        tuple[FloatArray, IntArray, float | None]
+            Convex hull of retained evidence, or ``None`` when it is undefined.
+        """
 
         if self.definition is None:
             return (
@@ -1157,19 +1763,42 @@ class PlanarRegion:
         tolerance: float = 1e-9,
         fixed_variables: object | None = None,
     ) -> tuple[FloatArray, IntArray, float | None]:
-        """Compatibility spelling for :meth:`convex_hull`."""
+        """Compatibility spelling for :meth:`convex_hull`.
+
+        Parameters
+        ----------
+        tolerance : float
+            Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+        fixed_variables : object | None
+            Optional variable values used to lift a lower-dimensional hull.
+
+        Returns
+        -------
+        tuple[FloatArray, IntArray, float | None]
+            Hull vertices, remapped simplex indices, and geometric measure;
+            the measure is ``None`` when unavailable.
+        """
 
         return self.convex_hull(tolerance, fixed_variables)
 
 
 @dataclass(frozen=True, slots=True)
 class CornerCut:
-    """Axis-aligned corner-removal anchor and orientation."""
+    """Axis-aligned corner-removal anchor and orientation.
+
+    Attributes
+    ----------
+    anchor : FloatArray
+        Removed-corner anchor with shape ``(dimension,)``.
+    corner_direction : BoolArray
+        Boolean per-axis direction mask identifying the removed orthant.
+    """
 
     anchor: FloatArray
     corner_direction: BoolArray
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         anchor = np.asarray(self.anchor, dtype=float)
         direction = np.asarray(self.corner_direction, dtype=bool)
         if anchor.ndim != 1 or direction.shape != anchor.shape:
@@ -1179,7 +1808,13 @@ class CornerCut:
 
     @property
     def signed_anchor(self) -> FloatArray:
-        """Return the threshold after orienting every corner toward positive infinity."""
+        """Return the threshold after orienting every corner toward positive infinity.
+
+        Returns
+        -------
+        FloatArray
+            Anchor coordinates multiplied by the cut direction signs.
+        """
 
         return np.where(self.corner_direction, self.anchor, -self.anchor)
 
@@ -1189,7 +1824,20 @@ def prune_corner_cuts(
     *,
     tolerance: float = 1e-10,
 ) -> tuple[CornerCut, ...]:
-    """Remove duplicate or dominated corner orthants while preserving order."""
+    """Remove duplicate or dominated corner orthants while preserving order.
+
+    Parameters
+    ----------
+    cuts : Sequence[CornerCut]
+        Selected or accumulated planar/corner cuts in component order.
+    tolerance : float
+        Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+
+    Returns
+    -------
+    tuple[CornerCut, ...]
+        Nonredundant corner cuts in stable input order.
+    """
 
     if tolerance < 0:
         raise ValueError("tolerance must be nonnegative")
@@ -1295,7 +1943,67 @@ def _detach_corner_cuts(
 
 @dataclass(frozen=True, slots=True)
 class CornerRemovalRegion:
-    """Candidate region formed by removing oriented corner boxes."""
+    """Candidate region formed by removing oriented corner orthants.
+
+    Each :class:`CornerCut` anchor and Boolean direction identifies one open
+    corner to remove.  The retained region also intersects the design bounds
+    and, by default, the tight definition box.  ``measure`` is a deterministic
+    Monte Carlo estimate.  ``definition=None`` denotes an uninitialized region.
+
+    Attributes
+    ----------
+    bounds : Box
+        Immutable outer design bounds.
+    cuts : tuple[CornerCut, ...]
+        Selected or accumulated planar/corner cuts in component order.
+    definition : RegionDefinition | None
+        Retained region evidence; ``None`` means not yet generated.
+    measure_samples : int | None
+        Monte Carlo sample count for measure estimation; ``None`` disables estimation.
+    sampling_bounds : Box | None
+        Axis-aligned lower and upper limits in design-variable order.
+    detach_tolerance : float
+        Numerical tolerance used for detach comparisons.
+    include_anchors_in_shape_definition : bool
+        If true, mark evidence rows equal to corner-cut anchors as boundary
+        shape rows in addition to coordinate extrema.
+    normalize_growth_direction : bool
+        If true, scale evidence and anchor-growth calculations by the
+        design-domain widths before computing directions.
+    growth_direction_type : str
+        Strategy identifier selecting the growth direction type behavior.
+    check_redundant_trimming_growth : bool
+        If true, prune dominated, duplicate, and optionally geometrically
+        redundant corner cuts after moving their anchors during growth.
+    check_redundant_trimming_update : bool
+        If true, honor ``prune_redundant`` during :meth:`updated`; if false,
+        append corner cuts without update-time redundancy pruning.
+    check_duplicate_points_growth : bool
+        If true, remove duplicate evidence rows after adding positively and
+        negatively grown points and corner anchors.
+    check_duplicate_points_update : bool
+        If true, remove duplicate evidence rows after merging an update with
+        prior samples and corner anchors.
+    check_redundancy_cadence : int
+        Number of update-time pruning events between detailed corner-cut
+        checks; the counter resets after each detailed check.
+    redundancy_batch_size : int
+        Nonnegative count controlling redundancy batch size.
+    perform_detailed_redundancy_check : bool
+        If true, run geometric corner-cut redundancy pruning after the cheap
+        checks when growth or cadence permits it.
+    use_only_other_anchors_in_redundancy_check : bool
+        If true, use corner anchors rather than all retained evidence as
+        movable points in the detailed redundancy check.
+    measure_estimation_factor : int
+        Multiplier used to derive the measure-estimation sample count.
+    use_3d_operations : bool
+        Whether three-dimensional vectorized corner operations are enabled.
+    compute_variant_score : bool
+        Finite scalar or row-aligned score used for ranking candidates.
+    redundancy_check_count : int
+        Nonnegative count controlling redundancy check count.
+    """
 
     bounds: Box
     cuts: tuple[CornerCut, ...] = ()
@@ -1320,6 +2028,7 @@ class CornerRemovalRegion:
     redundancy_check_count: int = 0
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
         if not np.isfinite(self.detach_tolerance) or self.detach_tolerance < 0:
             raise ValueError("detach_tolerance must be finite and nonnegative")
@@ -1374,6 +2083,13 @@ class CornerRemovalRegion:
 
     @property
     def sampling_box(self) -> Box:
+        """Return explicit sampling bounds or the tight definition box.
+
+        Returns
+        -------
+        Box
+            Explicit proposal limits, or bounds inferred from retained evidence.
+        """
         if self.sampling_bounds is not None:
             return self.sampling_bounds
         if self.definition is None:
@@ -1382,6 +2098,13 @@ class CornerRemovalRegion:
 
     @property
     def active_design(self) -> FloatArray:
+        """Return retained definition points currently classified inside.
+
+        Returns
+        -------
+        FloatArray
+            Retained inside evidence with shape ``(n_active, dimension)``.
+        """
         active = (
             np.empty((0, self.bounds.dimension), dtype=float)
             if self.definition is None
@@ -1391,6 +2114,13 @@ class CornerRemovalRegion:
 
     @property
     def measure(self) -> float | None:
+        """Estimate region volume, or return ``None`` before generation.
+
+        Returns
+        -------
+        float | None
+            Geometric measure, or ``None`` when no measure is available.
+        """
         if self.definition is None:
             return None
         rng = np.random.default_rng(0)
@@ -1413,6 +2143,21 @@ class CornerRemovalRegion:
         samples: object,
         include_bounding_box: bool = True,
     ) -> RegionClassification:
+        """Classify points against removed corners and optional tight bounds.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        include_bounding_box : bool
+            If true, also restrict membership to the tight box around retained
+            definition evidence; if false, apply only outer bounds and cuts.
+
+        Returns
+        -------
+        RegionClassification
+            Corner-cut membership mask and worst cut residual per sample row.
+        """
         points = _points(samples, self.bounds.dimension)
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
         if self.definition is None and not self.cuts:
@@ -1466,8 +2211,20 @@ class CornerRemovalRegion:
         samples: object,
         trimming_information: Sequence[CornerCut] | None = None,
     ) -> CornerRemovalRegion:
-        """Generate a complete immutable definition from samples and corner cuts."""
+        """Append corner cuts/evidence and return a pruned immutable region.
 
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        trimming_information : Sequence[CornerCut] | None
+            Structured trimming information consumed by ``generated``.
+
+        Returns
+        -------
+        CornerRemovalRegion
+            New region generated from the supplied samples and trimming cuts.
+        """
         points = _points(samples, self.bounds.dimension)
         cuts = () if trimming_information is None else tuple(trimming_information)
         provisional = replace(
@@ -1491,7 +2248,20 @@ class CornerRemovalRegion:
         samples: object,
         trimming_information: Sequence[CornerCut] | None = None,
     ) -> CornerRemovalRegion:
-        """Compatibility spelling for :meth:`generated`."""
+        """Compatibility spelling for :meth:`generated`.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        trimming_information : Sequence[CornerCut] | None
+            Structured trimming information consumed by ``generate_candidate_space``.
+
+        Returns
+        -------
+        CornerRemovalRegion
+            Candidate-space record containing the generated region and diagnostics.
+        """
 
         return self.generated(samples, trimming_information)
 
@@ -1501,7 +2271,23 @@ class CornerRemovalRegion:
         is_inside: object | None = None,
         trimming_information: Sequence[CornerCut] | None = None,
     ) -> CornerRemovalRegion:
-        """Update samples and cuts while preserving the immutable lifecycle."""
+        """Update samples and cuts while preserving the immutable lifecycle.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Compatibility argument ignored by corner-removal updates; all
+            supplied sample rows become inside evidence.
+        trimming_information : Sequence[CornerCut] | None
+            Structured trimming information consumed by ``update_candidate_space``.
+
+        Returns
+        -------
+        CornerRemovalRegion
+            New immutable region containing the supplied corner cuts and evidence.
+        """
 
         del is_inside
         points = _points(samples, self.bounds.dimension)
@@ -1519,6 +2305,24 @@ class CornerRemovalRegion:
         prune_redundant: bool = True,
         redundancy_tolerance: float = 1e-10,
     ) -> CornerRemovalRegion:
+        """Return a corner-removal region with new cuts and evidence.
+
+        Parameters
+        ----------
+        cuts : Sequence[CornerCut]
+            Selected or accumulated planar/corner cuts in component order.
+        definition : RegionDefinition | None
+            Evidence associated with the new cuts; ``None`` supplies no new points.
+        prune_redundant : bool
+            Whether to discard dominated or duplicate corner cuts.
+        redundancy_tolerance : float
+            Numerical tolerance used when comparing corner cuts.
+
+        Returns
+        -------
+        CornerRemovalRegion
+            Immutable region containing the retained cuts and merged evidence.
+        """
         combined = self.cuts + tuple(cuts)
         new_points = (
             np.empty((0, self.bounds.dimension), dtype=float)
@@ -1576,6 +2380,18 @@ class CornerRemovalRegion:
         return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
 
     def expanded(self, growth_rate: float) -> CornerRemovalRegion:
+        """Move corner anchors and definition evidence outward within bounds.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Nonnegative expansion amount interpreted by the concrete region type.
+
+        Returns
+        -------
+        CornerRemovalRegion
+            New immutable region expanded within its design bounds.
+        """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
         if self.definition is None:
@@ -1691,16 +2507,34 @@ class CornerRemovalRegion:
 
 @dataclass(frozen=True, slots=True)
 class CombinedRegion:
-    """Cartesian product of independently indexed component regions."""
+    """Cartesian product of independently indexed component regions.
+
+    Coordinates are concatenated in ``regions`` order.  Bounds, sampling boxes,
+    and active design columns follow that same order; measure is the product of
+    component measures and is ``None`` if any component is uninitialized.
+
+    Attributes
+    ----------
+    regions : tuple[CandidateRegion, ...]
+        Candidate regions in component order.
+    """
 
     regions: tuple[CandidateRegion, ...]
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         if not self.regions:
             raise ValueError("regions must not be empty")
 
     @property
     def bounds(self) -> Box:
+        """Return concatenated component design bounds.
+
+        Returns
+        -------
+        Box
+            Axis-aligned box enclosing the represented region.
+        """
         return Box(
             np.concatenate([region.bounds.lower for region in self.regions]),
             np.concatenate([region.bounds.upper for region in self.regions]),
@@ -1708,6 +2542,13 @@ class CombinedRegion:
 
     @property
     def sampling_box(self) -> Box:
+        """Return concatenated component proposal bounds.
+
+        Returns
+        -------
+        Box
+            Cartesian-product proposal limits in component order.
+        """
         return Box(
             np.concatenate([region.sampling_box.lower for region in self.regions]),
             np.concatenate([region.sampling_box.upper for region in self.regions]),
@@ -1715,6 +2556,13 @@ class CombinedRegion:
 
     @property
     def measure(self) -> float | None:
+        """Return product measure or ``None`` if any component lacks one.
+
+        Returns
+        -------
+        float | None
+            Geometric measure, or ``None`` when no measure is available.
+        """
         measures = [region.measure for region in self.regions]
         if any(measure is None for measure in measures):
             return None
@@ -1722,9 +2570,32 @@ class CombinedRegion:
 
     @property
     def active_design(self) -> FloatArray:
+        """Return an empty full-width matrix because no joint evidence exists.
+
+        Component regions retain local evidence independently, so their rows
+        cannot be assumed to describe the same full design.  The combined
+        region therefore exposes no synthetic active designs.
+
+        Returns
+        -------
+        FloatArray
+            Empty array with shape ``(0, bounds.dimension)``.
+        """
         return np.empty((0, self.bounds.dimension), dtype=float)
 
     def classify(self, samples: object) -> RegionClassification:
+        """Classify concatenated designs by intersecting component decisions.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+
+        Returns
+        -------
+        RegionClassification
+            Conjunction of component memberships and worst component score per row.
+        """
         points = _points(samples, self.bounds.dimension)
         offsets = np.cumsum([0, *(region.bounds.dimension for region in self.regions)])
         results = [
@@ -1736,18 +2607,42 @@ class CombinedRegion:
         return RegionClassification(inside, score)
 
     def expanded(self, growth_rate: float) -> CombinedRegion:
+        """Expand every component region by the same growth rate.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Nonnegative expansion amount interpreted by the concrete region type.
+
+        Returns
+        -------
+        CombinedRegion
+            New immutable region expanded within its design bounds.
+        """
         return CombinedRegion(tuple(region.expanded(growth_rate) for region in self.regions))
 
 
 @dataclass(frozen=True, slots=True)
 class ComponentLayout:
-    """Validated disjoint zero-based indices for componentwise sampling."""
+    """Validated disjoint zero-based indices for componentwise sampling.
+
+    Attributes
+    ----------
+    indices : tuple[IntArray, ...]
+        Zero-based component-to-design index arrays.
+    dimension : int
+        Number of full-design variables.
+    require_complete : bool
+        If true, require component indices to cover every full-design variable
+        exactly once; if false, disjoint uncovered coordinates are allowed.
+    """
 
     indices: tuple[IntArray, ...]
     dimension: int
     require_complete: bool = True
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         converted = tuple(np.asarray(index, dtype=int).reshape(-1).copy() for index in self.indices)
         if not converted or any(index.size == 0 for index in converted):
             raise ValueError("each component must contain at least one index")
@@ -1767,7 +2662,23 @@ class ComponentLayout:
 
 @dataclass(frozen=True, slots=True)
 class SamplingResult:
-    """Generated feasible samples and padding-generation diagnostics."""
+    """Generated feasible samples and padding-generation diagnostics.
+
+    ``samples`` and ``padding_samples`` both have ``layout.dimension`` columns.
+    ``attempted_count`` counts generated proposals and ``batches`` counts
+    proposal batches or completed chains, depending on the sampler.
+
+    Attributes
+    ----------
+    samples : FloatArray
+        Sample-major values; rows index designs or observations.
+    padding_samples : FloatArray
+        Sample-major rejected or auxiliary padding designs.
+    attempted_count : int
+        Nonnegative count controlling attempted count.
+    batches : int
+        Ordered batches retained for downstream processing.
+    """
 
     samples: FloatArray
     padding_samples: FloatArray
@@ -1813,7 +2724,42 @@ def sample_all_feasible(
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
 ) -> SamplingResult:
-    """Rejection-sample complete designs feasible in every component region."""
+    """Rejection-sample complete designs feasible in every component region.
+
+    Parameters
+    ----------
+    regions : sequence of CandidateRegion
+        One region per component in ``layout``.
+    layout : ComponentLayout
+        Complete, disjoint zero-based variable partition.
+    number_samples : int
+        Required number of accepted complete designs.
+    rng : numpy.random.Generator
+        Generator used for every proposal.
+    maximum_padding : int, optional
+        Maximum rejected complete designs retained as padding; ``None`` keeps
+        all rejected rows encountered before the last accepted row.
+    maximum_batches : int, default=1000
+        Hard proposal-batch limit.
+    maximum_evaluations : int, optional
+        Hard proposal count; batches are not partially generated.
+    sample_design_space : bool, default=False
+        Sample full region bounds instead of tighter sampling boxes.
+    sampler : callable, optional
+        Proposal sampler returning ``(batch_size, layout.dimension)``.
+    sampling_method_options : mapping, optional
+        Scoped keyword arguments forwarded only to ``sampler``.
+
+    Returns
+    -------
+    SamplingResult
+        Accepted and rejected complete designs plus attempt diagnostics.
+
+    Raises
+    ------
+    RuntimeError
+        If limits are reached before collecting ``number_samples`` rows.
+    """
 
     if len(regions) != len(layout.indices):
         raise ValueError("region and component counts differ")
@@ -1885,7 +2831,52 @@ def sample_individual_feasible(
     sampling_method_options: Mapping[str, object] | None = None,
     require_complete_component_partition: bool = True,
 ) -> SamplingResult:
-    """Sample every component independently, then assemble complete designs."""
+    """Sample every component independently, then assemble complete designs.
+
+    Each component rejection-samples until it has ``number_samples`` rows;
+    accepted component rows are combined by row.  Padding rows combine rejected
+    component points, filling shorter components with fresh box proposals.
+
+    Parameters are equivalent to :func:`sample_all_feasible`, except
+    ``require_complete_component_partition`` may permit uncovered output
+    columns (which consequently remain ``NaN``).
+
+    Returns
+    -------
+    SamplingResult
+        Sample-major complete designs and assembled padding diagnostics.
+
+    Raises
+    ------
+    RuntimeError
+        If a component cannot supply enough feasible points within its limits.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    layout : ComponentLayout
+        Zero-based mapping from component to full-design coordinates.
+    number_samples : int
+        Number of feasible rows required from each component and therefore in
+        the assembled full-design sample matrix.
+    rng : np.random.Generator
+        Random generator whose state is advanced by stochastic operations.
+    maximum_padding : int | None
+        Count or limit controlling maximum padding.
+    maximum_batches : int
+        Count or limit controlling maximum batches.
+    maximum_evaluations : int | None
+        Count or limit controlling maximum evaluations.
+    sample_design_space : bool
+        Sample data or sampling control in sample-major convention.
+    sampler : SamplingMethod | None
+        Sample data or sampling control in sample-major convention.
+    sampling_method_options : Mapping[str, object] | None
+        Keyword options forwarded only to the sampling method.
+    require_complete_component_partition : bool
+        Component data in layout order.
+    """
 
     if len(regions) != len(layout.indices):
         raise ValueError("region and component counts differ")
@@ -1980,6 +2971,7 @@ def _sample_uniform(
     rng: np.random.Generator,
     **options: object,
 ) -> FloatArray:
+    """Draw uniform box samples and reject unsupported keyword options."""
     if options:
         unknown = ", ".join(sorted(options))
         raise ValueError(f"uniform sampler does not accept options: {unknown}")
@@ -1992,6 +2984,7 @@ def _validate_sampling_limits(
     maximum_batches: int,
     maximum_evaluations: int | None,
 ) -> None:
+    """Validate rejection-sampling counts and optional hard limits."""
     for value, name, minimum in (
         (number_samples, "number_samples", 0),
         (maximum_batches, "maximum_batches", 1),
@@ -2044,6 +3037,65 @@ def sample_set_hit_and_run(
     when no definition point is available, bounded rejection sampling locates a
     seed. Proposals are uniform along the current box chord and retained only
     when they lie in the candidate region.
+
+    Parameters
+    ----------
+    regions : sequence of CandidateRegion
+        One region per complete-layout component.
+    layout : ComponentLayout
+        Complete, disjoint variable partition.
+    number_samples : int
+        Number of final full designs.
+    rng : numpy.random.Generator
+        Generator for seeds, directions, chord positions, and selection.
+    number_chains, number_candidate_samples : int, optional
+        Alias controls for the candidate chain count; the latter takes
+        precedence and must be at least ``number_samples``.
+    steps_per_sample : int, default=3
+        Hit-and-run transitions per chain.
+    maximum_direction_attempts : int, default=100
+        Limit for finding each valid direction/proposal and any initial seed.
+    boundary_refinement_steps : int, default=8
+        Bisection iterations used by the default boundary locator.
+    sample_design_space : bool, default=False
+        If true, initialize and bound chains with each region's outer design
+        bounds instead of its potentially tighter sampling box.
+    direction_sampler : callable, optional
+        Direction sampler receiving a unit box, count, and generator. This is
+        the preferred name for the legacy ``sampler`` argument.
+    sampler : callable, optional
+        Legacy alias for ``direction_sampler``; supplying both raises an error.
+    sampling_method_options : mapping, optional
+        Legacy keyword options forwarded to the direction sampler.
+    direction_sampler_options : mapping, optional
+        Preferred keyword options forwarded to the direction sampler;
+        supplying both option mappings raises an error.
+    boundary_locator : callable, optional
+        Returns lower and upper signed chord distances for a region, current
+        point, unit direction, bounding box, and refinement-step count.
+    selection : {"max_distance", "random"}, default="max_distance"
+        Built-in policy for reducing candidate chains to requested samples.
+    selection_strategy : callable, optional
+        Custom selector returning ``number_samples`` distinct zero-based
+        indices into the candidate-chain rows.
+    region_limit_line_search_options : int, sequence, or mapping, optional
+        Compatibility form for overriding ``boundary_refinement_steps``.
+    selection_distance_options : sequence or mapping, optional
+        Name-value controls for maximum-distance selection, including
+        normalization, SciPy metric name, and metric keyword arguments.
+
+    Returns
+    -------
+    SamplingResult
+        Selected full designs, no padding rows, and proposal/chain diagnostics.
+
+    Raises
+    ------
+    RuntimeError
+        If no feasible seed can be found.
+    ValueError
+        If limits, layout, strategy options, or injected callback outputs are
+        invalid.
     """
 
     if (
@@ -2233,6 +3285,7 @@ def _region_chord(
     box: Box,
     refinement_steps: int,
 ) -> tuple[float, float]:
+    """Return normalized chord data for a candidate region."""
     with np.errstate(divide="ignore", invalid="ignore"):
         lower_t = np.where(
             direction > 0,
@@ -2248,6 +3301,18 @@ def _region_chord(
     chord_upper = float(np.min(upper_t))
 
     def inside_limit(limit: float) -> float:
+        """Return the signed scalar limit used by a region chord search.
+
+        Parameters
+        ----------
+        limit : float
+            Signed chord distance from the current point along the unit direction.
+
+        Returns
+        -------
+        float
+            Signed scalar distance to the active region boundary.
+        """
         endpoint = current + limit * direction
         if region.classify(endpoint[None, :]).is_inside[0]:
             return limit
@@ -2295,10 +3360,19 @@ def _selection_distance_config(
 
 
 def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
-    """Return all Boolean corner orientations for a nonnegative dimension."""
+    """Return all Boolean corner orientations for a nonnegative dimension.
+
+    Parameters
+    ----------
+    dimension : int
+        Nonnegative count controlling dimension.
+
+    Returns
+    -------
+    tuple[BoolArray, ...]
+        All sign vectors with shape ``(2**dimension, dimension)``.
+    """
 
     return tuple(
         np.asarray(values, dtype=bool) for values in product((False, True), repeat=dimension)
     )
-
-

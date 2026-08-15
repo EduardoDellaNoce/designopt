@@ -32,12 +32,23 @@ type BoolArray = NDArray[np.bool_]
 
 @dataclass(frozen=True, slots=True)
 class ClassificationPrediction:
-    """Boolean labels and finite signed distances from a decision boundary."""
+    """Predicted Boolean labels and signed decision-boundary distances.
+
+    Attributes
+    ----------
+    labels : ndarray of bool, shape (n_sample,)
+        Predicted class labels; ``True`` denotes a design satisfying selected
+        inclusive measure limits.
+    boundary_distance : ndarray of float, shape (n_sample,)
+        Finite classifier decision scores.  Values closest to zero are most
+        uncertain; their absolute scale is estimator dependent.
+    """
 
     labels: BoolArray
     boundary_distance: FloatArray
 
     def __post_init__(self) -> None:
+        """Normalize aligned label/score vectors and reject nonfinite scores."""
         labels = np.asarray(self.labels, dtype=bool).reshape(-1)
         distance = np.asarray(self.boundary_distance, dtype=float).reshape(-1)
         if distance.shape != labels.shape or np.any(~np.isfinite(distance)):
@@ -47,15 +58,46 @@ class ClassificationPrediction:
 
 
 class ClassificationModel(Protocol):
-    """Classifier retaining its training data and returning signed predictions."""
+    """Classifier protocol retaining sample-major data and signed predictions."""
 
     @property
-    def design_samples(self) -> FloatArray: ...
+    def design_samples(self) -> FloatArray:
+        """Return fitted finite designs with shape ``(n_sample, n_design)``.
+
+        Returns
+        -------
+        numpy.ndarray
+            Sample-major design matrix retained by the fitted classifier.
+        """
+        ...
 
     @property
-    def labels(self) -> BoolArray: ...
+    def labels(self) -> BoolArray:
+        """Return one stored Boolean class label per training design.
 
-    def predict(self, designs: FloatArray) -> ClassificationPrediction: ...
+        Returns
+        -------
+        numpy.ndarray
+            Boolean vector with shape ``(n_sample,)`` aligned with
+            :attr:`design_samples`.
+        """
+        ...
+
+    def predict(self, designs: FloatArray) -> ClassificationPrediction:
+        """Classify sample-major designs and return labels plus signed scores.
+
+        Parameters
+        ----------
+        designs : numpy.ndarray
+            Finite design matrix with shape ``(n_query, n_design)``.
+
+        Returns
+        -------
+        ClassificationPrediction
+            Boolean labels and finite signed decision scores for every query
+            row.
+        """
+        ...
 
 
 class ClassificationTrainer(Protocol):
@@ -67,12 +109,28 @@ class ClassificationTrainer(Protocol):
         labels: BoolArray,
         two_class_options: Mapping[str, object] | None,
         one_class_options: Mapping[str, object] | None,
-    ) -> ClassificationModel: ...
+    ) -> ClassificationModel:
+        """Fit and return a classifier using optional two-/one-class estimator options."""
+        ...
 
 
 @dataclass(slots=True)
 class SklearnSvmClassifier:
-    """Typed adapter around a locally imported sklearn SVC or OneClassSVM."""
+    """Typed adapter around a locally imported sklearn ``SVC`` or ``OneClassSVM``.
+
+    Attributes
+    ----------
+    estimator : sklearn-compatible estimator
+        Fitted estimator providing ``decision_function`` and, for two classes,
+        ``predict``.
+    design_samples : ndarray, shape (n_sample, n_design)
+        Copied finite training designs.
+    labels : ndarray of bool, shape (n_sample,)
+        Copied training labels.
+    one_class_label : bool, optional
+        Class represented by a one-class estimator; ``None`` selects normal
+        two-class prediction semantics.
+    """
 
     estimator: object
     design_samples: FloatArray
@@ -80,6 +138,7 @@ class SklearnSvmClassifier:
     one_class_label: bool | None = None
 
     def __post_init__(self) -> None:
+        """Validate/copy aligned training data and one-class label consistency."""
         samples = np.asarray(self.design_samples, dtype=np.float64)
         labels = np.asarray(self.labels, dtype=np.bool_).reshape(-1)
         if (
@@ -96,9 +155,34 @@ class SklearnSvmClassifier:
 
     @property
     def is_one_class(self) -> bool:
+        """Whether this adapter uses a one-class decision-function convention.
+
+        Returns
+        -------
+        bool
+            ``True`` when :attr:`one_class_label` identifies the sole class
+            represented during fitting.
+        """
         return self.one_class_label is not None
 
     def predict(self, designs: FloatArray) -> ClassificationPrediction:
+        """Classify finite sample-major designs using estimator decision scores.
+
+        Parameters
+        ----------
+        designs : numpy.ndarray
+            Query matrix with the same number of columns as the retained
+            training designs.
+
+        Returns
+        -------
+        ClassificationPrediction
+            One Boolean label and finite decision score per query row. For a
+            one-class fit, nonnegative scores select ``one_class_label``.
+
+        For one-class fits, a nonnegative score maps to ``one_class_label``;
+        otherwise sklearn's two-class prediction is converted to Boolean.
+        """
         samples = np.asarray(designs, dtype=float)
         if samples.ndim != 2 or samples.shape[1] != self.design_samples.shape[1]:
             raise ValueError("designs must match the classifier training dimension")
@@ -118,7 +202,30 @@ def train_svm_classifier(
     two_class_options: Mapping[str, object] | None = None,
     one_class_options: Mapping[str, object] | None = None,
 ) -> SklearnSvmClassifier:
-    """Train an optional sklearn SVM, including the one-class bootstrap case."""
+    """Train an optional sklearn SVM, including a one-class bootstrap case.
+
+    Parameters
+    ----------
+    design_samples : ndarray, shape (n_sample, n_design)
+        Finite training designs.
+    labels : array-like of bool, shape (n_sample,)
+        Desired inclusive-limit classification labels.
+    two_class_options, one_class_options : mapping, optional
+        Estimator keyword overrides for ``SVC`` and ``OneClassSVM``.
+
+    Returns
+    -------
+    SklearnSvmClassifier
+        Fitted adapter retaining copies of input data.  A uniform label vector
+        uses ``OneClassSVM`` and remembers which Boolean class it represents.
+
+    Raises
+    ------
+    ImportError
+        If the optional scikit-learn dependency is unavailable.
+    ValueError
+        If designs/labels are not finite aligned sample-major data.
+    """
 
     try:
         from sklearn.svm import SVC, OneClassSVM
@@ -153,6 +260,7 @@ def _default_classifier_trainer(
     two_class_options: Mapping[str, object] | None,
     one_class_options: Mapping[str, object] | None,
 ) -> ClassificationModel:
+    """Delegate to the native sklearn trainer while satisfying the protocol."""
     return train_svm_classifier(
         design_samples,
         labels,
@@ -163,7 +271,12 @@ def _default_classifier_trainer(
 
 @dataclass(frozen=True, slots=True)
 class SvmActiveLearningOptions:
-    """Configuration retained with an SVM active-learning result."""
+    """Validated immutable SVM active-learning configuration.
+
+    Integer controls set initial/batch sampling and duplicate retry budgets;
+    ``measure_choice`` selects performance or physical output columns, while
+    ``initial_region_growth`` expands a supplied initial sampling box.
+    """
 
     iterations: int = 30
     number_initial_evaluations: int = 10
@@ -174,6 +287,7 @@ class SvmActiveLearningOptions:
     duplicate_retry_multiplier: int = 10
 
     def __post_init__(self) -> None:
+        """Validate integer budgets, finite region growth, and measure selection."""
         for name, value, allow_zero in (
             ("iterations", self.iterations, True),
             ("number_initial_evaluations", self.number_initial_evaluations, False),
@@ -185,11 +299,7 @@ class SvmActiveLearningOptions:
             ),
             ("duplicate_retry_multiplier", self.duplicate_retry_multiplier, False),
         ):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, int)
-                or value < int(not allow_zero)
-            ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < int(not allow_zero):
                 qualifier = "nonnegative" if allow_zero else "positive"
                 raise ValueError(f"{name} must be a {qualifier} integer")
         if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
@@ -199,7 +309,12 @@ class SvmActiveLearningOptions:
 
 @dataclass(frozen=True, slots=True)
 class SvmActiveLearningIteration:
-    """One boundary-uncertainty selection and optional model update."""
+    """One uncertainty-ranked candidate batch and its optional model update.
+
+    Candidate uncertainty is absolute signed distance, so smaller values are
+    nearer the current classifier boundary.  Empty evaluated designs indicate
+    that no distinct replacement candidate was found.
+    """
 
     iteration: int
     model_before_update: ClassificationModel
@@ -215,7 +330,7 @@ class SvmActiveLearningIteration:
 
 @dataclass(frozen=True, slots=True)
 class SvmActiveLearningResult:
-    """Final classifier, accumulated labels, and complete iteration trace."""
+    """Final SVM classifier, accumulated data, reproducibility state, and trace."""
 
     model: ClassificationModel
     design_samples: FloatArray
@@ -236,7 +351,21 @@ def classify_designs(
     lower_limits: object = -np.inf,
     upper_limits: object = np.inf,
 ) -> BoolArray:
-    """Classify rows that lie inclusively within every measure limit."""
+    """Classify rows that lie inclusively within every measure limit.
+
+    Parameters
+    ----------
+    measures : array-like, shape (n_sample, n_measure)
+        Finite response values; a vector is interpreted as one measure.
+    lower_limits, upper_limits : scalar or array-like
+        Broadcastable inclusive limits. ``NaN`` is an unavailable-bound
+        sentinel and becomes ``-inf``/``+inf`` respectively.
+
+    Returns
+    -------
+    ndarray of bool, shape (n_sample,)
+        ``True`` only when all measure values satisfy both limits.
+    """
 
     values = np.asarray(measures, dtype=float)
     if values.ndim == 1:
@@ -256,12 +385,14 @@ def _append_optional(
     current: FloatArray | None,
     new: FloatArray | None,
 ) -> FloatArray | None:
+    """Append optional sample-major measures only when both histories exist."""
     if current is None or new is None:
         return None
     return np.vstack((current, new))
 
 
 def _is_existing(candidates: FloatArray, training: FloatArray) -> BoolArray:
+    """Return exact-row duplicate flags for candidates already in training data."""
     return np.asarray(
         [np.any(np.all(training == candidate, axis=1)) for candidate in candidates],
         dtype=bool,
@@ -296,6 +427,55 @@ def train_svm_active(
 
     The default trainer uses the optional scikit-learn extra. Supplying a
     ``classifier_trainer`` keeps the complete workflow dependency-neutral.
+
+    Parameters
+    ----------
+    bottom_up_mapping : BottomUpMapping or callable
+        Evaluates selected designs to performance/physical measure matrices.
+    design_space : Box
+        Inclusive candidate domain.
+    lower_limits, upper_limits : scalar or array-like
+        Inclusive selected-measure limits; defaults classify ``<= 0`` designs.
+    iterations : int, default=30
+        Nonnegative number of active-learning rounds.
+    number_initial_evaluations : int, default=10
+        Positive number of initial designs requested when no initial model is
+        supplied.
+    candidate_count : int, default=1000
+        Positive number of candidates scored in each standard round.
+    measure_choice : str or int, default="performance"
+        Select performance/solution measures (``1``) or physical-feasibility
+        measures (``2``) for classification.
+    initial_model : ClassificationModel, optional
+        Existing classifier/data; skips initial mapping evaluation.
+    classifier_trainer : ClassificationTrainer
+        Injectable two-/one-class training route.
+    two_class_options, one_class_options : mapping, optional
+        Option payloads passed unchanged to ``classifier_trainer`` for every
+        two-class or one-class fit.
+    initial_region : Box, optional
+        Equal-dimensional region used for initial sampling after growth and
+        clipping within ``design_space``.
+    initial_region_growth : float, default=0.1
+        Nonnegative fraction used to grow ``initial_region``.
+    number_new_samples_per_iteration : int, default=1
+        Positive maximum number of lowest-uncertainty distinct candidates
+        selected in each round.
+    initial_sampling_function, sampling_function : BoxSamplingFunction, optional
+        Initial-design and per-round candidate generators, respectively.
+    initial_sampling_options, sampling_options : mapping, optional
+        Keyword arguments forwarded to the corresponding sampling function.
+    duplicate_retry_multiplier : int, default=10
+        Positive factor multiplying ``candidate_count`` when the first selected
+        batch contains no design distinct from the training data.
+    rng : Generator, optional
+        Random source whose initial state is saved in the result.
+
+    Returns
+    -------
+    SvmActiveLearningResult
+        Final classifier, all designs/labels/measures, and one trace record per
+        round.  The selection policy prefers smallest absolute decision score.
     """
 
     options = SvmActiveLearningOptions(
@@ -318,8 +498,10 @@ def train_svm_active(
     all_physical: FloatArray | None = None
 
     if initial_model is None:
-        region = design_space if initial_region is None else initial_region.grown(
-            design_space, initial_region_growth
+        region = (
+            design_space
+            if initial_region is None
+            else initial_region.grown(design_space, initial_region_growth)
         )
         initial_designs = _stable_unique_rows(
             _validate_box_sample(

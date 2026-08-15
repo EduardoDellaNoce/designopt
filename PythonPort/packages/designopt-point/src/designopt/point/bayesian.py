@@ -47,7 +47,15 @@ ModelTrainer = Callable[[FloatArray, FloatArray, BayesianOptions], "GaussianProc
 
 @dataclass(frozen=True, slots=True)
 class GaussianProcessPrediction:
-    """Predictive mean and standard deviation."""
+    """Predictive mean and standard deviation.
+
+    Attributes
+    ----------
+    mean : FloatArray
+        Predictive mean at each query point.
+    standard_deviation : FloatArray
+        Predictive standard deviation at each query point.
+    """
 
     mean: FloatArray
     standard_deviation: FloatArray
@@ -55,7 +63,19 @@ class GaussianProcessPrediction:
 
 @dataclass(frozen=True, slots=True)
 class GaussianProcess:
-    """A small zero-mean RBF Gaussian-process regressor."""
+    """A small zero-mean RBF Gaussian-process regressor.
+
+    Attributes
+    ----------
+    training_points : FloatArray
+        Stored training points.
+    training_values : FloatArray
+        Stored training values.
+    length_scale : float
+        Stored length scale.
+    noise : float
+        Stored noise.
+    """
 
     training_points: FloatArray
     training_values: FloatArray
@@ -73,7 +93,19 @@ class GaussianProcess:
         object.__setattr__(self, "training_values", values.copy())
 
     def predict(self, points: object) -> GaussianProcessPrediction:
-        """Predict the posterior mean and standard deviation."""
+        """Predict the posterior mean and standard deviation.
+
+        Parameters
+        ----------
+        points : object
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        GaussianProcessPrediction
+            Predictive mean and standard deviation at each query point.
+
+        """
 
         query = np.asarray(points, dtype=np.float64)
         if query.ndim == 1:
@@ -93,7 +125,15 @@ class GaussianProcess:
         )
 
     def log_marginal_likelihood(self) -> float:
-        """Return the centered-data log marginal likelihood of the fitted parameters."""
+        """Return the centered-data log marginal likelihood of the fitted parameters.
+
+        Returns
+        -------
+        float
+            Log marginal likelihood of the centered training targets. A
+            singular covariance produces ``-inf``.
+
+        """
 
         return _log_marginal_likelihood(
             self.training_points,
@@ -115,7 +155,36 @@ class GaussianProcess:
         noise_bounds: tuple[float, float] = (1e-12, 1.0),
         max_iterations: int = 100,
     ) -> GaussianProcess:
-        """Fit a GP, optionally maximizing likelihood over positive log-parameters."""
+        """Fit a GP, optionally maximizing likelihood over positive log-parameters.
+
+        Parameters
+        ----------
+        training_points : object
+            Sample-major training designs with shape ``(n_samples, n_variables)``.
+        training_values : object
+            Scalar response for each training design; flattened to
+            ``(n_samples,)``.
+        length_scale : float
+            Positive initial RBF-kernel length scale.
+        noise : float
+            Nonnegative diagonal covariance regularization applied to the
+            training kernel.
+        optimize_hyperparameters : bool
+            Whether to optimize length scale and noise by maximizing marginal
+            likelihood. If false, the supplied values are retained.
+        length_scale_bounds : tuple[float, float]
+            Positive inclusive lower and upper bounds for the fitted length scale.
+        noise_bounds : tuple[float, float]
+            Positive inclusive lower and upper bounds for the fitted noise level.
+        max_iterations : int
+            Positive L-BFGS-B iteration limit for hyperparameter fitting.
+
+        Returns
+        -------
+        GaussianProcess
+            The fitted model instance.
+
+        """
 
         initial = cls(
             np.asarray(training_points, dtype=np.float64),
@@ -171,6 +240,7 @@ class GaussianProcess:
 
 
 def _rbf_kernel(left: FloatArray, right: FloatArray, length_scale: float) -> FloatArray:
+    """Evaluate the anisotropic squared-exponential covariance matrix."""
     difference = left[:, None, :] - right[None, :, :]
     distance_squared = np.sum(difference**2, axis=2)
     return np.exp(-0.5 * distance_squared / (length_scale**2))
@@ -231,7 +301,26 @@ def expected_improvement(
     current_best: float,
     exploration: float = 0.0,
 ) -> FloatArray:
-    """Expected improvement for a minimization problem."""
+    """Expected improvement for a minimization problem.
+
+    Parameters
+    ----------
+    points : object
+        Sample-major design points to evaluate.
+    model : GaussianProcess
+        Fitted surrogate model used to predict responses.
+    current_best : float
+        Best observed scalar objective value.
+    exploration : float
+        Nonnegative acquisition exploration offset.
+
+    Returns
+    -------
+    FloatArray
+        Nonnegative expected improvement for each query row, shape
+        ``(n_points,)``, in objective-value units.
+
+    """
 
     prediction = model.predict(points)
     improvement = current_best - prediction.mean - exploration
@@ -252,7 +341,26 @@ def probability_of_improvement(
     current_best: float,
     exploration: float = 0.0,
 ) -> FloatArray:
-    """Probability of improvement for a minimization problem."""
+    """Probability of improvement for a minimization problem.
+
+    Parameters
+    ----------
+    points : object
+        Sample-major design points to evaluate.
+    model : GaussianProcess
+        Fitted surrogate model used to predict responses.
+    current_best : float
+        Best observed scalar objective value.
+    exploration : float
+        Nonnegative acquisition exploration offset.
+
+    Returns
+    -------
+    FloatArray
+        Improvement probability for each query row, shape ``(n_points,)``,
+        with values in ``[0, 1]``.
+
+    """
 
     prediction = model.predict(points)
     improvement = current_best - prediction.mean - exploration
@@ -273,7 +381,44 @@ def bayesian_optimization(
     exploration_update: ExplorationUpdate | None = None,
     model_trainer: ModelTrainer | None = None,
 ) -> BayesianOptimizationResult:
-    """Minimize an expensive bounded objective using a compact GP surrogate."""
+    """Minimize an expensive bounded objective using a compact GP surrogate.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : BayesianOptions | None
+        Initial-sample, iteration, candidate, exploration, and random-generator
+        controls; :class:`BayesianOptions` defaults are used when omitted.
+    use_probability_of_improvement : bool
+        Select probability of improvement instead of expected improvement when
+        ``acquisition_function`` is omitted.
+    sampling_function : BayesianSampler | None
+        Callback used to generate candidate design points.
+    acquisition_function : AcquisitionFunction | None
+        Optional acquisition callback evaluated as ``(points, model,
+        current_best, exploration)``. The selected built-in improvement measure
+        is used when omitted.
+    acquisition_optimizer : AcquisitionOptimizer | None
+        Optional callback that minimizes the negative acquisition from a trial
+        start under the supplied bounds and SciPy-style constraints. SLSQP is
+        used when omitted.
+    exploration_update : ExplorationUpdate | None
+        Optional callback returning the next nonnegative exploration offset from
+        its initial value, current value, and one-based iteration. By default the
+        offset is halved after the first iteration.
+    model_trainer : ModelTrainer | None
+        Optional callback fitting a :class:`GaussianProcess` from points, scalar
+        responses, and the Bayesian options. The built-in GP fitter is used when
+        omitted.
+
+    Returns
+    -------
+    BayesianOptimizationResult
+        Best feasible design and objective, all evaluated points/objectives/
+        constraints, fitted surrogate, termination data, and iteration trace.
+
+    """
 
     options = BayesianOptions() if options is None else options
     problem.require_continuous("bayesian_optimization")
@@ -489,6 +634,7 @@ def bayesian_optimization(
 
 
 def _objective_values(problem: OptimizationProblem, points: FloatArray) -> FloatArray:
+    """Evaluate objectives and normalize the result to sample-major form."""
     values = np.asarray(problem.objective(points), dtype=np.float64).reshape(-1)
     if values.size != points.shape[0] or not np.all(np.isfinite(values)):
         raise ValueError("Bayesian objective must return one finite scalar per point.")
@@ -496,6 +642,7 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
 
 
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
+    """Evaluate all constraints and concatenate their sample-major columns."""
     return (
         ConstraintValues.empty(points.shape[0])
         if problem.constraints is None
@@ -506,6 +653,7 @@ def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> Cons
 def _best_index(
     objectives: FloatArray, constraints: ConstraintValues, tolerance: float
 ) -> tuple[int, bool]:
+    """Select the best feasible sample, or least-violating sample if needed."""
     feasible = constraints.feasible(tolerance)
     valid = feasible if np.any(feasible) else np.ones(objectives.size, dtype=bool)
     indices = np.flatnonzero(valid)
@@ -518,6 +666,7 @@ def _constraint_models(
     options: BayesianOptions,
     model_trainer: ModelTrainer | None,
 ) -> tuple[tuple[GaussianProcess, ...], tuple[GaussianProcess, ...]]:
+    """Fit one Gaussian-process model per scalar constraint response."""
     if not options.use_surrogate_constraints:
         return (), ()
     inequality = tuple(

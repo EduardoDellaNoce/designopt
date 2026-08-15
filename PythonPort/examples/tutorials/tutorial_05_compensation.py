@@ -16,7 +16,19 @@ from designopt.sso import (
 
 
 def run() -> DesignEvaluation:
-    """Compensate variable ``b`` so that the full design satisfies ``a + b = 1``."""
+    """Compensate ``b`` so each early-variable design approaches ``a + b = 1``.
+
+    Four values of the early variable ``a`` are evaluated. For each row, the
+    compensation evaluator optimizes the late variable ``b`` within ``[0, 1]``
+    and appends the closest optimized full design to its working set.
+
+    Returns
+    -------
+    DesignEvaluation
+        Performance deficits for the compensated designs. ``metadata`` is a
+        :class:`CompensationEvaluationOutput` containing each row's optimal
+        B-space value, full design, and nested optimization result.
+    """
 
     base_evaluator = MappingEvaluator(
         lambda designs: (designs[:, 0] + designs[:, 1] - 1.0)[:, None] ** 2,

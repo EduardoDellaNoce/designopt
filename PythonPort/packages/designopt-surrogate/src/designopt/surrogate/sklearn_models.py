@@ -37,7 +37,19 @@ class _AdaptiveStepwiseRegressor:
         self.model_: Any | None = None
 
     def get_params(self, deep: bool = True) -> dict[str, object]:
-        """Return constructor parameters for scikit-learn cloning."""
+        """Return constructor parameters for scikit-learn cloning.
+
+        Parameters
+        ----------
+        deep : bool, default=True
+            Accepted for estimator API compatibility; this estimator has no
+            nested parameters requiring expansion.
+
+        Returns
+        -------
+        dict[str, object]
+            Current feature-selection constructor settings.
+        """
 
         del deep
         return {
@@ -70,7 +82,20 @@ class _AdaptiveStepwiseRegressor:
         return {"requires_y": True}
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit direct or sequentially selected linear regression."""
+        """Fit direct or sequentially selected linear regression.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Training designs.
+        measures : ndarray of shape (n_samples,)
+            Scalar training target.
+
+        Returns
+        -------
+        Self
+            This fitted scikit-learn-compatible estimator.
+        """
 
         from sklearn.feature_selection import SequentialFeatureSelector
         from sklearn.linear_model import LinearRegression
@@ -80,10 +105,8 @@ class _AdaptiveStepwiseRegressor:
         y = np.asarray(measures, dtype=np.float64).reshape(-1)
         selects_all = (
             x.shape[1] == 1
-            or (isinstance(self.number_features, int)
-            and self.number_features >= x.shape[1])
-            or (isinstance(self.number_features, float)
-            and self.number_features >= 1.0)
+            or (isinstance(self.number_features, int) and self.number_features >= x.shape[1])
+            or (isinstance(self.number_features, float) and self.number_features >= 1.0)
         )
         if selects_all:
             self.model_ = LinearRegression().fit(x, y)
@@ -101,7 +124,18 @@ class _AdaptiveStepwiseRegressor:
         return self
 
     def predict(self, design_samples: FloatArray) -> FloatArray:
-        """Predict with the fitted selected linear model."""
+        """Predict with the fitted selected linear model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Predicted scalar target for each design.
+        """
 
         if self.model_ is None:
             raise RuntimeError("the stepwise estimator has not been fitted")
@@ -118,6 +152,20 @@ class SklearnRegressorSurrogate:
     _models: list[Any] = field(default_factory=list, init=False, repr=False)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Clone and fit one regressor per output measure.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs; nonfinite rows are removed.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Paired training responses.
+
+        Returns
+        -------
+        Self
+            This fitted multi-output adapter.
+        """
         try:
             from sklearn.base import clone
         except ImportError as error:  # pragma: no cover - optional dependency
@@ -138,6 +186,20 @@ class SklearnRegressorSurrogate:
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append compatible observations and refit all cloned regressors.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New training designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New response rows.
+
+        Returns
+        -------
+        Self
+            This refitted adapter.
+        """
         if self.design_samples is None or self.measures is None:
             return self.fit(design_samples, measures)
         x = np.asarray(design_samples, dtype=np.float64)
@@ -154,6 +216,19 @@ class SklearnRegressorSurrogate:
         )
 
     def predict(self, design_samples: FloatArray) -> Prediction:
+        """Predict with each fitted regressor.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted input width.
+
+        Returns
+        -------
+        Prediction
+            Mean matrix of shape ``(n_samples, n_measures)`` and standard
+            deviations when every wrapped estimator supports ``return_std``.
+        """
         if not self._models:
             raise RuntimeError("the surrogate has not been fitted")
         x = np.asarray(design_samples, dtype=np.float64)
@@ -172,7 +247,18 @@ class SklearnRegressorSurrogate:
 
 
 def regression_tree_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
-    """Create a scikit-learn decision-tree regression surrogate."""
+    """Create a scikit-learn decision-tree regression surrogate.
+
+    Parameters
+    ----------
+    **estimator_options : object
+        Options forwarded to ``DecisionTreeRegressor``.
+
+    Returns
+    -------
+    SklearnRegressorSurrogate
+        Unfitted adapter around a decision-tree template.
+    """
 
     try:
         from sklearn.tree import DecisionTreeRegressor
@@ -182,7 +268,19 @@ def regression_tree_surrogate(**estimator_options: object) -> SklearnRegressorSu
 
 
 def ensemble_tree_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
-    """Create a random-forest ensemble regression surrogate."""
+    """Create a random-forest ensemble regression surrogate.
+
+    Parameters
+    ----------
+    **estimator_options : object
+        Options forwarded to ``RandomForestRegressor``; overrides the default
+        100 estimators and deterministic random state when supplied.
+
+    Returns
+    -------
+    SklearnRegressorSurrogate
+        Unfitted adapter around a random-forest template.
+    """
 
     try:
         from sklearn.ensemble import RandomForestRegressor
@@ -193,7 +291,18 @@ def ensemble_tree_surrogate(**estimator_options: object) -> SklearnRegressorSurr
 
 
 def kernel_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
-    """Create a standardized kernel-ridge regression surrogate."""
+    """Create a standardized kernel-ridge regression surrogate.
+
+    Parameters
+    ----------
+    **estimator_options : object
+        Options forwarded to ``KernelRidge``; ``kernel="rbf"`` is the default.
+
+    Returns
+    -------
+    SklearnRegressorSurrogate
+        Unfitted standardized kernel-ridge adapter.
+    """
 
     try:
         from sklearn.kernel_ridge import KernelRidge
@@ -206,7 +315,18 @@ def kernel_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
 
 
 def svm_regression_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
-    """Create a standardized support-vector regression surrogate."""
+    """Create a standardized support-vector regression surrogate.
+
+    Parameters
+    ----------
+    **estimator_options : object
+        Options forwarded to ``SVR``; ``kernel="rbf"`` is the default.
+
+    Returns
+    -------
+    SklearnRegressorSurrogate
+        Unfitted standardized support-vector adapter.
+    """
 
     try:
         from sklearn.pipeline import make_pipeline
@@ -219,7 +339,18 @@ def svm_regression_surrogate(**estimator_options: object) -> SklearnRegressorSur
 
 
 def neural_network_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
-    """Create a standardized multilayer-perceptron regression surrogate."""
+    """Create a standardized multilayer-perceptron regression surrogate.
+
+    Parameters
+    ----------
+    **estimator_options : object
+        Options forwarded to ``MLPRegressor`` after applying documented defaults.
+
+    Returns
+    -------
+    SklearnRegressorSurrogate
+        Unfitted standardized multilayer-perceptron adapter.
+    """
 
     try:
         from sklearn.neural_network import MLPRegressor
@@ -240,7 +371,26 @@ def stepwise_linear_surrogate(
     cross_validation: int = 5,
     **selector_options: object,
 ) -> SklearnRegressorSurrogate:
-    """Create linear regression with sequential feature selection."""
+    """Create linear regression with sequential feature selection.
+
+    Parameters
+    ----------
+    number_features : int, float, or {"auto"}, default="auto"
+        Number or fraction of features selected by scikit-learn.
+    direction : {"forward", "backward"}, default="forward"
+        Sequential feature-selection direction.
+    tolerance : float, optional
+        Score-improvement tolerance used when ``number_features="auto"``.
+    cross_validation : int, default=5
+        Number of cross-validation folds; must be at least two.
+    **selector_options : object
+        Additional options forwarded to ``SequentialFeatureSelector``.
+
+    Returns
+    -------
+    SklearnRegressorSurrogate
+        Unfitted standardized stepwise-linear adapter.
+    """
 
     try:
         from sklearn.pipeline import make_pipeline
@@ -275,7 +425,32 @@ def cascade_forward_network_surrogate(
     initial_weight_scale: float = 0.1,
     random_state: int | None = 0,
 ) -> CascadeForwardSurrogate:
-    """Create the dependency-free native cascade-forward regressor."""
+    """Create the dependency-free native cascade-forward regressor.
+
+    Parameters
+    ----------
+    hidden_layer_sizes : tuple[int, ...], default=(10,)
+        Positive hidden-unit counts for successive cascade layers.
+    activation : {"tanh", "logistic", "relu", "identity"}, default="tanh"
+        Hidden-layer activation.
+    standardize_inputs, standardize_outputs : bool, default=True
+        Whether to standardize training inputs and outputs.
+    l2_regularization : float, default=1e-6
+        Nonnegative weight-decay coefficient.
+    maximum_iterations : int, default=500
+        Positive L-BFGS-B iteration limit.
+    tolerance : float, default=1e-8
+        Positive optimizer function and gradient tolerance.
+    initial_weight_scale : float, default=0.1
+        Positive scale for random initial weights.
+    random_state : int or None, default=0
+        Seed controlling deterministic weight initialization.
+
+    Returns
+    -------
+    CascadeForwardSurrogate
+        Configured, unfitted native network.
+    """
 
     return CascadeForwardSurrogate(
         hidden_layer_sizes=hidden_layer_sizes,

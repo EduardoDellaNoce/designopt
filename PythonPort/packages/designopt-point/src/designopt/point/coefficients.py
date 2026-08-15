@@ -18,7 +18,15 @@ FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 @dataclass(frozen=True, slots=True)
 class AffineCoefficients:
-    """Coefficients for ``f(x) = linear @ x + constant``."""
+    """Coefficients for ``f(x) = linear @ x + constant``.
+
+    Attributes
+    ----------
+    linear : FloatArray
+        Linear coefficient vector.
+    constant : FloatArray
+        Constant offset in the coefficient model.
+    """
 
     linear: FloatArray
     constant: FloatArray
@@ -26,7 +34,13 @@ class AffineCoefficients:
 
 @dataclass(frozen=True, slots=True)
 class QuadraticCoefficients(AffineCoefficients):
-    """Coefficients for ``f(x) = x.T @ quadratic @ x + linear @ x + constant``."""
+    """Coefficients for ``f(x) = x.T @ quadratic @ x + linear @ x + constant``.
+
+    Attributes
+    ----------
+    quadratic : FloatArray
+        Symmetric quadratic coefficient matrix.
+    """
 
     quadratic: FloatArray
 
@@ -38,6 +52,23 @@ class ProgramCoefficients:
     The objective is ``0.5 * x.T @ quadratic @ x + linear @ x + constant``;
     constraints are ``equality @ x == equality_bound`` and
     ``inequality @ x <= inequality_bound``.
+
+    Attributes
+    ----------
+    quadratic : FloatArray | None
+        Symmetric quadratic coefficient matrix.
+    linear : FloatArray
+        Linear coefficient vector.
+    constant : float
+        Constant offset in the coefficient model.
+    equality : FloatArray
+        Equality values or coefficients; zero values are feasible.
+    equality_bound : FloatArray
+        Stored equality bound.
+    inequality : FloatArray
+        Inequality values or coefficients; nonpositive values are feasible.
+    inequality_bound : FloatArray
+        Stored inequality bound.
     """
 
     quadratic: FloatArray | None
@@ -55,7 +86,23 @@ def extract_affine_coefficients(
     *,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
 ) -> AffineCoefficients | tuple[AffineCoefficients, ...]:
-    """Recover exact affine coefficients from origin and unit-vector evaluations."""
+    """Recover exact affine coefficients from origin and unit-vector evaluations.
+
+    Parameters
+    ----------
+    function : BatchedFunction | Sequence[BatchedFunction] | None
+        Scalar- or vector-valued callback to differentiate or evaluate.
+    n_dimension : int
+        Positive number of design variables.
+    evaluation_adapter : FunctionEvaluationAdapter | None
+        Optional adapter used to evaluate callbacks at structured samples.
+
+    Returns
+    -------
+    AffineCoefficients | tuple[AffineCoefficients, ...]
+        Recovered coefficient model or models matching the callback outputs.
+
+    """
 
     _validate_dimension(n_dimension)
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
@@ -63,8 +110,7 @@ def extract_affine_coefficients(
     points = np.vstack((np.zeros((1, n_dimension)), np.eye(n_dimension)))
     outputs = _evaluate_outputs(function, points, evaluation_adapter)
     result = tuple(
-        AffineCoefficients((values[1:] - values[0]).T, values[0].copy())
-        for values in outputs
+        AffineCoefficients((values[1:] - values[0]).T, values[0].copy()) for values in outputs
     )
     return result[0] if len(result) == 1 else result
 
@@ -75,7 +121,23 @@ def extract_quadratic_coefficients(
     *,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
 ) -> QuadraticCoefficients | tuple[QuadraticCoefficients, ...]:
-    """Recover exact symmetric quadratic, linear, and constant coefficients."""
+    """Recover exact symmetric quadratic, linear, and constant coefficients.
+
+    Parameters
+    ----------
+    function : BatchedFunction | Sequence[BatchedFunction] | None
+        Scalar- or vector-valued callback to differentiate or evaluate.
+    n_dimension : int
+        Positive number of design variables.
+    evaluation_adapter : FunctionEvaluationAdapter | None
+        Optional adapter used to evaluate callbacks at structured samples.
+
+    Returns
+    -------
+    QuadraticCoefficients | tuple[QuadraticCoefficients, ...]
+        Recovered coefficient model or models matching the callback outputs.
+
+    """
 
     _validate_dimension(n_dimension)
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
@@ -99,8 +161,7 @@ def extract_quadratic_coefficients(
     evaluation_points = np.asarray(points)
     outputs = _evaluate_outputs(function, evaluation_points, evaluation_adapter)
     result = tuple(
-        _quadratic_coefficients_from_values(values, n_dimension, pairs)
-        for values in outputs
+        _quadratic_coefficients_from_values(values, n_dimension, pairs) for values in outputs
     )
     return result[0] if len(result) == 1 else result
 
@@ -110,6 +171,7 @@ def _quadratic_coefficients_from_values(
     n_dimension: int,
     pairs: Sequence[tuple[int, int]],
 ) -> QuadraticCoefficients:
+    """Recover a symmetric quadratic model from structured probe values."""
     n_output = values.shape[1]
     constant = values[0].copy()
     linear = np.empty((n_output, n_dimension), dtype=np.float64)
@@ -123,12 +185,7 @@ def _quadratic_coefficients_from_values(
         linear[:, dimension] = (positive - negative) / 2.0
         quadratic[:, dimension, dimension] = (positive + negative) / 2.0 - constant
     for first, second in pairs:
-        cross_total = (
-            values[cursor]
-            - positive_values[first]
-            - positive_values[second]
-            + constant
-        )
+        cross_total = values[cursor] - positive_values[first] - positive_values[second] + constant
         cursor += 1
         quadratic[:, first, second] = cross_total / 2.0
         quadratic[:, second, first] = cross_total / 2.0
@@ -152,6 +209,38 @@ def extract_program_coefficients(
     supports vector functions, function sequences, and injected evaluation
     adapters while rejecting expressions that do not match the requested
     affine/quadratic model at independent validation points.
+
+    Parameters
+    ----------
+    objective : BatchedFunction
+        Objective callback evaluated at sample-major points.
+    inequality_constraints : BatchedFunction | Sequence[BatchedFunction] | None
+        Optional affine residual callback, sequence of callbacks, or vector-valued
+        callback for inequalities of the form ``g(x) <= 0``. Each result row
+        corresponds to one sample.
+    equality_constraints : BatchedFunction | Sequence[BatchedFunction] | None
+        Optional affine residual callback, sequence of callbacks, or vector-valued
+        callback for equalities of the form ``h(x) == 0``. Each result row
+        corresponds to one sample.
+    n_dimension : int
+        Positive number of design variables.
+    programming : str
+        ``"linear"`` to extract an affine objective or ``"quadratic"`` to
+        recover a quadratic objective; constraints remain affine in both modes.
+    evaluation_adapter : FunctionEvaluationAdapter | None
+        Optional adapter used to evaluate callbacks at structured samples.
+    validate : bool
+        Whether to compare the recovered model with the callbacks at three
+        independent validation points.
+    tolerance : float
+        Nonnegative relative and absolute tolerance used by the validation
+        comparisons.
+
+    Returns
+    -------
+    ProgramCoefficients
+        Recovered coefficient model or models matching the callback outputs.
+
     """
 
     _validate_dimension(n_dimension)
@@ -222,6 +311,7 @@ def _constraint_coefficients(
     n_dimension: int,
     adapter: FunctionEvaluationAdapter | None,
 ) -> tuple[FloatArray, FloatArray]:
+    """Extract and vertically stack coefficients from constraint callbacks."""
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
         return np.empty((0, n_dimension)), np.empty(0)
     coefficients = extract_affine_coefficients(
@@ -244,6 +334,7 @@ def _validate_program_model(
     adapter: FunctionEvaluationAdapter | None,
     tolerance: float,
 ) -> None:
+    """Check extracted coefficients against callback values at validation points."""
     n_dimension = coefficients.linear.size
     base = np.linspace(-0.73, 0.91, n_dimension)
     points = np.vstack((base, -0.41 * base + 0.19, 1.37 * base - 0.23))
@@ -288,6 +379,7 @@ def _validate_program_model(
 
 
 def _evaluate_functions(function: BatchedFunction, points: FloatArray) -> FloatArray:
+    """Evaluate callbacks through the optional evaluation adapter."""
     values = np.asarray(function(points), dtype=np.float64)
     if values.ndim == 1:
         values = values[:, None]
@@ -302,6 +394,7 @@ def _evaluate_outputs(
     points: FloatArray,
     adapter: FunctionEvaluationAdapter | None,
 ) -> tuple[FloatArray, ...]:
+    """Coerce callback output to one row per sampled design point."""
     if isinstance(function, Sequence):
         if not function:
             raise ValueError("function sequence must be nonempty")
@@ -322,5 +415,6 @@ def _evaluate_outputs(
 
 
 def _validate_dimension(value: int) -> None:
+    """Validate and return the positive integer design-space dimension."""
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ValueError("n_dimension must be a positive integer")

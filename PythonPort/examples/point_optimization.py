@@ -41,7 +41,24 @@ type FloatArray = NDArray[np.float64]
 
 
 def himmelblau(points: FloatArray) -> FloatArray:
-    """Evaluate the sample-major Himmelblau objective."""
+    """Evaluate Himmelblau's two-dimensional multimodal objective.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Sample-major coordinates at which to evaluate the objective.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        One nonnegative objective value per row. The function has four global
+        minima with value zero.
+
+    Raises
+    ------
+    ValueError
+        If ``points`` is not a two-column matrix.
+    """
 
     samples = np.asarray(points, dtype=np.float64)
     if samples.ndim != 2 or samples.shape[1] != 2:
@@ -53,7 +70,26 @@ def himmelblau(points: FloatArray) -> FloatArray:
 
 
 def weighted_paraboloid(points: FloatArray) -> FloatArray:
-    """Evaluate the two- or four-variable weighted paraboloid, chosen by the column count."""
+    """Evaluate the two- or four-dimensional weighted paraboloid example.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2) or (n_samples, 4)
+        Design points. The two-dimensional problem uses the first two centers
+        and weights of the four-dimensional definition.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Weighted squared distance from the known optimum. The center is
+        ``[1.5, 2.0]`` or ``[1.5, 2.0, 3.0, 4.0]`` and the corresponding
+        weights are ``[1, 5]`` or ``[1, 5, 3, 2]``.
+
+    Raises
+    ------
+    ValueError
+        If ``points`` is not a matrix with two or four columns.
+    """
 
     samples = np.asarray(points, dtype=np.float64)
     if samples.ndim != 2 or samples.shape[1] not in {2, 4}:
@@ -64,7 +100,28 @@ def weighted_paraboloid(points: FloatArray) -> FloatArray:
 
 
 def make_problem(family: ProblemFamily) -> OptimizationProblem:
-    """Construct a typed native problem for one example family."""
+    """Construct one of the bounded demonstration problems.
+
+    Parameters
+    ----------
+    family : {"rosenbrock", "rosenbrock_constrained", "himmelblau", \
+              "himmelblau_constrained", "paraboloid_2d", "paraboloid_4d"}
+        Objective family and, where available, whether its nonlinear
+        inequality constraints should be included.
+
+    Returns
+    -------
+    OptimizationProblem
+        Fully specified objective, initial design, bounds, optional nonlinear
+        constraints, and descriptive problem name.
+
+    Notes
+    -----
+    Inequality callbacks follow the DesignOpt convention ``c(x) <= 0``.
+    Consequently the constrained Rosenbrock problem requires ``x[0] <= 0.5``;
+    the constrained Himmelblau problem requires ``x[0] <= 0`` and
+    ``x[1] <= 2``.
+    """
 
     if family.startswith("rosenbrock"):
         constraints = (
@@ -109,7 +166,20 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
 
 
 def run() -> tuple[FloatArray, float]:
-    """Run a bounded quasi-Newton method and return its final point/value."""
+    """Minimize a bounded Rosenbrock problem with quasi-Newton search.
+
+    Returns
+    -------
+    x : ndarray of shape (2,)
+        Final design selected by the optimizer.
+    fun : float
+        Objective value at ``x``.
+
+    Notes
+    -----
+    The function prints the termination status, solution, objective, and
+    objective-evaluation count so the file is useful as an executable script.
+    """
     problem = OptimizationProblem(
         objective=rosenbrock,
         bounds=Bounds(np.array([-3.0, -3.0]), np.array([3.0, 3.0])),
@@ -122,7 +192,24 @@ def run() -> tuple[FloatArray, float]:
 
 
 def run_constrained_workflows() -> tuple[FloatArray, FloatArray]:
-    """Demonstrate hybrid and mixed-integer wrapper orchestration cheaply."""
+    """Run compact hybrid and mixed-integer optimization demonstrations.
+
+    A constrained quadratic bowl is first searched by pattern search and then
+    refined by the SciPy constrained local wrapper. A second bowl is solved by
+    a seeded genetic algorithm with its first variable restricted to integers.
+
+    Returns
+    -------
+    hybrid_design : ndarray of shape (2,)
+        Final design after pattern search and local constrained refinement.
+    mixed_integer_design : ndarray of shape (2,)
+        Final genetic-algorithm design; its first entry is integral.
+
+    Notes
+    -----
+    The small iteration and population limits keep this example quick. They
+    are not recommendations for production optimization.
+    """
 
     constrained = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 0.25) ** 2 + (points[:, 1] - 0.25) ** 2,

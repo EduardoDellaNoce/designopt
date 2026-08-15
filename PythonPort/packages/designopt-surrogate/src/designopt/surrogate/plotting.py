@@ -18,6 +18,7 @@ from matplotlib.figure import Figure
 
 
 def _matrix(value: object, name: str) -> np.ndarray:
+    """Normalize a finite vector or matrix to a sample-major two-dimensional array."""
     array = np.asarray(value, dtype=np.float64)
     if array.ndim == 1:
         array = array[:, None]
@@ -27,6 +28,7 @@ def _matrix(value: object, name: str) -> np.ndarray:
 
 
 def _names(values: Sequence[str] | None, count: int, prefix: str) -> tuple[str, ...]:
+    """Return validated display names or deterministic prefix-index defaults."""
     if values is None:
         return tuple(f"{prefix} {index + 1}" for index in range(count))
     names = tuple(values)
@@ -44,7 +46,29 @@ def plot_data_scatter_full(
     measure_names: Sequence[str] | None = None,
     scatter_options: dict[str, object] | None = None,
 ) -> Figure:
-    """Plot every design-variable/measure pair in a compact scatter matrix."""
+    """Plot every design-variable/measure pair in a compact scatter matrix.
+
+    Parameters
+    ----------
+    design_samples, measures : array_like
+        Numeric vectors or sample-major matrices with equal row counts. Vectors
+        are promoted to one-column matrices.
+    skip_lower_triangle : bool, default=True
+        Hide self-comparisons and the redundant lower half when true; when
+        false, hide only self-comparisons.
+    design_variable_names, measure_names : sequence of str, optional
+        Display labels with one entry per corresponding data column. Indexed
+        default labels are generated when omitted.
+    scatter_options : dict, optional
+        Keyword properties overriding the default marker size and opacity for
+        every :meth:`Axes.scatter` call.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Newly created square subplot grid. Unused axes are hidden rather than
+        removed.
+    """
 
     designs = _matrix(design_samples, "design_samples")
     outputs = _matrix(measures, "measures")
@@ -90,7 +114,30 @@ def plot_cross_validation_predictions(
     scatter_options: dict[str, object] | None = None,
     reference_line_options: dict[str, object] | None = None,
 ) -> Figure:
-    """Compare observed and held-out predictions for every output measure."""
+    """Compare observed and held-out predictions for every output measure.
+
+    Parameters
+    ----------
+    result : CrossValidationResult
+        Validation record containing aligned true measures and held-out
+        predictions.
+    measure_names : sequence of str, optional
+        One display label per output column; deterministic indexed labels are
+        generated when omitted.
+    show_reference_line : bool, default=True
+        Draw a dashed identity line spanning the finite observed and predicted
+        values for each output.
+    scatter_options : dict, optional
+        Keyword properties overriding the default prediction-point style.
+    reference_line_options : dict, optional
+        Keyword properties overriding the default identity-line style.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Newly created figure containing one observed-versus-predicted axes per
+        output measure.
+    """
 
     truth = _matrix(result.true_measures, "true_measures")
     predictions = _matrix(result.predictions, "predictions")
@@ -123,7 +170,32 @@ def plot_surrogate_sections(
     measure_names: Sequence[str] | None = None,
     line_options: dict[str, object] | None = None,
 ) -> Figure:
-    """Plot one-variable sections through the training-data centroid."""
+    """Plot one-variable sections through the training-data centroid.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted model retaining sample-major design and measure arrays.
+    interpolation_points : int, default=100
+        Number of coordinates in each one-variable section; must be at least
+        two.
+    design_variable_names, measure_names : sequence of str, optional
+        Display labels with one entry per design or measure column. Indexed
+        defaults are generated when omitted.
+    line_options : dict, optional
+        Keyword properties overriding the default width of prediction lines.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Figure with one axes for each measure/design-variable pair. Each axes
+        contains the predicted centroid section and projected training data.
+
+    Raises
+    ------
+    RuntimeError
+        If the model has not retained fitted design and measure data.
+    """
 
     if isinstance(interpolation_points, bool) or interpolation_points < 2:
         raise ValueError("interpolation_points must be an integer of at least two")
@@ -178,6 +250,26 @@ def plot_top_down_iteration_progress(
     upper_boundary_options: dict[str, object] | None = None,
 ) -> tuple[Figure, ...]:
     """Plot every measure/iteration boundary from top-down active learning.
+
+    Parameters
+    ----------
+    result : TopDownActiveLearningResult
+        Completed result retaining a two- or three-dimensional design space,
+        measures, limits, and iteration records.
+    interpolation_points : int, default=50
+        Number of query coordinates per design dimension; must be at least two.
+    training_options, evaluated_options : dict, optional
+        Scatter properties for model training designs and newly evaluated
+        designs, respectively.
+    lower_boundary_options, upper_boundary_options : dict, optional
+        Contour properties used for finite lower and upper limits in two
+        dimensions.
+
+    Returns
+    -------
+    tuple of matplotlib.figure.Figure
+        One newly created figure per measure and iteration having a fitted model
+        with retained designs. The tuple is empty if no record qualifies.
 
     Two-dimensional models use prediction contours. Three-dimensional models
     show near-boundary prediction points and keep the
@@ -271,8 +363,6 @@ def plot_top_down_iteration_progress(
                 axis.set_ylabel("x_2")
                 axis.set_zlabel("x_3")
             axis.grid(True, alpha=0.2)
-            axis.set_title(
-                f"Iteration {record.iteration}; Measure {measure_index + 1}"
-            )
+            axis.set_title(f"Iteration {record.iteration}; Measure {measure_index + 1}")
             figures.append(figure)
     return tuple(figures)

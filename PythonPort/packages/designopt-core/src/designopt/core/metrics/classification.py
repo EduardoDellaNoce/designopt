@@ -16,6 +16,7 @@ FloatArray = NDArray[np.float64]
 
 
 def _is_binary_array(array: np.ndarray) -> bool:
+    """Return whether an array contains only Boolean or finite 0/1 labels."""
     return bool(
         array.dtype == np.bool_
         or (
@@ -28,6 +29,7 @@ def _is_binary_array(array: np.ndarray) -> bool:
 
 
 def _labels(value: object, name: str) -> BoolArray:
+    """Coerce a binary array to Boolean labels without changing its shape."""
     array = np.asarray(value)
     if not _is_binary_array(array):
         raise ValueError(f"{name} must contain only boolean or binary labels")
@@ -36,7 +38,11 @@ def _labels(value: object, name: str) -> BoolArray:
 
 @dataclass(frozen=True, slots=True)
 class ConfusionMatrix:
-    """Binary classification membership masks and counts."""
+    """Binary classification membership masks and derived counts.
+
+    Each field is a Boolean array with the original label shape. The masks are
+    mutually exclusive and collectively exhaustive.
+    """
 
     true_positive: BoolArray
     true_negative: BoolArray
@@ -45,28 +51,69 @@ class ConfusionMatrix:
 
     @property
     def true_positive_count(self) -> int:
+        """Return the number of expected-positive, predicted-positive entries.
+
+        Returns
+        -------
+        int
+            Count of true entries in :attr:`true_positive`.
+        """
         return int(np.count_nonzero(self.true_positive))
 
     @property
     def true_negative_count(self) -> int:
+        """Return the number of expected-negative, predicted-negative entries.
+
+        Returns
+        -------
+        int
+            Count of true entries in :attr:`true_negative`.
+        """
         return int(np.count_nonzero(self.true_negative))
 
     @property
     def false_positive_count(self) -> int:
+        """Return the number of expected-negative, predicted-positive entries.
+
+        Returns
+        -------
+        int
+            Count of true entries in :attr:`false_positive`.
+        """
         return int(np.count_nonzero(self.false_positive))
 
     @property
     def false_negative_count(self) -> int:
+        """Return the number of expected-positive, predicted-negative entries.
+
+        Returns
+        -------
+        int
+            Count of true entries in :attr:`false_negative`.
+        """
         return int(np.count_nonzero(self.false_negative))
 
     @property
     def sample_count(self) -> int:
+        """Return the total number of label entries across all dimensions.
+
+        Returns
+        -------
+        int
+            Size of each mutually exclusive confusion-matrix mask.
+        """
         return int(self.true_positive.size)
 
 
 @dataclass(frozen=True, slots=True)
 class ClassificationMetrics:
-    """Common binary metrics; undefined ratios are represented by NaN."""
+    """Common binary classification metrics.
+
+    Attributes are accuracy, positive precision, recall/sensitivity,
+    specificity, F1 score, balanced accuracy, false-positive rate,
+    false-negative rate, and Matthews correlation coefficient. Any ratio with
+    a zero denominator is represented by NaN.
+    """
 
     accuracy: float
     precision: float
@@ -80,7 +127,21 @@ class ClassificationMetrics:
 
 
 def confusion_matrix(expected: object, predicted: object) -> ConfusionMatrix:
-    """Build membership masks for expected and predicted binary labels."""
+    """Build membership masks for expected and predicted binary labels.
+
+    Parameters
+    ----------
+    expected, predicted : array_like
+        Equally shaped Boolean or finite numeric 0/1 arrays.
+
+    Returns
+    -------
+    ConfusionMatrix
+        Four membership masks with the original shape.
+
+    Both inputs may be Boolean or finite numeric 0/1 arrays and must have equal
+    shapes.
+    """
     truth = _labels(expected, "expected")
     estimate = _labels(predicted, "predicted")
     if truth.shape != estimate.shape:
@@ -94,11 +155,26 @@ def confusion_matrix(expected: object, predicted: object) -> ConfusionMatrix:
 
 
 def _ratio(numerator: float, denominator: float) -> float:
+    """Divide two counts, returning NaN for an undefined zero denominator."""
     return numerator / denominator if denominator else np.nan
 
 
 def classification_metrics(expected: object, predicted: object) -> ClassificationMetrics:
-    """Compute binary metrics from two equally sized label vectors."""
+    """Compute binary metrics from two equally shaped label arrays.
+
+    Parameters
+    ----------
+    expected, predicted : array_like
+        Equally shaped binary label arrays.
+
+    Returns
+    -------
+    ClassificationMetrics
+        Aggregate metrics across every element.
+
+    Returns a :class:`ClassificationMetrics` record. Counts are aggregated over
+    every array element, and undefined metrics are NaN.
+    """
     matrix = confusion_matrix(expected, predicted)
     tp = float(matrix.true_positive_count)
     tn = float(matrix.true_negative_count)
@@ -142,6 +218,20 @@ def classification_evaluation_metrics(
 ]:
     """Compute classification metrics from counts or membership arrays.
 
+    Parameters
+    ----------
+    false_positive, false_negative, true_positive, true_negative : object
+        Either four finite nonnegative scalar counts or four identically shaped
+        binary membership arrays.
+
+    Returns
+    -------
+    accuracy, precision, recall, specificity, f1_score : float or numpy.ndarray
+        Scalars for scalar-count input. Array inputs are summed over axis zero,
+        preserving their remaining test dimensions.
+
+    Notes
+    -----
     Four scalar nonnegative counts produce scalar metrics. Four identically
     shaped binary arrays are reduced along their first axis, preserving one
     metric value per remaining test column.

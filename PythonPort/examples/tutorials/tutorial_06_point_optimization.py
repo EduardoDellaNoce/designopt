@@ -14,8 +14,33 @@ from designopt.point.results import OptimizationResult
 
 
 def run() -> OptimizationResult:
-    """Find the minimum of a two-dimensional paraboloid."""
+    """Minimize a two-dimensional paraboloid and retain its search trace.
+
+    The objective is squared distance from ``[1, -2]``. Steepest descent starts
+    at ``[4, 3]``, respects the box ``[-5, 5] ** 2``, and stops after at most
+    40 iterations.
+
+    Returns
+    -------
+    OptimizationResult
+        Final design and objective, termination status, evaluation counts, and
+        the complete iteration/evaluation trace.
+    """
+
     def objective(points: np.ndarray) -> np.ndarray:
+        """Return squared distance from the known optimum for each design row.
+
+        Parameters
+        ----------
+        points : ndarray of shape (n_samples, 2)
+            Sample-major design matrix.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Nonnegative objective values with a unique zero at ``[1, -2]``.
+        """
+
         return np.sum((points - np.array([1.0, -2.0])) ** 2, axis=1)
 
     problem = OptimizationProblem(

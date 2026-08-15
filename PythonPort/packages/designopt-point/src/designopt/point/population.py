@@ -52,7 +52,42 @@ def convergence_criterion_max_population_variance(
     *,
     tolerance: float = 1e-5,
 ) -> bool:
-    """Return whether the current population objective range is within tolerance."""
+    """Return whether the current population objective range is within tolerance.
+
+    Parameters
+    ----------
+    optimum_candidate : object
+        Best design in the current generation. Accepted for compatibility with
+        the common population-convergence callback signature but not used by
+        this criterion.
+    optimum_candidate_previous : object | None
+        Best design in the preceding generation, or ``None`` when unavailable.
+        This criterion does not inspect the design.
+    optimum_objective_value : float
+        Best objective value in the current generation. This criterion instead
+        examines the complete current objective-value population.
+    optimum_objective_value_previous : float | None
+        Best objective value in the preceding generation, or ``None`` when
+        unavailable. This criterion does not compare successive best values.
+    population : object
+        Current sample-major population.
+    population_previous : object | None
+        Population recorded at the preceding generation.
+    objective_value_population : object
+        Objective values for the current population.
+    objective_value_population_previous : object | None
+        Objective values for the preceding population.
+    tolerance : float
+        Maximum permitted range between the largest and smallest current
+        population objective values.
+
+    Returns
+    -------
+    bool
+        ``True`` when the current population objective range is no greater
+        than ``tolerance``; otherwise ``False``.
+
+    """
 
     del (
         optimum_candidate,
@@ -83,7 +118,43 @@ def convergence_criterion_optimum_candidate_variance(
     *,
     tolerance: float = 1e-6,
 ) -> bool:
-    """Return whether successive best objective values differ by at most tolerance."""
+    """Return whether successive best objective values differ by at most tolerance.
+
+    Parameters
+    ----------
+    optimum_candidate : object
+        Best design in the current generation. Accepted for compatibility with
+        the common population-convergence callback signature but not used by
+        this criterion.
+    optimum_candidate_previous : object | None
+        Best design in the preceding generation, or ``None`` when unavailable.
+        Its presence determines whether a successive-generation comparison is
+        possible, but the design values themselves are not inspected.
+    optimum_objective_value : float
+        Best objective value in the current generation.
+    optimum_objective_value_previous : float | None
+        Best objective value in the preceding generation, or ``None`` when
+        unavailable.
+    population : object
+        Current sample-major population.
+    population_previous : object | None
+        Population recorded at the preceding generation.
+    objective_value_population : object
+        Objective values for the current population.
+    objective_value_population_previous : object | None
+        Objective values for the preceding population.
+    tolerance : float
+        Maximum permitted absolute change in the best objective value between
+        successive generations.
+
+    Returns
+    -------
+    bool
+        ``True`` when a preceding best design and objective are available and
+        the absolute change in best objective is no greater than ``tolerance``;
+        otherwise ``False``.
+
+    """
 
     del (
         optimum_candidate,
@@ -102,7 +173,25 @@ def convergence_criterion_optimum_candidate_variance(
 
 
 def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArray:
-    """Map minimization objectives to nonnegative roulette-wheel fitness."""
+    """Map minimization objectives to nonnegative roulette-wheel fitness.
+
+    Parameters
+    ----------
+    objectives : object
+        Sample-major objective values, one objective per column.
+    exponent : float
+        Power applied to the linearly normalized fitness values. Values above
+        one increase selection pressure toward lower objectives, while values
+        between zero and one flatten nonzero fitness differences.
+
+    Returns
+    -------
+    FloatArray
+        Nonnegative fitness vector with shape ``(n_individuals,)``. The best
+        minimization objective maps to one, the worst to zero, and a constant
+        population maps entirely to one.
+
+    """
 
     values = np.asarray(objectives, dtype=np.float64).reshape(-1)
     spread = float(np.max(values) - np.min(values))
@@ -113,7 +202,20 @@ def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArr
 
 
 def inverse_fitness(objectives: object) -> FloatArray:
-    """Return the reciprocal of each objective value."""
+    """Return the reciprocal of each objective value.
+
+    Parameters
+    ----------
+    objectives : object
+        Sample-major objective values, one objective per column.
+
+    Returns
+    -------
+    FloatArray
+        Reciprocal fitness vector with shape ``(n_individuals,)``. NumPy's
+        division semantics apply to zero and signed objective values.
+
+    """
 
     values = np.asarray(objectives, dtype=np.float64).reshape(-1)
     return 1.0 / values
@@ -125,7 +227,26 @@ def roulette_wheel_selection(
     *,
     number_of_couples: int | float | None = None,
 ) -> IndexArray:
-    """Select fitness-weighted pairs with distinct parents within each pair."""
+    """Select fitness-weighted pairs with distinct parents within each pair.
+
+    Parameters
+    ----------
+    fitness : FloatArray
+        One-dimensional, finite, nonnegative selection weights, one per
+        individual. At least one weight must be positive.
+    generator : Generator
+        Integer seed or NumPy generator controlling random operations.
+    number_of_couples : int | float | None
+        Number of parent pairs to draw. An integer-valued nonnegative number is
+        required; when omitted, half the population size rounded down is used.
+
+    Returns
+    -------
+    IndexArray
+        Zero-based parent indices with shape ``(number_of_couples, 2)``.
+        Parents are distinct within each row; rows are sampled independently.
+
+    """
 
     raw_values = np.asarray(fitness)
     is_vector = raw_values.ndim <= 1 or (raw_values.ndim == 2 and 1 in raw_values.shape)
@@ -176,7 +297,28 @@ def arithmetic_crossover(
     fitness_one: FloatArray | None = None,
     fitness_two: FloatArray | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Create two convex-combination children for every parent pair."""
+    """Create two convex-combination children for every parent pair.
+
+    Parameters
+    ----------
+    parent_one : FloatArray
+        First parent design vector.
+    parent_two : FloatArray
+        Second parent design vector.
+    generator : Generator
+        Integer seed or NumPy generator controlling random operations.
+    fitness_one : FloatArray | None
+        Fitness associated with the first parent.
+    fitness_two : FloatArray | None
+        Fitness associated with the second parent.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Two child matrices with the same shape and row ordering as the parent
+        matrices. Each paired row uses complementary convex weights.
+
+    """
 
     del fitness_one, fitness_two
     factor = generator.random((parent_one.shape[0], 1))
@@ -194,7 +336,28 @@ def heuristic_crossover(
     fitness_one: FloatArray,
     fitness_two: FloatArray,
 ) -> tuple[FloatArray, FloatArray]:
-    """Preserve the fitter parent and extrapolate away from the worse parent."""
+    """Preserve the fitter parent and extrapolate away from the worse parent.
+
+    Parameters
+    ----------
+    parent_one : FloatArray
+        First parent design vector.
+    parent_two : FloatArray
+        Second parent design vector.
+    generator : Generator
+        Integer seed or NumPy generator controlling random operations.
+    fitness_one : FloatArray
+        Fitness associated with the first parent.
+    fitness_two : FloatArray
+        Fitness associated with the second parent.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Fitter-parent copies and extrapolated children, respectively, each
+        with the same shape and pair ordering as the parent matrices.
+
+    """
 
     two_better = np.asarray(fitness_two).reshape(-1, 1) >= np.asarray(fitness_one).reshape(-1, 1)
     better = np.where(two_better, parent_two, parent_one)
@@ -213,7 +376,28 @@ def variable_exchange_crossover(
     fitness_one: FloatArray | None = None,
     fitness_two: FloatArray | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Exchange randomly selected variables between paired parents."""
+    """Exchange randomly selected variables between paired parents.
+
+    Parameters
+    ----------
+    parent_one : FloatArray
+        First parent design vector.
+    parent_two : FloatArray
+        Second parent design vector.
+    generator : Generator
+        Integer seed or NumPy generator controlling random operations.
+    fitness_one : FloatArray | None
+        Fitness associated with the first parent.
+    fitness_two : FloatArray | None
+        Fitness associated with the second parent.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Two child matrices with the parent shape. At every element, one child
+        receives parent one's value and the other receives parent two's value.
+
+    """
 
     del fitness_one, fitness_two
     use_one = generator.random(parent_one.shape) < 0.5
@@ -223,7 +407,27 @@ def variable_exchange_crossover(
 def uniform_mutation(
     parents: FloatArray, lower: FloatArray, upper: FloatArray, generator: Generator
 ) -> FloatArray:
-    """Replace one random variable in each parent by a uniform bounded value."""
+    """Replace one random variable in each parent by a uniform bounded value.
+
+    Parameters
+    ----------
+    parents : FloatArray
+        Sample-major parent matrix with shape ``(n_parents, n_variables)``.
+    lower : FloatArray
+        Per-variable lower bounds.
+    upper : FloatArray
+        Per-variable upper bounds.
+    generator : Generator
+        Integer seed or NumPy generator controlling random operations.
+
+    Returns
+    -------
+    FloatArray
+        Mutated copy with the same shape and row order as ``parents``. Exactly
+        one randomly selected variable per nonempty row is resampled uniformly
+        between its corresponding bounds.
+
+    """
 
     children = parents.copy()
     if children.shape[0] == 0:
@@ -237,7 +441,27 @@ def uniform_mutation(
 def boundary_mutation(
     parents: FloatArray, lower: FloatArray, upper: FloatArray, generator: Generator
 ) -> FloatArray:
-    """Move one random variable of each parent to either bound."""
+    """Move one random variable of each parent to either bound.
+
+    Parameters
+    ----------
+    parents : FloatArray
+        Sample-major parent matrix with shape ``(n_parents, n_variables)``.
+    lower : FloatArray
+        Per-variable lower bounds.
+    upper : FloatArray
+        Per-variable upper bounds.
+    generator : Generator
+        Integer seed or NumPy generator controlling random operations.
+
+    Returns
+    -------
+    FloatArray
+        Mutated copy with the same shape and row order as ``parents``. Exactly
+        one randomly selected variable per nonempty row is set to either its
+        lower or upper bound.
+
+    """
 
     children = parents.copy()
     if children.shape[0] == 0:
@@ -266,7 +490,57 @@ def genetic_algorithm(
     convergence_function: PopulationConvergence | None = None,
     convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize a bounded problem with an elitist, age-aware genetic algorithm."""
+    """Minimize a bounded problem with an elitist, age-aware genetic algorithm.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : GeneticAlgorithmOptions | None
+        Population/generation budgets, fitness tolerance, crossover/mutation
+        rates, age limit, evaluation policy, and generator;
+        :class:`GeneticAlgorithmOptions` defaults are used when omitted.
+    fitness_function : FitnessFunction
+        Callback that converts the current objective vector into one fitness
+        value per individual. It receives ``fitness_options`` as keywords.
+    selection_function : SelectionFunction
+        Callback that receives the fitness vector, random generator, and
+        ``selection_options`` and returns zero-based parent-index pairs.
+    crossover_function : CrossoverFunction
+        Callback that receives paired parent matrices, the random generator,
+        and ``crossover_options`` and returns two child matrices. Parent
+        fitness arrays are also supplied when the callback accepts them.
+    mutation_function : MutationFunction
+        Callback that receives selected offspring, the variable bounds, the
+        random generator, and ``mutation_options`` and returns mutated designs.
+    fitness_options : Mapping[str, object] | None
+        Keyword arguments forwarded to ``fitness_function``; omitted means no
+        extra arguments.
+    selection_options : Mapping[str, object] | None
+        Keyword arguments forwarded to ``selection_function``; omitted means
+        no extra arguments.
+    crossover_options : Mapping[str, object] | None
+        Keyword arguments forwarded to ``crossover_function``; omitted means
+        no extra arguments.
+    mutation_options : Mapping[str, object] | None
+        Keyword arguments forwarded to ``mutation_function``; omitted means no
+        extra arguments.
+    sampling_function : PopulationSampler | None
+        Callback used to generate candidate design points.
+    sampling_options : Mapping[str, object] | None
+        Keyword options forwarded to the sampling callback.
+    convergence_function : PopulationConvergence | None
+        Optional callback implementing a custom convergence criterion.
+    convergence_options : Mapping[str, object] | None
+        Options forwarded to the convergence callback.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Best design/objective, initial and final populations/objectives,
+        termination status, evaluation counts, and generation history.
+
+    """
 
     options = GeneticAlgorithmOptions() if options is None else options
     generator = _generator(options.generator)
@@ -422,7 +696,33 @@ def differential_evolution(
     convergence_function: PopulationConvergence | None = None,
     convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize a bounded problem with differential evolution."""
+    """Minimize a bounded problem with differential evolution.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : DifferentialEvolutionOptions | None
+        Population/generation budgets, fitness tolerance, mutation factor,
+        crossover probability, evaluation policy, and generator;
+        :class:`DifferentialEvolutionOptions` defaults are used when omitted.
+    sampling_function : PopulationSampler | None
+        Callback used to generate candidate design points.
+    sampling_options : Mapping[str, object] | None
+        Keyword options forwarded to the sampling callback.
+    convergence_function : PopulationConvergence | None
+        Optional callback implementing a custom convergence criterion.
+    convergence_options : Mapping[str, object] | None
+        Options forwarded to the convergence callback.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Best design/objective, initial and final populations/objectives,
+        termination status, evaluation counts, and differential-evolution
+        generation history.
+
+    """
 
     options = DifferentialEvolutionOptions() if options is None else options
     generator = _generator(options.generator)
@@ -522,7 +822,32 @@ def particle_swarm(
     convergence_function: PopulationConvergence | None = None,
     convergence_options: Mapping[str, object] | None = None,
 ) -> PopulationOptimizationResult:
-    """Minimize a bounded problem using particle swarm optimization."""
+    """Minimize a bounded problem using particle swarm optimization.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : ParticleSwarmOptions | None
+        Swarm/generation budgets, inertia and cognitive/social coefficients,
+        velocity bounds, evaluation policy, and generator;
+        :class:`ParticleSwarmOptions` defaults are used when omitted.
+    sampling_function : PopulationSampler | None
+        Callback used to generate candidate design points.
+    sampling_options : Mapping[str, object] | None
+        Keyword options forwarded to the sampling callback.
+    convergence_function : PopulationConvergence | None
+        Optional callback implementing a custom convergence criterion.
+    convergence_options : Mapping[str, object] | None
+        Options forwarded to the convergence callback.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Global-best design/objective, initial and final swarm states,
+        termination status, evaluation counts, and particle-best history.
+
+    """
 
     options = ParticleSwarmOptions() if options is None else options
     generator = _generator(options.generator)
@@ -631,10 +956,12 @@ def particle_swarm(
 
 
 def _generator(value: Generator | None) -> Generator:
+    """Normalize an integer seed or generator to a NumPy random generator."""
     return default_rng() if value is None else value
 
 
 def _number_of_couples(value: int | float) -> int:
+    """Resolve a positive mating-pair count from population options."""
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float, np.integer, np.floating))
@@ -647,6 +974,7 @@ def _number_of_couples(value: int | float) -> int:
 
 
 def _callback_arguments(value: Mapping[str, object] | None, name: str) -> dict[str, object]:
+    """Return the positional arguments accepted by a callback signature."""
     if value is None:
         return {}
     if not isinstance(value, Mapping):
@@ -665,6 +993,7 @@ def _call_crossover(
     generator: Generator,
     crossover_options: Mapping[str, object],
 ) -> tuple[FloatArray, FloatArray]:
+    """Invoke a crossover callback with compatible optional arguments."""
     arguments = dict(crossover_options)
     for name, value in (("fitness_one", fitness_one), ("fitness_two", fitness_two)):
         if name in arguments:
@@ -675,6 +1004,7 @@ def _call_crossover(
 
 
 def _accepts_keyword(function: Callable[..., object], name: str) -> bool:
+    """Return whether a callable accepts a keyword directly or through kwargs."""
     try:
         parameters = signature(function).parameters
     except (TypeError, ValueError):
@@ -692,6 +1022,7 @@ def _initialize_population(
     sampling_function: PopulationSampler | None,
     sampling_options: Mapping[str, object],
 ) -> FloatArray:
+    """Build, project, and validate an initial population within problem bounds."""
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
     ):
@@ -721,6 +1052,7 @@ def _initialize_population(
 
 
 def _population_converged(values: FloatArray, tolerance: float) -> bool:
+    """Evaluate the configured population convergence callback."""
     return float(np.max(values) - np.min(values)) <= tolerance
 
 
@@ -739,6 +1071,7 @@ def _population_has_converged(
     population_previous: FloatArray | None,
     objective_value_population_previous: FloatArray | None,
 ) -> bool:
+    """Combine population convergence with objective-progress tolerances."""
     if convergence_function is None:
         return _population_converged(values, tolerance)
     if _accepts_full_convergence_state(convergence_function):
@@ -780,6 +1113,7 @@ def _accepts_full_convergence_state(function: PopulationConvergence) -> bool:
 def _velocity_bounds(
     value: FloatArray | float, problem: OptimizationProblem
 ) -> tuple[FloatArray, FloatArray]:
+    """Convert particle velocity limits to per-variable lower and upper arrays."""
     array = np.asarray(value, dtype=np.float64)
     if array.ndim == 0:
         magnitude = np.full(problem.bounds.dimension, abs(float(array)))
@@ -806,6 +1140,7 @@ def _population_result(
     final_population: FloatArray,
     final_values: FloatArray,
 ) -> PopulationOptimizationResult:
+    """Assemble a population result with best-point and generation histories."""
     return PopulationOptimizationResult(
         problem=problem,
         x=best_x.copy(),

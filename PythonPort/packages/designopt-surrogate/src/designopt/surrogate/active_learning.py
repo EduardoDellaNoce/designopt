@@ -75,7 +75,26 @@ def uniform_design_box_sampler(
     rng: np.random.Generator,
     **options: object,
 ) -> FloatArray:
-    """Draw uniformly distributed designs from ``design_space``."""
+    """Draw uniformly distributed designs from ``design_space``.
+
+    Parameters
+    ----------
+    design_space : Box
+        Axis-aligned bounds defining every design coordinate.
+    number_samples : int
+        Positive number of sample rows to generate.
+    rng : numpy.random.Generator
+        Generator used for all uniform draws.
+    **options : object
+        Reserved protocol options. This implementation rejects every supplied
+        option.
+
+    Returns
+    -------
+    numpy.ndarray
+        Uniform sample matrix with shape
+        ``(number_samples, design_space.dimension)``.
+    """
 
     if options:
         names = ", ".join(sorted(options))
@@ -96,7 +115,29 @@ def scipy_uncertainty_optimizer(
     rng: np.random.Generator,
     **options: object,
 ) -> FloatArray:
-    """Maximize an acquisition independently from every supplied start."""
+    """Maximize an acquisition independently from every supplied start.
+
+    Parameters
+    ----------
+    acquisition : callable
+        Vectorized function returning one finite scalar per sample-major design.
+    design_space : Box
+        Bound constraints used for every local optimization.
+    starts : numpy.ndarray
+        Starting designs with shape ``(n_starts, design_space.dimension)``.
+    rng : numpy.random.Generator
+        Accepted for the optimizer protocol; this deterministic implementation
+        does not advance it.
+    **options : object
+        SciPy ``minimize`` controls ``method``, ``tol``, and nested ``options``.
+        Any other key is rejected.
+
+    Returns
+    -------
+    numpy.ndarray
+        Optimizer result for each start, preserving the shape and dtype of
+        ``starts``. SciPy convergence status does not suppress a returned point.
+    """
 
     del rng
     optimized = np.empty_like(starts)
@@ -104,6 +145,18 @@ def scipy_uncertainty_optimizer(
     for index, start in enumerate(starts):
 
         def objective(point: FloatArray) -> float:
+            """Negate one acquisition value for SciPy minimization.
+
+            Parameters
+            ----------
+            point : numpy.ndarray
+                One design vector supplied by the local optimizer.
+
+            Returns
+            -------
+            float
+                Negative finite acquisition value for ``point``.
+            """
             value = np.asarray(acquisition(point[None, :]), dtype=float).reshape(-1)
             if value.shape != (1,) or not np.isfinite(value[0]):
                 raise ValueError("acquisition must return one finite value per design")
@@ -138,7 +191,23 @@ def uniform_box_sampler(
     number_samples: int,
     rng: np.random.Generator,
 ) -> FloatArray:
-    """Draw uniformly distributed sample-major points from box bounds."""
+    """Draw uniformly distributed sample-major points from box bounds.
+
+    Parameters
+    ----------
+    lower_bounds, upper_bounds : numpy.ndarray
+        Bound vectors passed to :meth:`numpy.random.Generator.uniform`. The
+        lower-bound length determines the output width.
+    number_samples : int
+        Positive number of sample rows.
+    rng : numpy.random.Generator
+        Generator used for the uniform draws.
+
+    Returns
+    -------
+    numpy.ndarray
+        Matrix with shape ``(number_samples, lower_bounds.size)``.
+    """
 
     if isinstance(number_samples, bool) or number_samples <= 0:
         raise ValueError("number_samples must be a positive integer")
@@ -153,6 +222,26 @@ def gaussian_misclassification_acquisition(
     **options: object,
 ) -> FloatArray:
     """Return the largest signed Gaussian limit-crossing margin.
+
+    Parameters
+    ----------
+    prediction : Prediction
+        Sample-major means and optional aligned standard deviations.
+    lower_limits, upper_limits : numpy.ndarray
+        One ordered lower and upper limit per prediction column. Infinite values
+        represent absent one-sided limits.
+    exploration_factor : float, default=0.0
+        Nonnegative multiplier expanding the standard-deviation band. Positive
+        infinity selects pure maximum predictive deviation.
+    **options : object
+        Reserved acquisition options. This implementation rejects every
+        supplied option.
+
+    Returns
+    -------
+    numpy.ndarray
+        One score per prediction row. Larger values indicate a more promising
+        limit crossing. If uncertainty is unavailable, every score is zero.
 
     In this acquisition definition, values nearest zero are on
     the predicted boundary, and an increasing exploration factor expands the
@@ -199,7 +288,24 @@ def gaussian_misclassification_probability(
     lower_limits: FloatArray,
     upper_limits: FloatArray,
 ) -> FloatArray:
-    """Return the probability that any Gaussian prediction is misclassified."""
+    """Return the probability that any Gaussian prediction is misclassified.
+
+    Parameters
+    ----------
+    prediction : Prediction
+        Sample-major surrogate prediction being transformed or scored.
+    lower_limits : FloatArray
+        One lower limit per predicted measure.
+    upper_limits : FloatArray
+        One upper limit per predicted measure.
+
+    Returns
+    -------
+    numpy.ndarray
+        Probability that at least one output is on the opposite side of its
+        limits from the mean-based classification, assuming independent Gaussian
+        outputs. Missing prediction uncertainty produces zeros.
+    """
 
     mean = prediction.mean
     if prediction.standard_deviation is None:
@@ -258,7 +364,47 @@ def train_active(
     acquisition_function: AcquisitionFunction = gaussian_misclassification_acquisition,
     exploration_factor: float = 0.0,
 ) -> ActiveLearningResult:
-    """Train by repeatedly sampling the most uncertain requirement boundary."""
+    """Train by repeatedly sampling the most uncertain requirement boundary.
+
+    Parameters
+    ----------
+    model_factory : ModelFactory
+        Zero-option factory creating a fresh unfitted surrogate for every fit.
+    measure_function : callable
+        Vectorized evaluator returning one finite-compatible measure row per
+        supplied design; vectors are promoted to one output column.
+    initial_designs : array_like
+        Nonempty sample-major starting design matrix.
+    lower_bounds, upper_bounds : array_like
+        Ordered vectors with one entry per design column, passed to the sampling
+        function.
+    lower_limits, upper_limits : array_like
+        Measure limits forwarded to ``acquisition_function``.
+    iterations : int
+        Nonnegative number of select-evaluate-refit rounds.
+    candidate_count : int, default=1000
+        Positive number of candidates requested in every round.
+    rng : numpy.random.Generator, optional
+        Random source passed to the sampling function; a new default generator
+        is created when omitted.
+    save_candidate_acquisition : bool, default=False
+        Retain every round's complete candidate-score vector when true;
+        otherwise iteration records store ``None`` for that field.
+    sampling_function : callable, optional
+        Function receiving bounds, candidate count, and generator and returning
+        an in-bounds sample-major candidate matrix.
+    acquisition_function : callable, optional
+        Function converting model predictions, measure limits, and the
+        exploration factor into one finite score per candidate.
+    exploration_factor : float, default=0.0
+        Value forwarded unchanged to ``acquisition_function``.
+
+    Returns
+    -------
+    ActiveLearningResult
+        Final refitted model, accumulated designs and measures, and one trace
+        record per iteration. Each round selects the maximum acquisition score.
+    """
     if iterations < 0 or candidate_count < 1:
         raise ValueError("iterations must be nonnegative and candidate_count positive")
     x = np.asarray(initial_designs, dtype=np.float64)
@@ -344,11 +490,7 @@ class BayesianUncertaintyOptions:
             ("number_initial_evaluations", self.number_initial_evaluations, False),
             ("batch_size", self.batch_size, False),
         ):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, int)
-                or value < int(not allow_zero)
-            ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < int(not allow_zero):
                 qualifier = "nonnegative" if allow_zero else "positive"
                 raise ValueError(f"{name} must be a {qualifier} integer")
         if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
@@ -414,6 +556,7 @@ def _use_performance(measure_choice: str | int) -> bool:
 
 
 def _as_optional_measure(value: object, rows: int, name: str) -> FloatArray | None:
+    """Normalize an optional measure matrix while retaining ``None`` as unavailable."""
     if value is None:
         return None
     array = np.asarray(value, dtype=float)
@@ -453,6 +596,7 @@ def _evaluate_bottom_up(
 
 
 def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
+    """Select the requested performance or physical response matrix from a bottom-up evaluation."""
     chosen = evaluation.performance if use_performance else evaluation.physical_feasibility
     if chosen is None:
         name = "performance" if use_performance else "physical-feasibility"
@@ -466,6 +610,7 @@ def _validate_box_sample(
     *,
     expected_rows: int | None = None,
 ) -> FloatArray:
+    """Validate a finite sample-major batch against a Box and expected row count."""
     designs = np.asarray(sample, dtype=float)
     if (
         designs.ndim != 2
@@ -480,11 +625,13 @@ def _validate_box_sample(
 
 
 def _stable_unique_rows(values: FloatArray) -> FloatArray:
+    """Keep first occurrences of exactly duplicated sample rows in their original order."""
     _, indices = np.unique(values, axis=0, return_index=True)
     return values[np.sort(indices)]
 
 
 def _model_training_data(model: SurrogateModel) -> tuple[FloatArray, FloatArray]:
+    """Read and validate retained sample-major training arrays from a fitted surrogate."""
     designs = model.design_samples
     measures = model.measures
     if designs is None or measures is None:
@@ -527,6 +674,56 @@ def train_bayesian_uncertainty(
     rng: np.random.Generator | None = None,
 ) -> BayesianUncertaintyResult:
     """Train one uncertainty-seeking Gaussian-process model for all measures.
+
+    Parameters
+    ----------
+    bottom_up_mapping : BottomUpMapping or callable
+        Evaluator returning performance and/or physical-feasibility measures for
+        sample-major designs.
+    design_space : Box
+        Inclusive domain for initial samples, optimization starts, and selected
+        designs.
+    iterations : int, default=30
+        Nonnegative number of uncertainty-selection rounds.
+    number_initial_evaluations : int, default=10
+        Positive initial batch size when ``initial_model`` is omitted.
+    measure_choice : str or int, default="performance"
+        Select performance/solution measures (``1``) or physical-feasibility
+        measures (``2``) from the bottom-up evaluation.
+    initial_model : SurrogateModel, optional
+        Fitted model used with its retained training data. When supplied, no
+        initial designs are sampled or evaluated.
+    model_factory : ModelFactory, optional
+        Factory used only when an initial model is not supplied.
+    model_options : mapping, optional
+        Keyword arguments forwarded to ``model_factory``.
+    initial_region : Box, optional
+        Equal-dimensional region grown and clipped within ``design_space`` for
+        initial sampling.
+    initial_region_growth : float, default=0.1
+        Nonnegative fraction used to grow ``initial_region``.
+    batch_size : int, default=10
+        Positive number of optimization starts generated separately for each
+        output measure and iteration.
+    initial_sampling_function, sampling_function : BoxSamplingFunction, optional
+        Initial-design and per-output start generators, respectively.
+    initial_sampling_options, sampling_options : mapping, optional
+        Keyword arguments forwarded to the corresponding sampling function.
+    optimizer : UncertaintyOptimizer, optional
+        Refines each start batch against one output's predictive standard
+        deviation.
+    optimizer_options : mapping, optional
+        Keyword arguments forwarded to ``optimizer``.
+    rng : numpy.random.Generator, optional
+        Random source for sampling. A new generator is created when omitted and
+        its pre-training state is retained in the result.
+
+    Returns
+    -------
+    BayesianUncertaintyResult
+        Final updated model, retained training data, initialization outputs,
+        reproducibility state, and per-output optimization traces. Duplicate
+        proposals within an iteration are evaluated only once.
 
     One independently optimized design is proposed per model output on every
     iteration. Callbacks and options are native Python callables and keyword
@@ -596,6 +793,23 @@ def train_bayesian_uncertainty(
                 index: int = measure_index,
                 current_model: SurrogateModel = model,
             ) -> FloatArray:
+                """Select one output column of predictive standard deviation.
+
+                Parameters
+                ----------
+                candidates : numpy.ndarray
+                    Sample-major designs evaluated by the optimizer.
+                index : int, optional
+                    Captured zero-based output column for the current selection.
+                current_model : SurrogateModel, optional
+                    Captured fitted model used for this iteration.
+
+                Returns
+                -------
+                numpy.ndarray
+                    Predictive standard deviation for ``index`` at every
+                    candidate row.
+                """
                 prediction = current_model.predict(candidates)
                 if prediction.standard_deviation is None:
                     raise ValueError("Bayesian uncertainty training requires model uncertainty")
@@ -613,9 +827,8 @@ def train_bayesian_uncertainty(
                 expected_rows=batch_size,
             )
             acquisition_values = np.asarray(acquisition(optimized), dtype=float).reshape(-1)
-            if (
-                acquisition_values.shape != (batch_size,)
-                or np.any(~np.isfinite(acquisition_values))
+            if acquisition_values.shape != (batch_size,) or np.any(
+                ~np.isfinite(acquisition_values)
             ):
                 raise ValueError("optimizer produced invalid acquisition values")
             selected_index = int(np.argmax(acquisition_values))

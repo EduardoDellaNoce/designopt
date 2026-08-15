@@ -11,7 +11,18 @@ from designopt.surrogate import GaussianProcessSurrogate, PolynomialSurrogate, r
 
 
 def run() -> dict[str, float]:
-    """Fit two models and return their root-mean-squared validation errors."""
+    """Compare polynomial and Gaussian-process surrogate accuracy.
+
+    Both models learn the same one-dimensional oscillatory quadratic from nine
+    training points and are evaluated on 31 interleaved validation points.
+
+    Returns
+    -------
+    dict[str, float]
+        Root-mean-square validation error under the keys ``"polynomial"`` and
+        ``"gaussian_process"``. Lower values indicate better predictions on
+        this deterministic validation grid.
+    """
     training = np.linspace(-1.0, 1.0, 9)[:, None]
     measures = (training[:, 0] ** 2 + 0.1 * np.sin(8 * training[:, 0]))[:, None]
     validation = np.linspace(-0.95, 0.95, 31)[:, None]

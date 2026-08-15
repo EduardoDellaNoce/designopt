@@ -39,7 +39,23 @@ HessianFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArr
 
 
 def fletcher_reeves_beta(current_gradient: object, previous_gradient: object) -> float:
-    """Return the Fletcher--Reeves nonlinear conjugacy coefficient."""
+    """Return the Fletcher--Reeves nonlinear conjugacy coefficient.
+
+    Parameters
+    ----------
+    current_gradient : object
+        Objective-gradient vector at the current iterate.
+    previous_gradient : object
+        Objective-gradient vector at the preceding iterate, used in the
+        denominator of the Fletcher--Reeves ratio.
+
+    Returns
+    -------
+    float
+        Squared current-gradient norm divided by the squared previous-gradient
+        norm. Returns ``0.0`` for a negligible denominator or nonfinite ratio.
+
+    """
 
     current = np.asarray(current_gradient, dtype=np.float64).reshape(-1)
     previous = np.asarray(previous_gradient, dtype=np.float64).reshape(-1)
@@ -58,6 +74,7 @@ def _default_line_search(
     *,
     options: LocalOptions,
 ) -> LineSearchResult:
+    """Run the default golden-section line search along a search direction."""
     return golden_section_search(
         objective, start, direction, maximum_step, options=options.line_search
     )
@@ -71,7 +88,29 @@ def steepest_descent(
     gradient_function: GradientFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded problem using steepest descent."""
+    """Minimize a bounded problem using steepest descent.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : LocalOptions | None
+        Evaluation, line-search, convergence, and iteration controls;
+        :class:`LocalOptions` defaults are used when omitted.
+    line_search : LineSearch | None
+        Line-search callback used to choose a step length.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    convergence_function : ConvergenceFunction | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Final design/objective, termination status, evaluation counts, and one
+        gradient-descent trace record per completed iteration.
+
+    """
 
     options = LocalOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
@@ -152,7 +191,32 @@ def conjugate_gradient(
     gradient_function: GradientFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded problem using nonlinear conjugate gradients."""
+    """Minimize a bounded problem using nonlinear conjugate gradients.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : LocalOptions | None
+        Evaluation, line-search, convergence, and iteration controls;
+        :class:`LocalOptions` defaults are used when omitted.
+    beta_function : BetaFunction
+        Callback computing the conjugacy coefficient from the current and
+        previous gradient vectors. Defaults to the Fletcher--Reeves formula.
+    line_search : LineSearch | None
+        Line-search callback used to choose a step length.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    convergence_function : ConvergenceFunction | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Final design/objective, termination status, evaluation counts, and
+        conjugate-gradient direction history.
+
+    """
 
     options = LocalOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
@@ -242,7 +306,29 @@ def quasi_newton(
     gradient_function: GradientFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded problem using a guarded inverse-BFGS method."""
+    """Minimize a bounded problem using a guarded inverse-BFGS method.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : LocalOptions | None
+        Evaluation, line-search, convergence, and iteration controls;
+        :class:`LocalOptions` defaults are used when omitted.
+    line_search : LineSearch | None
+        Line-search callback used to choose a step length.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    convergence_function : ConvergenceFunction | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Final design/objective, termination status, evaluation counts, and
+        inverse-Hessian update history.
+
+    """
 
     options = LocalOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
@@ -335,7 +421,32 @@ def modified_newton(
     hessian_function: HessianFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> GradientOptimizationResult:
-    """Minimize a bounded problem using finite-difference Newton directions."""
+    """Minimize a bounded problem using finite-difference Newton directions.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : ModifiedNewtonOptions | None
+        Evaluation, line-search, convergence, Hessian-regularization, and
+        iteration controls; :class:`ModifiedNewtonOptions` defaults are used
+        when omitted.
+    line_search : LineSearch | None
+        Line-search callback used to choose a step length.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    hessian_function : HessianFunction | None
+        Optional analytic objective-Hessian callback.
+    convergence_function : ConvergenceFunction | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Final design/objective, termination status, evaluation counts, and
+        regularized Newton-step history.
+
+    """
 
     options = ModifiedNewtonOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
@@ -434,6 +545,7 @@ def modified_newton(
 
 
 def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
+    """Return the sole initial point and reject population-shaped starts."""
     problem.require_continuous("local optimization")
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
@@ -445,6 +557,7 @@ def _single_initial_point(problem: OptimizationProblem) -> FloatArray:
 
 
 def _normalize_if_requested(direction: FloatArray, normalize: bool) -> FloatArray:
+    """Normalize a direction when requested while preserving a zero vector."""
     if not normalize:
         return direction
     norm = float(np.linalg.norm(direction))

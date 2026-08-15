@@ -22,7 +22,19 @@ class DecisionClassifier(Protocol):
     """Minimal protocol implemented by classifiers with signed scores."""
 
     def decision_function(self, design_samples: FloatArray) -> object:
-        """Return one signed score, or a score matrix, per design sample."""
+        """Return one signed score, or a score matrix, per design sample.
+
+        Parameters
+        ----------
+        design_samples : numpy.ndarray
+            Finite sample-major query matrix.
+
+        Returns
+        -------
+        array_like
+            Finite vector with one score per row or a sample-major matrix of
+            score channels.
+        """
 
 
 def plot_classifier_decision_boundary_2d(
@@ -35,7 +47,32 @@ def plot_classifier_decision_boundary_2d(
     score_index: int = 0,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
-    """Plot a classifier's zero-score contours over its 2-D training domain."""
+    """Plot a classifier's zero-score contours over its 2-D training domain.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two-dimensional axes modified by the contour and training-domain limits.
+    classifier : DecisionClassifier
+        Fitted classifier providing finite signed decision scores.
+    training_samples : array_like
+        Nonempty finite matrix with two nonconstant columns; its extrema define
+        the rectangular query grid.
+    resolution : int, default=201
+        Number of grid coordinates per dimension; must be at least two.
+    level : float, default=0.0
+        Finite decision-score level to contour.
+    score_index : int, default=0
+        Nonnegative score column selected from a matrix-valued decision function.
+    **artist_options : object
+        Keyword properties forwarded to :meth:`Axes.contour`.
+
+    Returns
+    -------
+    tuple of matplotlib.artist.Artist
+        One-element tuple containing the contour set, or an empty tuple when
+        the sampled scores do not cross ``level``.
+    """
 
     samples, intervals = _grid_intervals(training_samples, 2, resolution)
     first, second = np.meshgrid(intervals[0], intervals[1], indexing="xy")
@@ -62,6 +99,31 @@ def plot_classifier_decision_boundary_3d(
 ) -> Poly3DCollection:
     """Plot a classifier's implicit decision surface over a 3-D domain.
 
+    Parameters
+    ----------
+    axes : mpl_toolkits.mplot3d.axes3d.Axes3D
+        Three-dimensional axes receiving the generated surface collection and
+        training-domain limits.
+    classifier : DecisionClassifier
+        Fitted classifier providing finite signed decision scores.
+    training_samples : array_like
+        Nonempty finite matrix with three nonconstant columns; its extrema
+        define the cuboid query grid.
+    resolution : int, default=25
+        Number of grid coordinates per dimension; must be at least two.
+    level : float, default=0.0
+        Finite decision-score level extracted from the grid.
+    score_index : int, default=0
+        Nonnegative score column selected from a matrix-valued decision function.
+    **artist_options : object
+        Keyword properties used to construct the surface collection.
+
+    Returns
+    -------
+    mpl_toolkits.mplot3d.art3d.Poly3DCollection
+        Collection added to ``axes``. It contains no polygons if the sampled
+        score field does not cross ``level``.
+
     A compact marching-tetrahedra implementation keeps this visualization
     within NumPy and Matplotlib; scikit-image is not required.
     """
@@ -85,6 +147,7 @@ def _training_data(
     labels: object,
     dimension: int,
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
+    """Extract finite sample-major classifier data and Boolean labels for plotting."""
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[1] != dimension:
         raise ValueError(f"training_samples must have {dimension} columns")
@@ -99,6 +162,7 @@ def _support_vectors(
     support_vectors: object | None,
     dimension: int,
 ) -> FloatArray:
+    """Extract optional support vectors and validate their design dimension."""
     raw = (
         support_vectors
         if support_vectors is not None
@@ -125,7 +189,33 @@ def plot_classifier_training_data_2d(
     false_options: Mapping[str, Any] | None = None,
     support_options: Mapping[str, Any] | None = None,
 ) -> tuple[Artist, Artist, Artist]:
-    """Plot binary training labels and highlighted support vectors in 2-D."""
+    """Plot binary training labels and highlighted support vectors in 2-D.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two-dimensional axes modified in place.
+    classifier : object
+        Fitted classifier. Its ``support_vectors_`` attribute is used when
+        ``support_vectors`` is omitted.
+    training_samples : array_like
+        Finite sample-major matrix with two columns.
+    labels : array_like
+        One value converted to Boolean for each training row.
+    support_vectors : array_like, optional
+        Explicit finite two-column support-vector matrix. An absent classifier
+        attribute is treated as an empty matrix.
+    overall_options : mapping, optional
+        Base :meth:`Axes.plot` properties shared by all three groups.
+    true_options, false_options, support_options : mapping, optional
+        Group-specific properties overriding the base style.
+
+    Returns
+    -------
+    true_artist, false_artist, support_artist : matplotlib.artist.Artist
+        Line artists for true labels, false labels, and support vectors,
+        respectively. Empty groups still produce an artist.
+    """
 
     samples, binary = _training_data(training_samples, labels, 2)
     support = _support_vectors(classifier, support_vectors, 2)
@@ -162,7 +252,33 @@ def plot_classifier_training_data_3d(
     false_options: Mapping[str, Any] | None = None,
     support_options: Mapping[str, Any] | None = None,
 ) -> tuple[Artist, Artist, Artist]:
-    """Plot binary training labels and highlighted support vectors in 3-D."""
+    """Plot binary training labels and highlighted support vectors in 3-D.
+
+    Parameters
+    ----------
+    axes : mpl_toolkits.mplot3d.axes3d.Axes3D
+        Three-dimensional axes modified in place.
+    classifier : object
+        Fitted classifier. Its ``support_vectors_`` attribute is used when
+        ``support_vectors`` is omitted.
+    training_samples : array_like
+        Finite sample-major matrix with three columns.
+    labels : array_like
+        One value converted to Boolean for each training row.
+    support_vectors : array_like, optional
+        Explicit finite three-column support-vector matrix. An absent classifier
+        attribute is treated as an empty matrix.
+    overall_options : mapping, optional
+        Base three-dimensional plot properties shared by all groups.
+    true_options, false_options, support_options : mapping, optional
+        Group-specific properties overriding the base style.
+
+    Returns
+    -------
+    true_artist, false_artist, support_artist : matplotlib.artist.Artist
+        Line artists for true labels, false labels, and support vectors,
+        respectively. Empty groups still produce an artist.
+    """
 
     samples, binary = _training_data(training_samples, labels, 3)
     support = _support_vectors(classifier, support_vectors, 3)
@@ -192,6 +308,7 @@ def _grid_intervals(
     dimension: int,
     resolution: int,
 ) -> tuple[FloatArray, tuple[FloatArray, ...]]:
+    """Create a finite increasing plotting interval, expanding equal endpoints."""
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[0] == 0 or samples.shape[1] != dimension:
         raise ValueError(f"training_samples must be a nonempty matrix with {dimension} columns")
@@ -212,6 +329,7 @@ def _signed_score(
     samples: FloatArray,
     score_index: int,
 ) -> FloatArray:
+    """Normalize decision-function output to one finite signed score per design."""
     if not isinstance(score_index, int) or isinstance(score_index, bool) or score_index < 0:
         raise ValueError("score_index must be a nonnegative integer")
     value = np.asarray(classifier.decision_function(samples), dtype=np.float64)
@@ -231,6 +349,7 @@ def _signed_score(
 
 
 def _crosses_level(scores: FloatArray, level: float) -> bool:
+    """Test whether vertex scores intersect a requested isosurface level."""
     if not np.isfinite(level):
         raise ValueError("level must be finite")
     return bool(np.min(scores) <= level <= np.max(scores))
@@ -271,6 +390,7 @@ def _marching_tetrahedra(
     scores: FloatArray,
     level: float,
 ) -> list[NDArray[np.float64]]:
+    """Generate level-set polygons for one grid cube using tetrahedral subdivision."""
     if not _crosses_level(scores, level):
         return []
     triangles: list[NDArray[np.float64]] = []
@@ -322,6 +442,7 @@ def _tetrahedron_intersections(
     scores: FloatArray,
     level: float,
 ) -> list[FloatArray]:
+    """Interpolate unique isosurface intersections on tetrahedron edges."""
     intersections: list[FloatArray] = []
     relative_scores = scores - level
     for first_index, second_index in _TETRAHEDRON_EDGES:
@@ -333,15 +454,14 @@ def _tetrahedron_intersections(
             continue
         denominator = first_score - second_score
         fraction = 0.0 if denominator == 0.0 else first_score / denominator
-        intersection = points[first_index] + fraction * (
-            points[second_index] - points[first_index]
-        )
+        intersection = points[first_index] + fraction * (points[second_index] - points[first_index])
         if not any(np.allclose(intersection, existing) for existing in intersections):
             intersections.append(np.asarray(intersection, dtype=np.float64))
     return intersections
 
 
 def _order_coplanar_polygon(points: list[FloatArray]) -> list[FloatArray]:
+    """Order coplanar polygon vertices cyclically for a stable rendered face."""
     if len(points) <= 3:
         return points
     coordinates = np.asarray(points, dtype=np.float64)

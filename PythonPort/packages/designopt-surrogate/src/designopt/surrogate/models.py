@@ -32,6 +32,7 @@ GaussianBasisName = Literal["zero", "constant", "linear", "quadratic"]
 
 
 def _matrix(value: FloatArray, name: str) -> FloatArray:
+    """Normalize a finite vector or matrix to a sample-major two-dimensional array."""
     array = np.asarray(value, dtype=np.float64)
     if array.ndim == 1:
         array = array[:, None]
@@ -44,6 +45,7 @@ def _training_matrices(
     design_samples: FloatArray,
     measures: FloatArray,
 ) -> tuple[FloatArray, FloatArray]:
+    """Filter paired design/measure matrices to rows finite in every column."""
     x = np.asarray(design_samples, dtype=np.float64)
     y = np.asarray(measures, dtype=np.float64)
     if y.ndim == 1:
@@ -83,6 +85,24 @@ def select_prediction(
     A caller can select output measures by an optional measure index.
     Keeping selection as a shared function lets third-party Python surrogate
     implementations retain the small ``predict(samples)`` protocol.
+
+    Parameters
+    ----------
+    prediction : Prediction
+        Sample-major predictive means and optional standard deviations.
+    measure_index : int or sequence of int, optional
+        Zero-based output columns to retain. ``None`` or an empty sequence
+        retains every output.
+
+    Returns
+    -------
+    Prediction
+        Prediction containing the selected columns in the requested order.
+
+    Raises
+    ------
+    IndexError
+        If any requested output index is outside the available range.
     """
 
     if measure_index is None:
@@ -104,7 +124,23 @@ def predict_measures(
     design_samples: FloatArray,
     measure_index: int | Sequence[int] | IntArray | None = None,
 ) -> Prediction:
-    """Predict all or selected zero-based measures from any surrogate model."""
+    """Predict all or selected zero-based measures from any surrogate model.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted surrogate implementing the common prediction protocol.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Sample-major query designs.
+    measure_index : int or sequence of int, optional
+        Zero-based output columns to retain. ``None`` selects all outputs.
+
+    Returns
+    -------
+    Prediction
+        Selected mean and optional standard-deviation columns, each with
+        ``n_samples`` rows.
+    """
 
     return select_prediction(model.predict(design_samples), measure_index)
 
@@ -114,16 +150,76 @@ class SurrogateModel(Protocol):
     """Behavior shared by all fast-forward models."""
 
     @property
-    def design_samples(self) -> FloatArray | None: ...
+    def design_samples(self) -> FloatArray | None:
+        """Return fitted sample-major input designs, or ``None`` before fitting.
+
+        Returns
+        -------
+        ndarray of shape (n_training_samples, n_dimensions) or None
+            A copy or stored view of the accepted finite training designs.
+        """
+        ...
 
     @property
-    def measures(self) -> FloatArray | None: ...
+    def measures(self) -> FloatArray | None:
+        """Return fitted output measures, or ``None`` before fitting.
 
-    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self: ...
+        Returns
+        -------
+        ndarray of shape (n_training_samples, n_measures) or None
+            Finite measures paired with :attr:`design_samples`.
+        """
+        ...
 
-    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self: ...
+    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit the model from paired sample-major training data.
 
-    def predict(self, design_samples: FloatArray) -> Prediction: ...
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Training designs; rows containing nonfinite data may be discarded.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Training responses paired row-for-row with ``design_samples``.
+
+        Returns
+        -------
+        Self
+            The fitted model instance.
+        """
+        ...
+
+    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append compatible observations and refit the model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major training designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New responses matching the fitted input and output widths.
+
+        Returns
+        -------
+        Self
+            The refitted model instance.
+        """
+        ...
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Predict output means and optional marginal uncertainty.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major query designs matching the fitted input width.
+
+        Returns
+        -------
+        Prediction
+            Means and optional standard deviations of shape
+            ``(n_samples, n_measures)``.
+        """
+        ...
 
 
 @dataclass(slots=True)
@@ -142,6 +238,28 @@ class LinearSurrogate:
         *,
         sample_weights: FloatArray | None = None,
     ) -> Self:
+        """Fit an ordinary or weighted multi-output linear model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs. Rows with nonfinite data are removed.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Responses paired with the training designs.
+        sample_weights : ndarray, optional
+            Nonnegative row weights of shape ``(n_samples,)`` or a symmetric
+            positive-semidefinite matrix of shape ``(n_samples, n_samples)``.
+
+        Returns
+        -------
+        Self
+            This instance with fitted coefficients and filtered training data.
+
+        Raises
+        ------
+        ValueError
+            If shapes disagree or the supplied weights are invalid.
+        """
         raw_x = np.asarray(design_samples, dtype=np.float64)
         raw_y = np.asarray(measures, dtype=np.float64)
         if raw_y.ndim == 1:
@@ -173,8 +291,10 @@ class LinearSurrogate:
                 if np.any(~np.isfinite(weights)) or not np.allclose(weights, weights.T):
                     raise ValueError("sample_weights matrix must be finite and symmetric")
                 eigenvalues, eigenvectors = np.linalg.eigh(weights)
-                tolerance = np.finfo(float).eps * max(weights.shape[0], 1) * max(
-                    float(np.max(np.abs(eigenvalues))), 1.0
+                tolerance = (
+                    np.finfo(float).eps
+                    * max(weights.shape[0], 1)
+                    * max(float(np.max(np.abs(eigenvalues))), 1.0)
                 )
                 if np.any(eigenvalues < -tolerance) or not np.any(eigenvalues > tolerance):
                     raise ValueError(
@@ -199,6 +319,22 @@ class LinearSurrogate:
         *,
         sample_weights: FloatArray | None = None,
     ) -> Self:
+        """Append observations and refit the weighted linear model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major training designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New output observations.
+        sample_weights : ndarray, optional
+            Weights passed to :meth:`fit` for the combined data set.
+
+        Returns
+        -------
+        Self
+            This refitted model.
+        """
         x, y = _training_matrices(design_samples, measures)
         if self.design_samples is None or self.measures is None:
             return self.fit(x, y, sample_weights=sample_weights)
@@ -211,6 +347,23 @@ class LinearSurrogate:
         )
 
     def predict(self, design_samples: FloatArray) -> Prediction:
+        """Predict outputs from the fitted linear coefficients.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted design width.
+
+        Returns
+        -------
+        Prediction
+            Mean array of shape ``(n_samples, n_measures)`` without uncertainty.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        """
         if self.coefficients is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")
         x = _matrix(design_samples, "design_samples")
@@ -221,7 +374,21 @@ class LinearSurrogate:
 
 
 def polynomial_exponents(n_dimensions: int, degree: int) -> IntArray:
-    """Return total-degree polynomial exponents in deterministic graded order."""
+    """Return total-degree polynomial exponents in deterministic graded order.
+
+    Parameters
+    ----------
+    n_dimensions : int
+        Positive number of input variables.
+    degree : int
+        Maximum nonnegative total polynomial degree.
+
+    Returns
+    -------
+    ndarray of int, shape (n_terms, n_dimensions)
+        Exponent vectors sorted first by total degree and then deterministically
+        within a degree.
+    """
     if n_dimensions < 1 or degree < 0:
         raise ValueError("n_dimensions must be positive and degree nonnegative")
     rows = [
@@ -232,7 +399,20 @@ def polynomial_exponents(n_dimensions: int, degree: int) -> IntArray:
 
 
 def polynomial_features(samples: FloatArray, exponents: IntArray) -> FloatArray:
-    """Evaluate monomials described by exponent rows."""
+    """Evaluate monomials described by exponent rows.
+
+    Parameters
+    ----------
+    samples : ndarray of shape (n_samples, n_dimensions)
+        Sample-major input coordinates.
+    exponents : ndarray of int, shape (n_terms, n_dimensions)
+        Nonnegative power of each input variable in each monomial.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, n_terms)
+        Monomial feature matrix.
+    """
     x = _matrix(samples, "samples")
     powers = np.asarray(exponents, dtype=np.int64)
     if powers.ndim != 2 or powers.shape[1] != x.shape[1] or np.any(powers < 0):
@@ -255,6 +435,20 @@ class PolynomialSurrogate:
             raise ValueError("degree must be a nonnegative integer")
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit total-degree polynomial coefficients by least squares.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Training responses.
+
+        Returns
+        -------
+        Self
+            This fitted polynomial model.
+        """
         x, y = _training_matrices(design_samples, measures)
         exponents = polynomial_exponents(x.shape[1], self.degree)
         self.coefficients = np.linalg.lstsq(polynomial_features(x, exponents), y, rcond=None)[0]
@@ -264,6 +458,20 @@ class PolynomialSurrogate:
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append compatible observations and refit polynomial coefficients.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New training designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New training responses.
+
+        Returns
+        -------
+        Self
+            This refitted polynomial model.
+        """
         x, y = _training_matrices(design_samples, measures)
         if self.design_samples is None or self.measures is None:
             return self.fit(x, y)
@@ -272,6 +480,18 @@ class PolynomialSurrogate:
         return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
 
     def predict(self, design_samples: FloatArray) -> Prediction:
+        """Evaluate the fitted polynomial at query designs.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major query designs.
+
+        Returns
+        -------
+        Prediction
+            Polynomial means of shape ``(n_samples, n_measures)`` without uncertainty.
+        """
         if self.coefficients is None or self.exponents is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")
         x = _matrix(design_samples, "design_samples")
@@ -279,7 +499,20 @@ class PolynomialSurrogate:
 
 
 def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> FloatArray:
-    """Evaluate an intercept plus independent linear and quadratic terms."""
+    """Evaluate an intercept plus independent linear and quadratic terms.
+
+    Parameters
+    ----------
+    parameters : ndarray of shape (1 + 2 * n_dimensions,)
+        Intercept followed by linear and elementwise-square coefficients.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Query designs.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Scalar quadratic response for each design.
+    """
 
     x = _matrix(design_samples, "design_samples")
     beta = np.asarray(parameters, dtype=np.float64).reshape(-1)
@@ -317,6 +550,7 @@ class NonlinearSurrogate:
             raise ValueError("fit_failure_action must be 'fallback' or 'error'")
 
     def _initial_for_measure(self, x: FloatArray, y: FloatArray, index: int) -> FloatArray:
+        """Choose the explicit or inferred nonlinear-fit parameter seed for one output."""
         if self.initial_parameters is None:
             if self.model_function is not quadratic_response:
                 raise ValueError("custom nonlinear models require initial_parameters")
@@ -332,6 +566,25 @@ class NonlinearSurrogate:
         return np.asarray(self.initial_parameters[index], dtype=np.float64).reshape(-1)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit one nonlinear least-squares model per output measure.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs; nonfinite rows are discarded.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Responses paired with the training designs.
+
+        Returns
+        -------
+        Self
+            This model with one parameter vector per output and fallback flags.
+
+        Raises
+        ------
+        ValueError
+            If training shapes or initial parameters are invalid.
+        """
         raw_x = np.asarray(design_samples, dtype=np.float64)
         raw_y = np.asarray(measures, dtype=np.float64)
         if raw_x.ndim != 2:
@@ -360,6 +613,20 @@ class NonlinearSurrogate:
                     beta: FloatArray,
                     target_measure: FloatArray = target,
                 ) -> FloatArray:
+                    """Return nonlinear least-squares residuals for one output.
+
+                    Parameters
+                    ----------
+                    beta : ndarray
+                        Candidate parameter vector for ``model_function``.
+                    target_measure : ndarray of shape (n_samples,)
+                        Captured training values for the current output.
+
+                    Returns
+                    -------
+                    ndarray of shape (n_samples,)
+                        Prediction minus target at each training design.
+                    """
                     return (
                         np.asarray(self.model_function(beta, x), dtype=np.float64).reshape(-1)
                         - target_measure
@@ -386,6 +653,20 @@ class NonlinearSurrogate:
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append observations and refit every nonlinear output model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major designs matching the fitted input width.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New responses matching the fitted output width.
+
+        Returns
+        -------
+        Self
+            This refitted nonlinear surrogate.
+        """
         if self.design_samples is None or self.measures is None:
             return self.fit(design_samples, measures)
         x = np.asarray(design_samples, dtype=np.float64)
@@ -399,6 +680,23 @@ class NonlinearSurrogate:
         return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
 
     def predict(self, design_samples: FloatArray) -> Prediction:
+        """Evaluate each fitted nonlinear or fallback response model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major query designs.
+
+        Returns
+        -------
+        Prediction
+            Means of shape ``(n_samples, n_measures)`` without uncertainty.
+
+        Raises
+        ------
+        RuntimeError
+            If the surrogate has not been fitted.
+        """
         if self.design_samples is None or not self.parameters:
             raise RuntimeError("the surrogate has not been fitted")
         x = _matrix(design_samples, "design_samples")
@@ -478,6 +776,7 @@ class CascadeForwardSurrogate:
             raise ValueError("random_state must be an integer or None")
 
     def _activate(self, value: FloatArray) -> FloatArray:
+        """Apply the configured cascade-network hidden activation."""
         if self.activation == "tanh":
             return np.tanh(value)
         if self.activation == "logistic":
@@ -492,6 +791,7 @@ class CascadeForwardSurrogate:
         preactivation: FloatArray,
         activation: FloatArray,
     ) -> FloatArray:
+        """Evaluate the configured hidden-activation derivative for backpropagation."""
         if self.activation == "tanh":
             return 1.0 - activation**2
         if self.activation == "logistic":
@@ -505,6 +805,7 @@ class CascadeForwardSurrogate:
         input_dimension: int,
         output_dimension: int,
     ) -> tuple[tuple[tuple[int, int], ...], tuple[int, int]]:
+        """Return deterministic hidden and output weight shapes for the cascade topology."""
         hidden_shapes: list[tuple[int, int]] = []
         preceding = 0
         for size in self.hidden_layer_sizes:
@@ -518,9 +819,8 @@ class CascadeForwardSurrogate:
         input_dimension: int,
         output_dimension: int,
     ) -> tuple[tuple[FloatArray, ...], tuple[FloatArray, ...], FloatArray, FloatArray]:
-        hidden_shapes, output_shape = self._parameter_shapes(
-            input_dimension, output_dimension
-        )
+        """Reshape one flat optimizer vector into cascade weights and biases."""
+        hidden_shapes, output_shape = self._parameter_shapes(input_dimension, output_dimension)
         offset = 0
         hidden_weights: list[FloatArray] = []
         hidden_biases: list[FloatArray] = []
@@ -552,6 +852,7 @@ class CascadeForwardSurrogate:
         output_weights: FloatArray,
         output_bias: FloatArray,
     ) -> tuple[FloatArray, tuple[FloatArray, ...], tuple[FloatArray, ...], tuple[FloatArray, ...]]:
+        """Evaluate direct and cascading hidden connections and the linear output layer."""
         activations: list[FloatArray] = []
         preactivations: list[FloatArray] = []
         layer_inputs: list[FloatArray] = []
@@ -567,6 +868,20 @@ class CascadeForwardSurrogate:
         return prediction, tuple(layer_inputs), tuple(preactivations), tuple(activations)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit cascade-forward network weights with L-BFGS-B.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Training responses.
+
+        Returns
+        -------
+        Self
+            This fitted network, including normalization and optimizer state.
+        """
         x, y = _training_matrices(design_samples, measures)
         self._x_mean = np.mean(x, axis=0) if self.standardize_inputs else np.zeros(x.shape[1])
         self._x_scale = np.std(x, axis=0) if self.standardize_inputs else np.ones(x.shape[1])
@@ -597,6 +912,18 @@ class CascadeForwardSurrogate:
         initial = np.concatenate(initial_parts)
 
         def objective(parameters: FloatArray) -> tuple[float, FloatArray]:
+            """Return regularized training loss and its flattened gradient.
+
+            Parameters
+            ----------
+            parameters : ndarray of shape (n_network_parameters,)
+                Flattened hidden- and output-layer weights and biases.
+
+            Returns
+            -------
+            float, ndarray
+                Scalar half-squared-error loss and matching analytic gradient.
+            """
             hidden_weights, hidden_biases, output_weights, output_bias = self._unpack(
                 parameters, x.shape[1], y.shape[1]
             )
@@ -621,9 +948,7 @@ class CascadeForwardSurrogate:
             offset = normalized_x.shape[1]
             for activation in activations:
                 width = activation.shape[1]
-                hidden_gradients.append(
-                    output_gradient @ output_weights[offset : offset + width].T
-                )
+                hidden_gradients.append(output_gradient @ output_weights[offset : offset + width].T)
                 offset += width
             gradient_hidden_weights: list[FloatArray] = [
                 np.empty_like(weights) for weights in hidden_weights
@@ -649,13 +974,9 @@ class CascadeForwardSurrogate:
                     ]
                     previous_offset += width
             gradient_parts: list[FloatArray] = []
-            for weights, bias in zip(
-                gradient_hidden_weights, gradient_hidden_biases, strict=True
-            ):
+            for weights, bias in zip(gradient_hidden_weights, gradient_hidden_biases, strict=True):
                 gradient_parts.extend((weights.reshape(-1), bias))
-            gradient_parts.extend(
-                (gradient_output_weights.reshape(-1), gradient_output_bias)
-            )
+            gradient_parts.extend((gradient_output_weights.reshape(-1), gradient_output_bias))
             return loss, np.concatenate(gradient_parts)
 
         solution = minimize(
@@ -682,6 +1003,20 @@ class CascadeForwardSurrogate:
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append compatible observations and retrain the cascade network.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major training designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New response rows.
+
+        Returns
+        -------
+        Self
+            This retrained network.
+        """
         x, y = _training_matrices(design_samples, measures)
         if self.design_samples is None or self.measures is None:
             return self.fit(x, y)
@@ -690,6 +1025,23 @@ class CascadeForwardSurrogate:
         return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
 
     def predict(self, design_samples: FloatArray) -> Prediction:
+        """Predict outputs with the fitted cascade-forward network.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted input width.
+
+        Returns
+        -------
+        Prediction
+            Destandardized means of shape ``(n_samples, n_measures)``.
+
+        Raises
+        ------
+        RuntimeError
+            If network parameters have not been fitted.
+        """
         if any(
             value is None
             for value in (
@@ -810,24 +1162,35 @@ class GaussianProcessSurrogate:
                 "purequadratic": "quadratic",
             }
             if basis_name not in basis_aliases:
-                raise ValueError(
-                    "basis must be zero, constant, linear, quadratic, or callable"
-                )
+                raise ValueError("basis must be zero, constant, linear, quadratic, or callable")
             self.basis = basis_aliases[basis_name]
 
     @property
     def fitted_length_scale(self) -> FloatArray | None:
-        """Fitted scalar/ARD length scales, or ``None`` before fitting."""
+        """Return fitted scalar/ARD length scales.
+
+        Returns
+        -------
+        ndarray of shape (n_dimensions,) or None
+            A defensive copy of fitted scales, or ``None`` before fitting.
+        """
 
         return None if self._fitted_length_scale is None else self._fitted_length_scale.copy()
 
     @property
     def fitted_noise(self) -> float | None:
-        """Fitted diagonal noise, or ``None`` before fitting."""
+        """Return the fitted diagonal covariance noise.
+
+        Returns
+        -------
+        float or None
+            Nonnegative fitted noise, or ``None`` before fitting.
+        """
 
         return self._fitted_noise
 
     def _initial_length_scale(self, dimension: int) -> FloatArray:
+        """Broadcast and validate initial scalar or ARD GP length scales."""
         if self.length_scale is None:
             return np.full(dimension, max(np.sqrt(dimension), 1.0), dtype=np.float64)
         values = np.asarray(self.length_scale, dtype=np.float64).reshape(-1)
@@ -838,6 +1201,7 @@ class GaussianProcessSurrogate:
         return values
 
     def _basis_matrix(self, designs: FloatArray) -> FloatArray:
+        """Build the selected finite Gaussian-process mean-function matrix."""
         if callable(self.basis):
             matrix = np.asarray(self.basis(designs), dtype=np.float64)
             if matrix.ndim == 1:
@@ -861,6 +1225,7 @@ class GaussianProcessSurrogate:
         length_scale: FloatArray,
         kernel: str | GaussianKernelFunction | None = None,
     ) -> FloatArray:
+        """Evaluate and validate the configured GP covariance matrix between sample sets."""
         selected = self.kernel if kernel is None else kernel
         if callable(selected):
             matrix = np.asarray(selected(left, right, length_scale), dtype=np.float64)
@@ -877,19 +1242,19 @@ class GaussianProcessSurrogate:
                 matrix = (1.0 + scaled_distance) * np.exp(-scaled_distance)
             elif selected == "matern52":
                 scaled_distance = np.sqrt(5.0) * distance
-                matrix = (
-                    1.0 + scaled_distance + 5.0 * distance_squared / 3.0
-                ) * np.exp(-scaled_distance)
+                matrix = (1.0 + scaled_distance + 5.0 * distance_squared / 3.0) * np.exp(
+                    -scaled_distance
+                )
             else:
-                matrix = (
-                    1.0
-                    + distance_squared / (2.0 * self.rational_quadratic_alpha)
-                ) ** (-self.rational_quadratic_alpha)
+                matrix = (1.0 + distance_squared / (2.0 * self.rational_quadratic_alpha)) ** (
+                    -self.rational_quadratic_alpha
+                )
         if matrix.shape != (left.shape[0], right.shape[0]) or np.any(~np.isfinite(matrix)):
             raise ValueError("kernel must return a finite left-sample by right-sample matrix")
         return matrix
 
     def _optimization_flags(self) -> tuple[bool, bool]:
+        """Resolve whether GP length-scale and noise likelihood optimization are enabled."""
         if isinstance(self.optimize_hyperparameters, bool):
             return self.optimize_hyperparameters, self.optimize_hyperparameters
         if isinstance(self.optimize_hyperparameters, str):
@@ -901,10 +1266,7 @@ class GaussianProcessSurrogate:
             requested: Sequence[str] = (self.optimize_hyperparameters,)
         else:
             requested = self.optimize_hyperparameters
-        names = {
-            str(name).casefold().replace("_", "").replace("-", "")
-            for name in requested
-        }
+        names = {str(name).casefold().replace("_", "").replace("-", "") for name in requested}
         recognized = {"kernelscale", "lengthscale", "sigma", "noise"}
         unknown = names - recognized - {"basisfunction", "kernelfunction"}
         if unknown:
@@ -918,6 +1280,7 @@ class GaussianProcessSurrogate:
         initial_length: FloatArray,
         initial_noise: float,
     ) -> tuple[FloatArray, float, tuple[FloatArray, bool], FloatArray]:
+        """Optimize configured GP hyperparameters and produce a Cholesky factorization."""
         optimize_length, optimize_noise = self._optimization_flags()
         optimize_length = optimize_length and xs.shape[0] > 1
         optimize_noise = optimize_noise and xs.shape[0] > 1
@@ -931,6 +1294,18 @@ class GaussianProcessSurrogate:
             bounds.append(tuple(np.log(self.noise_bounds)))
 
         def unpack(log_parameters: FloatArray) -> tuple[FloatArray, float]:
+            """Decode log parameters into length scales and covariance noise.
+
+            Parameters
+            ----------
+            log_parameters : ndarray
+                Optimized log length scales followed by log noise when enabled.
+
+            Returns
+            -------
+            ndarray, float
+                Positive length-scale vector and diagonal covariance noise.
+            """
             cursor = 0
             if optimize_length:
                 length = np.exp(log_parameters[: xs.shape[1]])
@@ -941,6 +1316,19 @@ class GaussianProcessSurrogate:
             return np.asarray(length, dtype=np.float64), noise
 
         def likelihood(log_parameters: FloatArray) -> float:
+            """Evaluate negative log marginal likelihood for GP hyperparameters.
+
+            Parameters
+            ----------
+            log_parameters : ndarray
+                Candidate transformed length scales and noise.
+
+            Returns
+            -------
+            float
+                Negative log marginal likelihood, or infinity when covariance
+                factorization fails.
+            """
             length, noise = unpack(log_parameters)
             covariance = self._kernel_matrix(xs, xs, length)
             covariance.flat[:: xs.shape[0] + 1] += noise
@@ -994,6 +1382,25 @@ class GaussianProcessSurrogate:
         return fitted_length, fitted_noise, factor, alpha
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit basis, covariance, and optional GP hyperparameters.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Paired output measures.
+
+        Returns
+        -------
+        Self
+            This fitted Gaussian-process model.
+
+        Raises
+        ------
+        RuntimeError
+            If fitting fails and ``fit_failure_action`` is ``"error"``.
+        """
         x, y = _training_matrices(design_samples, measures)
         self._x_mean = np.mean(x, axis=0) if self.standardize else np.zeros(x.shape[1])
         self._x_scale = np.std(x, axis=0) if self.standardize else np.ones(x.shape[1])
@@ -1025,9 +1432,7 @@ class GaussianProcessSurrogate:
             fitted_length = np.full(x.shape[1], max(np.sqrt(x.shape[1]), 1.0))
             fitted_noise = max(1e-8, initial_noise)
             fitted_kernel = "squared_exponential"
-            covariance = self._kernel_matrix(
-                xs, xs, fitted_length, kernel=fitted_kernel
-            )
+            covariance = self._kernel_matrix(xs, xs, fitted_length, kernel=fitted_kernel)
             covariance.flat[:: x.shape[0] + 1] += fitted_noise
             factor = cho_factor(covariance, lower=True, check_finite=False)
             alpha = cho_solve(factor, residual, check_finite=False)
@@ -1045,12 +1450,44 @@ class GaussianProcessSurrogate:
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append observations and refit the Gaussian process.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New output observations.
+
+        Returns
+        -------
+        Self
+            This refitted Gaussian-process model.
+        """
         x, y = _training_matrices(design_samples, measures)
         if self.design_samples is None or self.measures is None:
             return self.fit(x, y)
         return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
 
     def predict(self, design_samples: FloatArray) -> Prediction:
+        """Predict GP posterior means and marginal standard deviations.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted input width.
+
+        Returns
+        -------
+        Prediction
+            Mean and standard-deviation matrices of shape
+            ``(n_samples, n_measures)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        """
         if any(
             item is None
             for item in (
@@ -1083,8 +1520,7 @@ class GaussianProcessSurrogate:
             query, train, self._fitted_length_scale, self._fitted_kernel
         )
         normalized_mean = (
-            self._basis_matrix(query) @ self._basis_coefficients
-            + cross_covariance @ self._alpha
+            self._basis_matrix(query) @ self._basis_coefficients + cross_covariance @ self._alpha
         )
         solved = cho_solve(self._factor, cross_covariance.T, check_finite=False)
         variance = np.maximum(1.0 - np.sum(cross_covariance * solved.T, axis=1), 0.0)

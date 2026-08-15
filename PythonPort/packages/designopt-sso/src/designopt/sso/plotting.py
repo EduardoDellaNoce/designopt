@@ -1,4 +1,9 @@
-"""Matplotlib primitives for solution-space results.
+"""Matplotlib primitives for solution-space geometry and optimization results.
+
+Functions draw into caller-owned Matplotlib axes and do not call ``show``.
+Design arrays are sample major, projection indices are zero based, and only
+one-, two-, and three-dimensional views are rendered.  Labels and units remain
+caller supplied because numerical design coordinates do not carry units.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,6 +46,7 @@ def _slice_coordinates(
     plot_dimension: int,
     fixed_variables: object | None,
 ) -> tuple[tuple[int, ...], FloatArray]:
+    """Build free-coordinate indices and fixed values for a region slice."""
     dimension = region.bounds.dimension
     if fixed_variables is None:
         if dimension != plot_dimension:
@@ -64,6 +70,7 @@ def _slice_coordinates(
 
 
 def _grid_axis(lower: float, upper: float, step_size: float) -> FloatArray:
+    """Return an inclusive regular grid over an interval."""
     if not np.isfinite(step_size) or step_size <= 0:
         raise ValueError("step_size must be finite and positive")
     segments = max(1, int(np.ceil(1.0 / step_size)))
@@ -75,6 +82,7 @@ def _complete_slice(
     free: tuple[int, ...],
     fixed: FloatArray,
 ) -> FloatArray:
+    """Embed projected coordinates into full-dimensional fixed designs."""
     count = coordinates[0].size
     complete = np.tile(fixed, (count, 1))
     for values, index in zip(coordinates, free, strict=True):
@@ -91,7 +99,29 @@ def plot_candidate_space_1d(
     y_value: float = 0.0,
     **kwargs: object,
 ) -> tuple[object, ...]:
-    """Plot all connected intervals in a one-dimensional candidate-space slice."""
+    """Plot all connected intervals in a one-dimensional candidate-space slice.
+
+    Parameters
+    ----------
+    axes : Axes
+        Caller-owned Matplotlib axes to draw into.
+    region : CandidateRegion
+        Candidate region to query or update.
+    step_size : float
+        Nonnegative count controlling step size.
+    fixed_variables : object | None
+        Values held fixed for dimensions not shown on the one-dimensional axes.
+    y_value : float
+        Vertical coordinate used to display the one-dimensional region.
+    **kwargs : object
+        Matplotlib line properties for every connected interval; supplied
+        values override the default black color and two-point line width.
+
+    Returns
+    -------
+    tuple[object, ...]
+        Matplotlib artists representing the region and its retained evidence.
+    """
 
     free, fixed = _slice_coordinates(region, 1, fixed_variables)
     index = free[0]
@@ -120,7 +150,27 @@ def plot_candidate_space_2d(
     fixed_variables: object | None = None,
     **kwargs: object,
 ) -> object:
-    """Plot the zero boundary of a two-dimensional candidate-space slice."""
+    """Plot the zero boundary of a two-dimensional candidate-space slice.
+
+    Parameters
+    ----------
+    axes : Axes
+        Caller-owned Matplotlib axes to draw into.
+    region : CandidateRegion
+        Candidate region to query or update.
+    step_size : float
+        Nonnegative count controlling step size.
+    fixed_variables : object | None
+        Values held fixed for dimensions not shown on the two-dimensional axes.
+    **kwargs : object
+        Matplotlib contour properties, or box-artist properties when the whole
+        sampled slice lies inside the candidate region.
+
+    Returns
+    -------
+    object
+        Axes containing the two-dimensional candidate-region rendering.
+    """
 
     free, fixed = _slice_coordinates(region, 2, fixed_variables)
     x = _grid_axis(region.bounds.lower[free[0]], region.bounds.upper[free[0]], step_size)
@@ -149,7 +199,27 @@ def plot_candidate_space_3d(
     fixed_variables: object | None = None,
     **kwargs: object,
 ) -> tuple[object, ...]:
-    """Plot a voxelized boundary of a three-dimensional candidate-space slice."""
+    """Plot a voxelized boundary of a three-dimensional candidate-space slice.
+
+    Parameters
+    ----------
+    axes : Axes
+        Caller-owned Matplotlib axes to draw into.
+    region : CandidateRegion
+        Candidate region to query or update.
+    step_size : float
+        Nonnegative count controlling step size.
+    fixed_variables : object | None
+        Values held fixed for dimensions not shown on the three-dimensional axes.
+    **kwargs : object
+        Matplotlib voxel properties. Supplied face color, edge color, or alpha
+        overrides the translucent candidate-region defaults.
+
+    Returns
+    -------
+    tuple[object, ...]
+        Matplotlib artists representing the three-dimensional region and evidence.
+    """
 
     free, fixed = _slice_coordinates(region, 3, fixed_variables)
     axes_values = tuple(
@@ -183,7 +253,29 @@ def plot_region(
     step_size: float | None = None,
     **kwargs: object,
 ) -> object:
-    """Plot a one-, two-, or three-dimensional candidate-space slice."""
+    """Plot a one-, two-, or three-dimensional candidate-space slice.
+
+    Parameters
+    ----------
+    axes : Axes
+        Caller-owned Matplotlib axes to draw into.
+    region : CandidateRegion
+        Candidate region to query or update.
+    dimensions : tuple[int, ...] | None
+        Nonnegative count controlling dimensions.
+    fixed_variables : object | None
+        Values held fixed for dimensions omitted from the selected projection.
+    step_size : float | None
+        Nonnegative count controlling step size.
+    **kwargs : object
+        Artist properties forwarded unchanged to the selected one-, two-, or
+        three-dimensional candidate-space renderer.
+
+    Returns
+    -------
+    object
+        Axes containing the region projection selected by its dimension.
+    """
 
     if dimensions is not None:
         fixed = np.full(region.bounds.dimension, np.nan)
@@ -239,7 +331,31 @@ def plot_region(
 
 @dataclass(frozen=True, slots=True)
 class ProjectionEvaluation:
-    """Evaluated samples, deficits, and labels for one two-variable projection."""
+    """Evaluated samples, deficits, and labels for one two-variable projection.
+
+    ``samples`` is sample major; deficit matrices share its row count and label
+    arrays have shape ``(n_samples,)``.
+
+    Attributes
+    ----------
+    dimensions : tuple[int, int]
+        Nonnegative count controlling dimensions.
+    samples : FloatArray
+        Sample-major values; rows index designs or observations.
+    score : FloatArray
+        Scalar or row-aligned ranking score.
+    is_good : np.ndarray
+        Boolean state or row-aligned classification mask.
+    is_feasible : np.ndarray
+        Boolean state or row-aligned classification mask.
+    requirement_violated : np.ndarray
+        One-based performance-requirement index assigned to each unacceptable
+        sample; zero marks rows with no selected performance violation.
+    design_space : Box
+        Axis-aligned lower/upper design bounds.
+    solution_box : Box
+        Axis-aligned lower and upper limits in design-variable order.
+    """
 
     dimensions: tuple[int, int]
     samples: FloatArray
@@ -270,7 +386,51 @@ def evaluate_selective_projection(
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
 ) -> tuple[ProjectionEvaluation, ...]:
-    """Evaluate selected projections with configurable sampling and requirement masks."""
+    """Evaluate selected projections with configurable sampling and requirement masks.
+
+    Parameters
+    ----------
+    evaluator : DesignEvaluator | BottomUpMapping
+        Evaluator or callable following the sample-major evaluation contract.
+    solution_box : Box
+        Axis-aligned lower and upper limits in design-variable order.
+    design_space : Box
+        Axis-aligned lower/upper design bounds.
+    desired_pairs : tuple[tuple[int, int], ...] | None
+        Zero-based design-variable pairs selected for projection plots.
+    number_samples : int
+        Positive number of full-dimensional designs generated independently
+        for each selected variable pair.
+    requirement_space : RequirementSpace
+        Policy used to combine performance and feasibility labels.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+    sampling_method : Callable[..., object] | None
+        Optional projection sampler; ``None`` selects uniform sampling.
+    sampling_options : Mapping[str, object] | None
+        Keyword options forwarded only to the configured sampler.
+    marker_colors_criterion : Literal['worst', 'random']
+        Matplotlib-compatible color value or aligned color sequence.
+    performance_active : object | None
+        Boolean vector selecting performance-deficit columns for acceptable
+        labels and violation indices; ``None`` selects every column.
+    physical_feasibility_active : object | None
+        Boolean vector selecting physical-deficit columns for feasibility
+        labels; ``None`` selects every column.
+    performance_measure_lower_limit : float | FloatArray | None
+        Lower limit, scalar or broadcast-compatible array.
+    performance_measure_upper_limit : float | FloatArray | None
+        Upper limit, scalar or broadcast-compatible array.
+    physical_feasibility_lower_limit : float | FloatArray
+        Lower limit, scalar or broadcast-compatible array.
+    physical_feasibility_upper_limit : float | FloatArray
+        Upper limit, scalar or broadcast-compatible array.
+
+    Returns
+    -------
+    tuple[ProjectionEvaluation, ...]
+        Evaluated projection samples and row-aligned diagnostics.
+    """
 
     generator = np.random.default_rng() if rng is None else rng
     pairs = (
@@ -398,7 +558,41 @@ def plot_projection(
     axis_label_options: Mapping[str, Any] | None = None,
     fix_navigation: bool = True,
 ) -> tuple[PathCollection, ...]:
-    """Plot requirement-specific, infeasible, and acceptable projection samples."""
+    """Plot requirement-specific, infeasible, and acceptable projection samples.
+
+    Parameters
+    ----------
+    axes : Axes
+        Caller-owned Matplotlib axes to draw into.
+    projection : ProjectionEvaluation
+        Evaluated two-variable projection to render.
+    axes_labels : tuple[str, str] | None
+        Display labels aligned with the corresponding axes labels entries.
+    requirement_colors : Sequence[object] | object
+        Matplotlib-compatible color value or aligned color sequence.
+    plot_intervals : bool
+        Draw vertical and horizontal guides at the projected solution-box
+        lower and upper limits.
+    good_options : Mapping[str, Any] | None
+        Matplotlib keyword options for acceptable projection points.
+    bad_options : Mapping[str, Any] | None
+        Matplotlib keyword options for unacceptable projection points.
+    infeasible_options : Mapping[str, Any] | None
+        Matplotlib keyword options for physically infeasible points.
+    interval_options : Mapping[str, Any] | None
+        Matplotlib keyword options for requirement-limit guides.
+    box_options : Mapping[str, Any] | None
+        Matplotlib keyword options applied to box geometry or metrics.
+    axis_label_options : Mapping[str, Any] | None
+        Matplotlib keyword options for projection axis labels.
+    fix_navigation : bool
+        Disable pan and zoom navigation on ``axes`` after rendering.
+
+    Returns
+    -------
+    tuple[PathCollection, ...]
+        Scatter collections for each plotted classification category.
+    """
 
     x, y = projection.dimensions
     infeasible = ~projection.is_feasible
@@ -494,7 +688,57 @@ def plot_selective_projection(
     figure_options: Mapping[str, Any] | None = None,
     projection_options: Mapping[str, Any] | None = None,
 ) -> tuple[Figure, tuple[ProjectionEvaluation, ...]]:
-    """Evaluate and plot every requested two-variable design-space projection."""
+    """Evaluate and plot every requested two-variable design-space projection.
+
+    Parameters
+    ----------
+    evaluator : DesignEvaluator | BottomUpMapping
+        Evaluator or callable following the sample-major evaluation contract.
+    solution_box : Box
+        Axis-aligned lower and upper limits in design-variable order.
+    design_space : Box
+        Axis-aligned lower/upper design bounds.
+    desired_pairs : tuple[tuple[int, int], ...] | None
+        Zero-based design-variable pairs selected for projection plots.
+    number_samples : int
+        Positive number of full-dimensional designs generated independently
+        for each selected variable pair.
+    requirement_space : RequirementSpace
+        Policy used to combine performance and feasibility labels.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+    sampling_method : Callable[..., object] | None
+        Optional projection sampler; ``None`` selects uniform sampling.
+    sampling_options : Mapping[str, object] | None
+        Keyword options forwarded only to the configured sampler.
+    marker_colors_criterion : Literal['worst', 'random']
+        Matplotlib-compatible color value or aligned color sequence.
+    performance_active : object | None
+        Boolean vector selecting performance-deficit columns for acceptable
+        labels and violation indices; ``None`` selects every column.
+    physical_feasibility_active : object | None
+        Boolean vector selecting physical-deficit columns for feasibility
+        labels; ``None`` selects every column.
+    performance_measure_lower_limit : float | FloatArray | None
+        Lower limit, scalar or broadcast-compatible array.
+    performance_measure_upper_limit : float | FloatArray | None
+        Upper limit, scalar or broadcast-compatible array.
+    physical_feasibility_lower_limit : float | FloatArray
+        Lower limit, scalar or broadcast-compatible array.
+    physical_feasibility_upper_limit : float | FloatArray
+        Upper limit, scalar or broadcast-compatible array.
+    columns : int
+        Display labels aligned with the corresponding columns entries.
+    figure_options : Mapping[str, Any] | None
+        Keyword options forwarded when creating projection figures.
+    projection_options : Mapping[str, Any] | None
+        Keyword options forwarded to each projection plot.
+
+    Returns
+    -------
+    tuple[Figure, tuple[ProjectionEvaluation, ...]]
+        Created figure and projection evaluations in variable-pair order.
+    """
 
     projections = evaluate_selective_projection(
         evaluator,
@@ -554,6 +798,7 @@ def _plot_box_dimension(
     line_width: float,
     artist_options: Mapping[str, Any] | None,
 ) -> tuple[object, ...]:
+    """Render the internal box dimension plot elements."""
     return cast(
         tuple[object, ...],
         plot_box(
@@ -573,7 +818,21 @@ def plot_box_metrics(
     *,
     line_options: Mapping[str, Any] | None = None,
 ) -> tuple[Figure, np.ndarray]:
-    """Create a compact, reusable box-optimization metrics dashboard."""
+    """Create a compact, reusable box-optimization metrics dashboard.
+
+    Parameters
+    ----------
+    result : BoxOptimizationResult | BoxRunMetrics
+        Box optimization history to postprocess, or precomputed cumulative
+        evaluations, measure, purity, growth, and elapsed-time metrics.
+    line_options : Mapping[str, Any] | None
+        Matplotlib keyword options applied to plotted lines.
+
+    Returns
+    -------
+    tuple[Figure, np.ndarray]
+        Figure and axes array containing the box metric histories.
+    """
 
     metrics = result if isinstance(result, BoxRunMetrics) else postprocess_box(result)
     options = {} if line_options is None else dict(line_options)
@@ -597,11 +856,24 @@ def plot_component_metrics(
     *,
     line_options: Mapping[str, Any] | None = None,
 ) -> tuple[Figure, np.ndarray]:
-    """Create a compact component-optimization metrics dashboard."""
+    """Create a compact component-optimization metrics dashboard.
 
-    metrics = (
-        result if isinstance(result, ComponentRunMetrics) else postprocess_components(result)
-    )
+    Parameters
+    ----------
+    result : ComponentOptimizationResult | ComponentRunMetrics
+        Component optimization history to postprocess, or precomputed
+        cumulative evaluations, measure, purity, growth, padding, sampling,
+        and elapsed-time metrics.
+    line_options : Mapping[str, Any] | None
+        Matplotlib keyword options applied to plotted lines.
+
+    Returns
+    -------
+    tuple[Figure, np.ndarray]
+        Figure and axes array containing component metric histories.
+    """
+
+    metrics = result if isinstance(result, ComponentRunMetrics) else postprocess_components(result)
     options = {} if line_options is None else dict(line_options)
     figure, axes = plt.subplots(2, 3, squeeze=False)
     x = metrics.cumulative_evaluations
@@ -627,6 +899,7 @@ def _selected_indices(
     count: int,
     name: str,
 ) -> tuple[int, ...]:
+    """Select selected indices using validated indices or policy options."""
     indices = tuple(range(count)) if selected is None else tuple(selected)
     if len(set(indices)) != len(indices) or any(index < 0 or index >= count for index in indices):
         raise ValueError(f"{name} must contain unique valid zero-based indices")
@@ -654,7 +927,55 @@ def plot_component_evolution(
     close_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
 ) -> tuple[Figure, ...]:
-    """Plot retained initial, grown, and trimmed component states by iteration."""
+    """Plot retained initial, grown, and trimmed component states by iteration.
+
+    Parameters
+    ----------
+    result : ComponentOptimizationResult
+        Retained component indices, design-space bounds, and per-iteration
+        region states, evaluated samples, and classification labels.
+    component_indices : Sequence[int] | None
+        Zero-based selector into the corresponding array or component sequence.
+    iteration_indices : Sequence[int] | None
+        Zero-based selector into the corresponding array or component sequence.
+    grid_style : str
+        Matplotlib line-style specification applied to the axes grid.
+    plot_title : bool
+        Add component index, optimization phase, and iteration number to each
+        axes title.
+    plot_legend : bool
+        Add a legend identifying region states and any evaluated-point classes.
+    variable_names : Sequence[str] | None
+        Display labels aligned with the corresponding variable names entries.
+    plot_evaluated_points : bool
+        Scatter retained evaluated samples, split into acceptable and
+        unacceptable classes, when both samples and labels are available.
+    acceptable_points_color : object
+        Matplotlib-compatible color value or aligned color sequence.
+    unacceptable_points_color : object
+        Matplotlib-compatible color value or aligned color sequence.
+    scatter_point_size : float
+        Nonnegative count controlling scatter point size.
+    scatter_options : Mapping[str, Any] | None
+        Matplotlib keyword options applied to scatter artists.
+    initial_options : Mapping[str, Any] | None
+        Scatter style for the iteration's initial sample rows.
+    grown_options : Mapping[str, Any] | None
+        Scatter style for rows added during candidate-region growth.
+    trimmed_options : Mapping[str, Any] | None
+        Scatter style for rows removed during trimming.
+    save_folder : str | Path | None
+        Directory in which figures are saved; ``None`` disables saving.
+    close_after_saving : bool
+        Whether figures are closed after a successful save.
+    save_options : Mapping[str, Any] | None
+        Keyword options forwarded to the figure save operation.
+
+    Returns
+    -------
+    tuple[Figure, ...]
+        One figure per selected iteration, in chronological order.
+    """
 
     if grid_style not in {"major", "minor", "both"}:
         raise ValueError("grid_style must be major, minor, or both")
@@ -759,5 +1080,3 @@ def plot_component_evolution(
                 if close_after_saving:
                     plt.close(figure)
     return tuple(figures)
-
-

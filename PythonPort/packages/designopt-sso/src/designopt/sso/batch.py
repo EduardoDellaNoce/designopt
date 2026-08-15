@@ -1,5 +1,11 @@
 """Reproducible batch execution for solution-space studies.
 
+Batch tables follow one workbook convention: exact ``ID`` and
+``ReferenceID`` columns identify cases and every remaining cell is an option.
+Python snake-case option names and public CamelCase names are normalized
+to typed SSO option objects.  Each case receives an independent generator at
+the same initial state, enabling controlled sensitivity/comparison studies.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -55,13 +61,28 @@ from .regions import ComponentLayout, PlanarRegion, sample_individual_feasible
 
 @dataclass(frozen=True, slots=True)
 class BatchCase:
-    """One named batch-analysis row and its test-specific options."""
+    """One named batch-analysis row and its case-specific options.
+
+    ``reference_id`` links a test case to a reference for comparison plots; an
+    empty string means no reference.  Option values have already been parsed
+    from spreadsheet text but are not validated until options are built.
+
+    Attributes
+    ----------
+    id : str
+        Stable case identifier.
+    reference_id : str
+        Identifier of the comparison reference case; empty means none.
+    options : Mapping[str, object]
+        Validated or pending scoped workflow options.
+    """
 
     id: str
     reference_id: str
     options: Mapping[str, object]
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         if not isinstance(self.id, str) or not self.id:
             raise ValueError("batch case ID must not be empty")
         if not isinstance(self.reference_id, str):
@@ -91,7 +112,15 @@ type BatchEvaluatorFactory = ZeroArgumentEvaluatorFactory | CaseEvaluatorFactory
 
 @dataclass(frozen=True, slots=True)
 class BatchRun:
-    """A generic runner result paired with its source case."""
+    """A generic runner result paired with its source case.
+
+    Attributes
+    ----------
+    case : BatchCase
+        Input case that produced this run.
+    result : object
+        Result returned by the batch runner for ``case``.
+    """
 
     case: BatchCase
     result: object
@@ -99,7 +128,13 @@ class BatchRun:
 
 @dataclass(frozen=True, slots=True)
 class BatchResult:
-    """Results returned by :func:`run_batch`."""
+    """Results returned by :func:`run_batch`.
+
+    Attributes
+    ----------
+    runs : tuple[BatchRun, ...]
+        Ordered runs retained for downstream processing.
+    """
 
     runs: tuple[BatchRun, ...]
 
@@ -110,7 +145,22 @@ SsoMetrics = BoxRunMetrics | ComponentRunMetrics
 
 @dataclass(frozen=True, slots=True)
 class BatchSsoResult:
-    """Full box/component SSO batch output: cases, solution spaces, metrics, and results."""
+    """Full batch output: cases, solution spaces, metrics, and optimization results.
+
+    All tuple fields are aligned by case order.  ``solution_spaces`` contains
+    boxes for box SSO and region tuples for component SSO.
+
+    Attributes
+    ----------
+    cases : tuple[BatchCase, ...]
+        Ordered cases retained for downstream processing.
+    solution_spaces : tuple[object, ...]
+        Ordered box collection aligned with the corresponding variants or runs.
+    metrics : tuple[SsoMetrics, ...]
+        Structured metrics consumed by ``BatchSsoResult``.
+    optimization_results : tuple[SsoResult, ...]
+        Ordered optimization results retained for downstream processing.
+    """
 
     cases: tuple[BatchCase, ...]
     solution_spaces: tuple[object, ...]
@@ -119,6 +169,7 @@ class BatchSsoResult:
 
 
 def _parse_value(value: object) -> object:
+    """Parse one spreadsheet value, mapping blank cells/strings to ``None``."""
     if value is None:
         return None
     if isinstance(value, str) and not value.strip():
@@ -127,6 +178,7 @@ def _parse_value(value: object) -> object:
 
 
 def _csv_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
+    """Read a UTF-8-with-BOM-compatible CSV into headers and row mappings."""
     with path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         headers = list(reader.fieldnames or [])
@@ -134,6 +186,7 @@ def _csv_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
 
 
 def _workbook_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
+    """Read the active Excel sheet in value-only mode and close the workbook."""
     try:
         from openpyxl import load_workbook
     except ImportError as error:
@@ -156,7 +209,27 @@ def _workbook_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
 
 
 def read_batch_cases(filename: str | Path) -> tuple[BatchCase, ...]:
-    """Read CSV or Excel batch tables with exact ``ID`` column handling."""
+    """Read cases from a CSV or Excel batch table.
+
+    Parameters
+    ----------
+    filename : str or pathlib.Path
+        ``.csv``, ``.xlsx``, or ``.xlsm`` file.  Excel support requires the
+        package's optional ``excel`` dependency.
+
+    Returns
+    -------
+    tuple of BatchCase
+        Cases in source-row order.  Empty option cells become ``None``.
+
+    Raises
+    ------
+    ValueError
+        If the suffix is unsupported or exact ``ID``/``ReferenceID`` headers
+        are absent.
+    ImportError
+        If Excel input is requested without ``openpyxl``.
+    """
 
     path = Path(filename)
     if path.suffix.casefold() == ".csv":
@@ -226,7 +299,30 @@ def run_batch(
     evaluator_factory: BatchEvaluatorFactory | None = None,
     seed: int | None = None,
 ) -> BatchResult:
-    """Run cases with isolated evaluators and identical reproducible RNG starts."""
+    """Run generic cases with isolated evaluators and identical RNG starts.
+
+    ``case.options`` overrides ``fixed_options``.  ``runner`` is called with
+    keyword arguments ``evaluator`` and ``rng`` plus the merged options.  A new
+    generator seeded with ``seed`` is created per case.
+
+    Returns
+    -------
+    BatchResult
+        Runner outputs paired with their source cases in input order.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases in execution and output order.
+    runner : Callable[..., object]
+        Callable used by ``run_batch`` for runner operations.
+    fixed_options : Mapping[str, object] | None
+        Options applied to every batch case before case-specific overrides.
+    evaluator_factory : BatchEvaluatorFactory | None
+        Callable used by ``run_batch`` for evaluator factory operations.
+    seed : int | None
+        Random-state input used to make stochastic operations reproducible.
+    """
 
     processed = _validate_batch_cases(cases)
     fixed = {} if fixed_options is None else dict(fixed_options)
@@ -234,9 +330,7 @@ def run_batch(
     for case in processed:
         options = {**fixed, **case.options}
         evaluator = (
-            None
-            if evaluator_factory is None
-            else _create_evaluator(evaluator_factory, case)
+            None if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
         )
         result = runner(evaluator=evaluator, rng=np.random.default_rng(seed), **options)
         runs.append(BatchRun(case, result))
@@ -389,11 +483,13 @@ _CALLBACK_OPTION_ALIASES = {
 
 
 def _snake_case(name: str) -> str:
+    """Normalize snake_case or CamelCase option spelling and apply public aliases."""
     normalized = re.sub(r"(?<!^)(?=[A-Z])", "_", name).casefold()
     return _OPTION_NAME_ALIASES.get(normalized, normalized)
 
 
 def _enum_value(name: str, value: object) -> object:
+    """Coerce known string-valued public options to their enum contracts."""
     if name == "requirement_space" and isinstance(value, str):
         return RequirementSpace.parse(value)
     if name == "apply_leanness" and isinstance(value, str):
@@ -418,6 +514,7 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
     fixed: Mapping[str, object],
     specific: Mapping[str, object],
 ) -> OptionsT:
+    """Merge, normalize, bind callbacks, and validate one typed option object."""
     accepted = {field.name for field in fields(option_type) if field.init}
     combined = {**fixed, **specific}
     values: dict[str, object] = {}
@@ -542,6 +639,21 @@ def sso_stochastic_options(
     Python field names and public CamelCase names are both accepted.
     Callback ``...Options`` payloads are bound into closures, keeping the
     resulting algorithm API idiomatic and avoiding ignored option cells.
+
+    Parameters
+    ----------
+    solution_space_type : {"box", "component"}
+        Option subclass to construct, case insensitive.
+    options : mapping, optional
+        Base option names and values.
+    **keywords : object
+        Values overriding duplicate keys in ``options``.
+
+    Returns
+    -------
+    BoxSsoOptions or ComponentSsoOptions
+        Fully validated option object with callback options captured in
+        closures.
     """
 
     supplied = {**dict(options or {}), **keywords}
@@ -558,7 +670,25 @@ def _callback_keywords(
     *,
     callback_name: str = "callback",
 ) -> dict[str, object] | None:
+    """Normalize a mapping or a name/value sequence callback payload."""
+
     def item(name: object, value: object) -> tuple[str, object]:
+        """Normalize one callback option name/value pair.
+
+        Parameters
+        ----------
+        name : object
+            Stable programmatic name used for lookup and serialization.
+        value : object
+            Option value paired with ``name``. Supported enum spellings and
+            the infinite maximum-evaluation sentinel are converted for the
+            callback's Python interface.
+
+        Returns
+        -------
+        tuple[str, object]
+            Normalized snake-case option name and its converted callback value.
+        """
         normalized = _snake_case(str(name))
         normalized = _CALLBACK_OPTION_ALIASES.get(normalized, normalized)
         if callback_name == "trimmer" and normalized == "trimming_slack":
@@ -579,8 +709,7 @@ def _callback_keywords(
         options = tuple(raw_options)
         if len(options) % 2 == 0 and all(isinstance(name, str) for name in options[::2]):
             return dict(
-                item(name, value)
-                for name, value in zip(options[::2], options[1::2], strict=True)
+                item(name, value) for name, value in zip(options[::2], options[1::2], strict=True)
             )
     return None
 
@@ -608,6 +737,24 @@ def _configure_callback(
         kwargs: dict[str, object],
         configured: Mapping[str, object],
     ) -> object:
+        """Merge configured keywords while respecting supplied positional args.
+
+        Parameters
+        ----------
+        args : tuple[object, ...]
+            Positional arguments forwarded to the configured callback.
+        kwargs : dict[str, object]
+            Call-site keyword arguments. Configured callback options are
+            applied afterward and override duplicate names.
+        configured : Mapping[str, object]
+            Normalized bound callback options; entries matching supplied
+            positional parameters replace those positional values.
+
+        Returns
+        -------
+        object
+            Value returned by the callback after merging configured and call-site arguments.
+        """
         merged = {**kwargs, **configured}
         positional = list(args)
         try:
@@ -623,6 +770,18 @@ def _configure_callback(
         return configured_callback(*positional, **merged)
 
     def bind_nested(mapping: dict[str, object]) -> dict[str, object]:
+        """Recursively bind option payloads for callbacks owned by callbacks.
+
+        Parameters
+        ----------
+        mapping : dict[str, object]
+            Structured mapping consumed by ``bind_nested``.
+
+        Returns
+        -------
+        dict[str, object]
+            Callback wrapper with nested callable options bound recursively.
+        """
         for options_name, target_name in _NESTED_CALLBACK_OPTIONS.items():
             if options_name not in mapping:
                 continue
@@ -644,24 +803,64 @@ def _configure_callback(
         mapping_keywords = bind_nested(mapping_keywords)
 
         def configured_mapping(*args: object, **kwargs: object) -> object:
+            """Invoke the callback with configured mapping keywords.
+
+            Parameters
+            ----------
+            *args : object
+                Positional arguments supplied by the batch algorithm at call time.
+            **kwargs : object
+                Call-site keywords; configured options override duplicate names.
+
+            Returns
+            -------
+            object
+                Value returned by the configured callback.
+            """
             return invoke(args, kwargs, mapping_keywords)
 
         return configured_mapping
     if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)):
         options = tuple(raw_options)
-        if len(options) % 2 == 0 and all(
-            isinstance(name, str) for name in options[::2]
-        ):
+        if len(options) % 2 == 0 and all(isinstance(name, str) for name in options[::2]):
             pair_keywords = _callback_keywords(options, callback_name=callback_name)
             assert pair_keywords is not None
             pair_keywords = bind_nested(pair_keywords)
 
             def configured_pairs(*args: object, **kwargs: object) -> object:
+                """Invoke the callback with configured name/value-pair keywords.
+
+                Parameters
+                ----------
+                *args : object
+                    Positional arguments supplied by the batch algorithm at call time.
+                **kwargs : object
+                    Call-site keywords; configured options override duplicate names.
+
+                Returns
+                -------
+                object
+                    Value returned by the configured callback.
+                """
                 return invoke(args, kwargs, pair_keywords)
 
             return configured_pairs
 
         def configured_positional(*args: object, **kwargs: object) -> object:
+            """Append an explicitly positional callback option sequence.
+
+            Parameters
+            ----------
+            *args : object
+                Positional arguments supplied by the batch algorithm at call time.
+            **kwargs : object
+                Keywords forwarded unchanged to the configured callback.
+
+            Returns
+            -------
+            object
+                Value returned by the configured callback after appending ``options``.
+            """
             return configured_callback(*args, *options, **kwargs)
 
         return configured_positional
@@ -702,12 +901,45 @@ def batch_sso_stochastic_analysis(
     ),
     seed: int | None = None,
 ) -> BatchSsoResult:
-    """Run box or component SSO cases and retain solution, metric, and trace outputs."""
+    """Run a reproducible batch of box or component SSO analyses.
+
+    Parameters
+    ----------
+    cases : sequence of BatchCase or path-like
+        Materialized cases or a batch table accepted by :func:`read_batch_cases`.
+    evaluator : DesignEvaluator
+        Shared evaluator; ``evaluator_factory`` can create isolated instances.
+    initial_design : object
+        Initial design forwarded to the selected optimizer.
+    design_space_lower, design_space_upper : array-like, shape (n_variables,)
+        Full design-domain bounds.
+    component_layout : ComponentLayout, optional
+        Supplying a layout selects component SSO; omission selects box SSO.
+    fixed_options : mapping, optional
+        Options applied to every case before case-specific overrides.
+    evaluator_factory : callable, optional
+        Factory called with each case to create an isolated evaluator. When
+        omitted, the shared ``evaluator`` instance is reused.
+    box_optimizer : callable
+        Box-SSO optimizer used when ``component_layout`` is omitted.
+    box_postprocessor : callable
+        Converts each box optimization result to its batch metrics.
+    component_optimizer : callable
+        Component-SSO optimizer used when ``component_layout`` is supplied.
+    component_postprocessor : callable
+        Converts each component optimization result to its batch metrics.
+    seed : int, optional
+        Explicit identical seed for every case.
+
+    Returns
+    -------
+    BatchSsoResult
+        Aligned cases, final solution spaces, postprocessed metrics, and full
+        optimization traces.
+    """
 
     processed = (
-        read_batch_cases(cases)
-        if isinstance(cases, (str, Path))
-        else _validate_batch_cases(cases)
+        read_batch_cases(cases) if isinstance(cases, (str, Path)) else _validate_batch_cases(cases)
     )
     if not isinstance(evaluator, DesignEvaluator):
         raise TypeError("evaluator must implement the DesignEvaluator protocol")
@@ -721,9 +953,7 @@ def batch_sso_stochastic_analysis(
     optimization_results: list[SsoResult] = []
     for case in processed:
         current_evaluator = (
-            evaluator
-            if evaluator_factory is None
-            else _create_evaluator(evaluator_factory, case)
+            evaluator if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
         )
         if component_layout is None:
             box_options = _build_options(BoxSsoOptions, fixed, case.options)
@@ -758,5 +988,3 @@ def batch_sso_stochastic_analysis(
         tuple(metrics),
         tuple(optimization_results),
     )
-
-

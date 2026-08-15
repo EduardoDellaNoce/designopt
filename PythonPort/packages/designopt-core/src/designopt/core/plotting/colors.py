@@ -30,9 +30,7 @@ type InterpolationMethod = Literal[
     "pchip",
     "makima",
 ]
-type InterpolationOptions = (
-    InterpolationMethod | Sequence[object] | Mapping[str, object] | None
-)
+type InterpolationOptions = InterpolationMethod | Sequence[object] | Mapping[str, object] | None
 
 SSO_COLORS: Final[dict[str, str]] = {
     "feasible": "#168A75",
@@ -45,7 +43,21 @@ SSO_COLORS: Final[dict[str, str]] = {
 
 
 def sso_color(name: str) -> str:
-    """Return a palette color by semantic name."""
+    """Return an SSO palette color by semantic name.
+
+    Parameters
+    ----------
+    name : str
+        Exact semantic palette key.
+
+    Returns
+    -------
+    str
+        Six-digit ``#RRGGBB`` color.
+
+    Valid names are the keys of :data:`SSO_COLORS`; the returned value is a
+    six-digit ``#RRGGBB`` string.
+    """
     try:
         return SSO_COLORS[name]
     except KeyError as error:
@@ -95,66 +107,229 @@ _TOL_HEX: Final[dict[str, tuple[str, ...]]] = {
     "high-contrast": ("FFFFFF", "004488", "DDAA33", "BB5566", "000000"),
     "vibrant": ("EE7733", "0077BB", "33BBEE", "EE3377", "CC3311", "009988", "BBBBBB"),
     "muted": (
-        "CC6677", "332288", "DDCC77", "117733", "88CCEE", "882255", "AA4499",
-        "999933", "44AA99", "DDDDDD",
+        "CC6677",
+        "332288",
+        "DDCC77",
+        "117733",
+        "88CCEE",
+        "882255",
+        "AA4499",
+        "999933",
+        "44AA99",
+        "DDDDDD",
     ),
     "medium-contrast": (
-        "FFFFFF", "6699CC", "004488", "EECC66", "994455", "997700", "EE99AA", "000000",
+        "FFFFFF",
+        "6699CC",
+        "004488",
+        "EECC66",
+        "994455",
+        "997700",
+        "EE99AA",
+        "000000",
     ),
     "pale": ("BBCCEE", "CCEEFF", "CCDDAA", "EEEEBB", "FFCCCC", "DDDDDD"),
     "dark": ("222255", "225555", "225522", "666633", "663333", "555555"),
     "light": (
-        "77AADD", "EE8866", "EEDD88", "FFAABB", "99DDFF", "44BB99", "BBCC33",
-        "AAAA00", "DDDDDD",
+        "77AADD",
+        "EE8866",
+        "EEDD88",
+        "FFAABB",
+        "99DDFF",
+        "44BB99",
+        "BBCC33",
+        "AAAA00",
+        "DDDDDD",
     ),
     "sunset": (
-        "364B9A", "4A7BB7", "6EA6CD", "98CAE1", "C2E4EF", "EAECCC", "FEDA8B",
-        "FDB366", "F67E4B", "DD3D2D", "A50026", "FFFFFF",
+        "364B9A",
+        "4A7BB7",
+        "6EA6CD",
+        "98CAE1",
+        "C2E4EF",
+        "EAECCC",
+        "FEDA8B",
+        "FDB366",
+        "F67E4B",
+        "DD3D2D",
+        "A50026",
+        "FFFFFF",
     ),
     "nightfall": (
-        "125A56", "00767B", "238F9D", "42A7C6", "60BCE9", "9DCCEF", "C6DBED",
-        "DEE6E7", "ECEADA", "F0E6BD", "F9D576", "FFB954", "FD9A56", "F57634",
-        "E94C1F", "D11807", "A01813", "FFFFFF",
+        "125A56",
+        "00767B",
+        "238F9D",
+        "42A7C6",
+        "60BCE9",
+        "9DCCEF",
+        "C6DBED",
+        "DEE6E7",
+        "ECEADA",
+        "F0E6BD",
+        "F9D576",
+        "FFB954",
+        "FD9A56",
+        "F57634",
+        "E94C1F",
+        "D11807",
+        "A01813",
+        "FFFFFF",
     ),
     "burd": (
-        "2166AC", "4393C3", "92C5DE", "D1E5F0", "F7F7F7", "FDDBC7", "F4A582",
-        "D6604D", "B2182B", "FFEE99",
+        "2166AC",
+        "4393C3",
+        "92C5DE",
+        "D1E5F0",
+        "F7F7F7",
+        "FDDBC7",
+        "F4A582",
+        "D6604D",
+        "B2182B",
+        "FFEE99",
     ),
     "prgn": (
-        "762A83", "9970AB", "C2A5CF", "E7D4E8", "F7F7F7", "D9F0D3", "ACD39E",
-        "5AAE61", "1B7837", "FFEE99",
+        "762A83",
+        "9970AB",
+        "C2A5CF",
+        "E7D4E8",
+        "F7F7F7",
+        "D9F0D3",
+        "ACD39E",
+        "5AAE61",
+        "1B7837",
+        "FFEE99",
     ),
     "ylorbr": (
-        "FFFFE5", "FFF7BC", "FEE391", "FEC44F", "FB9A29", "EC7014", "CC4C02",
-        "993404", "662506", "888888",
+        "FFFFE5",
+        "FFF7BC",
+        "FEE391",
+        "FEC44F",
+        "FB9A29",
+        "EC7014",
+        "CC4C02",
+        "993404",
+        "662506",
+        "888888",
     ),
     "iridescent": (
-        "FEFBE9", "FCF7D5", "F5F3C1", "EAF0B5", "DDECBF", "D0E7CA", "C2E3D2",
-        "B5DDD8", "A8D8DC", "9BD2FF", "8DCBE4", "81C4E7", "7BBCE7", "7EB2E4",
-        "889CDD", "9398D2", "9B8AC4", "9D7DB2", "9A709E", "906388", "805770",
-        "684957", "46353A", "999999",
+        "FEFBE9",
+        "FCF7D5",
+        "F5F3C1",
+        "EAF0B5",
+        "DDECBF",
+        "D0E7CA",
+        "C2E3D2",
+        "B5DDD8",
+        "A8D8DC",
+        "9BD2FF",
+        "8DCBE4",
+        "81C4E7",
+        "7BBCE7",
+        "7EB2E4",
+        "889CDD",
+        "9398D2",
+        "9B8AC4",
+        "9D7DB2",
+        "9A709E",
+        "906388",
+        "805770",
+        "684957",
+        "46353A",
+        "999999",
     ),
     "incandescent": (
-        "CEFFFF", "C6F7D6", "A2F49B", "BBE453", "D5CE04", "E7B503", "F19903",
-        "F6790B", "F94902", "E40515", "A80003", "888888",
+        "CEFFFF",
+        "C6F7D6",
+        "A2F49B",
+        "BBE453",
+        "D5CE04",
+        "E7B503",
+        "F19903",
+        "F6790B",
+        "F94902",
+        "E40515",
+        "A80003",
+        "888888",
     ),
     "discrete-rainbow": (
-        "D1BBD7", "AE76A3", "882E72", "1965B0", "5289C7", "7BAFDE", "4EB265",
-        "90C987", "CAE0AB", "F7F056", "F6C141", "F1932D", "E8601C", "DC050C",
+        "D1BBD7",
+        "AE76A3",
+        "882E72",
+        "1965B0",
+        "5289C7",
+        "7BAFDE",
+        "4EB265",
+        "90C987",
+        "CAE0AB",
+        "F7F056",
+        "F6C141",
+        "F1932D",
+        "E8601C",
+        "DC050C",
         "777777",
     ),
     "discrete-rainbow-23": (
-        "E8ECFB", "D9CCE3", "CAACCB", "BA8DB4", "AA6F9E", "994F88", "882E72",
-        "1965B0", "437DBF", "6195CF", "7BAFDE", "4EB265", "90C987", "CAE0AB",
-        "F7F056", "F7CB45", "F4A736", "EE8026", "E65518", "DC050C", "A5170E",
-        "72190E", "42150A", "777777",
+        "E8ECFB",
+        "D9CCE3",
+        "CAACCB",
+        "BA8DB4",
+        "AA6F9E",
+        "994F88",
+        "882E72",
+        "1965B0",
+        "437DBF",
+        "6195CF",
+        "7BAFDE",
+        "4EB265",
+        "90C987",
+        "CAE0AB",
+        "F7F056",
+        "F7CB45",
+        "F4A736",
+        "EE8026",
+        "E65518",
+        "DC050C",
+        "A5170E",
+        "72190E",
+        "42150A",
+        "777777",
     ),
     "smooth-rainbow": (
-        "E8ECFB", "DDD8EF", "D1C1E1", "C3A8D1", "B58FC2", "A778B4", "9B62A7",
-        "8C4E99", "6F4C9B", "6059A9", "5568B8", "4E79C5", "4D8AC6", "4E96BC",
-        "549EB3", "59A5A9", "60AB9E", "69B190", "77B77D", "8CBC68", "A6BE54",
-        "BEBC48", "D1B541", "DDAA3C", "E49C39", "E78C35", "E67932", "E4632D",
-        "DF4828", "DA2222", "B8221E", "95211B", "721E17", "521A13", "666666",
+        "E8ECFB",
+        "DDD8EF",
+        "D1C1E1",
+        "C3A8D1",
+        "B58FC2",
+        "A778B4",
+        "9B62A7",
+        "8C4E99",
+        "6F4C9B",
+        "6059A9",
+        "5568B8",
+        "4E79C5",
+        "4D8AC6",
+        "4E96BC",
+        "549EB3",
+        "59A5A9",
+        "60AB9E",
+        "69B190",
+        "77B77D",
+        "8CBC68",
+        "A6BE54",
+        "BEBC48",
+        "D1B541",
+        "DDAA3C",
+        "E49C39",
+        "E78C35",
+        "E67932",
+        "E4632D",
+        "DF4828",
+        "DA2222",
+        "B8221E",
+        "95211B",
+        "721E17",
+        "521A13",
+        "666666",
     ),
 }
 _TOL_NAMES: Final[dict[str, tuple[str, ...]]] = {
@@ -162,18 +337,39 @@ _TOL_NAMES: Final[dict[str, tuple[str, ...]]] = {
     "high-contrast": ("white", "blue", "yellow", "red", "black"),
     "vibrant": ("orange", "blue", "cyan", "magenta", "red", "teal", "grey"),
     "muted": (
-        "rose", "indigo", "sand", "green", "cyan", "wine", "purple", "olive", "teal",
+        "rose",
+        "indigo",
+        "sand",
+        "green",
+        "cyan",
+        "wine",
+        "purple",
+        "olive",
+        "teal",
         "pale-grey",
     ),
     "medium-contrast": (
-        "white", "light-blue", "dark-blue", "light-yellow", "dark-red", "dark-yellow",
-        "light-red", "black",
+        "white",
+        "light-blue",
+        "dark-blue",
+        "light-yellow",
+        "dark-red",
+        "dark-yellow",
+        "light-red",
+        "black",
     ),
     "pale": ("pale-blue", "pale-cyan", "pale-green", "pale-yellow", "pale-red", "pale-grey"),
     "dark": ("dark-blue", "dark-cyan", "dark-green", "dark-yellow", "dark-red", "dark-grey"),
     "light": (
-        "light-blue", "orange", "light-yellow", "pink", "light-cyan", "mint", "pear",
-        "olive", "pale-grey",
+        "light-blue",
+        "orange",
+        "light-yellow",
+        "pink",
+        "light-cyan",
+        "mint",
+        "pear",
+        "olive",
+        "pale-grey",
     ),
 }
 _EXTRA_VIRIDIS_ANCHORS: Final[dict[str, tuple[tuple[float, float, float], ...]]] = {
@@ -206,6 +402,7 @@ def _palette(
     colors: dict[str, tuple[int, int, int]],
     index: int | str | Sequence[int | str] | None,
 ) -> NDArray[np.float64]:
+    """Select named or zero-based palette entries as normalized RGB rows."""
     names = tuple(colors)
     if index is None:
         choices: Sequence[int | str] = names
@@ -230,7 +427,22 @@ def _palette(
 def color_palette_ibm(
     index: int | str | Sequence[int | str] | None = None,
 ) -> NDArray[np.float64]:
-    """Return colors from IBM's color-blind-accessible palette."""
+    """Return colors from IBM's color-blind-accessible palette.
+
+    Parameters
+    ----------
+    index : int, str, sequence, or None
+        Requested zero-based indices or case-insensitive names.
+
+    Returns
+    -------
+    numpy.ndarray
+        Selected normalized RGB rows.
+
+    ``index`` may be a zero-based integer, case-insensitive color name, a
+    sequence mixing both, or ``None`` for the complete palette. The result has
+    shape ``(n_colors, 3)`` with channels in ``[0, 1]``.
+    """
 
     return _palette(_IBM, index)
 
@@ -238,7 +450,20 @@ def color_palette_ibm(
 def color_palette_okabe_ito(
     index: int | str | Sequence[int | str] | None = None,
 ) -> NDArray[np.float64]:
-    """Return colors from the Okabe-Ito palette."""
+    """Return selected Okabe--Ito colors as normalized RGB rows.
+
+    Parameters
+    ----------
+    index : int, str, sequence, or None
+        Requested indices or names.
+
+    Returns
+    -------
+    numpy.ndarray
+        Selected normalized RGB rows.
+
+    Selection follows :func:`color_palette_ibm`; ``None`` returns all colors.
+    """
 
     return _palette(_OKABE_ITO, index)
 
@@ -246,7 +471,20 @@ def color_palette_okabe_ito(
 def color_palette_tum_lpl(
     index: int | str | Sequence[int | str] | None = None,
 ) -> NDArray[np.float64]:
-    """Return colors from the TUM LPL institutional palette."""
+    """Return selected TUM LPL institutional colors as normalized RGB rows.
+
+    Parameters
+    ----------
+    index : int, str, sequence, or None
+        Requested indices or names.
+
+    Returns
+    -------
+    numpy.ndarray
+        Selected normalized RGB rows.
+
+    Selection follows :func:`color_palette_ibm`; ``None`` returns all colors.
+    """
 
     return _palette(_TUM_LPL, index)
 
@@ -257,6 +495,20 @@ def color_palette_tol(
 ) -> NDArray[np.float64]:
     """Return any Paul Tol discrete or ordered color palette.
 
+    Parameters
+    ----------
+    index : int, str, sequence, or None
+        Zero-based indices or qualitative color names. ``None`` selects all.
+    palette_type : str, default="bright"
+        Case-insensitive Tol palette name.
+
+    Returns
+    -------
+    numpy.ndarray
+        Selected normalized RGB rows.
+
+    Notes
+    -----
     Numerical indices are zero-based and wrap cyclically, matching the
     original palette's repeat behavior after adapting the index base.
     Named selection is available for the eight qualitative palettes.
@@ -294,7 +546,21 @@ def color_palette_tol(
 
 
 def is_hex_color(value: object) -> bool:
-    """Return whether *value* is an RGB hex string with equal channel widths."""
+    """Return whether a value is an RGB hex string with equal channel widths.
+
+    Parameters
+    ----------
+    value : object
+        Candidate color value.
+
+    Returns
+    -------
+    bool
+        Whether ``value`` has a supported hexadecimal form.
+
+    A leading ``#`` is optional. Each channel may use any equal positive number
+    of hexadecimal digits, such as ``RGB``, ``RRGGBB``, or 12-bit channels.
+    """
 
     if not isinstance(value, str):
         return False
@@ -303,7 +569,18 @@ def is_hex_color(value: object) -> bool:
 
 
 def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
-    """Convert one or more arbitrary-channel-width RGB hex codes to rows in [0, 1]."""
+    """Convert RGB hex codes to normalized rows.
+
+    Parameters
+    ----------
+    value : str or sequence of str
+        Colors accepted by :func:`is_hex_color`.
+
+    Returns
+    -------
+    numpy.ndarray
+        Array of shape ``(n_colors, 3)`` with values in ``[0, 1]``.
+    """
 
     values = (value,) if isinstance(value, str) else value
     result: list[tuple[float, float, float]] = []
@@ -320,7 +597,24 @@ def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
 
 
 def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArray[np.float64]:
-    """Decode base-ten representations of packed equal-width RGB hex values."""
+    """Decode packed base-ten integers into normalized RGB channels.
+
+    Parameters
+    ----------
+    value : array_like
+        Nonnegative packed integers.
+    number_digits : int, default=2
+        Hexadecimal digit width per channel.
+
+    Returns
+    -------
+    numpy.ndarray
+        Normalized channels with a final RGB axis.
+
+    ``number_digits`` is the positive hexadecimal width of each channel. The
+    least-significant channel is red, followed by green and blue. The output
+    appends a final axis of length three to the input shape.
+    """
 
     if number_digits < 1:
         raise ValueError("number_digits must be positive")
@@ -342,7 +636,21 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
 def convert_color_name_or_hexcode_to_rgb(
     value: str | Sequence[str],
 ) -> NDArray[np.float64]:
-    """Convert Matplotlib color names or RGB hexadecimal codes to RGB rows."""
+    """Convert Matplotlib color names or hexadecimal codes to RGB rows.
+
+    Parameters
+    ----------
+    value : str or sequence of str
+        Matplotlib color names or RGB hex strings.
+
+    Returns
+    -------
+    numpy.ndarray
+        Normalized array with shape ``(n_colors, 3)``.
+
+    A scalar string returns a ``(1, 3)`` array; a sequence returns one row per
+    entry. Invalid names propagate Matplotlib's color-conversion error.
+    """
 
     values = (value,) if isinstance(value, str) else value
     result = [
@@ -360,7 +668,24 @@ def colormap_viridis(
 ) -> NDArray[np.float64]:
     """Sample any map from the viridis family.
 
-    ``None`` returns the first-party base data without interpolation.  A text
+    Parameters
+    ----------
+    map_name : str, default="viridis"
+        Case-insensitive family name such as ``viridis``, ``plasma``, ``magma``,
+        ``inferno``, ``cividis``, ``turbo``, ``rocket``, or ``mako``.
+    number_levels : int, optional
+        Positive output row count. ``None`` preserves the base table.
+    interpolation_options : str, sequence, or mapping, optional
+        Interpolation method and SciPy options.
+
+    Returns
+    -------
+    numpy.ndarray
+        RGB table with shape ``(number_levels, 3)`` or the native base length.
+
+    Notes
+    -----
+    ``None`` returns the first-party base data without interpolation. A text
     interpolation option or a positional ``(method, extrapolation)`` sequence selects
     the interpolation method.  Mappings use SciPy's native ``interp1d``
     keyword names and may additionally contain ``method`` or ``kind``.
@@ -382,6 +707,24 @@ def colormap_cmocean(
 ) -> NDArray[np.float64]:
     """Return the original cmocean RGB data, optionally inverted and resampled.
 
+    Parameters
+    ----------
+    map_name : str, default="algae"
+        Case-insensitive cmocean palette name.
+    number_levels : int, optional
+        Positive output level count; ``None`` preserves source resolution.
+    invert : bool, default=False
+        Reverse the palette using its inverted source or colormap.
+    interpolation_options : str, sequence, or mapping, optional
+        Resampling method and options.
+
+    Returns
+    -------
+    numpy.ndarray
+        Normalized RGB table.
+
+    Notes
+    -----
     Packaged first-party RGB data are used when present. Otherwise the
     optional cmocean package and its bundled RGB files supply the data when
     available.
@@ -468,7 +811,7 @@ def _read_colormap_file(path: Path) -> NDArray[np.float64]:
 
 
 def _positive_level_count(value: object) -> int:
-    """Validate a requested output level count without integer truncation."""
+    """Validate a positive integer output level count without truncation."""
 
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
         raise ValueError("number_levels must be a positive integer")
@@ -508,7 +851,12 @@ def _resample_colormap(
 def _parse_interpolation_options(
     value: InterpolationOptions,
 ) -> tuple[InterpolationMethod, dict[str, object]]:
-    """Normalize positional and keyword interpolation controls."""
+    """Normalize positional and keyword interpolation controls.
+
+    Text selects a method, a sequence accepts ``(method, extrapolation)``, and
+    a mapping accepts ``method``/``kind`` plus supported ``interp1d`` options.
+    ``spline`` aliases cubic interpolation.
+    """
 
     method: str = "linear"
     options: dict[str, object] = {}

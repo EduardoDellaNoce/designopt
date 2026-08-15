@@ -48,7 +48,25 @@ type HistoryRenderer = Literal[
 
 @dataclass(frozen=True, slots=True)
 class SliderOptions:
-    """Geometry and initial-state policy for an iteration slider."""
+    """Geometry and initial-state policy for an iteration slider.
+
+    Attributes
+    ----------
+    enabled : bool
+        Configured enabled.
+    left : float
+        Configured left.
+    bottom : float
+        Configured bottom.
+    width : float
+        Configured width.
+    height : float
+        Configured height.
+    label : str
+        Configured label.
+    initial_frame : Literal['first', 'last'] | int
+        Configured initial frame.
+    """
 
     enabled: bool = True
     left: float = 0.1
@@ -81,7 +99,33 @@ class SliderOptions:
 
 @dataclass(frozen=True, slots=True)
 class AnimationOptions:
-    """Animation, frame-export, writer, slider, and pacing policy."""
+    """Animation, frame-export, writer, slider, and pacing policy.
+
+    Attributes
+    ----------
+    frames_per_second : float
+        Configured frames per second.
+    slider : SliderOptions
+        Configured slider.
+    save_path : str | Path | None
+        Configured save path.
+    individual_frames_path : str | Path | None
+        Configured individual frames path.
+    selected_frames : tuple[int, ...] | None
+        Configured selected frames.
+    frame_filename : str
+        Configured frame filename.
+    frame_save_options : Mapping[str, object] | None
+        Configured frame save options.
+    writer : str | AbstractMovieWriter | None
+        Configured writer.
+    writer_options : Mapping[str, object] | None
+        Configured writer options.
+    dpi : int
+        Configured dpi.
+    pause_between_frames : bool
+        Configured pause between frames.
+    """
 
     frames_per_second: float = 5.0
     slider: SliderOptions = SliderOptions()
@@ -124,6 +168,51 @@ class ProgressStyleOptions:
     Behavioral choices remain typed function parameters.  These mappings
     intentionally cover only artist styling, for which Matplotlib keyword
     dictionaries are the native extension mechanism.
+
+    Attributes
+    ----------
+    contour : Mapping[str, object] | None
+        Configured contour.
+    surface : Mapping[str, object] | None
+        Configured surface.
+    surface_scatter : Mapping[str, object] | None
+        Configured surface scatter.
+    current_population : Mapping[str, object] | None
+        Configured current population.
+    next_population : Mapping[str, object] | None
+        Configured next population.
+    final_population : Mapping[str, object] | None
+        Configured final population.
+    optimum_candidate : Mapping[str, object] | None
+        Configured optimum candidate.
+    path : Mapping[str, object] | None
+        Configured path.
+    objective_line : Mapping[str, object] | None
+        Configured objective line.
+    direction_arrow : Mapping[str, object] | None
+        Configured direction arrow.
+    initial_point : Mapping[str, object] | None
+        Configured initial point.
+    intermediate_point : Mapping[str, object] | None
+        Configured intermediate point.
+    final_point : Mapping[str, object] | None
+        Configured final point.
+    gradient_arrow : Mapping[str, object] | None
+        Configured gradient arrow.
+    search_direction_arrow : Mapping[str, object] | None
+        Configured search direction arrow.
+    inequality_constraint : Mapping[str, object] | None
+        Configured inequality constraint.
+    equality_constraint : Mapping[str, object] | None
+        Configured equality constraint.
+    line_search_curve : Mapping[str, object] | None
+        Configured line search curve.
+    bracketing_point : Mapping[str, object] | None
+        Configured bracketing point.
+    sectioning_point : Mapping[str, object] | None
+        Configured sectioning point.
+    accepted_point : Mapping[str, object] | None
+        Configured accepted point.
     """
 
     contour: Mapping[str, object] | None = None
@@ -157,7 +246,15 @@ class ProgressStyleOptions:
 
 @dataclass(frozen=True, slots=True)
 class PlotResult:
-    """A created Matplotlib figure and its axes."""
+    """A created Matplotlib figure and its axes.
+
+    Attributes
+    ----------
+    figure : Figure
+        Matplotlib figure containing the rendered axes.
+    axes : tuple[Axes, ...]
+        Axes populated by the plotting routine.
+    """
 
     figure: Figure
     axes: tuple[Axes, ...]
@@ -171,6 +268,37 @@ class PlotOptions:
     legend, and save choices separate.
     A suffix-less ``save_path`` is treated as a folder and receives the plotting
     function's descriptive default filename.
+
+    Attributes
+    ----------
+    save_path : str | Path | None
+        Configured save path.
+    close_after_saving : bool
+        Configured close after saving.
+    figure_options : Mapping[str, Any] | None
+        Configured figure options.
+    save_options : Mapping[str, Any] | None
+        Configured save options.
+    line_options : Mapping[str, Any] | None
+        Configured line options.
+    axes_options : Mapping[str, Any] | None
+        Configured axes options.
+    legend_options : Mapping[str, Any] | None
+        Configured legend options.
+    title_options : Mapping[str, Any] | None
+        Configured title options.
+    xlabel_options : Mapping[str, Any] | None
+        Configured xlabel options.
+    ylabel_options : Mapping[str, Any] | None
+        Configured ylabel options.
+    zlabel_options : Mapping[str, Any] | None
+        Configured zlabel options.
+    show_grid : bool | str
+        Configured show grid.
+    axis_font_size : float
+        Configured axis font size.
+    title_font_size : float
+        Configured title font size.
     """
 
     save_path: str | Path | None = None
@@ -221,7 +349,27 @@ class PlotOptions:
 
 @dataclass(slots=True)
 class AnimationController:
-    """Reusable Matplotlib animation, optional slider, and export controller."""
+    """Reusable Matplotlib animation, optional slider, and export controller.
+
+    Attributes
+    ----------
+    figure : Figure
+        Matplotlib figure containing the rendered axes.
+    animation : FuncAnimation
+        Stored animation.
+    frame_count : int
+        Stored frame count.
+    update : Callable[[int], Sequence[Artist]]
+        Stored update.
+    slider : Slider | None
+        Stored slider.
+    current_frame : int
+        Stored current frame.
+    export_frames : tuple[int, ...]
+        Stored export frames.
+    pause_seconds : float
+        Stored pause seconds.
+    """
 
     figure: Figure
     animation: FuncAnimation
@@ -233,7 +381,19 @@ class AnimationController:
     pause_seconds: float = 0.0
 
     def set_frame(self, frame: int) -> tuple[Artist, ...]:
-        """Update the figure to one zero-based frame and synchronize the slider."""
+        """Update the figure to one zero-based frame and synchronize the slider.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Artists returned by the frame-update callback after synchronization.
+
+        """
 
         if isinstance(frame, bool) or not isinstance(frame, (int, np.integer)):
             raise TypeError("frame must be an integer.")
@@ -257,7 +417,27 @@ class AnimationController:
         writer: str | AbstractMovieWriter | None = None,
         writer_options: Mapping[str, object] | None = None,
     ) -> Path:
-        """Export GIF or video through an available Matplotlib animation writer."""
+        """Export GIF or video through an available Matplotlib animation writer.
+
+        Parameters
+        ----------
+        path : str | Path
+            Output filename; its suffix selects GIF or video writer behavior.
+        frames_per_second : float
+            Positive output animation frame rate.
+        dpi : int
+            Output resolution in dots per inch.
+        writer : str | AbstractMovieWriter | None
+            Matplotlib animation writer name or writer instance.
+        writer_options : Mapping[str, object] | None
+            Additional options passed to the animation writer.
+
+        Returns
+        -------
+        Path
+            Resolved path of the saved animation file.
+
+        """
 
         target = Path(path)
         if frames_per_second <= 0.0 or not np.isfinite(frames_per_second):
@@ -293,6 +473,7 @@ def _artist_options(
     defaults: Mapping[str, object],
     overrides: Mapping[str, object] | None,
 ) -> dict[str, Any]:
+    """Merge artist-specific keyword options with immutable defaults."""
     options = dict(defaults)
     if overrides is not None:
         options.update(overrides)
@@ -300,6 +481,7 @@ def _artist_options(
 
 
 def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, ...]:
+    """Resolve user labels or generate one-based design-variable names."""
     resolved = (
         tuple(names) if names is not None else tuple(f"x_{index + 1}" for index in range(dimension))
     )
@@ -309,6 +491,7 @@ def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, .
 
 
 def _history_renderer(renderer: str) -> HistoryRenderer:
+    """Dispatch a recorded result to the renderer for its history type."""
     normalized = renderer.casefold()
     supported = {"line", "plot", "stairs", "stem", "semilogx", "semilogy", "loglog"}
     if normalized not in supported:
@@ -324,6 +507,7 @@ def _plot_history(
     line_type: HistoryRenderer = "line",
     options: Mapping[str, object] | None = None,
 ) -> tuple[Artist, ...]:
+    """Render each configured history on its matching axes."""
     x = np.asarray(x_values, dtype=np.float64).reshape(-1)
     y = np.asarray(y_values, dtype=np.float64)
     if y.ndim == 1:
@@ -354,6 +538,7 @@ def _plot_history(
 
 
 def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None:
+    """Apply consistent colors and markers to a Matplotlib stem container."""
     line_options = dict(options)
     marker = line_options.pop("marker", None)
     if marker is not None:
@@ -370,6 +555,7 @@ def _objective_grid(
     resolution: int,
     use_design_space_limits: bool,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Evaluate a scalar objective on a two-dimensional Cartesian grid."""
     if isinstance(resolution, bool) or not isinstance(resolution, (int, np.integer)):
         raise TypeError("contour_resolution must be an integer.")
     if resolution < 2:
@@ -404,6 +590,7 @@ def _objective_grid(
 def _set_design_axis_limits(
     axis: Axes, result: OptimizationResult, first: int, second: int
 ) -> None:
+    """Set padded finite limits for the selected design coordinate."""
     axis.set_xlim(
         *_finite_limits(result.problem.bounds.lower[first], result.problem.bounds.upper[first])
     )
@@ -413,6 +600,7 @@ def _set_design_axis_limits(
 
 
 def _set_grid(axis: Axes, show_grid: bool | str) -> None:
+    """Toggle and style an axes grid from the supplied plotting options."""
     if isinstance(show_grid, bool):
         axis.grid(show_grid)
         return
@@ -427,10 +615,12 @@ def _set_grid(axis: Axes, show_grid: bool | str) -> None:
 
 
 def _gradient_iterations(result: OptimizationResult) -> tuple[GradientIteration, ...]:
+    """Return iteration indices represented by a gradient history."""
     return tuple(item for item in result.history if isinstance(item, GradientIteration))
 
 
 def _population_iterations(result: PopulationOptimizationResult) -> tuple[PopulationIteration, ...]:
+    """Return iteration indices represented by a population history."""
     return tuple(item for item in result.history if isinstance(item, PopulationIteration))
 
 
@@ -439,6 +629,7 @@ def _constraint_grids(
     points: np.ndarray,
     constraints: Callable[[np.ndarray], object] | None,
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate inequality and equality constraints on a contour grid."""
     if constraints is None:
         if result.problem.constraints is None:
             return np.empty((points.shape[0], 0)), np.empty((points.shape[0], 0))
@@ -459,6 +650,7 @@ def _constraint_grids(
 
 
 def _constraint_matrix(value: object, rows: int, name: str) -> np.ndarray:
+    """Concatenate one constraint kind into a sample-by-constraint matrix."""
     array = np.asarray(value, dtype=np.float64)
     if array.size == 0:
         return np.empty((rows, 0), dtype=np.float64)
@@ -470,6 +662,7 @@ def _constraint_matrix(value: object, rows: int, name: str) -> np.ndarray:
 
 
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
+    """Obtain the objective gradient from history or finite differences."""
     point_array = np.asarray(point, dtype=np.float64).reshape(-1)
     scale = np.maximum(1.0, np.abs(point_array))
     step = np.cbrt(np.finfo(np.float64).eps) * scale
@@ -490,6 +683,7 @@ def _plot_spatial_line(
     points: np.ndarray,
     options: Mapping[str, object],
 ) -> Line2D:
+    """Create a two- or three-dimensional line for spatial optimization data."""
     if points.shape[1] == 2:
         return axis.plot(points[:, 0], points[:, 1], **cast(dict[str, Any], dict(options)))[0]
     assert isinstance(axis, Axes3D)
@@ -505,6 +699,7 @@ def _plot_spatial_line(
 
 
 def _set_spatial_line(line: Line2D, points: np.ndarray) -> None:
+    """Update a two- or three-dimensional line with sample coordinates."""
     line.set_data(points[:, 0], points[:, 1])
     if points.shape[1] == 3:
         cast(Any, line).set_3d_properties(points[:, 2])
@@ -516,6 +711,7 @@ def _spatial_quiver(
     delta: np.ndarray,
     options: Mapping[str, object],
 ) -> Artist:
+    """Draw a two- or three-dimensional vector field at sampled points."""
     keyword_options = cast(dict[str, Any], dict(options))
     if start.size == 2:
         return axis.quiver(
@@ -545,6 +741,7 @@ def _spatial_quiver(
 
 
 def _label_spatial_axis(axis: Axes, names: tuple[str, ...]) -> None:
+    """Label spatial axes with resolved design-variable names."""
     axis.set_xlabel(names[0])
     axis.set_ylabel(names[1])
     if len(names) == 3:
@@ -553,6 +750,7 @@ def _label_spatial_axis(axis: Axes, names: tuple[str, ...]) -> None:
 
 
 def _set_spatial_limits(axis: Axes, result: OptimizationResult) -> None:
+    """Set padded limits for each visible spatial coordinate."""
     axis.set_xlim(*_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0]))
     axis.set_ylim(*_finite_limits(result.problem.bounds.lower[1], result.problem.bounds.upper[1]))
     if result.problem.bounds.dimension == 3:
@@ -568,7 +766,25 @@ def plot_results(
     variable_names: tuple[str, ...] | None = None,
     show_contour: bool = True,
 ) -> PlotResult:
-    """Plot design-variable and objective histories for any optimizer result."""
+    """Plot design-variable and objective histories for any optimizer result.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Scalar result providing ``point_history`` and ``objective_history``;
+        its problem supplies bounds and the objective for an optional contour.
+    variable_names : tuple[str, ...] | None
+        Optional labels for design variables.
+    show_contour : bool
+        Whether to draw the objective contour background.
+
+    Returns
+    -------
+    PlotResult
+        Figure with design-variable and objective-history axes and, for a
+        two-variable problem when requested, a contour/path axis.
+
+    """
 
     dimension = result.problem.bounds.dimension
     names = variable_names or tuple(f"x_{index + 1}" for index in range(dimension))
@@ -596,7 +812,19 @@ def plot_results(
 
 
 def plot_population(result: PopulationOptimizationResult) -> PlotResult:
-    """Plot initial and final population projections plus best-value convergence."""
+    """Plot initial and final population projections plus best-value convergence.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Population result providing initial/final populations and best-objective history.
+
+    Returns
+    -------
+    PlotResult
+        Figure containing population-projection and best-objective axes.
+
+    """
 
     dimension = result.problem.bounds.dimension
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
@@ -628,7 +856,21 @@ def plot_population(result: PopulationOptimizationResult) -> PlotResult:
 def animate_population(
     result: PopulationOptimizationResult, *, interval: int = 200
 ) -> FuncAnimation:
-    """Create a pairwise population animation from recorded population iterations."""
+    """Create a pairwise population animation from recorded population iterations.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Population result whose ``PopulationIteration`` records supply animation frames.
+    interval : int
+        Delay between frames in milliseconds.
+
+    Returns
+    -------
+    FuncAnimation
+        Animation object or controller for selecting, saving, and replaying frames.
+
+    """
 
     if result.problem.bounds.dimension < 2:
         raise ValueError("population animation requires at least two dimensions.")
@@ -640,6 +882,19 @@ def animate_population(
     axis.grid(True)
 
     def update(frame: int) -> tuple[PathCollection]:
+        """Update the artists for the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[PathCollection]
+            The updated population scatter collection.
+
+        """
         population = frames[frame].population
         scatter.set_offsets(population[:, :2])
         axis.set_title(f"Iteration {frames[frame].iteration}")
@@ -649,7 +904,20 @@ def animate_population(
 
 
 def plot_gradients(result: OptimizationResult) -> PlotResult:
-    """Plot gradient norms and accepted step sizes for a local result."""
+    """Plot gradient norms and accepted step sizes for a local result.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Local result whose history contains ``GradientIteration`` gradient
+        vectors and accepted step sizes.
+
+    Returns
+    -------
+    PlotResult
+        Figure with gradient-norm and accepted-step-size axes.
+
+    """
 
     gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
@@ -674,7 +942,22 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
 
 
 def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotResult:
-    """Plot all objective samples made by one recorded line search."""
+    """Plot all objective samples made by one recorded line search.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Local result containing ``GradientIteration`` records with line-search traces.
+    iteration : int
+        Index into the retained gradient iterations; negative indices follow
+        normal Python sequence semantics.
+
+    Returns
+    -------
+    PlotResult
+        Figure with sampled objective values and the accepted-step reference line.
+
+    """
 
     gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
     if not gradient_steps:
@@ -700,7 +983,20 @@ def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotRes
 
 
 def plot_bayesian(result: BayesianOptimizationResult) -> PlotResult:
-    """Plot a one-dimensional Bayesian surrogate, uncertainty, and samples."""
+    """Plot a one-dimensional Bayesian surrogate, uncertainty, and samples.
+
+    Parameters
+    ----------
+    result : BayesianOptimizationResult
+        One-dimensional Bayesian result containing a native ``GaussianProcess``
+        and its evaluated points/objectives.
+
+    Returns
+    -------
+    PlotResult
+        Figure with posterior mean, 95-percent uncertainty band, and evaluated samples.
+
+    """
 
     if result.problem.bounds.dimension != 1:
         raise ValueError("Bayesian surrogate plotting currently requires one dimension.")
@@ -748,7 +1044,55 @@ def plot_point_optimization_results(
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult:
-    """Create a comprehensive native scalar-optimization result dashboard."""
+    """Create a comprehensive native scalar-optimization result dashboard.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Scalar result providing design/objective histories, problem bounds,
+        objective callback, and optional nonlinear constraints.
+    design_variable_names : tuple[str, ...] | None
+        Labels for the plotted design coordinates.
+    show_contour : bool
+        Whether to draw the objective contour background.
+    show_surface : bool
+        Add a three-dimensional objective surface for a two-variable problem.
+    show_surface_scatter : bool
+        Overlay sampled objective-history points on the surface panel.
+    show_constraints : bool
+        Draw zero-level constraint boundaries on the two-dimensional contour panel.
+    constraints : Callable[[np.ndarray], object] | None
+        Constraint callbacks or evaluated constraint values.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    contour_resolution : int
+        Number of grid samples per plotted design dimension.
+    contour_use_design_space_limits : bool
+        Evaluate contours over problem bounds instead of history limits.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    line_type : HistoryRenderer
+        Requested Matplotlib line or trajectory representation.
+    subplot_structure : Literal['horizontal', 'vertical', 'separate']
+        Arrange panels in a row, in a column, or on separate figures.
+    gradient_arrow_scale : float
+        Nonnegative multiplier for gradient-history arrows on the contour.
+    make_individual_design_variable_plots : bool
+        Add value and relative-error panels for every design variable.
+    make_normalized_design_variable_plots : bool
+        Add combined normalized-value and normalized-error panels.
+    style_options : ProgressStyleOptions | None
+        Per-artist overrides for paths, points, gradients, populations, and contours.
+    plot_options : PlotOptions | None
+        Finalization controls for grid visibility, title, size, saving, and closing.
+
+    Returns
+    -------
+    PlotResult
+        Dashboard figure and all generated axes, or the primary figure/axes when
+        separate auxiliary figures are requested.
+
+    """
 
     history = result.point_history
     dimension = history.shape[1]
@@ -970,7 +1314,43 @@ def plot_point_optimization_contour_2d(
     use_design_space_as_axis_limits: bool = True,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult:
-    """Plot a bounded two-dimensional scalar objective contour."""
+    """Plot a bounded two-dimensional scalar objective contour.
+
+    Parameters
+    ----------
+    objective : Callable[[np.ndarray], object]
+        Objective callback evaluated at sample-major points.
+    bounds : object
+        Two-dimensional :class:`Bounds` defining the evaluation grid.
+    figure : Figure | None
+        Matplotlib figure containing the rendered artists.
+    grid_relative_step_size : float
+        Grid spacing as a fraction of each bound width, in ``(0, 1]``.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    design_variable_names : tuple[str, str] | None
+        Labels for the plotted design coordinates.
+    contour_options : Mapping[str, Any] | None
+        Keyword options forwarded to :meth:`matplotlib.axes.Axes.contour`.
+    axis_font_size : float
+        Positive font size for the two coordinate labels.
+    show_colorbar : bool
+        Add an objective-value colorbar to the contour axes.
+    equal_aspect : bool
+        Display equal physical scaling for both design coordinates.
+    show_grid : bool | str
+        Whether to display axes grid lines.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    plot_options : PlotOptions | None
+        Finalization controls for title, size, saving, grid policy, and closing.
+
+    Returns
+    -------
+    PlotResult
+        Figure and contour axes, reusing ``figure`` when it was supplied.
+
+    """
 
     from designopt.point.problem import Bounds
 
@@ -1036,7 +1416,55 @@ def plot_objective_value_progress_2d(
     slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot a two-dimensional optimization path over its objective contour."""
+    """Plot a two-dimensional optimization path over its objective contour.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Two-variable scalar result providing accepted-point and objective histories.
+    algorithm : str | None
+        Optimization algorithm or callable selected for execution.
+    show_contour : bool
+        Whether to draw the objective contour background.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    contour_resolution : int
+        Number of grid samples per plotted design dimension.
+    contour_use_design_space_limits : bool
+        Evaluate contours over problem bounds instead of history limits.
+    include_legend : bool
+        Whether to add a legend for labeled artists.
+    include_arrow : bool
+        Whether to draw a direction arrow on the trajectory.
+    arrow_scale : float
+        Multiplicative scale applied to plotted gradient arrows.
+    line_type : HistoryRenderer
+        Requested Matplotlib line or trajectory representation.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    show_grid : bool | str
+        Whether to display axes grid lines.
+    variable_names : tuple[str, str] | None
+        Optional labels for design variables.
+    style_options : ProgressStyleOptions | None
+        Per-artist overrides for contours, paths, points, populations, arrows,
+        and the objective-history line; defaults use native style settings.
+    animate : bool
+        Whether to return an animated rather than static rendering.
+    animation_options : AnimationOptions | None
+        Frame rate, repeat, initial-frame, save, and pause controls used when animated.
+    slider_options : SliderOptions | None
+        Interactive slider visibility, placement, labeling, and initial frame.
+    plot_options : PlotOptions | None
+        Static finalization controls for grid, title, figure size, saving, and closing.
+
+    Returns
+    -------
+    PlotResult | AnimationController
+        Static contour/path/objective-history figure, or a controller that
+        reveals the accepted trajectory one iteration per frame.
+
+    """
 
     if result.problem.bounds.dimension != 2:
         raise ValueError("plot_objective_value_progress_2d requires two variables.")
@@ -1085,7 +1513,57 @@ def plot_objective_value_progress_nd(
     plot_options: PlotOptions | None = None,
     default_filename: str = "objective_progress.png",
 ) -> PlotResult | AnimationController:
-    """Plot every pairwise design projection and scalar objective history."""
+    """Plot every pairwise design projection and scalar objective history.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Scalar result providing ``point_history``, ``objective_history``,
+        problem bounds, and an objective callback for optional contours.
+    algorithm : str | None
+        Optimization algorithm or callable selected for execution.
+    show_contour : bool
+        Whether to draw the objective contour background.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    contour_resolution : int
+        Number of grid samples per plotted design dimension.
+    contour_use_design_space_limits : bool
+        Evaluate contours over problem bounds instead of history limits.
+    include_legend : bool
+        Whether to add a legend for labeled artists.
+    include_arrow : bool
+        Whether to draw a direction arrow on the trajectory.
+    arrow_scale : float
+        Multiplicative scale applied to plotted gradient arrows.
+    line_type : HistoryRenderer
+        Requested Matplotlib line or trajectory representation.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    show_grid : bool | str
+        Whether to display axes grid lines.
+    variable_names : tuple[str, ...] | None
+        Optional labels for design variables.
+    style_options : ProgressStyleOptions | None
+        Per-artist contour, path, point, population, arrow, and objective-line overrides.
+    animate : bool
+        Whether to return an animated rather than static rendering.
+    animation_options : AnimationOptions | None
+        Frame rate, repeat, initial-frame, save, and pause controls when animated.
+    slider_options : SliderOptions | None
+        Interactive slider visibility, placement, labeling, and initial frame.
+    plot_options : PlotOptions | None
+        Static grid, title, figure-size, save, and close controls.
+    default_filename : str
+        Filename used when ``plot_options.save`` requests output without an explicit path.
+
+    Returns
+    -------
+    PlotResult | AnimationController
+        Static pairwise projections plus objective history, or a controller
+        revealing path, population, arrows, and history through time.
+
+    """
 
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
@@ -1199,6 +1677,19 @@ def plot_objective_value_progress_nd(
     population_frames = _population_iterations(population_result) if population_result else ()
 
     def update(frame: int) -> tuple[Artist, ...]:
+        """Update the artists for the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Path, population, objective-history, and arrow artists modified for this frame.
+
+        """
         stop = frame + 1
         updated: list[Artist] = []
         for index, ((first, second), scatter, line, population_scatter) in enumerate(
@@ -1269,7 +1760,51 @@ def plot_constraint_optimization_progress(
     slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot constrained spatial progress and objective/violation histories."""
+    """Plot constrained spatial progress and objective/violation histories.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Constrained result whose history contains ``ConstrainedIteration``
+        residual matrices alongside accepted design/objective history.
+    optimization_method : str | None
+        Solver method name forwarded to the backend.
+    design_variable_names : tuple[str, str] | None
+        Labels for the plotted design coordinates.
+    show_contour : bool
+        Whether to draw the objective contour background.
+    show_constraint_boundaries : bool
+        Draw zero contours for every nonlinear inequality and equality residual.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    contour_resolution : int
+        Number of grid samples per plotted design dimension.
+    contour_use_design_space_limits : bool
+        Evaluate contours over problem bounds instead of history limits.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    arrow_scale : float
+        Multiplicative scale applied to plotted gradient arrows.
+    include_legend : bool
+        Whether to add a legend for labeled artists.
+    style_options : ProgressStyleOptions | None
+        Per-artist overrides for contour, path, point, and constraint artists.
+    animate : bool
+        Whether to return an animated rather than static rendering.
+    animation_options : AnimationOptions | None
+        Frame rate, repeat, initial-frame, export, and pause controls when animated.
+    slider_options : SliderOptions | None
+        Interactive slider visibility, placement, labeling, and initial frame.
+    plot_options : PlotOptions | None
+        Static grid, title, figure-size, save, and close controls.
+
+    Returns
+    -------
+    PlotResult | AnimationController
+        Static spatial and objective/violation history axes, or a controller
+        revealing the accepted constrained path by iteration.
+
+    """
 
     constraints = [
         item.constraints for item in result.history if isinstance(item, ConstrainedIteration)
@@ -1403,6 +1938,19 @@ def plot_constraint_optimization_progress(
         return _finalize_plot(PlotResult(figure, axes), plot_options, "constraint_progress.png")
 
     def update(frame: int) -> tuple[Artist, ...]:
+        """Update the artists for the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Initial, intermediate, final, path, objective, and violation artists.
+
+        """
         stop = frame + 1
         path_line.set_data(path[:stop, 0], path[:stop, 1])
         intermediate.set_offsets(path[1 : max(1, stop - 1), :2])
@@ -1430,6 +1978,7 @@ def _constraint_history_plot(
     optimization_method: str | None,
     plot_options: PlotOptions | None,
 ) -> PlotResult:
+    """Plot one constraint history and its feasibility reference line."""
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     axes[0].plot(result.objective_history[1 : len(constraints) + 1], marker="o")
@@ -1457,7 +2006,35 @@ def plot_point_multiobjective_optimization_results(
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult:
-    """Plot a Pareto archive in objective space and its first design projection."""
+    """Plot a Pareto archive in objective space and its first design projection.
+
+    Parameters
+    ----------
+    result : MultiobjectiveOptimizationResult
+        Result providing Pareto designs/objectives and final population data.
+    design_variable_names : tuple[str, ...] | None
+        Labels for the plotted design coordinates.
+    objective_value_names : tuple[str, ...] | None
+        Optional labels for objective-space axes; generated one-based labels are default.
+    show_population : bool
+        Overlay the final population objectives behind the Pareto archive.
+    line_type : HistoryRenderer
+        Requested Matplotlib line or trajectory representation.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    show_grid : bool | str
+        Whether to display axes grid lines.
+    style_options : ProgressStyleOptions | None
+        Overrides for final-population, Pareto-front, and design-space artists.
+    plot_options : PlotOptions | None
+        Grid, title, figure-size, save, and close controls.
+
+    Returns
+    -------
+    PlotResult
+        Figure with objective-space Pareto front and first design-space projection.
+
+    """
 
     objective_count = result.pareto_objectives.shape[1]
     if objective_count < 2:
@@ -1554,6 +2131,50 @@ def plot_create_gif_video_slider(
 
     The final frame is displayed initially. ``animation_options`` is the preferred typed
     interface; legacy keyword arguments remain supported and override fields from that object.
+
+    Parameters
+    ----------
+    figure : Figure
+        Matplotlib figure containing the rendered artists.
+    frame_count : int
+        Positive number of zero-based frames accepted by the update callback.
+    update_plot_function : Callable[[int], Sequence[Artist]]
+        Callback that updates and returns artists for one frame index.
+    frames_per_second : float | None
+        Positive output animation frame rate.
+    interactive_slider : bool | None
+        Legacy override enabling or suppressing the interactive frame slider.
+    save_path : str | Path | None
+        Destination path for an exported animation.
+    save_individual_frames : str | Path | None
+        Legacy override for the directory receiving selected still frames.
+    dpi : int | None
+        Output resolution in dots per inch.
+    animation_options : AnimationOptions | None
+        Typed frame-rate, repeat, initial-frame, export, DPI, writer, and pause policy.
+    slider_options : SliderOptions | None
+        Typed slider visibility, placement, label, value format, and initial frame.
+    selected_frames : Sequence[int] | None
+        Legacy override selecting zero-based frames for still-image export.
+    frame_filename : str | None
+        Legacy filename format used for exported still frames.
+    frame_save_options : Mapping[str, object] | None
+        Legacy keyword options forwarded to :meth:`Figure.savefig` for stills.
+    writer : str | AbstractMovieWriter | None
+        Matplotlib animation writer name or writer instance.
+    writer_options : Mapping[str, object] | None
+        Additional options passed to the animation writer.
+    pause_between_frames : bool | None
+        Optional delay between interactively displayed frames.
+    figure_size_inches : tuple[float, float] | None
+        Legacy positive ``(width, height)`` override applied before animation creation.
+
+    Returns
+    -------
+    AnimationController
+        Controller containing the ``FuncAnimation``, optional slider, synchronized
+        frame callback, export policy, and current frame.
+
     """
 
     if isinstance(frame_count, bool) or not isinstance(frame_count, (int, np.integer)):
@@ -1678,6 +2299,7 @@ def _initial_animation_frame(
     initial_frame: Literal["first", "last"] | int,
     frame_count: int,
 ) -> int:
+    """Resolve and validate the first frame shown by an animation."""
     if initial_frame == "first":
         return 0
     if initial_frame == "last":
@@ -1707,7 +2329,47 @@ def plot_population_progress(
     style_options: ProgressStyleOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot or animate current/next populations in every ordered projection."""
+    """Plot or animate current/next populations in every ordered projection.
+
+    Parameters
+    ----------
+    result : PopulationOptimizationResult
+        Result with initial population and ``PopulationIteration`` generation records.
+    animate : bool
+        Whether to return an animated rather than static rendering.
+    frames_per_second : float | None
+        Positive output animation frame rate.
+    save_path : str | Path | None
+        Destination path for an exported animation.
+    animation_options : AnimationOptions | None
+        Frame rate, repeat, initial-frame, export, and pause controls; explicit
+        ``frames_per_second`` and ``save_path`` override corresponding fields.
+    slider_options : SliderOptions | None
+        Interactive slider visibility, placement, labeling, and initial frame.
+    show_contour : bool
+        Whether to draw the objective contour background.
+    contour_resolution : int
+        Number of grid samples per plotted design dimension.
+    include_legend : bool
+        Whether to add a legend for labeled artists.
+    variable_names : tuple[str, ...] | None
+        Optional labels for design variables.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    show_grid : bool | str
+        Whether to display axes grid lines.
+    style_options : ProgressStyleOptions | None
+        Overrides for contours and current/next-population scatters.
+    plot_options : PlotOptions | None
+        Static grid, title, figure-size, save, and close controls.
+
+    Returns
+    -------
+    PlotResult | AnimationController
+        Static final current/next population projections, or a generation
+        controller updating every ordered pair of design variables.
+
+    """
 
     if result.problem.bounds.dimension < 2:
         if animate:
@@ -1775,6 +2437,19 @@ def plot_population_progress(
             axis.legend()
 
     def update(frame: int) -> tuple[Artist, ...]:
+        """Update the artists for the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Current- and next-population scatter artists for every projection.
+
+        """
         current = result.initial_population if frame == 0 else frames[frame - 1].population
         following = frames[frame].population
         updated: list[Artist] = []
@@ -1821,7 +2496,47 @@ def plot_point_gradient_progress(
     slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot gradient/search vectors and the complete accepted spatial path."""
+    """Plot gradient/search vectors and the complete accepted spatial path.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Two- or three-variable local result containing ``GradientIteration``
+        gradients, search directions, and accepted points.
+    optimization_method : str
+        Solver method name forwarded to the backend.
+    design_variable_names : tuple[str, ...] | None
+        Labels for the plotted design coordinates.
+    arrow_scale : float
+        Multiplicative scale applied to plotted gradient arrows.
+    show_contour : bool
+        Whether to draw the objective contour background.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    contour_resolution : int
+        Number of grid samples per plotted design dimension.
+    contour_use_design_space_limits : bool
+        Evaluate contours over problem bounds instead of history limits.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    style_options : ProgressStyleOptions | None
+        Overrides for contours, paths, points, gradient arrows, and search arrows.
+    animate : bool
+        Whether to return an animated rather than static rendering.
+    animation_options : AnimationOptions | None
+        Frame rate, repeat, initial-frame, export, and pause controls when animated.
+    slider_options : SliderOptions | None
+        Interactive slider visibility, placement, labeling, and initial frame.
+    plot_options : PlotOptions | None
+        Static grid, title, figure-size, save, and close controls.
+
+    Returns
+    -------
+    PlotResult | AnimationController
+        Static iteration/detail and accepted-path axes, or a controller stepping
+        through gradient and search-direction vectors.
+
+    """
 
     gradient_steps = _gradient_iterations(result)
     if not gradient_steps:
@@ -1957,6 +2672,19 @@ def plot_point_gradient_progress(
     vector_artists: list[Artist] = []
 
     def update(frame: int) -> tuple[Artist, ...]:
+        """Update the artists for the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Point, step, and newly drawn gradient/search-direction artists.
+
+        """
         for artist in vector_artists:
             artist.remove()
         vector_artists.clear()
@@ -2035,7 +2763,38 @@ def plot_point_line_search_progress(
     slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
-    """Plot or animate one complete line-search evaluation trace."""
+    """Plot or animate one complete line-search evaluation trace.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Local result whose ``GradientIteration`` history contains line-search evaluations.
+    iteration : int
+        Zero-based algorithm iteration index.
+    plot_objective_value_along_line : bool
+        Draw a discretized objective curve along the selected search direction.
+    objective_value_along_line_discretization : int
+        Number of curve samples; must be at least two.
+    pause_between_frames : bool
+        Optional delay between interactively displayed frames.
+    style_options : ProgressStyleOptions | None
+        Overrides for objective curve, evaluation categories, and accepted point.
+    animate : bool
+        Whether to return an animated rather than static rendering.
+    animation_options : AnimationOptions | None
+        Frame rate, repeat, initial-frame, export, and pause controls when animated.
+    slider_options : SliderOptions | None
+        Interactive slider visibility, placement, labeling, and initial frame.
+    plot_options : PlotOptions | None
+        Static grid, title, figure-size, save, and close controls.
+
+    Returns
+    -------
+    PlotResult | AnimationController
+        Static trace for the selected line search, or a controller revealing one
+        evaluation and its category per frame.
+
+    """
 
     gradient_steps = _gradient_iterations(result)
     if not gradient_steps:
@@ -2142,6 +2901,19 @@ def plot_point_line_search_progress(
     accepted_line.set_visible(False)
 
     def update(frame: int) -> tuple[Artist, ...]:
+        """Update the artists for the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Evaluation-category scatters, accepted-step line, and evaluation markers.
+
+        """
         visible = np.arange(len(trace)) <= frame
         bracketing_artist.set_offsets(
             np.column_stack((step_sizes[bracketing & visible], objectives[bracketing & visible]))
@@ -2229,6 +3001,7 @@ def _finalize_plot(
 
 
 def _plot_contour_and_path(result: OptimizationResult, axis: Axes, names: tuple[str, ...]) -> None:
+    """Draw a scalar contour field and overlay the optimization path."""
     lower = result.problem.bounds.lower
     upper = result.problem.bounds.upper
     x_values = np.linspace(*_finite_limits(lower[0], upper[0]), 100)
@@ -2264,6 +3037,7 @@ def _plot_contour_and_path(result: OptimizationResult, axis: Axes, names: tuple[
 
 
 def _finite_limits(lower: float, upper: float) -> tuple[float, float]:
+    """Return finite padded limits, using a fallback span for constant data."""
     if lower != upper:
         return lower, upper
     half_width = 0.05 * max(1.0, abs(lower))

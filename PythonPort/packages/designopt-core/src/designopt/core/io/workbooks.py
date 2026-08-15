@@ -21,7 +21,18 @@ class _Worksheet(Protocol):
     """Subset of the OpenPyXL worksheet API consumed by this module."""
 
     def iter_rows(self, *, values_only: bool) -> Iterable[Sequence[object]]:
-        """Iterate worksheet rows as scalar values."""
+        """Yield worksheet rows as scalar cell values.
+
+        Parameters
+        ----------
+        values_only : bool
+            Request resolved cell values instead of OpenPyXL cell objects.
+
+        Yields
+        ------
+        sequence of object
+            Values for one worksheet row in column order.
+        """
 
 
 class _Workbook(Protocol):
@@ -35,7 +46,16 @@ class _Workbook(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class WorkbookModelData:
-    """Numeric design and measure matrices loaded from an Excel workbook."""
+    """Numeric design and measure matrices loaded from an Excel workbook.
+
+    Parameters
+    ----------
+    design_samples, measure_samples : array_like
+        Two-dimensional floating-point matrices. They may contain NaN for
+        blank or unparseable cells.
+    design_variable_names, measure_names : tuple of str
+        Column names with lengths matching the corresponding matrices.
+    """
 
     design_samples: FloatArray
     measure_samples: FloatArray
@@ -43,6 +63,7 @@ class WorkbookModelData:
     measure_names: tuple[str, ...]
 
     def __post_init__(self) -> None:
+        """Coerce sample matrices and validate their column-name counts."""
         design = np.asarray(self.design_samples, dtype=np.float64)
         measure = np.asarray(self.measure_samples, dtype=np.float64)
         if design.ndim != 2 or measure.ndim != 2:
@@ -63,6 +84,32 @@ def read_workbook_model_data(
 ) -> WorkbookModelData:
     """Read model data from a one- or two-sheet ``.xlsx`` workbook.
 
+    Parameters
+    ----------
+    filename : path_like
+        Existing Excel ``.xlsx`` workbook accepted by OpenPyXL.
+    quantity_columns : int or sequence of int, optional
+        In one-sheet mode, unique zero-based measure columns. Ignored when two
+        worksheets are present.
+    has_header : bool, default=True
+        Treat the first row of each sheet as names. Missing names become
+        ``Column1``, ``Column2``, and so on.
+
+    Returns
+    -------
+    WorkbookModelData
+        Design/measure matrices and their column names.
+
+    Raises
+    ------
+    ImportError
+        If the optional OpenPyXL dependency is unavailable or incomplete.
+    ValueError
+        If the workbook has other than one or two sheets or column selection is
+        invalid.
+
+    Notes
+    -----
     In one-sheet mode, ``quantity_columns`` contains unique zero-based
     quantity-of-interest columns; all remaining columns are design variables.
     With two sheets, the first sheet contains designs and the second measures.
@@ -103,9 +150,7 @@ def read_workbook_model_data(
 
         complete, names = _read_numeric_sheet(worksheets[0], has_header=has_header)
         if selected_columns and max(selected_columns) >= complete.shape[1]:
-            raise ValueError(
-                "quantity_columns contains an index outside the workbook column range"
-            )
+            raise ValueError("quantity_columns contains an index outside the workbook column range")
         measure_indices = np.asarray(selected_columns, dtype=np.int64)
         design_indices = np.setdiff1d(
             np.arange(complete.shape[1], dtype=np.int64),
@@ -123,6 +168,7 @@ def read_workbook_model_data(
 
 
 def _validate_quantity_columns(value: object) -> tuple[int, ...]:
+    """Validate unique nonnegative zero-based measure-column indices."""
     if isinstance(value, bool):
         raise ValueError("quantity_columns must contain nonnegative integer indices")
     if isinstance(value, Integral):
@@ -150,6 +196,11 @@ def _read_numeric_sheet(
     *,
     has_header: bool,
 ) -> tuple[FloatArray, tuple[str, ...]]:
+    """Read one worksheet into a rectangular numeric matrix and column names.
+
+    Trailing completely blank rows are removed. Short rows are padded with
+    blank cells, which become NaN.
+    """
     rows = [tuple(row) for row in worksheet.iter_rows(values_only=True)]
     while rows and all(value is None for value in rows[-1]):
         rows.pop()
@@ -174,6 +225,7 @@ def _read_numeric_sheet(
 
 
 def _cell_to_float(value: object) -> float:
+    """Convert one spreadsheet cell to float, returning NaN when unparseable."""
     if value is None:
         return np.nan
     if isinstance(value, bool):

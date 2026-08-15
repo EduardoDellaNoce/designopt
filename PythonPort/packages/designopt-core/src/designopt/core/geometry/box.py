@@ -20,12 +20,24 @@ from designopt.core._arrays import (
 
 @dataclass(frozen=True, slots=True)
 class Box:
-    """A finite axis-aligned box with inclusive boundaries."""
+    """A finite axis-aligned box with inclusive boundaries.
+
+    Parameters
+    ----------
+    lower, upper : array_like
+        Equal-length finite bound vectors. Degenerate dimensions are allowed,
+        but every lower bound must be less than or equal to its upper bound.
+
+    Notes
+    -----
+    Bounds are copied into read-only ``float64`` arrays.
+    """
 
     lower: FloatArray
     upper: FloatArray
 
     def __post_init__(self) -> None:
+        """Validate, copy, and freeze the bound vectors."""
         lower = as_vector(self.lower, name="lower")
         upper = as_vector(self.upper, name="upper", size=lower.size)
         if np.any(lower > upper):
@@ -35,40 +47,112 @@ class Box:
 
     @property
     def dimension(self) -> int:
-        """Number of dimensions."""
+        """Return the number of box dimensions.
+
+        Returns
+        -------
+        int
+            Number of entries in each bound vector.
+        """
 
         return int(self.lower.size)
 
     @property
     def lengths(self) -> FloatArray:
-        """Side lengths."""
+        """Return the nonnegative side-length vector ``upper - lower``.
+
+        Returns
+        -------
+        numpy.ndarray
+            One side length per dimension. The returned array is newly
+            allocated and writable.
+        """
 
         return self.upper - self.lower
 
     @property
     def measure(self) -> float:
-        """Hypervolume of the box."""
+        """Return the box hypervolume, or zero for a degenerate dimension.
+
+        Returns
+        -------
+        float
+            Product of all side lengths.
+        """
 
         return float(np.prod(self.lengths))
 
     def classify(self, samples: object) -> tuple[BoolArray, FloatArray]:
-        """Return inclusive membership and maximum normalized violation score."""
+        """Return inclusive membership and maximum normalized violation score.
+
+        Parameters
+        ----------
+        samples : array_like
+            Finite sample-major points with ``dimension`` columns.
+
+        Returns
+        -------
+        inside : numpy.ndarray
+            Boolean membership vector including points on the boundary.
+        score : numpy.ndarray
+            Maximum normalized signed bound violation per sample; values are
+            non-positive inside and positive outside.
+
+        This method delegates to :func:`points_in_box`.
+        """
 
         return points_in_box(samples, self)
 
     def grown(self, design_space: Box, growth_rate: float) -> Box:
-        """Grow on both sides by a fraction of the design-space length."""
+        """Grow on both sides by a fraction of the containing design space.
+
+        Parameters
+        ----------
+        design_space : Box
+            Equal-dimensional containing box used to scale and clip growth.
+        growth_rate : float
+            Nonnegative finite fraction of each design-space side length.
+
+        Returns
+        -------
+        Box
+            Expanded box clipped to ``design_space``.
+        """
 
         return grow_box(self, design_space, growth_rate)
 
     def as_array(self) -> FloatArray:
-        """Return a writable ``(2, n_dimensions)`` lower/upper matrix."""
+        """Return a writable ``(2, n_dimensions)`` lower/upper matrix.
+
+        Returns
+        -------
+        numpy.ndarray
+            Newly allocated matrix whose first row is ``lower`` and second row
+            is ``upper``.
+        """
 
         return np.vstack((self.lower, self.upper))
 
 
 def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
-    """Classify sample-major points against an inclusive box."""
+    """Classify sample-major points against an inclusive box.
+
+    Parameters
+    ----------
+    samples : array_like
+        Finite matrix of shape ``(n_samples, box.dimension)``.
+    box : Box
+        Inclusive reference bounds.
+
+    Returns
+    -------
+    inside : numpy.ndarray
+        Boolean membership vector.
+    score : numpy.ndarray
+        Maximum signed bound violation per sample, normalized by side length.
+        Scores are non-positive inside and positive outside. Degenerate side
+        lengths use a scale of one.
+    """
 
     points = as_samples(samples)
     if points.shape[1] != box.dimension:
@@ -85,7 +169,24 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
 
 
 def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, Box]:
-    """Find strict and relaxed boxes around true-labeled samples."""
+    """Find strict and relaxed boxes around included samples.
+
+    Parameters
+    ----------
+    samples : array_like
+        Nonempty sample-major point matrix.
+    labels : array_like of bool, optional
+        Inclusion mask. All samples are included when omitted.
+
+    Returns
+    -------
+    strict : Box
+        Coordinate-wise extrema of included samples.
+    relaxed : Box
+        Each strict face extended to the nearest excluded point whose other
+        coordinates project inside the strict box; data extrema are used when
+        no such point exists.
+    """
 
     points = as_samples(samples)
     if points.shape[0] == 0 or points.shape[1] == 0:
@@ -128,7 +229,23 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
 
 
 def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
-    """Grow *box* isotropically relative to *design_space*, then clip it."""
+    """Grow a box relative to a containing design space, then clip it.
+
+    Parameters
+    ----------
+    box, design_space : Box
+        Box to grow and equal-dimensional containing bounds.
+    growth_rate : float
+        Nonnegative fraction of each design-space side length.
+
+    Returns
+    -------
+    Box
+        Grown bounds clipped to ``design_space``.
+
+    ``growth_rate`` is a nonnegative fraction of the design-space side length
+    applied independently to both faces in every dimension.
+    """
 
     if box.dimension != design_space.dimension:
         raise ValueError("box and design space dimensions must match")

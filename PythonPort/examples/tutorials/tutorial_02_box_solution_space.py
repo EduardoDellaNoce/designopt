@@ -17,7 +17,23 @@ from designopt.sso import (
 
 
 def run() -> BoxOptimizationResult:
-    """Run a short, seeded box optimization and return its typed result."""
+    """Find an empirical box inside a circular feasible region.
+
+    The mapping returns squared distance from the origin and accepts values no
+    greater than one. A seeded SSO run grows a box from the origin inside the
+    square ``[-1.5, 1.5] ** 2`` while retaining evaluated samples.
+
+    Returns
+    -------
+    BoxOptimizationResult
+        Final candidate box, convergence information, phase history, and saved
+        samples from the reproducible optimization run.
+
+    Notes
+    -----
+    The intentionally small iteration count is suitable for a tutorial, not a
+    production convergence recommendation.
+    """
     radius = 1.0
     evaluator = MappingEvaluator(
         lambda designs: np.sum(designs**2, axis=1, keepdims=True),

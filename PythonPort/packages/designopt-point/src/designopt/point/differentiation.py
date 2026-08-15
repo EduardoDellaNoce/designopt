@@ -18,7 +18,23 @@ def finite_difference_gradient(
     *,
     relative_step: float = np.sqrt(np.finfo(np.float64).eps),
 ) -> FloatArray:
-    """Compute a central finite-difference gradient of a scalar function."""
+    """Compute a central finite-difference gradient of a scalar function.
+
+    Parameters
+    ----------
+    function : Callable[[FloatArray], float]
+        Scalar- or vector-valued callback to differentiate or evaluate.
+    point : object
+        Design point to evaluate.
+    relative_step : float
+        Positive relative perturbation used for finite differences.
+
+    Returns
+    -------
+    FloatArray
+        Finite-difference derivative array with output axes preceding design variables.
+
+    """
 
     x = np.asarray(point, dtype=np.float64).reshape(-1)
     if relative_step <= 0.0 or not np.isfinite(relative_step):
@@ -40,7 +56,23 @@ def finite_difference_jacobian(
     *,
     relative_step: float = np.sqrt(np.finfo(np.float64).eps),
 ) -> FloatArray:
-    """Compute a central finite-difference Jacobian with outputs in rows."""
+    """Compute a central finite-difference Jacobian with outputs in rows.
+
+    Parameters
+    ----------
+    function : Callable[[FloatArray], FloatArray]
+        Scalar- or vector-valued callback to differentiate or evaluate.
+    point : object
+        Design point to evaluate.
+    relative_step : float
+        Positive relative perturbation used for finite differences.
+
+    Returns
+    -------
+    FloatArray
+        Finite-difference derivative array with output axes preceding design variables.
+
+    """
 
     x = np.asarray(point, dtype=np.float64).reshape(-1)
     initial = np.asarray(function(x), dtype=np.float64).reshape(-1)
@@ -64,7 +96,23 @@ def finite_difference_hessian(
     *,
     relative_step: float = np.cbrt(np.finfo(np.float64).eps),
 ) -> FloatArray:
-    """Compute a symmetric central finite-difference Hessian."""
+    """Compute a symmetric central finite-difference Hessian.
+
+    Parameters
+    ----------
+    function : Callable[[FloatArray], float]
+        Scalar- or vector-valued callback to differentiate or evaluate.
+    point : object
+        Design point to evaluate.
+    relative_step : float
+        Positive relative perturbation used for finite differences.
+
+    Returns
+    -------
+    FloatArray
+        Finite-difference derivative array with output axes preceding design variables.
+
+    """
 
     x = np.asarray(point, dtype=np.float64).reshape(-1)
     dimension = x.size
@@ -105,7 +153,28 @@ def bfgs_inverse_update(
     *,
     curvature_tolerance: float = 1e-12,
 ) -> tuple[FloatArray, bool]:
-    """Apply a guarded BFGS inverse-Hessian update."""
+    """Apply a guarded BFGS inverse-Hessian update.
+
+    Parameters
+    ----------
+    inverse_hessian : object
+        Current square inverse-Hessian approximation. It is copied unchanged if
+        the guarded update is rejected.
+    step : object
+        Candidate design displacement or line-search step.
+    gradient_change : object
+        Difference between consecutive objective gradients.
+    curvature_tolerance : float
+        Threshold below which a BFGS curvature update is skipped.
+
+    Returns
+    -------
+    tuple[FloatArray, bool]
+        Symmetric updated inverse Hessian and an application flag. When
+        curvature or finiteness checks fail, the returned matrix is an
+        unchanged copy and the flag is ``False``.
+
+    """
 
     matrix = np.asarray(inverse_hessian, dtype=np.float64)
     s = np.asarray(step, dtype=np.float64).reshape(-1)
@@ -130,7 +199,28 @@ def bfgs_hessian_update(
     *,
     curvature_tolerance: float = 1e-12,
 ) -> tuple[FloatArray, bool]:
-    """Apply a guarded direct BFGS Hessian update."""
+    """Apply a guarded direct BFGS Hessian update.
+
+    Parameters
+    ----------
+    hessian : object
+        Current square Hessian approximation. It is copied unchanged if the
+        guarded update is rejected.
+    step : object
+        Candidate design displacement or line-search step.
+    gradient_change : object
+        Difference between consecutive objective gradients.
+    curvature_tolerance : float
+        Threshold below which a BFGS curvature update is skipped.
+
+    Returns
+    -------
+    tuple[FloatArray, bool]
+        Symmetric updated Hessian and an application flag. When curvature or
+        finiteness checks fail, the returned matrix is an unchanged copy and
+        the flag is ``False``.
+
+    """
 
     matrix = np.asarray(hessian, dtype=np.float64)
     s = np.asarray(step, dtype=np.float64).reshape(-1)
@@ -153,7 +243,22 @@ def bfgs_hessian_update(
 
 
 def is_negligible_step(step: object, reference: object) -> tuple[bool, float, float]:
-    """Classify a step using a scale-aware floating-point tolerance."""
+    """Classify a step using a scale-aware floating-point tolerance.
+
+    Parameters
+    ----------
+    step : object
+        Candidate design displacement or line-search step.
+    reference : object
+        Design vector whose Euclidean norm scales the floating-point threshold.
+
+    Returns
+    -------
+    tuple[bool, float, float]
+        Negligibility decision, Euclidean step norm, and scale-aware
+        tolerance, in that order.
+
+    """
 
     delta = np.asarray(step, dtype=np.float64).reshape(-1)
     reference_values = np.asarray(reference, dtype=np.float64).reshape(-1)

@@ -1,5 +1,9 @@
 """One-, two-, and three-dimensional box visualization.
 
+Renderers accept ``Box`` objects or two-row lower/upper bound matrices.
+Dimension selections are zero based.  Functions mutate caller-owned axes and
+return created artists; they never display or close a figure.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -19,6 +23,7 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 
 def _box_array(box: object) -> np.ndarray:
+    """Coerce a box to a finite ``(2, dimension)`` bound array."""
     if hasattr(box, "lower") and hasattr(box, "upper"):
         values = np.vstack((box.lower, box.upper))
     else:
@@ -44,14 +49,40 @@ def plot_box(
     dimensions: tuple[int, ...] | None = None,
     **kwargs: object,
 ) -> tuple[Artist, ...]:
-    """Plot a closed box or a selected one-to-three-dimensional projection."""
+    """Plot a closed box or a selected one-to-three-dimensional projection.
+
+    Parameters
+    ----------
+    axes : Axes
+        Caller-owned Matplotlib axes to draw into.
+    box : object
+        Axis-aligned lower/upper design bounds.
+    color : str | None
+        Matplotlib-compatible color value or aligned color sequence.
+    alpha : float
+        Matplotlib opacity in the inclusive range ``[0, 1]``.
+    line_width : float
+        Matplotlib line width in points.
+    dimensions : tuple[int, ...] | None
+        Unique zero-based box coordinates to project. ``None`` selects the
+        first one to three coordinates.
+    **kwargs : object
+        Matplotlib line, patch, or collection properties. These override the
+        generated color, opacity, and line-width defaults; ``y_value`` (or
+        ``YValue``) sets the ordinate of a one-dimensional box.
+
+    Returns
+    -------
+    tuple[Artist, ...]
+        Artists created for the selected one-, two-, or three-dimensional box view.
+    """
 
     values = _box_array(box)
-    selected = (
-        tuple(range(min(3, values.shape[1]))) if dimensions is None else dimensions
-    )
-    if not selected or len(set(selected)) != len(selected) or any(
-        index < 0 or index >= values.shape[1] for index in selected
+    selected = tuple(range(min(3, values.shape[1]))) if dimensions is None else dimensions
+    if (
+        not selected
+        or len(set(selected)) != len(selected)
+        or any(index < 0 or index >= values.shape[1] for index in selected)
     ):
         raise ValueError("dimensions must contain unique valid box indices")
     values = values[:, selected]
@@ -153,6 +184,56 @@ def plot_intervals(
     The older multi-box Python route remains available as a compact comparison.
     ``domain`` is shorthand for both design-space bounds, while ``labels`` is
     retained as an alias for ``variable_labels``.
+
+    Parameters
+    ----------
+    axes : Axes
+        Caller-owned Matplotlib axes to draw into.
+    boxes : Sequence[object] | object
+        Ordered box collection aligned with the corresponding variants or runs.
+    domain : object | None
+        Validated Box X-Ray domain configuration.
+    labels : Sequence[str] | None
+        Display labels aligned with the corresponding labels entries.
+    normalize : bool
+        Scale displayed bounds by their design-space span. For a single box,
+        ``normalize_intervals`` takes precedence when explicitly supplied.
+    design_space_lower_bound : object | None
+        Lower bound, broadcast according to the documented data shape.
+    design_space_upper_bound : object | None
+        Upper bound, broadcast according to the documented data shape.
+    normalize_intervals : bool | None
+        Explicit single-box normalization override. ``None`` inherits
+        ``normalize``; otherwise the value selects raw or per-variable
+        design-space coordinates.
+    variable_labels : Sequence[str] | None
+        Display labels aligned with the corresponding variable labels entries.
+    label_options : dict[str, Any] | None
+        Matplotlib keyword options applied to interval labels.
+    text_formatting : str
+        Structured text formatting consumed by ``plot_intervals``.
+    text_options : dict[str, Any] | None
+        Matplotlib keyword options applied to interval annotations.
+    plot_corridor : bool
+        Draw lines connecting the lower and upper interval endpoints across
+        variables in the single-box view.
+    line_options : dict[str, Any] | None
+        Matplotlib keyword options applied to plotted lines.
+    corridor_options : dict[str, Any] | None
+        Matplotlib keyword options applied to corridor patches.
+    design_space_options : dict[str, Any] | None
+        Style options for the outer design-space interval.
+    design_intervals_options : dict[str, Any] | None
+        Style options for the retained design intervals.
+    **kwargs : object
+        Common Matplotlib line properties. In the single-box view they
+        override ``line_options`` and are themselves overridden by the
+        corridor, design-space, or design-interval-specific options.
+
+    Returns
+    -------
+    tuple[Artist, ...]
+        Interval, corridor, design-space, and annotation artists in creation order.
     """
 
     try:
@@ -206,9 +287,7 @@ def plot_intervals(
     for index, values in enumerate(arrays):
         shown = (values - scale_lower) / scale if normalize else values
         label = labels[index] if labels is not None and not single_input else None
-        artists.extend(
-            axes.plot(np.arange(dimension), shown[0], marker="v", label=label, **style)
-        )
+        artists.extend(axes.plot(np.arange(dimension), shown[0], marker="v", label=label, **style))
         artists.extend(axes.plot(np.arange(dimension), shown[1], marker="^", **style))
     axes.set_xticks(np.arange(dimension))
     return tuple(artists)
@@ -307,9 +386,7 @@ def _plot_single_interval_box(
             (shown_intervals[0, index], intervals[0, index]),
             (shown_intervals[1, index], intervals[1, index]),
         ):
-            artists.append(
-                axes.text(position, shown, text_formatting % raw, **configured_text)
-            )
+            artists.append(axes.text(position, shown, text_formatting % raw, **configured_text))
     axes.set_xticks(positions, tick_labels, **(label_options or {}))
     axes.set_xlim(0.5, dimension + 0.5)
     axes.set_yticks([])

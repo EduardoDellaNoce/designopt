@@ -75,6 +75,21 @@ def penalty_factor_update(initial_penalty: float, current_penalty: float, iterat
 
     ``initial_penalty`` and ``iteration`` remain explicit so the function can
     be replaced by state-aware policies with the same callback contract.
+
+    Parameters
+    ----------
+    initial_penalty : float
+        Original positive factor retained for compatible state-aware update callbacks.
+    current_penalty : float
+        Current positive factor; the default policy returns half this value.
+    iteration : int
+        Zero-based algorithm iteration index.
+
+    Returns
+    -------
+    float
+        Next positive penalty factor, equal to half ``current_penalty``.
+
     """
 
     del initial_penalty, iteration
@@ -187,6 +202,42 @@ def mma_subproblem(
     first-order approximation about ``initial_design``.  A custom optimizer
     receives the constructed :class:`OptimizationProblem` and an ``options``
     keyword, matching the package's native solver convention.
+
+    Parameters
+    ----------
+    initial_design : object
+        Initial design point or sample-major starting population.
+    positive_coefficients : object
+        Matrix of reciprocal terms divided by ``upper_asymptote - x``;
+        row zero is the objective and remaining rows are inequalities.
+    negative_coefficients : object
+        Matching reciprocal coefficients divided by ``x - lower_asymptote``.
+    constants : object
+        One additive constant for every objective/inequality approximation row.
+    lower_asymptote : object
+        Per-variable reciprocal asymptotes strictly below the subproblem region.
+    upper_asymptote : object
+        Per-variable reciprocal asymptotes strictly above the subproblem region.
+    lower_bound : object
+        Per-variable lower bounds.
+    upper_bound : object
+        Per-variable upper bounds.
+    equality_initial_values : object | None
+        Equality residuals at ``initial_design``; omitted means no equalities.
+    equality_gradients : object | None
+        Matrix with one first-order equality gradient per residual.
+    optimization_function : Callable[..., OptimizationResult] | None
+        Solver accepting the constructed problem and ``options`` keyword;
+        native SLSQP is used when omitted.
+    optimization_options : Mapping[str, object] | None
+        Keyword settings forwarded to the selected subproblem optimizer.
+
+    Returns
+    -------
+    OptimizationResult
+        Subproblem minimizer, approximation objective, termination status,
+        evaluation counts, and the delegated optimizer's iteration history.
+
     """
 
     initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
@@ -231,6 +282,20 @@ def mma_subproblem(
         raise ValueError("equality values and gradients have incompatible shapes.")
 
     def approximations(points: FloatArray) -> FloatArray:
+        """Compute approximations.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        FloatArray
+            Reciprocal approximation matrix with shape
+            ``(n_points, 1 + n_inequalities)``; column zero is the objective.
+
+        """
         return np.asarray(
             np.sum(
                 positive[None, :, :] / (upper - points[:, None, :])
@@ -242,9 +307,36 @@ def mma_subproblem(
         )
 
     def objective(points: FloatArray) -> FloatArray:
+        """Evaluate the locally defined scalar objective.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        FloatArray
+            Approximate objective for each sample row, shape ``(n_points,)``.
+
+        """
         return approximations(points)[:, 0]
 
     def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Evaluate and concatenate the configured constraint groups.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Inequality and equality residual matrices, in that order, with
+            one row per sample and one column per corresponding constraint.
+
+        """
         inequality = approximations(points)[:, 1:]
         equality = equality_values + (points - initial) @ equality_matrix.T
         return inequality, equality
@@ -297,7 +389,25 @@ def _penalized_values(
 def absolute_move_limits(
     point: object, move_limit: FloatArray | float, lower: object, upper: object
 ) -> Bounds:
-    """Return absolute move limits clipped to global bounds."""
+    """Return absolute move limits clipped to global bounds.
+
+    Parameters
+    ----------
+    point : object
+        Design point to evaluate.
+    move_limit : FloatArray | float
+        Absolute or relative per-variable move allowance.
+    lower : object
+        Per-variable lower bounds.
+    upper : object
+        Per-variable upper bounds.
+
+    Returns
+    -------
+    Bounds
+        Lower and upper bounds after applying the requested move limits.
+
+    """
 
     x = np.asarray(point, dtype=np.float64).reshape(-1)
     global_lower = np.asarray(lower, dtype=np.float64).reshape(-1)
@@ -310,7 +420,25 @@ def absolute_move_limits(
 def relative_move_limits(
     point: object, move_limit: FloatArray | float, lower: object, upper: object
 ) -> Bounds:
-    """Return relative move limits clipped and correctly ordered."""
+    """Return relative move limits clipped and correctly ordered.
+
+    Parameters
+    ----------
+    point : object
+        Design point to evaluate.
+    move_limit : FloatArray | float
+        Absolute or relative per-variable move allowance.
+    lower : object
+        Per-variable lower bounds.
+    upper : object
+        Per-variable upper bounds.
+
+    Returns
+    -------
+    Bounds
+        Lower and upper bounds after applying the requested move limits.
+
+    """
 
     x = np.asarray(point, dtype=np.float64).reshape(-1)
     delta = move_limit * np.maximum(np.abs(x), 1.0)
@@ -328,7 +456,38 @@ def sequential_linear_programming(
     line_search_function: ConstraintLineSearch | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a nonlinear constrained problem through feasible linearized steps."""
+    """Solve a nonlinear constrained problem through feasible linearized steps.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : SlpOptions | None
+        Move-limit, feasibility-retry, line-search, linear-subproblem,
+        convergence, and iteration controls; :class:`SlpOptions` defaults are
+        used when omitted.
+    relative_move_limit : bool
+        Scale the move allowance by ``max(abs(x), 1)`` instead of using an
+        absolute allowance at every coordinate.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    jacobian_function : JacobianFunction | None
+        Optional analytic constraint-Jacobian callback.
+    linear_solver : LinearSubproblemSolver | None
+        Callback solving each bounded linearized objective/constraint subproblem;
+        the package linear-program solver is used when omitted.
+    line_search_function : ConstraintLineSearch | None
+        Callback used to select a step along each search direction.
+    convergence_function : ConstraintConvergence | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Final design/objective/constraint residuals, termination status,
+        evaluation counts, and sequential linearization history.
+
+    """
 
     options = SlpOptions() if options is None else options
     constraints = _required_constraints(problem)
@@ -461,7 +620,37 @@ def sequential_quadratic_programming(
     line_search_function: ConstraintLineSearch | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a nonlinear constrained problem using SQP and a merit line search."""
+    """Solve a nonlinear constrained problem using SQP and a merit line search.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : SqpOptions | None
+        Hessian formulation, multiplier initialization, line-search,
+        quadratic-subproblem, convergence, and iteration controls;
+        :class:`SqpOptions` defaults are used when omitted.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    hessian_function : Callable[[Callable[[FloatArray], float], FloatArray], FloatArray] | None
+        Optional analytic objective-Hessian callback.
+    jacobian_function : JacobianFunction | None
+        Optional analytic constraint-Jacobian callback.
+    quadratic_solver : QuadraticSubproblemSolver | None
+        Callback solving each quadratic Lagrangian model with linearized
+        constraints and returning step and multiplier estimates.
+    line_search_function : ConstraintLineSearch | None
+        Callback used to select a step along each search direction.
+    convergence_function : ConstraintConvergence | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Final design/objective/constraint residuals, termination status,
+        evaluation counts, and SQP multiplier/Hessian history.
+
+    """
 
     options = SqpOptions() if options is None else options
     constraints = _required_constraints(problem)
@@ -635,7 +824,33 @@ def method_of_moving_asymptotes(
     subproblem_solver: MmaSubproblemSolver | None = None,
     convergence_function: ConstraintConvergence | None = None,
 ) -> ConstrainedOptimizationResult:
-    """Solve a smooth constrained problem using separable reciprocal MMA approximations."""
+    """Solve a smooth constrained problem using separable reciprocal MMA approximations.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : MmaOptions | None
+        Asymptote initialization/update, move-limit, subproblem-budget,
+        convergence, and iteration controls; :class:`MmaOptions` defaults are
+        used when omitted.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    jacobian_function : JacobianFunction | None
+        Optional analytic constraint-Jacobian callback.
+    subproblem_solver : MmaSubproblemSolver | None
+        Callback minimizing each reciprocal MMA approximation; the native
+        bounded SLSQP subproblem route is used when omitted.
+    convergence_function : ConstraintConvergence | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Final design/objective/constraint residuals, termination status,
+        evaluation counts, and asymptote/subproblem history.
+
+    """
 
     options = MmaOptions() if options is None else options
     constraints = _required_constraints(problem)
@@ -800,7 +1015,29 @@ def penalty_barrier(
     options: PenaltyOptions | None = None,
     barrier: bool = False,
 ) -> ConstrainedOptimizationResult:
-    """Repeatedly solve penalized subproblems while updating the penalty factor."""
+    """Repeatedly solve penalized subproblems while updating the penalty factor.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    base_optimizer : BaseOptimizer
+        Scalar optimizer applied to each penalized or barrier subproblem.
+    options : PenaltyOptions | None
+        Initial penalty factor, outer iteration budget, convergence tolerance,
+        update callback, and stop callback; :class:`PenaltyOptions` defaults are
+        used when omitted.
+    barrier : bool
+        Use logarithmic/inverse interior barriers when true; otherwise use
+        squared inequality and equality penalties.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Best constrained design/objective/residuals, outer-loop termination
+        data, evaluation counts, and penalty or barrier factor history.
+
+    """
 
     options = PenaltyOptions() if options is None else options
     constraints = _required_constraints(problem)
@@ -872,6 +1109,7 @@ def penalty_barrier(
 def _constraint_jacobians(
     problem: OptimizationProblem, point: FloatArray
 ) -> tuple[FloatArray, FloatArray]:
+    """Evaluate inequality and equality Jacobians at a single design point."""
     constraints = _required_constraints(problem)
     values = constraints.evaluate(point)
     inequality_count = values.inequality.shape[1]
@@ -894,6 +1132,7 @@ def _objective_gradient(
     point: FloatArray,
     gradient_function: GradientFunction | None,
 ) -> FloatArray:
+    """Evaluate or finite-difference the scalar objective gradient."""
     value = (
         finite_difference_gradient(objective, point)
         if gradient_function is None
@@ -910,6 +1149,7 @@ def _jacobians(
     point: FloatArray,
     jacobian_function: JacobianFunction | None,
 ) -> tuple[FloatArray, FloatArray]:
+    """Evaluate supplied Jacobians or finite-difference constraint callbacks."""
     values = (
         _constraint_jacobians(problem, point)
         if jacobian_function is None
@@ -937,6 +1177,7 @@ def _constrained_has_converged(
     *,
     require_feasible: bool,
 ) -> bool:
+    """Test step, objective, and feasibility tolerances for constrained solvers."""
     if convergence_function is not None:
         return bool(convergence_function(previous_fun, next_fun, constraints, iteration, tolerance))
     objective_converged = abs(next_fun - previous_fun) <= tolerance
@@ -946,12 +1187,14 @@ def _constrained_has_converged(
 
 
 def _required_constraints(problem: OptimizationProblem) -> NonlinearConstraints:
+    """Return a validated nonempty constraint sequence."""
     if problem.constraints is None:
         raise ValueError("this optimizer requires nonlinear constraints.")
     return problem.constraints
 
 
 def _single_initial(problem: OptimizationProblem) -> FloatArray:
+    """Return the sole initial design point required by local solvers."""
     problem.require_continuous("constrained optimization")
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
         np.isfinite(problem.bounds.upper)
@@ -973,6 +1216,7 @@ def _constrained_result(
     message: str,
     evaluator: ObjectiveEvaluator,
 ) -> ConstrainedOptimizationResult:
+    """Assemble a constrained result with consistent histories and counters."""
     feasible = bool(
         current_constraints.feasible(
             problem.constraints.tolerance if problem.constraints is not None else 0.0

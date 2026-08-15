@@ -1,5 +1,10 @@
 """Sparse direct-stiffness analysis of pin-jointed trusses.
 
+The solver assembles axial bar stiffness in arbitrary positive spatial
+dimension, uses zero-based connectivity, and returns sample-independent nodal
+and element responses.  Coordinates, forces, areas, and Young's moduli must
+use one consistent engineering unit system.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -17,7 +22,22 @@ from scipy.sparse.linalg import MatrixRankWarning, spsolve
 
 @dataclass(frozen=True, slots=True)
 class TrussModel:
-    """Validated geometry, material, load, and support data for a truss."""
+    """Validated geometry, material, load, and support data for a truss.
+
+    Parameters
+    ----------
+    node_positions : array-like, shape (n_node, dimension)
+        Undeformed Cartesian coordinates.
+    connectivity : array-like of int, shape (n_element, 2)
+        Zero-based endpoint pairs; a self-connected element is invalid.
+    cross_section_areas, young_moduli : float or array-like, shape (n_element,)
+        Positive finite bar properties; scalar values broadcast to elements.
+    node_forces : array-like, shape (n_node, dimension)
+        Applied nodal loads.
+    prescribed_displacements : array-like, shape (n_node, dimension)
+        Boolean ``True`` fixes a DOF at zero; numeric finite values prescribe a
+        displacement and ``NaN`` marks a free degree of freedom.
+    """
 
     node_positions: FloatArray
     connectivity: IntArray
@@ -60,7 +80,17 @@ class TrussModel:
 
 @dataclass(frozen=True, slots=True)
 class TrussResult:
-    """Displacements, reactions, element forces, strain, and stress."""
+    """Equilibrium response of :func:`analyze_truss`.
+
+    Attributes
+    ----------
+    displacements, reactions : ndarray, shape (n_node, dimension)
+        Nodal vectors; reactions are nonzero only at prescribed DOFs.
+    axial_forces : ndarray, shape (n_element, 2)
+        Local equal-and-opposite element-end forces.
+    strain, stress : ndarray, shape (n_element,)
+        Engineering axial strain and tensile-positive stress.
+    """
 
     displacements: FloatArray
     reactions: FloatArray
@@ -70,7 +100,30 @@ class TrussResult:
 
 
 def analyze_truss(model: TrussModel) -> TrussResult:
-    """Solve *model* using the sparse direct-stiffness method."""
+    """Solve a pin-jointed truss with sparse direct stiffness.
+
+    Parameters
+    ----------
+    model : TrussModel
+        Validated coordinates, connectivity, bar data, load, and supports.
+
+    Returns
+    -------
+    TrussResult
+        Nodal displacements/reactions and per-element local force, strain, and
+        tensile-positive stress.
+
+    Raises
+    ------
+    ValueError
+        If an element is numerically zero length, the free stiffness is
+        singular, or the equilibrium residual cannot be satisfied.
+
+    Notes
+    -----
+    The implementation assembles ``K = sum(T.T @ k @ T)``, partitions free
+    and prescribed DOFs, then solves the sparse free equilibrium system.
+    """
 
     positions = model.node_positions
     connectivity = model.connectivity
@@ -152,7 +205,29 @@ def truss_strain(
     node_displacements: object,
     connectivity: object,
 ) -> FloatArray:
-    """Compute engineering strain from undeformed and deformed element lengths."""
+    """Compute engineering axial strain from undeformed/deformed bar lengths.
+
+    Parameters
+    ----------
+    node_positions : array_like of shape (n_nodes, dimension)
+        Undeformed Cartesian node coordinates.
+    node_displacements : array_like of shape (n_nodes, dimension)
+        Displacement vector at every node in the same coordinate system.
+    connectivity : array_like of shape (n_elements, 2)
+        Zero-based endpoint indices for each bar.
+
+    Returns
+    -------
+    ndarray of shape (n_elements,)
+        Engineering extension strain ``(deformed_length - undeformed_length) /
+        undeformed_length``. Positive values denote tension.
+
+    Raises
+    ------
+    ValueError
+        If coordinate/displacement shapes differ, connectivity is not a valid
+        integer endpoint matrix, or an undeformed element has zero length.
+    """
 
     positions = as_samples(node_positions, name="node_positions")
     displacements = as_samples(node_displacements, name="node_displacements")
@@ -177,7 +252,27 @@ def truss_strain(
 
 
 def truss_stress(element_axial_force: object, cross_section_areas: object) -> FloatArray:
-    """Compute tensile-positive engineering stress from local axial forces."""
+    """Compute tensile-positive stress from local bar-end forces.
+
+    Parameters
+    ----------
+    element_axial_force : array_like of shape (n_elements, 2)
+        Equal-and-opposite local endpoint forces for each bar.
+    cross_section_areas : float or array_like of shape (n_elements,)
+        Positive finite areas. A scalar is broadcast to every element.
+
+    Returns
+    -------
+    ndarray of shape (n_elements,)
+        Axial stress computed from the first local force with its sign inverted,
+        so positive values denote tension.
+
+    Raises
+    ------
+    ValueError
+        If force rows do not have two columns or areas cannot be broadcast to
+        one positive finite value per element.
+    """
 
     force = as_samples(element_axial_force, name="element_axial_force")
     if force.shape[1] != 2:
@@ -187,6 +282,7 @@ def truss_stress(element_axial_force: object, cross_section_areas: object) -> Fl
 
 
 def _element_values(value: object, count: int, name: str) -> FloatArray:
+    """Broadcast and validate one positive finite material value per element."""
     array = np.asarray(value, dtype=np.float64).reshape(-1)
     if array.size == 1:
         array = np.full(count, array[0])
@@ -201,7 +297,7 @@ def _validate_connectivity(
     *,
     require_distinct_nodes: bool,
 ) -> IntArray:
-    """Return finite zero-based integer node pairs without lossy casting."""
+    """Return validated finite zero-based node pairs without lossy casting."""
 
     raw = np.asarray(connectivity)
     if (

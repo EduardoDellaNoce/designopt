@@ -14,14 +14,39 @@ from numpy.typing import NDArray
 type SpreadsheetScalar = float | bool | str
 type SpreadsheetValue = SpreadsheetScalar | NDArray[np.float64] | list[list[object]]
 
-_NUMBER_PATTERN = re.compile(
-    r"^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eEdD][+-]?\d+)?$"
-)
+_NUMBER_PATTERN = re.compile(r"^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eEdD][+-]?\d+)?$")
 _SPECIAL_PATTERN = re.compile(r"^[+-]?(?:inf(?:inity)?|nan)$", re.IGNORECASE)
 
 
 def parse_spreadsheet_value(raw_value: object) -> SpreadsheetValue | object:
-    """Parse supported literals without ever evaluating executable text."""
+    """Parse a safe subset of spreadsheet value literals.
+
+    Parameters
+    ----------
+    raw_value : object
+        Text, numeric scalar, Boolean, or NumPy array read from a cell.
+
+    Returns
+    -------
+    object
+        Existing numeric/Boolean/array values unchanged; parsed Booleans,
+        floating-point scalars, quoted text, numeric matrices, or nested cell
+        arrays; unrecognized plain text unchanged.
+
+    Raises
+    ------
+    TypeError
+        If the input is neither a supported scalar/text value nor an array.
+    ValueError
+        If a bracketed literal is malformed, ragged, or contains unsupported
+        elements.
+
+    Notes
+    -----
+    The parser never calls ``eval``. Numeric matrices use whitespace or commas
+    between columns and semicolons between rows. Cell arrays use commas and
+    semicolons at top-level nesting depth.
+    """
 
     if isinstance(raw_value, (bool, int, float, np.number, np.ndarray)):
         return raw_value
@@ -52,12 +77,14 @@ def parse_spreadsheet_value(raw_value: object) -> SpreadsheetValue | object:
 
 
 def _numeric_scalar(text: str) -> float | None:
+    """Parse a decimal, exponent, infinity, or NaN token, else return ``None``."""
     if not (_NUMBER_PATTERN.fullmatch(text) or _SPECIAL_PATTERN.fullmatch(text)):
         return None
     return float(re.sub("[dD]", "e", text))
 
 
 def _numeric_array(contents: str) -> NDArray[np.float64]:
+    """Parse the contents of a rectangular bracketed numeric matrix."""
     if not contents.strip():
         return np.empty((0, 0), dtype=np.float64)
     rows: list[list[float]] = []
@@ -82,6 +109,7 @@ def _numeric_array(contents: str) -> NDArray[np.float64]:
 
 
 def _cell_array(contents: str) -> list[list[object]]:
+    """Recursively parse a rectangular brace-delimited cell-array body."""
     if not contents.strip():
         return []
     rows: list[list[object]] = []
@@ -102,6 +130,7 @@ def _cell_array(contents: str) -> list[list[object]]:
 
 
 def _split_top_level(text: str, separator: str) -> list[str]:
+    """Split outside quoted strings and nested square or curly delimiters."""
     parts: list[str] = []
     start = 0
     quote: str | None = None
@@ -139,6 +168,7 @@ def _split_top_level(text: str, separator: str) -> list[str]:
 
 
 def _is_quoted(text: str) -> bool:
+    """Return whether text is fully quoted with doubled-quote escaping."""
     if len(text) < 2 or text[0] not in {"'", '"'} or text[-1] != text[0]:
         return False
     quote = text[0]

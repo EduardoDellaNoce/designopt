@@ -23,7 +23,14 @@ RegionCriterion = Callable[[FloatArray], object]
 class RandomBackendOptions:
     """Options passed to NumPy's uniform random-number backend.
 
-    NumPy supports single- and double-precision draws.  Selecting single
+    Parameters
+    ----------
+    dtype : numpy.dtype, default=numpy.float64
+        Draw precision; only ``float32`` and ``float64`` are supported.
+
+    Notes
+    -----
+    NumPy supports single- and double-precision draws. Selecting single
     precision changes both the generated values and generator advancement,
     and the draws use that precision before box scaling.
     """
@@ -31,6 +38,7 @@ class RandomBackendOptions:
     dtype: DTypeLike = np.float64
 
     def __post_init__(self) -> None:
+        """Normalize and validate the random draw dtype."""
         dtype = np.dtype(self.dtype)
         if dtype not in {np.dtype(np.float32), np.dtype(np.float64)}:
             raise ValueError("random backend dtype must be float32 or float64")
@@ -41,6 +49,20 @@ class RandomBackendOptions:
 class LatinHypercubeBackendOptions:
     """Typed SciPy/native controls for Latin-hypercube generation.
 
+    Parameters
+    ----------
+    scramble : bool, default=True
+        Whether SciPy scrambles samples within strata.
+    strength : {1, 2}, default=1
+        Latin-hypercube strength. Strength two requests an orthogonal-array
+        design and imposes SciPy's restrictions on sample count.
+    optimization : {"random-cd", "lloyd"}, optional
+        Native SciPy post-optimization method.
+    criterion : {"none", "maximin", "correlation"}, optional
+        Post-optimization criterion name.
+
+    Notes
+    -----
     ``criterion`` accepts three names. ``maximin`` and
     ``correlation`` select SciPy's discrepancy-reducing ``random-cd`` native
     optimization; ``none`` disables post-optimization.
@@ -52,6 +74,7 @@ class LatinHypercubeBackendOptions:
     criterion: Literal["none", "maximin", "correlation"] | None = None
 
     def __post_init__(self) -> None:
+        """Validate native and compatibility Latin-hypercube controls."""
         if not isinstance(self.scramble, bool):
             raise TypeError("scramble must be bool")
         if self.strength not in {1, 2} or isinstance(self.strength, bool):
@@ -63,7 +86,18 @@ class LatinHypercubeBackendOptions:
 
     @property
     def resolved_optimization(self) -> Literal["random-cd", "lloyd"] | None:
-        """Return the SciPy optimization selected by either naming scheme."""
+        """Return the SciPy optimization selected by either naming scheme.
+
+        Returns
+        -------
+        {"random-cd", "lloyd"} or None
+            Explicit native optimization when supplied; otherwise
+            ``"random-cd"`` for the compatibility criteria ``"maximin"`` and
+            ``"correlation"``, or ``None``.
+
+        Explicit ``optimization`` takes precedence. Otherwise ``maximin`` and
+        ``correlation`` map to ``"random-cd"`` and ``none`` maps to ``None``.
+        """
 
         if self.optimization is not None:
             return self.optimization
@@ -81,8 +115,33 @@ def random_sample(
 ) -> FloatArray:
     """Uniformly sample a box, optionally with batched rejection.
 
-    ``backend_options`` may be a :class:`RandomBackendOptions` instance or a
-    mapping. Mappings accept native ``dtype`` and ``Like``, which takes the data type of its value.
+    Parameters
+    ----------
+    design_box : Box
+        Nonempty finite bounds to sample.
+    n_sample : int
+        Nonnegative number of accepted rows to return.
+    rng : numpy.random.Generator
+        Explicit generator used for all random draws.
+    region_criterion : callable, optional
+        Vectorized predicate returning one Boolean per candidate, optionally as
+        the first element of a tuple.
+    max_iterations : int, default=1000
+        Maximum number of full ``n_sample`` candidate batches.
+    backend_options : RandomBackendOptions or mapping, optional
+        Draw precision. Mappings accept native ``dtype`` and
+        ``Like``, which takes the data type of its value.
+
+    Returns
+    -------
+    numpy.ndarray
+        Accepted points with shape ``(n_sample, design_box.dimension)``.
+
+    Raises
+    ------
+    RuntimeError
+        If rejection sampling cannot collect the requested count within the
+        iteration budget.
     """
 
     _validate_box_dimension(design_box)
@@ -123,6 +182,43 @@ def latin_hypercube_sample(
 ) -> FloatArray:
     """Generate Latin-hypercube batches and retain feasible rows.
 
+    Parameters
+    ----------
+    design_box : Box
+        Nonempty finite bounds to sample.
+    n_sample : int
+        Nonnegative number of accepted rows to return.
+    rng : numpy.random.Generator
+        Explicit generator used to seed each SciPy Latin-hypercube batch.
+    region_criterion : callable, optional
+        Vectorized predicate returning one Boolean per candidate, optionally as
+        the first element of a tuple.
+    max_iterations : int, default=1000
+        Maximum number of complete Latin-hypercube batches.
+    scramble : bool, optional
+        Override backend scrambling.
+    strength : {1, 2}, optional
+        Override backend design strength.
+    optimization : {"random-cd", "lloyd"}, optional
+        Override native SciPy post-optimization.
+    criterion : {"none", "maximin", "correlation"}, optional
+        Override the quality criterion.
+    backend_options : LatinHypercubeBackendOptions or mapping, optional
+        Typed defaults for native and compatibility controls.
+
+    Returns
+    -------
+    numpy.ndarray
+        Accepted points with shape ``(n_sample, design_box.dimension)``.
+
+    Raises
+    ------
+    RuntimeError
+        If the requested feasible count is not reached within
+        ``max_iterations`` batches.
+
+    Notes
+    -----
     SciPy's scrambling, orthogonal-array strength, and post-optimization
     settings are exposed directly as keyword options.
     """
@@ -168,6 +264,23 @@ def latin_hypercube_sample(
 def full_factorial_sample(design_box: Box, n_sample: int, *, condensed: bool = False) -> FloatArray:
     """Generate an equally leveled full-factorial design.
 
+    Parameters
+    ----------
+    design_box : Box
+        Nonempty finite lower and upper bounds.
+    n_sample : int
+        Positive total sample count. It must be an exact ``dimension``-th power.
+    condensed : bool, default=False
+        If true, place levels strictly inside the bounds at ``i/(n_levels+1)``;
+        otherwise include both bounds when more than one level exists.
+
+    Returns
+    -------
+    numpy.ndarray
+        Full-factorial design with ``n_sample`` rows.
+
+    Notes
+    -----
     The first design variable changes fastest, as in an ``ij``-indexed grid
     followed by column-major flattening.
     """
@@ -192,7 +305,44 @@ def full_factorial_sample(design_box: Box, n_sample: int, *, condensed: bool = F
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HitAndRunOptions:
-    """Configuration for hybrid point hit-and-run sampling."""
+    """Configuration for hybrid point hit-and-run sampling.
+
+    Parameters
+    ----------
+    initial_point : array_like, optional
+        Preferred feasible start; the box center is tried when omitted.
+    initial_random_draws : int, default=100
+        Uniform candidates tried when the preferred point is infeasible.
+    initial_line_scans, initial_line_scan_grid_points : int, default=100
+        Number of random rays and points per ray used as a final start search.
+    burn_in_steps : int, default=100
+        Markov-chain transitions discarded before collecting samples.
+    thinning_steps : int, default=10
+        Transitions generated between returned samples.
+    thinning_criterion : {"last", "max-distance"}, default="max-distance"
+        Retain the final transition or the thinning candidate farthest from
+        already returned samples.
+    ball_walk_probability : float, default=0.2
+        Probability of choosing an adaptive ball-walk proposal instead of a
+        hit-and-run line proposal.
+    ball_walk_initial_radius_factor, ball_walk_minimum_radius_factor,
+    ball_walk_maximum_radius_factor : float
+        Per-dimension radii expressed as fractions of box side lengths.
+    ball_walk_update_frequency : int, default=10
+        Proposal count between radius adaptations.
+    ball_walk_minimum_acceptance_ratio, ball_walk_maximum_acceptance_ratio,
+    ball_walk_target_acceptance_ratio : float
+        Acceptance thresholds and target in ``(0, 1]``.
+    ball_walk_radius_update_factor : float, default=1.5
+        Multiplicative radius adjustment, strictly greater than one.
+    ball_walk_ensure_in_box : bool, default=False
+        Clip each ball proposal to the box boundary along its displacement.
+    line_search_iterations, line_search_first_search, line_search_tolerance
+        Controls forwarded to :func:`region_limit_line_search`.
+    thinning_normalize_dimensions, thinning_distance_metric,
+    thinning_distance_options
+        Controls forwarded to :func:`select_max_distance`.
+    """
 
     initial_point: FloatArray | None = None
     initial_random_draws: int = 100
@@ -219,6 +369,7 @@ class HitAndRunOptions:
     thinning_distance_options: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
+        """Validate sampling counts, probabilities, radii, and search controls."""
         if self.initial_point is not None:
             object.__setattr__(
                 self, "initial_point", as_vector(self.initial_point, name="initial_point")
@@ -298,7 +449,38 @@ def point_hit_and_run_sample(
     region_criterion: RegionCriterion | None = None,
     options: HitAndRunOptions | None = None,
 ) -> FloatArray:
-    """Sample a feasible region with hybrid hit-and-run and adaptive ball walk."""
+    """Sample a feasible region with hybrid hit-and-run and adaptive ball walk.
+
+    Parameters
+    ----------
+    design_box : Box
+        Nonempty axis-aligned containing box.
+    n_sample : int
+        Nonnegative number of samples to return.
+    rng : numpy.random.Generator
+        Explicit random-number generator.
+    region_criterion : callable, optional
+        Additional vectorized feasibility predicate inside the box.
+    options : HitAndRunOptions, optional
+        Initialization, transition, adaptation, and thinning controls.
+
+    Returns
+    -------
+    numpy.ndarray
+        Feasible samples with shape ``(n_sample, design_box.dimension)``.
+
+    Raises
+    ------
+    RuntimeError
+        If no feasible initial point can be found.
+
+    Notes
+    -----
+    The chain mixes random-direction hit-and-run transitions with adaptive
+    anisotropic ball-walk proposals. Burn-in is discarded. Under
+    ``"max-distance"`` thinning, one intermediate state is selected to improve
+    separation from previously returned rows.
+    """
 
     _validate_box_dimension(design_box)
     _validate_count(n_sample, allow_zero=True)
@@ -388,6 +570,7 @@ def _initial_point(
     rng: np.random.Generator,
     options: HitAndRunOptions,
 ) -> FloatArray:
+    """Find a feasible chain start by preference, random draws, then line scans."""
     initial = (
         (box.lower + box.upper) / 2.0 if options.initial_point is None else options.initial_point
     )
@@ -421,6 +604,7 @@ def _initial_point(
 
 
 def _unit_directions(rng: np.random.Generator, count: int, dimension: int) -> FloatArray:
+    """Draw unit vectors uniformly from directions on a hypersphere."""
     direction = rng.normal(size=(count, dimension))
     norm = np.linalg.norm(direction, axis=1)
     while np.any(norm == 0.0):
@@ -434,6 +618,7 @@ def _is_feasible(
     box: Box,
     criterion: RegionCriterion | None,
 ) -> BoolArray:
+    """Combine inclusive box membership with an optional region predicate."""
     inside = box.classify(candidates)[0]
     if criterion is None:
         return inside
@@ -447,18 +632,20 @@ def _is_feasible(
 
 
 def _validate_count(value: int, *, allow_zero: bool) -> None:
+    """Validate the requested sample count."""
     if not isinstance(value, int) or isinstance(value, bool) or value < (0 if allow_zero else 1):
         qualifier = "nonnegative" if allow_zero else "positive"
         raise ValueError(f"n_sample must be a {qualifier} integer")
 
 
 def _validate_iterations(value: int) -> None:
+    """Validate a positive rejection-sampling iteration budget."""
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ValueError("max_iterations must be a positive integer")
 
 
 def _validate_box_dimension(design_box: Box) -> None:
-    """Reject the dimensionless box accepted by the generic geometry type."""
+    """Require a :class:`Box` containing at least one design variable."""
 
     if not isinstance(design_box, Box):
         raise TypeError("design_box must be a Box")
@@ -469,7 +656,11 @@ def _validate_box_dimension(design_box: Box) -> None:
 def _random_backend_options(
     value: RandomBackendOptions | Mapping[str, object] | None,
 ) -> RandomBackendOptions:
-    """Normalize typed/native and mapping uniform-backend options."""
+    """Normalize typed, native, and alias uniform-backend options.
+
+    Mapping keys are case-, underscore-, and hyphen-insensitive. ``Like`` uses
+    the dtype of its value and is mutually exclusive with ``dtype``.
+    """
 
     if value is None:
         return RandomBackendOptions()
@@ -478,8 +669,7 @@ def _random_backend_options(
     if not isinstance(value, Mapping):
         raise TypeError("backend_options must be RandomBackendOptions, a mapping, or None")
     normalized = {
-        str(name).casefold().replace("_", "").replace("-", ""): item
-        for name, item in value.items()
+        str(name).casefold().replace("_", "").replace("-", ""): item for name, item in value.items()
     }
     unknown = sorted(set(normalized) - {"dtype", "like"})
     if unknown:
@@ -497,19 +687,20 @@ def _random_backend_options(
 def _latin_hypercube_backend_options(
     value: LatinHypercubeBackendOptions | Mapping[str, object] | None,
 ) -> LatinHypercubeBackendOptions:
-    """Normalize SciPy controls plus the ``Criterion`` and ``Smooth`` option names."""
+    """Normalize SciPy controls plus the ``Criterion``/``Smooth`` alias names.
+
+    Mapping keys are case-, underscore-, and hyphen-insensitive. ``Smooth``
+    accepts Boolean values or ``"on"``/``"off"`` and aliases ``scramble``.
+    """
 
     if value is None:
         return LatinHypercubeBackendOptions()
     if isinstance(value, LatinHypercubeBackendOptions):
         return value
     if not isinstance(value, Mapping):
-        raise TypeError(
-            "backend_options must be LatinHypercubeBackendOptions, a mapping, or None"
-        )
+        raise TypeError("backend_options must be LatinHypercubeBackendOptions, a mapping, or None")
     normalized = {
-        str(name).casefold().replace("_", "").replace("-", ""): item
-        for name, item in value.items()
+        str(name).casefold().replace("_", "").replace("-", ""): item for name, item in value.items()
     }
     aliases = {
         "scramble": "scramble",

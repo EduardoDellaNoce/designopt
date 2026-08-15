@@ -16,7 +16,26 @@ def low_pass_filter_first_order(
     time_values: object,
     filter_time_constant: float = 0.01,
 ) -> FloatArray:
-    """Smooth a signal using the toolbox's trapezoidally integrated filter."""
+    """Smooth a signal using a trapezoidally integrated first-order filter.
+
+    Parameters
+    ----------
+    signal_values, time_values : array_like
+        Equal-length finite vectors with at least two samples. Times must be
+        strictly increasing but need not be equally spaced.
+    filter_time_constant : float, default=0.01
+        Positive filter time constant in the same units as ``time_values``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Filtered signal with the original shape. The first value is unchanged.
+
+    Notes
+    -----
+    For numerical stability, the effective time constant is at least the
+    largest sample interval.
+    """
 
     signal, times = _signal_and_times(signal_values, time_values)
     if not np.isfinite(filter_time_constant) or filter_time_constant <= 0.0:
@@ -41,7 +60,23 @@ def derivative_with_low_pass_filter(
     *,
     first_value_approximation_order: int = 3,
 ) -> FloatArray:
-    """Differentiate a signal through a first-order low-pass transfer function."""
+    """Differentiate a signal through a first-order low-pass transfer function.
+
+    Parameters
+    ----------
+    function_values, time_values : array_like
+        Equal-length finite vectors with strictly increasing times.
+    filter_time_constant : float, default=0.01
+        Positive time constant, clamped to at least the largest time step.
+    first_value_approximation_order : int, default=3
+        Positive forward-difference order for the initial derivative, limited
+        automatically by the available sample count.
+
+    Returns
+    -------
+    numpy.ndarray
+        Filtered derivative estimate at every supplied time.
+    """
 
     signal, times = _signal_and_times(function_values, time_values)
     if not isinstance(first_value_approximation_order, int) or first_value_approximation_order < 1:
@@ -58,14 +93,27 @@ def derivative_with_low_pass_filter(
     filtered_signal = float(np.mean(start_values))
     for index in range(1, signal.size):
         result[index] = (signal[index] - filtered_signal) / time_constant
-        filtered_signal += (result[index] + result[index - 1]) * (
-            times[index] - times[index - 1]
-        ) / 2.0
+        filtered_signal += (
+            (result[index] + result[index - 1]) * (times[index] - times[index - 1]) / 2.0
+        )
     return result
 
 
 def spencer_smoothing(signal_values: object) -> FloatArray:
-    """Apply Spencer's 15-point smoother with Savitzky--Golay edges."""
+    """Apply Spencer's 15-point smoother with Savitzky--Golay edges.
+
+    Parameters
+    ----------
+    signal_values : array_like
+        Finite one-dimensional signal containing at least nine samples.
+
+    Returns
+    -------
+    numpy.ndarray
+        Smoothed signal. The first and last three values are retained, nearby
+        boundary values use a five-point quadratic rule, and points with a full
+        neighborhood use Spencer's 15-point weights.
+    """
 
     signal = as_vector(signal_values, name="signal_values")
     if signal.size < 9:
@@ -95,6 +143,7 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
 
 
 def _signal_and_times(signal_values: object, time_values: object) -> tuple[FloatArray, FloatArray]:
+    """Validate equal-length finite signal and strictly increasing time vectors."""
     signal = as_vector(signal_values, name="signal_values")
     times = as_vector(time_values, name="time_values", size=signal.size)
     if signal.size < 2 or np.any(np.diff(times) <= 0.0):

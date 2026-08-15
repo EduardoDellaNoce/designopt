@@ -22,7 +22,24 @@ from numpy.random import default_rng
 def pattern_search(
     problem: OptimizationProblem, *, options: PatternSearchOptions | None = None
 ) -> PatternSearchResult:
-    """Minimize a bounded scalar merit through adaptive coordinate polling."""
+    """Minimize a bounded scalar merit through adaptive coordinate polling.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : PatternSearchOptions | None
+        Initial mesh, expansion/contraction, tolerance, iteration, evaluation,
+        and polling controls; :class:`PatternSearchOptions` defaults are used
+        when omitted.
+
+    Returns
+    -------
+    PatternSearchResult
+        Final design/objective/constraint residuals, termination status,
+        evaluation counts, and mesh/poll history.
+
+    """
 
     options = PatternSearchOptions() if options is None else options
     problem.require_continuous("pattern_search")

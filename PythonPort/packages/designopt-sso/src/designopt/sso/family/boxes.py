@@ -1,5 +1,12 @@
 """Interval and box commonality for product families.
 
+The helpers compare one interval/box per product variant, group equal bounds,
+derive canonical assignment schemes, and exhaustively optimize shared box
+variables for admissible commonality patterns.  Box arrays have shape
+``(2, n_dimensions, n_variants)``: the first axis selects lower/upper bounds
+and the final axis selects product variants.  Assignment group labels and all
+variable/component indices are zero based.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -36,7 +43,15 @@ FloatArray = NDArray[np.float64]
 
 @dataclass(frozen=True, slots=True)
 class IntervalGrouping:
-    """Assignment and shared scalar interval bounds."""
+    """Assignment and shared scalar interval bounds.
+
+    Attributes
+    ----------
+    assignment : AssignmentScheme
+        Restricted-growth group label for each interval variant.
+    bounds : FloatArray
+        Shared lower and upper group bounds, shape ``(2, n_groups)``.
+    """
 
     assignment: AssignmentScheme
     bounds: FloatArray
@@ -44,7 +59,17 @@ class IntervalGrouping:
 
 @dataclass(frozen=True, slots=True)
 class BoxCommonality:
-    """Feasible sharing patterns and their multidimensional intersections."""
+    """Feasible sharing patterns and their multidimensional intersections.
+
+    Attributes
+    ----------
+    patterns : BoolArray
+        Canonical commonality/group-membership data.
+    lower_bounds : FloatArray
+        Lower limit, scalar or aligned by variable/requirement.
+    upper_bounds : FloatArray
+        Upper limit, scalar or aligned by variable/requirement.
+    """
 
     patterns: BoolArray
     lower_bounds: FloatArray
@@ -53,7 +78,15 @@ class BoxCommonality:
 
 @dataclass(frozen=True, slots=True)
 class BoxGrouping:
-    """Assignment and shared box bounds for one component."""
+    """Assignment and shared box bounds for one component.
+
+    Attributes
+    ----------
+    assignment : AssignmentScheme
+        Restricted-growth group label for each box variant.
+    bounds : FloatArray
+        Shared bounds with shape ``(2, n_component_variables, n_groups)``.
+    """
 
     assignment: AssignmentScheme
     bounds: FloatArray
@@ -63,7 +96,21 @@ def interval_commonality(
     intervals: FloatArray,
     patterns: BoolArray | None = None,
 ) -> tuple[BoolArray, FloatArray]:
-    """Evaluate nonempty sharing patterns against interval intersections."""
+    """Evaluate nonempty sharing patterns against interval intersections.
+
+    Parameters
+    ----------
+    intervals : FloatArray
+        Ordered intervals retained for downstream processing.
+    patterns : BoolArray | None
+        Boolean sharing rows with one column per variant; ``None`` enumerates all.
+
+    Returns
+    -------
+    tuple[BoolArray, FloatArray]
+        Pattern-feasibility mask and intersection bounds. Intersections have
+        shape ``(n_patterns, 2)`` and use ``NaN`` rows for infeasible patterns.
+    """
     values = np.asarray(intervals, dtype=np.float64)
     if values.ndim != 2 or values.shape[0] != 2 or np.any(values[0] > values[1]):
         raise ValueError("intervals must have shape (2, n_variants) and ordered bounds")
@@ -93,7 +140,18 @@ def interval_commonality(
 
 
 def group_intervals(intervals: FloatArray) -> IntervalGrouping:
-    """Greedily find the minimum stabbing-point grouping for intervals."""
+    """Greedily find the minimum stabbing-point grouping for intervals.
+
+    Parameters
+    ----------
+    intervals : FloatArray
+        Ordered intervals retained for downstream processing.
+
+    Returns
+    -------
+    IntervalGrouping
+        Canonical variant assignment and shared bounds for every group.
+    """
     values = np.asarray(intervals, dtype=np.float64)
     if values.ndim != 2 or values.shape[0] != 2 or np.any(values[0] > values[1]):
         raise ValueError("intervals must have shape (2, n_variants) and ordered bounds")
@@ -117,7 +175,20 @@ def group_boxes(
     boxes: object,
     component_indices: tuple[tuple[int, ...], ...] | None = None,
 ) -> tuple[BoxGrouping, ...]:
-    """Greedily group intersecting product boxes for each component."""
+    """Greedily group intersecting product boxes for each component.
+
+    Parameters
+    ----------
+    boxes : object
+        Ordered box collection aligned with the corresponding variants or runs.
+    component_indices : tuple[tuple[int, ...], ...] | None
+        Zero-based selector into the corresponding array or component sequence.
+
+    Returns
+    -------
+    tuple[BoxGrouping, ...]
+        One canonical grouping per component, in ``component_indices`` order.
+    """
 
     values = np.asarray(boxes, dtype=np.float64)
     if values.ndim != 3 or values.shape[0] != 2 or np.any(values[0] > values[1]):
@@ -156,7 +227,22 @@ def box_commonality(
     component_indices: tuple[tuple[int, ...], ...] | None = None,
     patterns: BoolArray | None = None,
 ) -> tuple[BoxCommonality, ...]:
-    """Find patterns whose boxes intersect for every variable of a component."""
+    """Find patterns whose boxes intersect for every variable of a component.
+
+    Parameters
+    ----------
+    boxes : FloatArray
+        Ordered box collection aligned with the corresponding variants or runs.
+    component_indices : tuple[tuple[int, ...], ...] | None
+        Zero-based selector into the corresponding array or component sequence.
+    patterns : BoolArray | None
+        Boolean sharing rows with one column per variant; ``None`` enumerates all.
+
+    Returns
+    -------
+    tuple[BoxCommonality, ...]
+        Feasible-pattern masks and intersection bounds for each component.
+    """
     values = np.asarray(boxes, dtype=np.float64)
     if values.ndim != 3 or values.shape[0] != 2 or np.any(values[0] > values[1]):
         raise ValueError("boxes must have shape (2, n_dimensions, n_variants)")
@@ -190,10 +276,7 @@ def optimize_box_product_family_exhaustive(
     optimizer_options: Mapping[str, object] | None = None,
     component_indices: tuple[tuple[int, ...], ...] | None = None,
     assignment_schemes_by_component: Sequence[Sequence[AssignmentScheme]] | None = None,
-    assignment_bounds_by_component: Sequence[
-        Sequence[tuple[object, object]]
-    ]
-    | None = None,
+    assignment_bounds_by_component: Sequence[Sequence[tuple[object, object]]] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
 ) -> BoxExhaustiveResult:
@@ -202,6 +285,32 @@ def optimize_box_product_family_exhaustive(
     ``boxes`` has shape ``(2, n_dimensions, n_product_variants)``. Each
     component selects one or more dimensions, and each assignment membership
     contributes one flattened common-intersection design block.
+
+    Parameters
+    ----------
+    cost_function : FamilyCostFunction
+        Callable used by ``optimize_box_product_family_exhaustive`` for cost function operations.
+    boxes : object
+        Ordered box collection aligned with the corresponding variants or runs.
+    optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
+        Bounded B-space optimization strategy.
+    optimizer_options : Mapping[str, object] | None
+        Keyword options forwarded to the bounded continuous optimizer.
+    component_indices : tuple[tuple[int, ...], ...] | None
+        Zero-based selector into the corresponding array or component sequence.
+    assignment_schemes_by_component : Sequence[Sequence[AssignmentScheme]] | None
+        Component data in layout order.
+    assignment_bounds_by_component : Sequence[Sequence[tuple[object, object]]] | None
+        Component data in layout order.
+    constraint_function : VariantConstraint | None
+        Optional nonpositive-feasible constraint callable.
+    constraint_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``constraint_function``.
+
+    Returns
+    -------
+    BoxExhaustiveResult
+        Optimization result including the best design and retained diagnostics.
     """
 
     values = np.asarray(boxes, dtype=np.float64)
@@ -227,8 +336,7 @@ def optimize_box_product_family_exhaustive(
         prepared_bounds: tuple[tuple[tuple[object, object], ...], ...] | None = None
     else:
         prepared_bounds = tuple(
-            tuple(component_bounds)
-            for component_bounds in assignment_bounds_by_component
+            tuple(component_bounds) for component_bounds in assignment_bounds_by_component
         )
         if len(prepared_bounds) != len(components):
             raise ValueError("assignment bound lists must match the number of components")
@@ -249,9 +357,7 @@ def optimize_box_product_family_exhaustive(
             if prepared_bounds is None:
                 bounds = _box_assignment_bounds(values, component, assignment)
             else:
-                raw_lower, raw_upper = prepared_bounds[len(component_results)][
-                    assignment_index
-                ]
+                raw_lower, raw_upper = prepared_bounds[len(component_results)][assignment_index]
                 lower = np.asarray(raw_lower, dtype=np.float64)
                 upper = np.asarray(raw_upper, dtype=np.float64)
                 expected = len(component) * assignment.number_of_groups
@@ -278,6 +384,20 @@ def optimize_box_product_family_exhaustive(
                     design: FloatArray,
                     current_assignment: AssignmentScheme = assignment,
                 ) -> float:
+                    """Return family cost for this fixed assignment scheme.
+
+                    Parameters
+                    ----------
+                    design : FloatArray
+                        One candidate design vector.
+                    current_assignment : AssignmentScheme
+                        Fixed restricted-growth assignment for this subproblem.
+
+                    Returns
+                    -------
+                    float
+                        Scalar family cost for ``design`` and the fixed assignment.
+                    """
                     return float(cost_function(design, current_assignment))
 
                 constraint = _box_constraint(
@@ -305,9 +425,7 @@ def optimize_box_product_family_exhaustive(
                     constraint,
                 )
             candidates.append(FamilyOptimizationCandidate(assignment, optimization))
-        component_results.append(
-            ExhaustiveFamilyResult(tuple(candidates), diagnostics.snapshot())
-        )
+        component_results.append(ExhaustiveFamilyResult(tuple(candidates), diagnostics.snapshot()))
     return BoxExhaustiveResult(tuple(component_results))
 
 
@@ -316,6 +434,7 @@ def _box_assignment_bounds(
     component: tuple[int, ...],
     assignment: AssignmentScheme,
 ) -> tuple[FloatArray, FloatArray] | None:
+    """Normalize or compute internal box assignment bounds data."""
     lower_parts: list[FloatArray] = []
     upper_parts: list[FloatArray] = []
     dimensions = np.asarray(component, dtype=np.int64)
@@ -336,11 +455,24 @@ def _box_constraint(
     constraint_function: VariantConstraint | None,
     constraint_options: Mapping[str, object] | None,
 ) -> Callable[[FloatArray], FloatArray] | None:
+    """Normalize or compute internal box constraint data."""
     if constraint_function is None:
         return None
     constraint_kwargs = dict(constraint_options or {})
 
     def evaluate(design: FloatArray) -> FloatArray:
+        """Evaluate candidate data using the enclosing workflow contract.
+
+        Parameters
+        ----------
+        design : FloatArray
+            One candidate design vector.
+
+        Returns
+        -------
+        FloatArray
+            Concatenated user-constraint values for every assignment group.
+        """
         values = np.asarray(design, dtype=np.float64).reshape(-1)
         expected = dimension * assignment.number_of_groups
         if values.size != expected:
@@ -366,6 +498,7 @@ def _validate_box_optimization(
     upper_bounds: FloatArray,
     constraint: Callable[[FloatArray], FloatArray] | None,
 ) -> OptimizationResult:
+    """Validate box optimization and raise on contract violations."""
     if result.design is None:
         return result
     design = result.design
@@ -380,6 +513,7 @@ def _validate_box_optimization(
 
 
 def _validate_components(components: tuple[tuple[int, ...], ...], dimension: int) -> None:
+    """Validate components and raise on contract violations."""
     for component in components:
         if (
             not component

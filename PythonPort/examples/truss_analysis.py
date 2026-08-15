@@ -11,7 +11,19 @@ from designopt.truss import TrussModel, TrussResult, analyze_truss
 
 
 def run() -> TrussResult:
-    """Solve a stable three-bar planar truss with one vertical load."""
+    """Solve a stable three-bar planar truss under a vertical point load.
+
+    The model is a triangular, two-dimensional truss with 1e-4 m² bar areas,
+    210 GPa Young's modulus, and a 10 kN downward force at the apex. The left
+    support is fixed and the right support is a horizontal roller. ``NaN`` in
+    the prescribed-displacement matrix marks a free degree of freedom.
+
+    Returns
+    -------
+    TrussResult
+        Assembled stiffness solution containing nodal displacements, support
+        reactions, bar strain, bar stress, and bar forces.
+    """
 
     model = TrussModel(
         node_positions=np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 0.75]]),

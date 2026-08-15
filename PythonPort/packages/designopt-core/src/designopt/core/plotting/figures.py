@@ -22,7 +22,25 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 
 def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axes:
-    """Format one axes without changing Matplotlib global defaults."""
+    """Format one axes without changing Matplotlib global defaults.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Axes to modify.
+    font_size : float, default=11.0
+        Base point size for ticks, labels, and legend.
+    grid : bool, default=True
+        Whether to show the axes grid.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        The same modified axes.
+
+    Sets tick and label sizes, a slightly larger title, an optional translucent
+    grid, and any existing legend text. Returns the same axes for chaining.
+    """
     axes.tick_params(labelsize=font_size)
     axes.xaxis.label.set_fontsize(font_size)
     axes.yaxis.label.set_fontsize(font_size)
@@ -38,6 +56,18 @@ def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axe
 def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist | Axes | Figure:
     """Request a redraw of the supplied graphics object's owning figure.
 
+    Parameters
+    ----------
+    graphics_object : matplotlib Artist, Axes, or Figure
+        Object whose owning canvas should redraw.
+
+    Returns
+    -------
+    object
+        The unchanged input object.
+
+    Notes
+    -----
     Matplotlib intentionally has no portable operating-system window-focus API;
     redrawing the owning canvas is the deterministic headless-safe equivalent.
     """
@@ -67,7 +97,32 @@ def format_figure_text(
     legend_font_size: float = 11.0,
     use_minimum_font_size: bool = True,
 ) -> Figure:
-    """Apply consistent text sizes throughout one figure without global state."""
+    """Apply consistent text sizes throughout one figure without global state.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure whose existing text artists are modified.
+    interpreter : {"latex", "tex", "none"}, default="latex"
+        Enable or disable Matplotlib math parsing for text.
+    text_font_size : float, default=11.0
+        Positive size in points applied to general text artists.
+    axes_font_size : float, default=11.0
+        Positive tick-label size in points.
+    label_font_size : float, default=13.0
+        Positive axis-label size in points.
+    title_font_size : float, default=13.0
+        Positive axes-title size in points.
+    legend_font_size : float, default=11.0
+        Positive legend-text size in points.
+    use_minimum_font_size : bool, default=True
+        Preserve an existing larger size instead of replacing it.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The same modified figure.
+    """
 
     sizes = np.asarray(
         [text_font_size, axes_font_size, label_font_size, title_font_size, legend_font_size]
@@ -79,6 +134,16 @@ def format_figure_text(
         raise ValueError("interpreter must be 'latex', 'tex', or 'none'")
 
     def apply(text: Text, size: float) -> None:
+        """Apply one category size and math-parsing preference.
+
+        Parameters
+        ----------
+        text : matplotlib.text.Text
+            Existing text artist to modify in place.
+        size : float
+            Category font size. When ``use_minimum_font_size`` is true, an
+            existing larger size is retained.
+        """
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
         text.set_parse_math(normalized_interpreter != "none")
 
@@ -104,7 +169,26 @@ def legend_valid(
     labels: Sequence[str],
     **legend_options: object,
 ) -> Legend | None:
-    """Create a legend from valid, nonempty handle/label pairs."""
+    """Create a legend from valid, nonempty handle/label pairs.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Destination axes.
+    handles, labels : sequence
+        Equal-length artist and text sequences.
+    **legend_options : object
+        Options forwarded to Matplotlib.
+
+    Returns
+    -------
+    matplotlib.legend.Legend or None
+        Created legend, or ``None`` if no valid pair remains.
+
+    Detached or ``None`` artists and empty labels are omitted. Returns ``None``
+    when no pair remains; otherwise forwards ``legend_options`` to
+    :meth:`matplotlib.axes.Axes.legend`.
+    """
 
     if len(handles) != len(labels):
         raise ValueError("handles and labels must have equal lengths")
@@ -126,7 +210,29 @@ def set_figure_size(
     units: str = "inches",
     position: Sequence[float] | None = None,
 ) -> Figure:
-    """Set figure width and height using inches, centimetres, millimetres, or pixels."""
+    """Set a figure's size and optional GUI-window position.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure to resize.
+    size : sequence of float
+        Positive width and height.
+    units : str, default="inches"
+        Inches, centimetres, millimetres, or pixels.
+    position : sequence of float, optional
+        GUI-window x/y location in the same units.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        The same modified figure.
+
+    ``size`` contains positive width and height in inches, centimetres,
+    millimetres, or pixels. Pixel conversion uses the figure DPI. ``position``
+    contains x/y coordinates in the same units and is applied only when the
+    active backend exposes a movable window. Returns the same figure.
+    """
 
     values = np.asarray(size, dtype=float).reshape(-1)
     if values.size != 2 or np.any(~np.isfinite(values)) or np.any(values <= 0):
@@ -186,7 +292,28 @@ def save_figure(
     transparent: bool = False,
     savefig_options: Mapping[str, object] | None = None,
 ) -> tuple[Path, ...]:
-    """Save a figure in explicit portable formats and return created paths."""
+    """Save a figure in one or more portable formats.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure to export.
+    path : path_like
+        Base filename; its existing suffix is replaced for each format.
+    formats : iterable of str, default=("png",)
+        Any of PNG, PDF, SVG, EPS, JPEG, or TIFF spellings.
+    dpi : int, default=150
+        Raster resolution passed to Matplotlib.
+    transparent : bool, default=False
+        Whether to save transparent backgrounds.
+    savefig_options : mapping, optional
+        Extra keyword arguments for :meth:`Figure.savefig`.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        Created paths in requested order.
+    """
     destination = Path(path)
     supported = {"png", "pdf", "svg", "eps", "jpg", "jpeg", "tif", "tiff"}
     format_values = (formats,) if isinstance(formats, str) else tuple(formats)
@@ -235,6 +362,52 @@ def save_print_figure(
 ) -> tuple[Path, ...]:
     """Save a figure with portable print controls.
 
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure modified and exported.
+    filename : path_like
+        Base destination filename; each requested format replaces its suffix.
+    units : str, default="centimeters"
+        Physical unit used when applying ``size`` or ``position``.
+    size : sequence of float, optional
+        Two positive physical figure dimensions.
+    position : sequence of float, optional
+        Four-value physical GUI-window position.
+    color : color-like, default="white"
+        Figure background color applied before export.
+    renderer : {"auto", "agg", "opengl", "painters"}, optional
+        Validated renderer preference.
+    paper_type : str, default="A4"
+        Nonempty paper name used for oriented EPS output.
+    paper_position_mode : {"manual", "auto"}, default="manual"
+        Validated paper-position compatibility control.
+    paper_orientation : {"current", "portrait", "landscape"}, default="current"
+        Orientation used for EPS output when not ``"current"``.
+    print_format : iterable of str, default=("png",)
+        Requested portable raster/vector formats.
+    resolution : int, optional
+        Raster DPI; ``None`` or zero uses the current figure DPI.
+    content_type, page_layout : str
+        Validated content and PDF layout preferences.
+    eps_level : {2, 3}, default=3
+        Validated PostScript language level.
+    eps_preview : bool, default=True
+        Validated EPS preview preference.
+    eps_bounding_box : {"tight", "loose"}, default="tight"
+        Bounding-box mode used for EPS output.
+    eps_color_space : {"rgb", "cmyk"}, default="rgb"
+        Validated EPS color-space preference.
+    figure_options : mapping, optional
+        Properties applied through :meth:`Figure.set` before saving.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        Created output paths in de-duplicated format order.
+
+    Notes
+    -----
     Paper, renderer, and EPS choices are validated even when a Matplotlib
     backend has no corresponding mutable figure property. Native formats are
     used; reopenable figure files and EMF serialization are intentionally not created.
@@ -285,8 +458,7 @@ def save_print_figure(
     }
     print_values = (print_format,) if isinstance(print_format, str) else tuple(print_format)
     requested = tuple(
-        aliases.get(str(item).casefold().lstrip("."), str(item).casefold())
-        for item in print_values
+        aliases.get(str(item).casefold().lstrip("."), str(item).casefold()) for item in print_values
     )
     supported = {"jpg", "png", "tif", "tif-compressed", "pdf", "eps", "eps-b&w", "svg"}
     invalid = set(requested) - supported
@@ -355,7 +527,45 @@ def save_gif_video_3d_azimuth_rotation(
     video_writer_profile: str = "Motion JPEG 2000",
     video_writer_options: Mapping[str, object] | Sequence[object] | None = None,
 ) -> Path | tuple[Path, ...]:
-    """Save a full-azimuth rotation as an animated GIF, video, or both."""
+    """Save a full-azimuth rotation as an animated GIF, video, or both.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure containing a 3-D axes.
+    filename : path_like
+        Base output filename.
+    axes : Axes3D, optional
+        Rotated axes; the first 3-D axes in ``figure`` is used when omitted.
+    initial_azimuth, elevation : float, optional
+        Starting camera angles in degrees.
+    camera_position : sequence of float, optional
+        Nonzero Cartesian camera vector overriding both angles.
+    duration, frames_per_second : float
+        Positive animation duration and frame rate.
+    maximum_frame_count : int, default=10000
+        Safety limit applied after rounding ``duration * frames_per_second``.
+    save_gif, save_video : bool
+        Select at least one output type.
+    gif_writer_options, video_writer_options : mapping or name/value sequence
+        Pillow and FFmpeg writer controls.
+    video_writer_profile : str, default="Motion JPEG 2000"
+        Compatibility profile determining extension and default codec.
+
+    Returns
+    -------
+    pathlib.Path or tuple of pathlib.Path
+        One path when a single format is created, otherwise GIF and video paths.
+
+    Raises
+    ------
+    RuntimeError
+        If video was requested but FFmpeg is unavailable.
+
+    Notes
+    -----
+    The original axes view is restored even if export fails.
+    """
 
     if not save_gif and not save_video:
         raise ValueError("at least one of save_gif and save_video must be true")
@@ -398,6 +608,18 @@ def save_gif_video_3d_azimuth_rotation(
         )
 
     def update(frame: int) -> tuple[()]:
+        """Rotate the selected axes to the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based frame index mapped linearly over one full revolution.
+
+        Returns
+        -------
+        tuple
+            Empty artist tuple because the animation does not use blitting.
+        """
         selected.view_init(target_elevation, start_azimuth + 360 * frame / frame_count)
         return ()
 
@@ -498,8 +720,5 @@ def _option_mapping(
         items = tuple(value)
         if len(items) % 2 or not all(isinstance(item, str) for item in items[::2]):
             raise ValueError(f"{name} must contain name/value pairs")
-        return {
-            cast(str, key): option
-            for key, option in zip(items[::2], items[1::2], strict=True)
-        }
+        return {cast(str, key): option for key, option in zip(items[::2], items[1::2], strict=True)}
     raise TypeError(f"{name} must be a mapping or name/value sequence")

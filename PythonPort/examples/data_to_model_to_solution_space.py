@@ -29,7 +29,20 @@ FloatArray = NDArray[np.float64]
 
 @dataclass(frozen=True, slots=True)
 class DataToSolutionSpaceResult:
-    """Model validation, feasible seed, solution box, and independent purity."""
+    """Outputs of the data-to-solution-space example workflow.
+
+    Attributes
+    ----------
+    cross_validation : CrossValidationResult
+        Fitted linear surrogate and its held-out prediction metrics.
+    optimum : MappedOptimizationResult
+        Point-optimization result used to seed the initially zero-volume box.
+    solution_space : BoxOptimizationResult
+        Final box-SSO result, including the candidate box and sampled trace.
+    validation_purity : float
+        Fraction of an independent, uniformly sampled validation set whose
+        noise-free measures satisfy both performance intervals.
+    """
 
     cross_validation: CrossValidationResult
     optimum: MappedOptimizationResult
@@ -38,7 +51,26 @@ class DataToSolutionSpaceResult:
 
 
 def noise_free_system(designs: FloatArray) -> FloatArray:
-    """Evaluate two positive affine measures for sample-major designs."""
+    """Evaluate the two affine measures underlying the synthetic data.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_samples, 3)
+        Sample-major design matrix. Columns are the three independent design
+        variables; the example treats them as dimensionless.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 2)
+        Noise-free performance measures. The two columns use different affine
+        combinations so that feasibility constrains different design-space
+        directions.
+
+    Raises
+    ------
+    ValueError
+        If ``designs`` is not a two-dimensional, three-column matrix.
+    """
 
     samples = np.asarray(designs, dtype=np.float64)
     if samples.ndim != 2 or samples.shape[1] != 3:
@@ -57,7 +89,34 @@ def training_data(
     noise_standard_deviation: float = 0.025,
     rng: np.random.Generator,
 ) -> tuple[FloatArray, FloatArray]:
-    """Generate reproducible noisy design/measure training matrices."""
+    """Generate noisy observations of the affine demonstration system.
+
+    Designs are sampled uniformly from the cube ``[-1, 1] ** 3``. Independent
+    zero-mean Gaussian noise is then added to each noise-free measure.
+
+    Parameters
+    ----------
+    number_samples : int, default=80
+        Number of design rows to generate. At least four are required.
+    noise_standard_deviation : float, default=0.025
+        Nonnegative standard deviation of the additive measure noise.
+    rng : numpy.random.Generator
+        Random generator used for both uniform designs and measurement noise.
+        Passing it explicitly makes the complete workflow reproducible.
+
+    Returns
+    -------
+    designs : ndarray of shape (number_samples, 3)
+        Uniformly sampled design variables.
+    measures : ndarray of shape (number_samples, 2)
+        Corresponding noisy system measures.
+
+    Raises
+    ------
+    ValueError
+        If the sample count is below four or the noise standard deviation is
+        negative or non-finite.
+    """
 
     if isinstance(number_samples, bool) or number_samples < 4:
         raise ValueError("number_samples must be an integer of at least four")
@@ -78,7 +137,36 @@ def run(
     sso_samples: int = 200,
     validation_samples: int = 5_000,
 ) -> DataToSolutionSpaceResult:
-    """Execute the complete data-to-model-to-solution-space workflow."""
+    """Execute the complete data-to-model-to-solution-space workflow.
+
+    The workflow generates data, cross-validates a linear surrogate, searches
+    for a feasible high-margin seed, grows a box with stochastic SSO, and then
+    estimates the box purity against the independent noise-free system.
+
+    Parameters
+    ----------
+    seed : int, default=4
+        Seed for the single random generator shared by data generation,
+        cross-validation, SSO, and independent validation.
+    sso_iterations : int, default=8
+        Total number of box-optimization iterations. Half are assigned to
+        exploration and the remainder to consolidation.
+    sso_samples : int, default=200
+        Candidate samples evaluated during each SSO iteration.
+    validation_samples : int, default=5000
+        Uniform samples drawn from the final candidate box for the independent
+        noise-free purity estimate.
+
+    Returns
+    -------
+    DataToSolutionSpaceResult
+        Cross-validation, seed optimization, box optimization, and validation
+        results. The accepted interval for both measures is ``[0.70, 1.30]``.
+
+    Notes
+    -----
+    The purity is a Monte Carlo estimate, not a proof of robust feasibility.
+    """
 
     generator = np.random.default_rng(seed)
     designs, measures = training_data(rng=generator)

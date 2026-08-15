@@ -36,6 +36,26 @@ def evaluate_optimization_constraint(
     two-item tuple is interpreted as inequality and equality residuals.  The
     arrays are normalized to sample-major matrices and the final flag reports
     whether the callback used the single-output form.
+
+    Parameters
+    ----------
+    constraint_function : Callable[..., object]
+        Constraint callback returning inequality and equality values.
+    design_sample : object
+        One design vector or sample-major matrix of designs passed to the
+        constraint callback after normalization to two dimensions.
+    *args : object
+        Additional positional arguments forwarded unchanged to the constraint
+        callback after the normalized design matrix.
+    **kwargs : object
+        Additional keyword arguments forwarded to the wrapped callback.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray, bool]
+        Inequality and equality matrices, each with ``n_samples`` rows,
+        followed by ``True`` when the callback used the inequality-only form.
+
     """
 
     if not callable(constraint_function):
@@ -66,7 +86,21 @@ def evaluate_optimization_constraint(
 
 @dataclass(frozen=True, slots=True)
 class ScalarizationOptions:
-    """Weights and target values for reducing vector objectives."""
+    """Weights and target values for reducing vector objectives.
+
+    Attributes
+    ----------
+    weights : FloatArray | None
+        Configured weights.
+    normalization : FloatArray | None
+        Configured normalization.
+    nominal : FloatArray | None
+        Configured nominal.
+    lower : FloatArray | None
+        Per-variable lower bounds.
+    upper : FloatArray | None
+        Per-variable upper bounds.
+    """
 
     weights: FloatArray | None = None
     normalization: FloatArray | None = None
@@ -96,7 +130,29 @@ class ScalarizationOptions:
 
 @dataclass(frozen=True, slots=True)
 class EvaluationOptions:
-    """Policies for converting raw objective and constraint values to a merit value."""
+    """Policies for converting raw objective and constraint values to a merit value.
+
+    Attributes
+    ----------
+    scalarizer : Scalarizer | None
+        Configured scalarizer.
+    penalty_constant : float
+        Configured penalty constant.
+    inequality_penalty : PenaltyFunction | None
+        Configured inequality penalty.
+    equality_penalty : PenaltyFunction | None
+        Configured equality penalty.
+    inequality_barrier : PenaltyFunction | None
+        Configured inequality barrier.
+    inequality_lagrange : FloatArray | float
+        Configured inequality lagrange.
+    equality_lagrange : FloatArray | float
+        Configured equality lagrange.
+    inequality_merit_weight : FloatArray | float
+        Configured inequality merit weight.
+    equality_merit_weight : FloatArray | float
+        Configured equality merit weight.
+    """
 
     scalarizer: Scalarizer | None = None
     penalty_constant: float = 0.0
@@ -132,19 +188,57 @@ class EvaluationOptions:
 
 
 def squared_inequality_penalty(values: FloatArray) -> FloatArray:
-    """Element-wise quadratic penalty for positive inequality residuals."""
+    """Element-wise quadratic penalty for positive inequality residuals.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Inequality residuals; positive entries violate the constraints.
+
+    Returns
+    -------
+    FloatArray
+        Element-wise squared positive part, with the same shape as ``values``;
+        nonpositive residuals map to zero.
+
+    """
 
     return np.maximum(values, 0.0) ** 2
 
 
 def squared_equality_penalty(values: FloatArray) -> FloatArray:
-    """Element-wise quadratic penalty for equality residuals."""
+    """Element-wise quadratic penalty for equality residuals.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Equality residuals to square element by element.
+
+    Returns
+    -------
+    FloatArray
+        Element-wise squared residuals with the same shape as ``values``.
+
+    """
 
     return values**2
 
 
 def logarithmic_barrier(values: FloatArray) -> FloatArray:
-    """Element-wise logarithmic barrier, infinite outside strict feasibility."""
+    """Element-wise logarithmic barrier, infinite outside strict feasibility.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Inequality residuals, where strictly negative entries are feasible.
+
+    Returns
+    -------
+    FloatArray
+        Element-wise ``-log(-values)`` for strictly negative residuals and
+        ``inf`` for zero or positive residuals, preserving the input shape.
+
+    """
 
     result = np.full(values.shape, np.inf, dtype=np.float64)
     feasible = values < 0.0
@@ -153,7 +247,20 @@ def logarithmic_barrier(values: FloatArray) -> FloatArray:
 
 
 def inverse_barrier(values: FloatArray) -> FloatArray:
-    """Element-wise inverse barrier, infinite outside strict feasibility."""
+    """Element-wise inverse barrier, infinite outside strict feasibility.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Inequality residuals, where strictly negative entries are feasible.
+
+    Returns
+    -------
+    FloatArray
+        Element-wise ``-1 / values`` for strictly negative residuals and
+        ``inf`` for zero or positive residuals, preserving the input shape.
+
+    """
 
     result = np.full(values.shape, np.inf, dtype=np.float64)
     feasible = values < 0.0
@@ -164,7 +271,25 @@ def inverse_barrier(values: FloatArray) -> FloatArray:
 def objective_base_terms(
     values: FloatArray, options: ScalarizationOptions | None = None
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Return weighted raw, nominal, lower, and upper objective terms."""
+    """Return weighted raw, nominal, lower, and upper objective terms.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Objective values with samples in rows and objectives in columns. A
+        one-dimensional input is treated as one objective.
+    options : ScalarizationOptions | None
+        Per-output weights, nominal values, lower/upper targets, and term-selection
+        flags; :class:`ScalarizationOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray, FloatArray, FloatArray]
+        Weighted raw, nominal-deviation, lower-violation, and upper-violation
+        matrices, in that order. Each has shape ``(n_samples, n_objectives)``;
+        absent lower or upper targets are marked with ``NaN`` in that term.
+
+    """
 
     options = ScalarizationOptions() if options is None else options
     base = np.asarray(values, dtype=np.float64)
@@ -188,6 +313,7 @@ def objective_base_terms(
 
 
 def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArray:
+    """Build safe per-objective divisors from configured normalization values."""
     if options.normalization is not None:
         return _vector_option(options.normalization, size, 1.0)
     nominal = _vector_option(options.nominal, size, np.nan)
@@ -203,7 +329,23 @@ def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArr
 
 
 def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = None) -> FloatArray:
-    """Reduce objectives through a weighted linear sum of applicable terms."""
+    """Reduce objectives through a weighted linear sum of applicable terms.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Objective values with samples in rows and objectives in columns.
+    options : ScalarizationOptions | None
+        Per-output weights, nominal values, limits, and selected term categories;
+        :class:`ScalarizationOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    FloatArray
+        Weighted sum of selected objective terms for each sample, shape
+        ``(n_samples,)``.
+
+    """
 
     effective_options = ScalarizationOptions() if options is None else options
     terms = _select_objective_terms(values, effective_options)
@@ -213,7 +355,23 @@ def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = 
 def scalarize_quadratic(
     values: FloatArray, options: ScalarizationOptions | None = None
 ) -> FloatArray:
-    """Reduce objectives through a weighted quadratic aggregation."""
+    """Reduce objectives through a weighted quadratic aggregation.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Objective values with samples in rows and objectives in columns.
+    options : ScalarizationOptions | None
+        Per-output weights, nominal values, limits, and selected term categories;
+        :class:`ScalarizationOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    FloatArray
+        Sum of squared selected objective terms for each sample, shape
+        ``(n_samples,)``.
+
+    """
 
     effective_options = ScalarizationOptions() if options is None else options
     terms = _select_objective_terms(values, effective_options)
@@ -223,7 +381,23 @@ def scalarize_quadratic(
 def scalarize_worst_case(
     values: FloatArray, options: ScalarizationOptions | None = None
 ) -> FloatArray:
-    """Reduce objectives to the greatest applicable weighted term."""
+    """Reduce objectives to the greatest applicable weighted term.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Objective values with samples in rows and objectives in columns.
+    options : ScalarizationOptions | None
+        Per-output weights, nominal values, limits, and selected term categories;
+        :class:`ScalarizationOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    FloatArray
+        Greatest selected objective term for each sample, shape
+        ``(n_samples,)``.
+
+    """
 
     effective_options = ScalarizationOptions() if options is None else options
     terms = _select_objective_terms(values, effective_options)
@@ -231,6 +405,7 @@ def scalarize_worst_case(
 
 
 def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -> FloatArray:
+    """Select objective columns and apply configured normalization and weights."""
     raw, nominal, lower, upper = objective_base_terms(values, options)
     both = lower + upper
     terms = raw.copy()
@@ -246,6 +421,7 @@ def _select_objective_terms(values: FloatArray, options: ScalarizationOptions) -
 
 
 def _vector_option(value: FloatArray | None, size: int, default: float) -> FloatArray:
+    """Broadcast a scalar option or validate a vector with the requested width."""
     if value is None:
         return np.full(size, default, dtype=np.float64)
     array = np.asarray(value, dtype=np.float64).reshape(-1)
@@ -268,7 +444,20 @@ class ObjectiveEvaluator:
         self.constraint_evaluations = 0
 
     def evaluate(self, points: object) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
-        """Evaluate one or more points and return scalar merits and records."""
+        """Evaluate one or more points and return scalar merits and records.
+
+        Parameters
+        ----------
+        points : object
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]
+            Scalar merit vector with shape ``(n_samples,)`` and immutable
+            per-sample records in the same order as the input rows.
+
+        """
 
         samples = as_points(points, dimension=self.problem.bounds.dimension)
         base = np.asarray(self.problem.objective(samples), dtype=np.float64)
@@ -355,7 +544,20 @@ class ObjectiveEvaluator:
         return objective, records
 
     def scalar(self, point: object) -> float:
-        """Evaluate a single point and return its scalar merit."""
+        """Evaluate a single point and return its scalar merit.
+
+        Parameters
+        ----------
+        point : object
+            Design point to evaluate.
+
+        Returns
+        -------
+        float
+            Scalar merit of the sole input point, including configured
+            scalarization, constraint, penalty, barrier, and multiplier terms.
+
+        """
 
         values, _ = self.evaluate(point)
         if values.size != 1:

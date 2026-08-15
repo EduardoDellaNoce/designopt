@@ -46,6 +46,7 @@ type Sampler = Callable[..., object]
 
 
 def _validated_evaluator(value: object | None) -> Evaluator | None:
+    """Validate an optional evaluator and return its callable protocol view."""
     if value is None:
         return None
     if callable(value) or hasattr(value, "evaluate") or hasattr(value, "response"):
@@ -54,6 +55,7 @@ def _validated_evaluator(value: object | None) -> Evaluator | None:
 
 
 def _nonempty_name(value: object, kind: str) -> str:
+    """Coerce a required public name to a nonempty string."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{kind} name must be nonempty text")
     return value
@@ -61,7 +63,27 @@ def _nonempty_name(value: object, kind: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class DesignVariable:
-    """One design variable and its design-space and solution-box bounds."""
+    """One design variable and its design-space and solution-box bounds.
+
+    Attributes
+    ----------
+    name : str
+        Stable programmatic or human-readable name.
+    lower : float
+        Lower limits in canonical variable order.
+    upper : float
+        Upper limits in canonical variable order.
+    box_lower : float
+        Lower limit, scalar or aligned by variable/requirement.
+    box_upper : float
+        Upper limit, scalar or aligned by variable/requirement.
+    display_name : str | None
+        Stable programmatic or human-readable name.
+    description : str
+        Human-readable explanation for displays and exported metadata.
+    unit : str
+        Human-readable physical unit label; empty means unspecified.
+    """
 
     name: str
     lower: float
@@ -73,6 +95,7 @@ class DesignVariable:
     unit: str = ""
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         _nonempty_name(self.name, "design-variable")
         values = np.asarray([self.lower, self.upper, self.box_lower, self.box_upper])
         if np.any(~np.isfinite(values)):
@@ -87,7 +110,29 @@ class DesignVariable:
 
 @dataclass(frozen=True, slots=True)
 class QuantityOfInterest:
-    """One performance quantity, its active limits, and display metadata."""
+    """One performance quantity, its active limits, and display metadata.
+
+    Attributes
+    ----------
+    name : str
+        Stable programmatic or human-readable name.
+    lower : float
+        Lower limits in canonical variable order.
+    upper : float
+        Upper limits in canonical variable order.
+    active : bool
+        Whether this quantity participates in requirement-limit classification.
+    display_name : str | None
+        Stable programmatic or human-readable name.
+    description : str
+        Human-readable explanation for displays and exported metadata.
+    unit : str
+        Human-readable physical unit label; empty means unspecified.
+    violation_color : tuple[float, float, float]
+        Matplotlib-compatible display color.
+    violation_text : str
+        Label displayed when the quantity violates an active limit.
+    """
 
     name: str
     lower: float = -np.inf
@@ -100,6 +145,7 @@ class QuantityOfInterest:
     violation_text: str = "violated"
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         _nonempty_name(self.name, "quantity-of-interest")
         if np.isnan(self.lower) or np.isnan(self.upper) or self.lower > self.upper:
             raise ValueError("quantity-of-interest limits must be ordered real values")
@@ -115,7 +161,21 @@ class QuantityOfInterest:
 
 @dataclass(frozen=True, slots=True)
 class DesignParameter:
-    """One constant parameter passed to a function-style system mapping."""
+    """One constant parameter passed to a function-style system mapping.
+
+    Attributes
+    ----------
+    name : str
+        Stable programmatic or human-readable name.
+    value : float
+        Current scalar design-parameter value shown by the X-Ray controls.
+    display_name : str | None
+        Stable programmatic or human-readable name.
+    description : str
+        Human-readable explanation for displays and exported metadata.
+    unit : str
+        Human-readable physical unit label; empty means unspecified.
+    """
 
     name: str
     value: float
@@ -124,6 +184,7 @@ class DesignParameter:
     unit: str = ""
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         _nonempty_name(self.name, "design-parameter")
         object.__setattr__(self, "value", float(self.value))
         if not self.display_name:
@@ -155,6 +216,7 @@ _OPTION_ALIASES = {
 
 
 def _option_name(name: str) -> str:
+    """Normalize a public option name to the internal snake-case spelling."""
     normalized = re.sub(r"[^a-z0-9]", "", name.casefold())
     try:
         return _OPTION_ALIASES[normalized]
@@ -170,6 +232,57 @@ class XRayDomain:
     mutable configuration.  Every mutation method validates the entire
     proposed update before committing it, so callbacks cannot leave a domain
     partially modified.
+
+    Attributes
+    ----------
+    evaluator : Evaluator | None
+        Evaluator or callable that maps sample-major designs to deficits or measures.
+    variables : tuple[DesignVariable, ...]
+        Design variables in canonical domain-column order.
+    quantities_of_interest : tuple[QuantityOfInterest, ...]
+        Performance quantities in evaluator-output column order.
+    parameters : tuple[DesignParameter, ...]
+        Constant named parameters passed to function-style evaluators.
+    desired_pairs : tuple[tuple[int, int], ...]
+        Zero-based design-variable pairs selected for projection plots.
+    monitor : int
+        One-based monitor identifier.
+    optimization_options : BoxSsoOptions | Mapping[str, object] | None
+        Typed or mapping-form box SSO options used by optimization.
+    maximum_number_of_plots_per_row : int
+        Maximum subplot columns used by the X-Ray figure layout.
+    sampling_method : Sampler | None
+        Optional projection sampler; ``None`` selects uniform sampling.
+    sampling_options : Mapping[str, object]
+        Keyword arguments forwarded only to the projection sampler.
+    number_samples_per_plot : int | None
+        Projection sample count per plot; ``None`` requires a call-time value.
+    marker_colors_criterion : object | None
+        Matplotlib-compatible display color.
+    plot_options_good : PlotOptions
+        Matplotlib options for acceptable projection samples.
+    plot_options_bad : PlotOptions
+        Matplotlib options for unacceptable projection samples.
+    plot_options_physically_infeasible : PlotOptions
+        Matplotlib options for physically infeasible samples.
+    plot_options_intervals : PlotOptions
+        Matplotlib options for desired/solution intervals.
+    plot_options_box : PlotOptions
+        Matplotlib options for solution-box outlines.
+    axis_labels_options : PlotOptions
+        Matplotlib keyword options applied to axis labels.
+    legend_options : PlotOptions
+        Matplotlib keyword options applied to legends.
+    draggable_lines_color : object
+        Matplotlib-compatible display color.
+    draggable_line_options : PlotOptions
+        Matplotlib options for interactive bound lines.
+    patch_relative_width : float
+        Patch width as a fraction of the plotted axis span.
+    patch_alpha : float
+        Opacity of interval/background patches in ``[0, 1]``.
+    patch_options : PlotOptions
+        Additional Matplotlib keyword options for patches.
     """
 
     evaluator: Evaluator | None = None
@@ -198,6 +311,7 @@ class XRayDomain:
     patch_options: PlotOptions = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         self.evaluator = _validated_evaluator(self.evaluator)
         self.variables = _normalize_variables(self.variables)
         self.quantities_of_interest = _normalize_quantities(self.quantities_of_interest)
@@ -228,17 +342,37 @@ class XRayDomain:
 
     @property
     def system_evaluation(self) -> Evaluator | None:
-        """Compatibility name for the configured evaluator or mapping."""
+        """Compatibility name for the configured evaluator or mapping.
+
+        Returns
+        -------
+        Evaluator | None
+            Configured evaluator, or ``None`` when evaluation is disabled.
+        """
 
         return self.evaluator
 
     @system_evaluation.setter
     def system_evaluation(self, value: Evaluator | None) -> None:
+        """Get or set the evaluator used by this X-Ray domain.
+
+        Parameters
+        ----------
+        value : Evaluator | None
+            Callable evaluator or object providing ``evaluate`` or ``response``;
+            ``None`` leaves the domain without an evaluation backend.
+        """
         self.evaluator = _validated_evaluator(value)
 
     @property
     def design_space(self) -> Box:
-        """Return the full design-space bounds."""
+        """Return the full design-space bounds.
+
+        Returns
+        -------
+        Box
+            Design-space box assembled from the configured variable limits.
+        """
 
         self._require_variables()
         return Box(
@@ -248,7 +382,13 @@ class XRayDomain:
 
     @property
     def solution_box(self) -> Box:
-        """Return the current solution-box bounds."""
+        """Return the current solution-box bounds.
+
+        Returns
+        -------
+        Box
+            Current solution box assembled from variable solution limits.
+        """
 
         self._require_variables()
         return Box(
@@ -258,7 +398,13 @@ class XRayDomain:
 
     @property
     def active_qoi_limits(self) -> FloatArray:
-        """Return a 2-by-Q limit array with inactive quantities disabled."""
+        """Return a 2-by-Q limit array with inactive quantities disabled.
+
+        Returns
+        -------
+        FloatArray
+            Lower and upper limits for active quantities of interest.
+        """
 
         limits = self.get_quantities_of_interest_limits()
         if limits.size:
@@ -273,7 +419,17 @@ class XRayDomain:
         /,
         **kwargs: object,
     ) -> None:
-        """Set public configuration properties using Python or workbook option names."""
+        """Set public configuration properties using Python or workbook option names.
+
+        Parameters
+        ----------
+        options : Mapping[str, object] | None
+            Base property values keyed by Python field names or public CamelCase
+            names. Every value is validated before the domain is mutated.
+        **kwargs : object
+            Call-site property overrides. Names are canonicalized after
+            ``options``, so duplicate properties take these values.
+        """
 
         proposed: dict[str, object] = {}
         for source in (() if options is None else options.items(), kwargs.items()):
@@ -287,7 +443,13 @@ class XRayDomain:
         self,
         variables: Sequence[DesignVariable | Mapping[str, object]],
     ) -> None:
-        """Replace design variables and retain pairs when they remain valid."""
+        """Replace design variables and retain pairs when they remain valid.
+
+        Parameters
+        ----------
+        variables : Sequence[DesignVariable | Mapping[str, object]]
+            Design variables in canonical domain-column order.
+        """
 
         normalized = _normalize_variables(variables)
         try:
@@ -301,7 +463,13 @@ class XRayDomain:
         self,
         quantities: Sequence[QuantityOfInterest | Mapping[str, object]],
     ) -> None:
-        """Replace all quantities of interest after schema validation."""
+        """Replace all quantities of interest after schema validation.
+
+        Parameters
+        ----------
+        quantities : Sequence[QuantityOfInterest | Mapping[str, object]]
+            Quantity definitions to validate and install in display order.
+        """
 
         self.quantities_of_interest = _normalize_quantities(quantities)
 
@@ -309,7 +477,13 @@ class XRayDomain:
         self,
         parameters: Sequence[DesignParameter | Mapping[str, object]],
     ) -> None:
-        """Replace all constant parameters after schema validation."""
+        """Replace all constant parameters after schema validation.
+
+        Parameters
+        ----------
+        parameters : Sequence[DesignParameter | Mapping[str, object]]
+            Constant named parameters passed to function-style evaluators.
+        """
 
         self.parameters = _normalize_parameters(parameters)
 
@@ -317,12 +491,23 @@ class XRayDomain:
         """Set zero-based numeric or variable-name plot pairs.
 
         Empty input selects all two-variable combinations.
+
+        Parameters
+        ----------
+        pairs : object | None
+            Ordered pairs retained for downstream processing.
         """
 
         self.desired_pairs = _normalize_pairs(pairs, self.variables)
 
     def set_solution_box(self, box: Box | object) -> None:
-        """Replace all solution-box bounds atomically."""
+        """Replace all solution-box bounds atomically.
+
+        Parameters
+        ----------
+        box : Box | object
+            Axis-aligned lower/upper design bounds.
+        """
 
         candidate = box if isinstance(box, Box) else _box_from_array(box)
         if candidate.dimension != len(self.variables):
@@ -341,7 +526,18 @@ class XRayDomain:
         )
 
     def with_solution_box(self, box: Box | object) -> XRayDomain:
-        """Return a copied domain with different solution-box bounds."""
+        """Return a copied domain with different solution-box bounds.
+
+        Parameters
+        ----------
+        box : Box | object
+            Axis-aligned lower/upper design bounds.
+
+        Returns
+        -------
+        XRayDomain
+            Copy of the domain with ``box`` installed as its solution box.
+        """
 
         output = replace(self)
         output.set_solution_box(box)
@@ -352,7 +548,15 @@ class XRayDomain:
         values: object,
         indices: object | None = None,
     ) -> None:
-        """Update selected solution-box lower bounds."""
+        """Update selected solution-box lower bounds.
+
+        Parameters
+        ----------
+        values : object
+            Replacement lower solution-box bounds, scalar or aligned with ``indices``.
+        indices : object | None
+            Zero-based indices.
+        """
 
         selected = _indices(indices, len(self.variables), "design variable")
         updates = _numeric_updates(values, len(selected))
@@ -367,7 +571,15 @@ class XRayDomain:
         values: object,
         indices: object | None = None,
     ) -> None:
-        """Update selected solution-box upper bounds."""
+        """Update selected solution-box upper bounds.
+
+        Parameters
+        ----------
+        values : object
+            Replacement upper solution-box bounds, scalar or aligned with ``indices``.
+        indices : object | None
+            Zero-based indices.
+        """
 
         selected = _indices(indices, len(self.variables), "design variable")
         updates = _numeric_updates(values, len(selected))
@@ -382,7 +594,15 @@ class XRayDomain:
         values: object,
         indices: object | None = None,
     ) -> None:
-        """Update selected design-space lower bounds."""
+        """Update selected design-space lower bounds.
+
+        Parameters
+        ----------
+        values : object
+            Replacement lower design-space bounds, scalar or aligned with ``indices``.
+        indices : object | None
+            Zero-based indices.
+        """
 
         selected = _indices(indices, len(self.variables), "design variable")
         updates = _numeric_updates(values, len(selected))
@@ -397,7 +617,15 @@ class XRayDomain:
         values: object,
         indices: object | None = None,
     ) -> None:
-        """Update selected design-space upper bounds."""
+        """Update selected design-space upper bounds.
+
+        Parameters
+        ----------
+        values : object
+            Replacement upper design-space bounds, scalar or aligned with ``indices``.
+        indices : object | None
+            Zero-based indices.
+        """
 
         selected = _indices(indices, len(self.variables), "design variable")
         updates = _numeric_updates(values, len(selected))
@@ -408,7 +636,14 @@ class XRayDomain:
         self.variables = tuple(variables)
 
     def update_points_per_figure(self, value: object) -> None:
-        """Set the number of evaluated samples in every projection."""
+        """Set the number of evaluated samples in every projection.
+
+        Parameters
+        ----------
+        value : object
+            Positive integer installed as the number of samples generated for
+            each configured variable-pair projection.
+        """
 
         self.number_samples_per_plot = cast(
             int,
@@ -420,7 +655,15 @@ class XRayDomain:
         values: object,
         indices: object | None = None,
     ) -> None:
-        """Update selected QOI lower limits."""
+        """Update selected QOI lower limits.
+
+        Parameters
+        ----------
+        values : object
+            Replacement lower limits, scalar or aligned with the selected quantities.
+        indices : object | None
+            Zero-based indices.
+        """
 
         selected = _indices(indices, len(self.quantities_of_interest), "quantity")
         updates = _numeric_updates(values, len(selected), finite=False)
@@ -434,7 +677,15 @@ class XRayDomain:
         values: object,
         indices: object | None = None,
     ) -> None:
-        """Update selected QOI upper limits."""
+        """Update selected QOI upper limits.
+
+        Parameters
+        ----------
+        values : object
+            Replacement upper limits, scalar or aligned with the selected quantities.
+        indices : object | None
+            Zero-based indices.
+        """
 
         selected = _indices(indices, len(self.quantities_of_interest), "quantity")
         updates = _numeric_updates(values, len(selected), finite=False)
@@ -448,7 +699,15 @@ class XRayDomain:
         values: object,
         indices: object | None = None,
     ) -> None:
-        """Toggle selected QOIs, broadcasting one bool when requested."""
+        """Toggle selected QOIs, broadcasting one bool when requested.
+
+        Parameters
+        ----------
+        values : object
+            Boolean active statuses, scalar or aligned with the selected quantities.
+        indices : object | None
+            Zero-based indices.
+        """
 
         selected = _indices(indices, len(self.quantities_of_interest), "quantity")
         statuses = np.asarray(values)
@@ -468,7 +727,15 @@ class XRayDomain:
         values: object,
         indices: object | None = None,
     ) -> None:
-        """Update selected QOI violation colors."""
+        """Update selected QOI violation colors.
+
+        Parameters
+        ----------
+        values : object
+            Violation colors, scalar or aligned with the selected quantities.
+        indices : object | None
+            Zero-based indices.
+        """
 
         selected = _indices(indices, len(self.quantities_of_interest), "quantity")
         colors = np.asarray(values, dtype=float)
@@ -493,7 +760,15 @@ class XRayDomain:
         values: object | None,
         indices: object | None = None,
     ) -> None:
-        """Update selected parameter values; ``None`` clears all parameters."""
+        """Update selected parameter values; ``None`` clears all parameters.
+
+        Parameters
+        ----------
+        values : object | None
+            Replacement design values; ``None`` restores the per-variable defaults.
+        indices : object | None
+            Zero-based indices.
+        """
 
         if values is None or np.asarray(values).size == 0:
             self.parameters = ()
@@ -506,30 +781,108 @@ class XRayDomain:
         self.parameters = tuple(parameters)
 
     def get_design_variable_names(self) -> tuple[str, ...]:
+        """Return design variable names in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Programmatic variable names in design-variable order.
+        """
         return tuple(item.name for item in self.variables)
 
     def get_design_variable_display_names(self) -> tuple[str, ...]:
+        """Return design variable display names in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Display labels in design-variable order.
+        """
         return tuple(cast(str, item.display_name) for item in self.variables)
 
     def get_design_variable_units(self) -> tuple[str, ...]:
+        """Return design variable units in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Unit labels in design-variable order; empty strings mean unspecified units.
+        """
         return tuple(item.unit for item in self.variables)
 
     def get_design_box(self, indices: object | None = None) -> FloatArray:
+        """Return design box in the domain's canonical order.
+
+        Parameters
+        ----------
+        indices : object | None
+            Zero-based indices.
+
+        Returns
+        -------
+        FloatArray
+            Solution-box bounds with shape ``(2, n_variables)``.
+        """
         return _select_columns(self.solution_box.as_array(), indices)
 
     def get_design_space(self, indices: object | None = None) -> FloatArray:
+        """Return design space in the domain's canonical order.
+
+        Parameters
+        ----------
+        indices : object | None
+            Zero-based indices.
+
+        Returns
+        -------
+        FloatArray
+            Outer design-space bounds with shape ``(2, n_variables)``.
+        """
         return _select_columns(self.design_space.as_array(), indices)
 
     def get_quantities_of_interest_names(self) -> tuple[str, ...]:
+        """Return quantities of interest names in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Quantity names in configured display order.
+        """
         return tuple(item.name for item in self.quantities_of_interest)
 
     def get_quantities_of_interest_display_names(self) -> tuple[str, ...]:
+        """Return quantities of interest display names in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Quantity display labels in configured order.
+        """
         return tuple(cast(str, item.display_name) for item in self.quantities_of_interest)
 
     def get_quantities_of_interest_units(self) -> tuple[str, ...]:
+        """Return quantities of interest units in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Quantity unit labels in configured order; empty strings mean unspecified units.
+        """
         return tuple(item.unit for item in self.quantities_of_interest)
 
     def get_quantities_of_interest_limits(self, indices: object | None = None) -> FloatArray:
+        """Return quantities of interest limits in the domain's canonical order.
+
+        Parameters
+        ----------
+        indices : object | None
+            Zero-based indices.
+
+        Returns
+        -------
+        FloatArray
+            Lower and upper limits with shape ``(2, n_quantities)``.
+        """
         limits = np.asarray(
             [
                 [item.lower for item in self.quantities_of_interest],
@@ -543,6 +896,18 @@ class XRayDomain:
         self,
         indices: object | None = None,
     ) -> FloatArray:
+        """Return quantities of interest colors when violated in the domain's canonical order.
+
+        Parameters
+        ----------
+        indices : object | None
+            Zero-based indices.
+
+        Returns
+        -------
+        FloatArray
+            Violation colors aligned with configured quantities of interest.
+        """
         colors = np.asarray(
             [item.violation_color for item in self.quantities_of_interest],
             dtype=float,
@@ -551,21 +916,64 @@ class XRayDomain:
         return colors if selected is None else colors[np.asarray(selected)]
 
     def get_design_parameters(self, indices: object | None = None) -> FloatArray:
+        """Return design parameters in the domain's canonical order.
+
+        Parameters
+        ----------
+        indices : object | None
+            Zero-based indices.
+
+        Returns
+        -------
+        FloatArray
+            Current design-parameter values in parameter order.
+        """
         values = np.asarray([item.value for item in self.parameters], dtype=float)
         selected = _indices_or_none(indices, len(self.parameters), "parameter")
         return values if selected is None else values[np.asarray(selected)]
 
     def get_design_parameters_comment(self, indices: object | None = None) -> tuple[str, ...]:
+        """Return design parameters comment in the domain's canonical order.
+
+        Parameters
+        ----------
+        indices : object | None
+            Zero-based indices.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Parameter comments in parameter order.
+        """
         values = tuple(item.description for item in self.parameters)
         return _select_tuple(values, indices, "parameter")
 
     def get_plot_desired_pairs(self) -> tuple[tuple[int, int], ...]:
+        """Return plot desired pairs in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[tuple[int, int], ...]
+            Zero-based variable-index pairs in plotting order.
+        """
         return self.desired_pairs
 
     def get_quantities_of_interest_violated_text(
         self,
         indices: object | None = None,
     ) -> tuple[str, ...]:
+        """Return quantities of interest violated text in the domain's canonical order.
+
+        Parameters
+        ----------
+        indices : object | None
+            Zero-based indices.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Violation messages aligned with configured quantities of interest.
+        """
         values = tuple(item.violation_text for item in self.quantities_of_interest)
         return _select_tuple(values, indices, "quantity")
 
@@ -573,20 +981,60 @@ class XRayDomain:
         self,
         indices: object | None = None,
     ) -> np.ndarray:
+        """Return quantities of interest active status in the domain's canonical order.
+
+        Parameters
+        ----------
+        indices : object | None
+            Zero-based indices.
+
+        Returns
+        -------
+        np.ndarray
+            Boolean active mask aligned with configured quantities of interest.
+        """
         values = np.asarray([item.active for item in self.quantities_of_interest], dtype=bool)
         selected = _indices_or_none(indices, len(self.quantities_of_interest), "quantity")
         return values if selected is None else values[np.asarray(selected)]
 
     def is_design_parameters_empty(self) -> bool:
+        """Return whether design parameters empty.
+
+        Returns
+        -------
+        bool
+            ``True`` when no design parameters are configured.
+        """
         return not self.parameters
 
     def get_design_parameters_names(self) -> tuple[str, ...]:
+        """Return design parameters names in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Programmatic parameter names in parameter order.
+        """
         return tuple(item.name for item in self.parameters)
 
     def get_design_parameters_display_names(self) -> tuple[str, ...]:
+        """Return design parameters display names in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Parameter display labels in parameter order.
+        """
         return tuple(cast(str, item.display_name) for item in self.parameters)
 
     def get_design_parameters_unit(self) -> tuple[str, ...]:
+        """Return design parameters unit in the domain's canonical order.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Parameter unit labels in parameter order; empty strings mean unspecified units.
+        """
         return tuple(item.unit for item in self.parameters)
 
     def effective_evaluator(self) -> Evaluator:
@@ -597,6 +1045,11 @@ class XRayDomain:
         measures and are wrapped with the current QOI limits.  Functions
         receive the parameter-value vector as their second argument when the
         workbook defines constant parameters.
+
+        Returns
+        -------
+        Evaluator
+            Configured evaluator after validating that one is available.
         """
 
         if self.evaluator is None:
@@ -619,6 +1072,7 @@ class XRayDomain:
         return MappingEvaluator(cast(Any, mapping), lower, upper)
 
     def _validated_option(self, name: str, value: object) -> object:
+        """Validate and normalize one mutable Box X-Ray option."""
         if name == "evaluator":
             return _validated_evaluator(value)
         if name == "monitor":
@@ -673,17 +1127,46 @@ class XRayDomain:
         return value
 
     def _require_variables(self) -> None:
+        """Require valid variables before continuing."""
         if not self.variables:
             raise RuntimeError("Box X-Ray domain does not define design variables")
 
     def _copy_from(self, other: XRayDomain) -> None:
+        """Copy all validated mutable configuration from another X-Ray domain."""
         for item in fields(self):
             setattr(self, item.name, getattr(other, item.name))
 
 
 @dataclass(slots=True)
 class XRaySession:
-    """Mutable results, selection state, save state, and GUI handles."""
+    """Mutable results, selection state, save state, and GUI handles.
+
+    Attributes
+    ----------
+    domain : XRayDomain
+        Validated Box X-Ray domain configuration.
+    projections : tuple[ProjectionEvaluation, ...]
+        Projection evaluations keyed or ordered by selected variable pair.
+    evaluation_data : tuple[object, ...]
+        Ordered evaluation data retained for downstream processing.
+    optimization : BoxOptimizationResult | None
+        Optional retained box-optimization result.
+    save_directory : Path | None
+        Directory used for saved session artifacts, or ``None`` when unsaved.
+    selected_values : FloatArray | None
+        Current design vector selected by the interactive controls.
+    figure : object | None
+        Matplotlib figure being formatted, saved, or retained.
+    plot_axes : tuple[object, ...]
+        Projection axes in selected variable-pair order; empty before plot
+        construction or after a session reset.
+    controls : dict[str, object]
+        Structured controls consumed by ``XRaySession``.
+    draggable_vertical_lines : dict[int, tuple[object, ...]]
+        Vertical guide artists keyed by variable index.
+    draggable_horizontal_lines : dict[int, tuple[object, ...]]
+        Horizontal guide artists keyed by variable index.
+    """
 
     domain: XRayDomain
     projections: tuple[ProjectionEvaluation, ...] = ()
@@ -698,7 +1181,13 @@ class XRaySession:
     draggable_horizontal_lines: dict[int, tuple[object, ...]] = field(default_factory=dict)
 
     def reset_for_new_domain(self, domain: XRayDomain | None = None) -> None:
-        """Clear domain-dependent state while retaining the save directory."""
+        """Clear domain-dependent state while retaining the save directory.
+
+        Parameters
+        ----------
+        domain : XRayDomain | None
+            Validated Box X-Ray domain configuration.
+        """
 
         if domain is not None:
             self.domain = domain
@@ -719,13 +1208,25 @@ class XRaySession:
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
         rng: np.random.Generator | None = None,
     ) -> tuple[ProjectionEvaluation, ...]:
-        """Evaluate configured two-variable projections using domain sampling options."""
+        """Evaluate configured two-variable projections using domain sampling options.
 
-        count = (
-            self.domain.number_samples_per_plot
-            if number_samples is None
-            else number_samples
-        )
+        Parameters
+        ----------
+        number_samples : int | None
+            Positive sample count for each selected variable pair. ``None``
+            uses the domain setting and then a 3,000-sample fallback.
+        requirement_space : RequirementSpace
+            Policy used to combine performance and feasibility labels.
+        rng : np.random.Generator | None
+            Random generator whose state is advanced by stochastic operations.
+
+        Returns
+        -------
+        tuple[ProjectionEvaluation, ...]
+            Projection evaluations in the selected variable-pair order.
+        """
+
+        count = self.domain.number_samples_per_plot if number_samples is None else number_samples
         if count is None:
             count = 3_000
         count = _positive_integer(count, "number_samples")
@@ -774,7 +1275,21 @@ class XRaySession:
         options: BoxSsoOptions | None = None,
         rng: np.random.Generator | None = None,
     ) -> BoxOptimizationResult:
-        """Run box SSO with active QOI limits and update the owned domain."""
+        """Run box SSO with active QOI limits and update the owned domain.
+
+        Parameters
+        ----------
+        options : BoxSsoOptions | None
+            Box-SSO controls for this run. ``None`` reuses the domain's
+            configured ``BoxSsoOptions`` or converts its option mapping.
+        rng : np.random.Generator | None
+            Random generator whose state is advanced by stochastic operations.
+
+        Returns
+        -------
+        BoxOptimizationResult
+            Optimization result including the best design and retained diagnostics.
+        """
 
         selected_options = options
         if selected_options is None:
@@ -799,7 +1314,18 @@ class XRaySession:
         return self.optimization
 
     def export_npz(self, filename: str | Path) -> Path:
-        """Save bounds, projections, and classification arrays without GUI dependencies."""
+        """Save bounds, projections, and classification arrays without GUI dependencies.
+
+        Parameters
+        ----------
+        filename : str | Path
+            Input or output path.
+
+        Returns
+        -------
+        Path
+            Path of the compressed NumPy archive written to disk.
+        """
 
         path = Path(filename)
         data: dict[str, object] = {
@@ -824,6 +1350,7 @@ class XRaySession:
         count: int,
         rng: np.random.Generator,
     ) -> FloatArray:
+        """Generate or validate internal sampling sample data."""
         sampler = self.domain.sampling_method
         if sampler is None:
             return rng.uniform(box.lower, box.upper, (count, box.dimension))
@@ -850,6 +1377,22 @@ def parse_xray_workbook(
     no Excel installation or Windows COM automation is required.  Existing
     domain and runtime objects retain identity and are updated only after the
     complete workbook validates successfully.
+
+    Parameters
+    ----------
+    filename : str | Path
+        Input or output path.
+    domain_configuration : XRayDomain | None
+        Structured domain configuration consumed by ``parse_xray_workbook``.
+    gui_runtime_state : XRaySession | None
+        Structured gui runtime state consumed by ``parse_xray_workbook``.
+    evaluator : Evaluator | None
+        Evaluator or callable following the sample-major evaluation contract.
+
+    Returns
+    -------
+    tuple[XRayDomain, XRaySession]
+        X-Ray domain reconstructed from the workbook configuration.
     """
 
     path = _xlsx_path(filename)
@@ -892,6 +1435,7 @@ def parse_xray_workbook(
 def _normalize_variables(
     values: Sequence[DesignVariable | Mapping[str, object]],
 ) -> tuple[DesignVariable, ...]:
+    """Normalize variables to the internal immutable representation."""
     result = tuple(
         value if isinstance(value, DesignVariable) else _variable_from_mapping(value)
         for value in values
@@ -903,6 +1447,7 @@ def _normalize_variables(
 def _normalize_quantities(
     values: Sequence[QuantityOfInterest | Mapping[str, object]],
 ) -> tuple[QuantityOfInterest, ...]:
+    """Normalize quantities to the internal immutable representation."""
     result = tuple(
         value if isinstance(value, QuantityOfInterest) else _quantity_from_mapping(value)
         for value in values
@@ -914,6 +1459,7 @@ def _normalize_quantities(
 def _normalize_parameters(
     values: Sequence[DesignParameter | Mapping[str, object]],
 ) -> tuple[DesignParameter, ...]:
+    """Normalize parameters to the internal immutable representation."""
     result = tuple(
         value if isinstance(value, DesignParameter) else _parameter_from_mapping(value)
         for value in values
@@ -923,6 +1469,7 @@ def _normalize_parameters(
 
 
 def _validate_unique_names(names: Iterable[str], kind: str) -> None:
+    """Validate unique names and raise on contract violations."""
     sequence = tuple(names)
     if len(sequence) != len(set(sequence)):
         raise ValueError(f"{kind} names must be unique")
@@ -932,6 +1479,7 @@ def _normalize_pairs(
     raw_pairs: object | None,
     variables: tuple[DesignVariable, ...],
 ) -> tuple[tuple[int, int], ...]:
+    """Normalize pairs to the internal immutable representation."""
     if raw_pairs is None:
         return tuple(combinations(range(len(variables)), 2))
     if isinstance(raw_pairs, np.ndarray):
@@ -982,6 +1530,7 @@ def _normalize_pairs(
 
 
 def _mapping_value(mapping: Mapping[str, object], *names: str, default: object = "") -> object:
+    """Return normalized mapping value data."""
     normalized = {re.sub(r"[^a-z0-9]", "", key.casefold()): value for key, value in mapping.items()}
     for name in names:
         key = re.sub(r"[^a-z0-9]", "", name.casefold())
@@ -991,6 +1540,7 @@ def _mapping_value(mapping: Mapping[str, object], *names: str, default: object =
 
 
 def _variable_from_mapping(value: Mapping[str, object]) -> DesignVariable:
+    """Construct a design-variable record from one workbook row mapping."""
     return DesignVariable(
         _text(_mapping_value(value, "name", "VariableName")),
         _finite_float(_mapping_value(value, "lower", "DesignSpaceLowerBound"), "lower"),
@@ -1004,6 +1554,7 @@ def _variable_from_mapping(value: Mapping[str, object]) -> DesignVariable:
 
 
 def _quantity_from_mapping(value: Mapping[str, object]) -> QuantityOfInterest:
+    """Construct a quantity-of-interest record from one workbook row mapping."""
     color = np.asarray(
         _mapping_value(value, "violation_color", "ColorWhenViolated", default=(1, 0, 0)),
         dtype=float,
@@ -1025,6 +1576,7 @@ def _quantity_from_mapping(value: Mapping[str, object]) -> QuantityOfInterest:
 
 
 def _parameter_from_mapping(value: Mapping[str, object]) -> DesignParameter:
+    """Construct a design-parameter record from one workbook row mapping."""
     return DesignParameter(
         _text(_mapping_value(value, "name", "VariableName")),
         _finite_float(_mapping_value(value, "value"), "value"),
@@ -1035,11 +1587,13 @@ def _parameter_from_mapping(value: Mapping[str, object]) -> DesignParameter:
 
 
 def _indices(indices: object | None, size: int, kind: str) -> tuple[int, ...]:
+    """Normalize optional selectors to validated zero-based indices."""
     selected = _indices_or_none(indices, size, kind)
     return tuple(range(size)) if selected is None else selected
 
 
 def _indices_or_none(indices: object | None, size: int, kind: str) -> tuple[int, ...] | None:
+    """Normalize optional selectors to validated zero-based indices."""
     if indices is None:
         return None
     array = np.asarray(indices)
@@ -1055,6 +1609,7 @@ def _indices_or_none(indices: object | None, size: int, kind: str) -> tuple[int,
 
 
 def _numeric_updates(values: object, count: int, *, finite: bool = True) -> FloatArray:
+    """Coerce and validate numeric updates as a numeric value."""
     array = np.asarray(values, dtype=float)
     array = np.repeat(array.reshape(1), count) if array.ndim == 0 else array.reshape(-1)
     if array.size != count or np.any(np.isnan(array)) or (finite and np.any(~np.isfinite(array))):
@@ -1064,16 +1619,19 @@ def _numeric_updates(values: object, count: int, *, finite: bool = True) -> Floa
 
 
 def _select_columns(values: FloatArray, indices: object | None) -> FloatArray:
+    """Select columns using validated indices or policy options."""
     selected = _indices_or_none(indices, values.shape[1], "column")
     return values if selected is None else values[:, np.asarray(selected)]
 
 
 def _select_tuple[T](values: tuple[T, ...], indices: object | None, kind: str) -> tuple[T, ...]:
+    """Select tuple using validated indices or policy options."""
     selected = _indices_or_none(indices, len(values), kind)
     return values if selected is None else tuple(values[index] for index in selected)
 
 
 def _box_from_array(value: object) -> Box:
+    """Normalize or compute internal box from array data."""
     array = np.asarray(value, dtype=float)
     if array.ndim != 2 or array.shape[0] != 2:
         raise ValueError("box bounds must be a 2-by-dimension array")
@@ -1081,6 +1639,7 @@ def _box_from_array(value: object) -> Box:
 
 
 def _positive_integer(value: object, name: str) -> int:
+    """Coerce a scalar positive integer while rejecting Boolean values."""
     if isinstance(value, bool):
         raise ValueError(f"{name} must be a positive integer")
     if isinstance(value, (int, np.integer)):
@@ -1095,27 +1654,32 @@ def _positive_integer(value: object, name: str) -> int:
 
 
 def _finite_float(value: object, name: str) -> float:
+    """Coerce and validate finite float as a numeric value."""
     if isinstance(value, bool) or not isinstance(value, Real) or not np.isfinite(float(value)):
         raise ValueError(f"{name} must be a finite real scalar")
     return float(value)
 
 
 def _real_float(value: object, name: str) -> float:
+    """Coerce and validate real float as a numeric value."""
     if isinstance(value, bool) or not isinstance(value, Real) or np.isnan(float(value)):
         raise ValueError(f"{name} must be a non-NaN real scalar")
     return float(value)
 
 
 def _text(value: object) -> str:
+    """Normalize a workbook cell to its textual representation."""
     return "" if value is None else str(value)
 
 
 def _optional_text(value: object) -> str | None:
+    """Normalize a workbook cell to its textual representation."""
     text = _text(value)
     return text if text else None
 
 
 def _name_value_mapping(value: object, name: str) -> dict[str, object]:
+    """Normalize a workbook option payload to a string-keyed mapping."""
     if isinstance(value, Mapping):
         return {str(key): item for key, item in value.items()}
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
@@ -1128,17 +1692,13 @@ def _name_value_mapping(value: object, name: str) -> dict[str, object]:
             for row in sequence
         ):
             return {str(row[0]): row[1] for row in cast(tuple[Sequence[object], ...], sequence)}
-        if len(sequence) % 2 == 0 and all(
-            isinstance(key, str) for key in sequence[::2]
-        ):
-            return {
-                str(key): item
-                for key, item in zip(sequence[::2], sequence[1::2], strict=True)
-            }
+        if len(sequence) % 2 == 0 and all(isinstance(key, str) for key in sequence[::2]):
+            return {str(key): item for key, item in zip(sequence[::2], sequence[1::2], strict=True)}
     raise TypeError(f"{name} must be a mapping or a sequence of name/value pairs")
 
 
 def _python_keyword(name: str) -> str:
+    """Translate python keyword to the corresponding Python convention."""
     text = re.sub(r"(?<!^)(?=[A-Z])", "_", name).replace("-", "_").replace(" ", "_")
     return re.sub(r"_+", "_", text).casefold()
 
@@ -1157,6 +1717,7 @@ _MATPLOTLIB_OPTION_ALIASES = {
 
 
 def _matplotlib_options(options: Mapping[str, object]) -> dict[str, object]:
+    """Translate matplotlib options to the corresponding Python convention."""
     return {
         _MATPLOTLIB_OPTION_ALIASES.get(
             re.sub(r"[^a-z0-9]", "", name.casefold()),
@@ -1167,6 +1728,7 @@ def _matplotlib_options(options: Mapping[str, object]) -> dict[str, object]:
 
 
 def _xlsx_path(filename: str | Path) -> Path:
+    """Validate and normalize an Excel workbook path."""
     if not isinstance(filename, (str, Path)):
         raise TypeError("filename must be a path or string")
     path = Path(filename)
@@ -1193,12 +1755,15 @@ type _WorkbookRow = tuple[dict[str, object], dict[str, object]]
 
 @dataclass(frozen=True, slots=True)
 class _WorksheetData:
+    """Store worksheet values and cell-style metadata used during workbook parsing."""
+
     headers: frozenset[str]
     rows: tuple[_WorkbookRow, ...]
     theme_colors: tuple[str, ...] = ()
 
 
 def _read_workbook(path: Path) -> dict[str, _WorksheetData]:
+    """Read and normalize workbook."""
     try:
         from openpyxl import load_workbook
     except ImportError as error:
@@ -1211,10 +1776,7 @@ def _read_workbook(path: Path) -> dict[str, _WorksheetData]:
         if missing:
             raise ValueError(f"Box X-Ray workbook is missing sheets: {', '.join(missing)}")
         theme_colors = _theme_colors(getattr(workbook, "loaded_theme", None))
-        return {
-            name: _worksheet_rows(workbook[name], theme_colors)
-            for name in _SHEET_NAMES
-        }
+        return {name: _worksheet_rows(workbook[name], theme_colors) for name in _SHEET_NAMES}
     finally:
         workbook.close()
 
@@ -1223,6 +1785,7 @@ def _worksheet_rows(
     worksheet: object,
     theme_colors: tuple[str, ...] = (),
 ) -> _WorksheetData:
+    """Extract worksheet rows metadata from the workbook representation."""
     sheet = cast(Any, worksheet)
     rows = list(sheet.iter_rows())
     if not rows:
@@ -1231,9 +1794,7 @@ def _worksheet_rows(
     output: list[_WorkbookRow] = []
     for cells in rows[1:]:
         values = {
-            header: cell.value
-            for header, cell in zip(headers, cells, strict=False)
-            if header
+            header: cell.value for header, cell in zip(headers, cells, strict=False) if header
         }
         if not any(not _is_empty(value) for value in values.values()):
             continue
@@ -1247,6 +1808,7 @@ def _worksheet_rows(
 
 
 def _canonical_header(value: object) -> str:
+    """Return the canonical header representation."""
     return re.sub(r"[^a-z0-9]", "", _text(value).casefold())
 
 
@@ -1255,6 +1817,7 @@ def _require_headers(
     required: Sequence[str],
     sheet: str,
 ) -> None:
+    """Require valid headers before continuing."""
     missing = [name for name in required if name not in data.headers]
     if missing:
         raise ValueError(f"{sheet} sheet is missing columns: {', '.join(missing)}")
@@ -1263,6 +1826,7 @@ def _require_headers(
 def _variables_from_rows(
     data: _WorksheetData,
 ) -> tuple[DesignVariable, ...]:
+    """Parse variables records from worksheet rows."""
     required = (
         "variablename",
         "displayname",
@@ -1305,6 +1869,7 @@ def _variables_from_rows(
 def _parameters_from_rows(
     data: _WorksheetData,
 ) -> tuple[DesignParameter, ...]:
+    """Parse parameters records from worksheet rows."""
     required = ("variablename", "displayname", "description", "unit", "value")
     _require_headers(data, required, "Constant Parameters")
     return tuple(
@@ -1322,6 +1887,7 @@ def _parameters_from_rows(
 def _quantities_from_rows(
     data: _WorksheetData,
 ) -> tuple[QuantityOfInterest, ...]:
+    """Parse quantities records from worksheet rows."""
     required = (
         "variablename",
         "displayname",
@@ -1362,6 +1928,7 @@ def _quantities_from_rows(
 def _pairs_from_rows(
     data: _WorksheetData,
 ) -> tuple[tuple[str, str], ...]:
+    """Parse pairs records from worksheet rows."""
     required = ("designvariablexaxis", "designvariableyaxis")
     _require_headers(data, required, "Desired Plots")
     return tuple(
@@ -1373,6 +1940,7 @@ def _pairs_from_rows(
 def _options_from_rows(
     data: _WorksheetData,
 ) -> dict[str, object]:
+    """Parse options records from worksheet rows."""
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
     return {
@@ -1383,6 +1951,7 @@ def _options_from_rows(
 
 
 def _numeric_entry(value: object) -> float:
+    """Coerce and validate numeric entry as a numeric value."""
     if _is_empty(value):
         return np.nan
     if isinstance(value, bool):
@@ -1398,6 +1967,7 @@ def _numeric_entry(value: object) -> float:
 
 
 def _is_empty(value: object) -> bool:
+    """Return whether a workbook cell is absent or blank."""
     return value is None or (isinstance(value, str) and not value.strip())
 
 
@@ -1406,6 +1976,7 @@ def _workbook_color(
     cells: Mapping[str, object],
     theme_colors: tuple[str, ...],
 ) -> tuple[float, float, float]:
+    """Extract workbook color metadata from the workbook representation."""
     explicit = row.get("colorofpointswhereviolated")
     if not _is_empty(explicit):
         if isinstance(explicit, str):
@@ -1432,6 +2003,7 @@ def _cell_fill_rgb(
     cell: object | None,
     theme_colors: tuple[str, ...],
 ) -> tuple[float, float, float] | None:
+    """Extract cell fill rgb metadata from the workbook representation."""
     if cell is None:
         return None
     source = cast(Any, cell)
@@ -1467,6 +2039,7 @@ def _cell_fill_rgb(
 
 
 def _theme_colors(raw_theme: object) -> tuple[str, ...]:
+    """Extract theme colors metadata from the workbook representation."""
     if raw_theme is None:
         return ()
     if isinstance(raw_theme, str):
@@ -1499,11 +2072,5 @@ def _apply_excel_tint(rgb: FloatArray, tint: float) -> FloatArray:
 
     red, green, blue = (float(item) for item in rgb)
     hue, luminance, saturation = rgb_to_hls(red, green, blue)
-    luminance = (
-        luminance * (1.0 + tint)
-        if tint < 0
-        else luminance * (1.0 - tint) + tint
-    )
+    luminance = luminance * (1.0 + tint) if tint < 0 else luminance * (1.0 - tint) + tint
     return np.asarray(hls_to_rgb(hue, luminance, saturation), dtype=float)
-
-

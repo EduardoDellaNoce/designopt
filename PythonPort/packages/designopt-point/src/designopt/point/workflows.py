@@ -88,18 +88,46 @@ class ResponseMapping(Protocol):
     """Bottom-up mapping interface used by the mapped-design workflow."""
 
     def response(self, samples: FloatArray) -> object:
-        """Return performance, physical feasibility, and optional metadata."""
+        """Return performance, physical feasibility, and optional metadata.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Sample-major design points or recorded evaluations.
+
+        Returns
+        -------
+        object
+            Two- or three-item ``(performance, physical_feasibility[, metadata])``
+            response, or an object exposing equivalent measure/deficit fields.
+
+        """
 
 
 class DeficitEvaluator(Protocol):
     """Design-evaluator interface used by performance-score optimization."""
 
     def evaluate(self, samples: FloatArray) -> object:
-        """Return an object or tuple containing performance and physical deficits."""
+        """Return an object or tuple containing performance and physical deficits.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Sample-major design points or recorded evaluations.
+
+        Returns
+        -------
+        object
+            Deficit response exposing performance and physical-feasibility
+            arrays with one row per input sample, plus optional metadata.
+
+        """
 
 
 @runtime_checkable
 class _DeficitResponse(Protocol):
+    """Store normalized performance-deficit and physical-feasibility arrays."""
+
     performance_deficit: object
     physical_feasibility_deficit: object
     metadata: object | None
@@ -107,6 +135,8 @@ class _DeficitResponse(Protocol):
 
 @runtime_checkable
 class _MeasureResponse(Protocol):
+    """Store normalized performance-measure and physical-feasibility arrays."""
+
     performance_measure: object
     physical_feasibility_measure: object
     metadata: object | None
@@ -114,20 +144,42 @@ class _MeasureResponse(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class ObjectiveLog:
-    """Exact and flattened objective-call history."""
+    """Exact and flattened objective-call history.
+
+    Attributes
+    ----------
+    inputs : tuple[FloatArray, ...]
+        Stored inputs.
+    values : tuple[FloatArray, ...]
+        Responses corresponding to the recorded samples.
+    """
 
     inputs: tuple[FloatArray, ...]
     values: tuple[FloatArray, ...]
 
     @property
     def samples(self) -> FloatArray:
-        """All logged inputs concatenated with samples in rows."""
+        """All logged inputs concatenated with samples in rows.
+
+        Returns
+        -------
+        ndarray of shape (n_logged_samples, n_dimensions)
+            Inputs from all logged calls, concatenated in call order.
+
+        """
 
         return _stack_history(self.inputs)
 
     @property
     def objectives(self) -> FloatArray:
-        """All logged objective outputs concatenated with samples in rows."""
+        """All logged objective outputs concatenated with samples in rows.
+
+        Returns
+        -------
+        ndarray of shape (n_logged_samples, n_objectives)
+            Objective rows normalized and concatenated in call order.
+
+        """
 
         normalized: list[FloatArray] = []
         for inputs, values in zip(self.inputs, self.values, strict=True):
@@ -167,7 +219,15 @@ class ObjectiveLogger:
 
     @property
     def history(self) -> ObjectiveLog:
-        """Return immutable copies of the exact and flattened history."""
+        """Return immutable copies of the exact and flattened history.
+
+        Returns
+        -------
+        ObjectiveLog
+            Immutable tuples preserving exact input/output call boundaries;
+            flattened ``samples`` and ``objectives`` remain available as properties.
+
+        """
 
         return ObjectiveLog(tuple(self._inputs), tuple(self._values))
 
@@ -180,26 +240,55 @@ class ObjectiveLogger:
 
 @dataclass(frozen=True, slots=True)
 class ConstraintLog:
-    """Exact constraint-call history."""
+    """Exact constraint-call history.
+
+    Attributes
+    ----------
+    inputs : tuple[FloatArray, ...]
+        Stored inputs.
+    values : tuple[ConstraintValues, ...]
+        Responses corresponding to the recorded samples.
+    """
 
     inputs: tuple[FloatArray, ...]
     values: tuple[ConstraintValues, ...]
 
     @property
     def samples(self) -> FloatArray:
-        """All logged inputs concatenated with samples in rows."""
+        """All logged inputs concatenated with samples in rows.
+
+        Returns
+        -------
+        ndarray of shape (n_logged_samples, n_dimensions)
+            Constraint inputs concatenated in call order.
+
+        """
 
         return _stack_history(self.inputs)
 
     @property
     def inequality(self) -> FloatArray:
-        """All logged inequality residuals concatenated by call."""
+        """All logged inequality residuals concatenated by call.
+
+        Returns
+        -------
+        ndarray of shape (n_logged_samples, n_inequalities)
+            Logged inequality residuals concatenated in call order.
+
+        """
 
         return _stack_history(tuple(item.inequality for item in self.values))
 
     @property
     def equality(self) -> FloatArray:
-        """All logged equality residuals concatenated by call."""
+        """All logged equality residuals concatenated by call.
+
+        Returns
+        -------
+        ndarray of shape (n_logged_samples, n_equalities)
+            Logged equality residuals concatenated in call order.
+
+        """
 
         return _stack_history(tuple(item.equality for item in self.values))
 
@@ -225,7 +314,14 @@ class ConstraintLogger:
 
     @property
     def history(self) -> ConstraintLog:
-        """Return immutable exact and flattened constraint history."""
+        """Return immutable exact and flattened constraint history.
+
+        Returns
+        -------
+        ConstraintLog
+            Immutable tuples preserving exact input/residual call boundaries.
+
+        """
 
         return ConstraintLog(tuple(self._inputs), tuple(self._values))
 
@@ -238,7 +334,19 @@ class ConstraintLogger:
 
 @dataclass(frozen=True, slots=True)
 class ResponseRecord:
-    """One mapped design evaluation retained by a high-level workflow."""
+    """One mapped design evaluation retained by a high-level workflow.
+
+    Attributes
+    ----------
+    designs : FloatArray
+        Stored designs.
+    performance : FloatArray
+        Stored performance.
+    physical_feasibility : FloatArray
+        Stored physical feasibility.
+    metadata : object | None
+        Stored metadata.
+    """
 
     designs: FloatArray
     performance: FloatArray
@@ -248,7 +356,19 @@ class ResponseRecord:
 
 @dataclass(frozen=True, slots=True)
 class MappedOptimizationResult:
-    """Optimization result plus reconstructed design and mapping history."""
+    """Optimization result plus reconstructed design and mapping history.
+
+    Attributes
+    ----------
+    design : FloatArray
+        Stored design.
+    objective : float
+        Objective callback or evaluated objective data.
+    optimization : OptimizationResult
+        Stored optimization.
+    evaluations : tuple[ResponseRecord, ...]
+        Stored evaluations.
+    """
 
     design: FloatArray
     objective: float
@@ -271,6 +391,30 @@ def solve(
     ``solver(problem, *, options=...)`` contract, while ``call_style`` can expose
     function-based constrained/unconstrained arguments or fully custom argument
     lists without sacrificing the typed problem model.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    solver : str | SolverFunction
+        Optimization backend invoked by the workflow.
+    options : SolverOptions | None
+        Option dataclass required by the selected bundled solver, or a mapping
+        for SciPy/custom backends; ``None`` selects that solver's defaults.
+    call_style : SolverCallStyle
+        Custom-solver signature route: native problem, unconstrained arrays,
+        constrained arrays, fully custom, or automatic inspection.
+    solver_arguments : tuple[object, ...]
+        Extra positional arguments used only with a custom solver route.
+    solver_keyword_arguments : Mapping[str, object] | None
+        Extra keyword arguments used only with a custom solver route.
+
+    Returns
+    -------
+    SolverResult
+        Scalar :class:`OptimizationResult` or Pareto result returned by the
+        selected backend, including its native termination status and histories.
+
     """
 
     if callable(solver):
@@ -361,6 +505,34 @@ def optimization_constrained_local_wrapper(
     convenience keywords. Evaluation logs, feasible-start recovery, and
     best-feasible return behavior use no persistent
     global state.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : Mapping[str, object] | None
+        Options forwarded to SciPy SLSQP; ``None`` uses SciPy defaults.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    return_best_feasible : bool
+        Return the best feasible history point when termination is unsuccessful.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
+
+    Returns
+    -------
+    OptimizationResult
+        SLSQP result with feasible-start result and optional objective/constraint
+        call logs attached; may be replaced by the best logged feasible point.
+
     """
 
     augmented = _with_wrapper_metadata(
@@ -395,7 +567,37 @@ def optimization_genetic_algorithm_wrapper(
     equality_rhs: object | None = None,
     integer_variables: object | None = None,
 ) -> OptimizationResult:
-    """Run the native genetic algorithm."""
+    """Run the native genetic algorithm with the toolbox workflow rules.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : GeneticAlgorithmOptions | None
+        Population size, convergence, crossover, mutation, RNG, and stopping
+        settings; native defaults are constructed when omitted.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
+    integer_variables : object | None
+        Unique zero-based columns projected to integer values by the augmented problem.
+
+    Returns
+    -------
+    OptimizationResult
+        Genetic-algorithm population result with optional evaluation logs and
+        a retained feasible-start recovery result.
+
+    """
 
     augmented = _with_wrapper_metadata(
         problem,
@@ -422,7 +624,29 @@ def optimization_pattern_search_wrapper(
     find_feasible_initial_point: bool = True,
     return_best_feasible: bool = True,
 ) -> OptimizationResult:
-    """Run the native bounded pattern search."""
+    """Run native bounded pattern search with the toolbox workflow rules.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : PatternSearchOptions | None
+        Mesh expansion/contraction, polling, convergence, RNG, and stopping
+        settings; native defaults are used when omitted.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    return_best_feasible : bool
+        Return the best feasible history point when termination is unsuccessful.
+
+    Returns
+    -------
+    OptimizationResult
+        Pattern-search result with optional evaluation logs and feasible-start
+        recovery; may report the best logged feasible design when requested.
+
+    """
 
     return _run_scalar_wrapper(
         problem,
@@ -446,6 +670,28 @@ def optimization_pattern_search_local_wrapper(
 
     Both phase results are retained. The normalized top-level fields describe
     the local-refinement result.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    pattern_search_options : PatternSearchOptions | None
+        Global mesh-search settings; native defaults are used when omitted.
+    local_solver_options : Mapping[str, object] | None
+        SciPy SLSQP settings for the local refinement phase.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    return_best_feasible : bool
+        Return the best feasible history point when termination is unsuccessful.
+
+    Returns
+    -------
+    SequentialOptimizationResult
+        Combined result normalized to the refinement optimum/status, with
+        summed counts, merged histories/logs, and both phase results retained.
+
     """
 
     search = optimization_pattern_search_wrapper(
@@ -506,6 +752,33 @@ def optimization_pareto_search_wrapper(
     an aggregate-violation problem is solved before the Pareto phase if any
     initial point is infeasible.  The recovered point and complete feasibility
     result remain available on the returned typed result.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : ParetoSearchOptions | None
+        Population, offspring, crossover/mutation, archive convergence, RNG,
+        and stopping settings; native defaults are used when omitted.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
+
+    Returns
+    -------
+    MultiobjectiveOptimizationResult
+        Pareto archive, objective vectors, final population/constraints,
+        iteration trace, optional call logs, and feasible-start recovery result.
+
     """
 
     if not isinstance(log_evaluations, bool) or not isinstance(find_feasible_initial_point, bool):
@@ -545,7 +818,24 @@ def nonlinear_constraint_violation(
     *,
     equality_penalty_factor: float = 10.0,
 ) -> FloatArray:
-    """Return the linear-inequality plus squared-equality constraint violation."""
+    """Return the linear-inequality plus squared-equality violation.
+
+    Parameters
+    ----------
+    points : object
+        Sample-major design points to evaluate.
+    constraints : NonlinearConstraints
+        Constraint callbacks or evaluated constraint values.
+    equality_penalty_factor : float
+        Nonnegative multiplier applied to the sum of squared equality residuals.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Sum of positive inequality residuals plus the weighted sum of squared
+        equality residuals for each sample.
+
+    """
 
     if equality_penalty_factor < 0.0 or not np.isfinite(equality_penalty_factor):
         raise ValueError("equality_penalty_factor must be finite and nonnegative.")
@@ -568,12 +858,59 @@ def optimize_quantities_of_interest(
     solver: str | SolverFunction = "scipy-minimize",
     options: SolverOptions | None = None,
 ) -> MappedOptimizationResult:
-    """Optimize arbitrary quantities derived from one cached bottom-up response."""
+    """Optimize arbitrary quantities derived from one cached bottom-up response.
+
+    Parameters
+    ----------
+    mapping : ResponseMapping
+        Bottom-up response provider returning performance, physical-feasibility,
+        and optional metadata for full design rows.
+    initial_design : object
+        Initial design point or sample-major starting population.
+    lower : object
+        Per-variable lower bounds.
+    upper : object
+        Per-variable upper bounds.
+    objective : Callable[[FloatArray, FloatArray], FloatArray | float]
+        Objective callback evaluated at sample-major points.
+    inequality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Optional response-to-inequality mapper; values ``<= 0`` are feasible.
+    equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Optional response-to-equality mapper; zero values are feasible.
+    fixed_variables : object | None
+        Boolean mask or zero-based indices held at their initial values.
+    solver : str | SolverFunction
+        Optimization backend invoked by the workflow.
+    options : SolverOptions | None
+        Typed options for the selected solver, or a mapping for SciPy/custom
+        backends; solver defaults are used when omitted.
+
+    Returns
+    -------
+    MappedOptimizationResult
+        Reconstructed full optimum, scalar objective, underlying free-variable
+        solver result, and every uncached bottom-up evaluation record.
+
+    """
 
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
     cache = _ResponseCache(mapping.response, initial, fixed)
 
     def mapped_objective(free_points: FloatArray) -> FloatArray | float:
+        """Evaluate the objective through the configured mapping.
+
+        Parameters
+        ----------
+        free_points : FloatArray
+            Coordinates of unconstrained nodes in sample-major form.
+
+        Returns
+        -------
+        FloatArray | float
+            Objective value or sample-major objective array produced from the
+            cached performance and physical-feasibility response.
+
+        """
         response = cache.evaluate(free_points)
         return objective(response.performance, response.physical_feasibility)
 
@@ -608,16 +945,92 @@ def optimize_performance_score(
     solver: str | SolverFunction = "scipy-minimize",
     options: SolverOptions | None = None,
 ) -> MappedOptimizationResult:
-    """Minimize performance-deficit score subject to physical feasibility."""
+    """Minimize performance-deficit score subject to physical feasibility.
+
+    Parameters
+    ----------
+    evaluator : DeficitEvaluator
+        Provider of sample-major performance and physical-feasibility deficits.
+    initial_design : object
+        Initial design point or sample-major starting population.
+    lower : object
+        Per-variable lower bounds.
+    upper : object
+        Per-variable upper bounds.
+    performance_weight : object
+        Nonnegative scalar or per-performance weight used in the deficit score.
+    physical_feasibility_weight : object
+        Nonnegative scalar or per-constraint multiplier for feasibility residuals.
+    fixed_variables : object | None
+        Boolean mask or zero-based indices held at their initial values.
+    solver : str | SolverFunction
+        Optimization backend invoked by the workflow.
+    options : SolverOptions | None
+        Typed options for the selected solver, or a mapping for SciPy/custom
+        backends; solver defaults are used when omitted.
+
+    Returns
+    -------
+    MappedOptimizationResult
+        Full optimum and weighted deficit score, underlying solver result, and
+        all recorded evaluator responses.
+
+    """
 
     class EvaluatorMapping:
+        """Describe callbacks used to map workflow evaluations."""
+
         def response(self, samples: FloatArray) -> object:
+            """Evaluate and normalize the mapped model response.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major design points or recorded evaluations.
+
+            Returns
+            -------
+            object
+                Evaluator response exposing performance and physical-feasibility
+                deficit arrays and optional metadata.
+
+            """
             return evaluator.evaluate(samples)
 
     def objective(performance: FloatArray, _physical: FloatArray) -> FloatArray:
+        """Evaluate the locally defined scalar objective.
+
+        Parameters
+        ----------
+        performance : FloatArray
+            Sample-major performance-deficit matrix.
+        _physical : FloatArray
+            Physical deficits accepted for the shared callback signature but unused.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Weighted aggregate positive performance deficit per sample.
+
+        """
         return _deficit_score(performance, performance_weight)
 
     def inequality(_performance: FloatArray, physical: FloatArray) -> FloatArray:
+        """Evaluate the locally assembled inequality constraints.
+
+        Parameters
+        ----------
+        _performance : FloatArray
+            Performance deficits accepted for the shared callback signature but unused.
+        physical : FloatArray
+            Sample-major physical-feasibility deficit matrix.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_physical_constraints)
+            Weighted physical-feasibility residuals.
+
+        """
         weights = _weights(physical_feasibility_weight, physical.shape[1])
         return physical * weights
 
@@ -651,12 +1064,39 @@ class _ResponseCache:
         self.history: list[ResponseRecord] = []
 
     def expand(self, free_points: object) -> FloatArray:
+        """Expand unique evaluations back to the requested sample order.
+
+        Parameters
+        ----------
+        free_points : object
+            Coordinates of unconstrained nodes in sample-major form.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_dimensions)
+            Full designs with fixed coordinates restored from the initial design.
+
+        """
         free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
         full = np.repeat(self.initial.reshape(1, -1), free.shape[0], axis=0)
         full[:, ~self.fixed] = free
         return full
 
     def evaluate(self, free_points: object) -> ResponseRecord:
+        """Evaluate a full mapped response, reusing an exact last-call cache.
+
+        Parameters
+        ----------
+        free_points : object
+            Coordinates of unconstrained nodes in sample-major form.
+
+        Returns
+        -------
+        ResponseRecord
+            Expanded full designs, normalized performance and physical arrays,
+            and optional metadata; repeated identical points return the cached record.
+
+        """
         free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
         if self.last_free is not None and np.array_equal(free, self.last_free):
             assert self.last_record is not None
@@ -673,6 +1113,7 @@ class _ResponseCache:
 def _response_parts(
     value: object, sample_count: int
 ) -> tuple[FloatArray, FloatArray, object | None]:
+    """Split a response object or tuple into performance and feasibility parts."""
     if isinstance(value, _DeficitResponse):
         performance_raw = value.performance_deficit
         physical_raw = value.physical_feasibility_deficit
@@ -695,6 +1136,7 @@ def _response_parts(
 
 
 def _response_array(value: object, sample_count: int, name: str) -> FloatArray:
+    """Normalize a workflow response component to sample-major array form."""
     array = np.asarray(value, dtype=np.float64)
     if array.ndim == 1:
         array = array.reshape(sample_count, -1)
@@ -710,10 +1152,25 @@ def _mapped_constraints(
     inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
     equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
 ) -> NonlinearConstraints | None:
+    """Map raw responses to inequality and equality constraint arrays."""
     if inequality is None and equality is None:
         return None
 
     def combined(points: FloatArray) -> tuple[FloatArray | float, FloatArray | float]:
+        """Evaluate and concatenate the configured constraint groups.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        tuple[FloatArray | float, FloatArray | float]
+            Inequality and equality outputs mapped from the cached response;
+            absent groups are empty sample-major matrices.
+
+        """
         response = cache.evaluate(points)
         inequality_values: FloatArray | float = (
             np.empty((points.shape[0], 0))
@@ -736,6 +1193,7 @@ def _workflow_inputs(
     upper: object,
     fixed_variables: object | None,
 ) -> tuple[FloatArray, Bounds, np.ndarray]:
+    """Validate workflow inputs and return normalized options and bounds."""
     initial = as_points(initial_design, name="initial_design")
     if initial.shape[0] != 1:
         raise ValueError("mapped optimization requires exactly one initial design.")
@@ -768,6 +1226,7 @@ def _workflow_inputs(
 
 
 def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
+    """Aggregate positive normalized deficits into one score per sample."""
     weights = _weights(weight, deficits.shape[1])
     labels = np.max(deficits, axis=1) <= 0.0
     scores = np.empty(deficits.shape[0], dtype=np.float64)
@@ -783,6 +1242,7 @@ def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
 
 
 def _weights(value: object, size: int) -> FloatArray:
+    """Broadcast and validate nonnegative objective aggregation weights."""
     weights = np.asarray(value, dtype=np.float64).reshape(-1)
     if weights.size == 1:
         weights = np.full(size, weights[0])
@@ -792,6 +1252,7 @@ def _weights(value: object, size: int) -> FloatArray:
 
 
 def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
+    """Stack logged sample-major arrays while preserving an empty history."""
     if not values:
         return np.empty((0, 0), dtype=np.float64)
     normalized = [np.asarray(value, dtype=np.float64) for value in values]
@@ -990,6 +1451,20 @@ def _find_feasible_initial(
     constraints = problem.constraints
 
     def violation(points: FloatArray) -> FloatArray:
+        """Evaluate the aggregate constraint violation.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Sum of positive inequality residuals and squared equality residuals
+            for each candidate point.
+
+        """
         values = constraints.evaluate(points)
         inequality = np.sum(np.maximum(values.inequality, 0.0), axis=1)
         equality = np.sum(values.equality**2, axis=1)
@@ -1085,6 +1560,7 @@ def _return_best_feasible(
 
 
 def _merge_objective_logs(left: object | None, right: object | None) -> ObjectiveLog | None:
+    """Merge objective-evaluation logs from sequential workflow stages."""
     if not isinstance(left, ObjectiveLog):
         return right if isinstance(right, ObjectiveLog) else None
     if not isinstance(right, ObjectiveLog):
@@ -1093,6 +1569,7 @@ def _merge_objective_logs(left: object | None, right: object | None) -> Objectiv
 
 
 def _merge_constraint_logs(left: object | None, right: object | None) -> ConstraintLog | None:
+    """Merge constraint-evaluation logs from sequential workflow stages."""
     if not isinstance(left, ConstraintLog):
         return right if isinstance(right, ConstraintLog) else None
     if not isinstance(right, ConstraintLog):
@@ -1101,6 +1578,7 @@ def _merge_constraint_logs(left: object | None, right: object | None) -> Constra
 
 
 def _expect[OptionT](value: SolverOptions | None, expected: type[OptionT]) -> OptionT | None:
+    """Return a required mapping entry or raise a descriptive key error."""
     if value is None:
         return None
     if not isinstance(value, expected):
@@ -1109,6 +1587,7 @@ def _expect[OptionT](value: SolverOptions | None, expected: type[OptionT]) -> Op
 
 
 def _mapping_options(value: SolverOptions | None) -> dict[str, object] | None:
+    """Return a defensive copy of optional workflow mapping settings."""
     if value is None:
         return None
     if not isinstance(value, Mapping):

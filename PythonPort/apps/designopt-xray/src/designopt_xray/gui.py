@@ -1,5 +1,13 @@
 """Interactive Matplotlib controller for Box X-Ray.
 
+The controller binds an :class:`~designopt.sso.xray.XRayDomain` to an
+:class:`~designopt.sso.xray.XRaySession` and presents every requested pairwise
+design projection. Users can evaluate or optimize the solution box, drag its
+bounds, activate requirements, inspect the nearest full design, and export a
+reproducible data snapshot. All model-facing state remains in the domain and
+session, so the figure can also be created with a headless Matplotlib backend
+for tests, batch rendering, or embedding.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -29,6 +37,18 @@ type SelectionCallback = Callable[[np.ndarray], None]
 
 @dataclass(frozen=True, slots=True)
 class _Boundary:
+    """Identify one draggable lower or upper bound in a projection.
+
+    Attributes
+    ----------
+    variable : int
+        Zero-based design-variable index controlled by the line.
+    is_lower : bool
+        Whether the line represents the variable's lower solution-box bound.
+    vertical : bool
+        Whether the boundary is drawn as a vertical rather than horizontal line.
+    """
+
     variable: int
     is_lower: bool
     vertical: bool
@@ -38,10 +58,44 @@ class _Boundary:
 class XRayController:
     """Coordinate a Box X-Ray domain, runtime state, and Matplotlib widgets.
 
-    The controller is backend-independent.  With an interactive backend it
+    The controller is backend-independent. With an interactive backend it
     supports sliders, draggable bounds, design-point selection, QOI toggles,
-    optimization, refresh, and export.  With ``Agg`` it can be created,
+    optimization, refresh, and export. With ``Agg`` it can be created,
     updated, tested, and saved without a display server.
+
+    Parameters
+    ----------
+    domain : XRayDomain
+        Mutable domain configuration containing variables, quantities of
+        interest, solution/design boxes, and display options.
+    runtime : XRaySession
+        Evaluation and optimization state associated with ``domain``.
+    rng : numpy.random.Generator, optional
+        Random generator used for projection samples, requirement-color
+        selection, and box optimization.
+    selection_callbacks : list of callable, optional
+        Observers called with a defensive copy of a selected full design.
+
+    Attributes
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure owned by this controller.
+    axes : dict[tuple[int, int], matplotlib.axes.Axes]
+        Projection axes keyed by zero-based design-variable pairs.
+    sliders : tuple[matplotlib.widgets.RangeSlider, ...]
+        One solution-bound slider per design variable.
+    buttons : dict[str, matplotlib.widgets.Button]
+        Update, optimize, and save controls.
+    qoi_checkboxes : matplotlib.widgets.CheckButtons or None
+        Requirement activation controls when quantities of interest exist.
+    last_error : Exception or None
+        Most recent recoverable evaluation, optimization, or save failure.
+
+    Notes
+    -----
+    Construction builds the complete figure and immediately evaluates all
+    requested projections. Use :func:`create_xray_gui` for the validated public
+    factory and optional display behavior.
     """
 
     domain: XRayDomain
@@ -60,6 +114,8 @@ class XRayController:
     _slider_callback_enabled: bool = field(init=False, default=True)
 
     def __post_init__(self) -> None:
+        """Validate domain state, build controls, and evaluate projections."""
+
         if not self.domain.variables:
             raise ValueError("Box X-Ray GUI requires at least one design variable")
         self.runtime.domain = self.domain
@@ -67,7 +123,24 @@ class XRayController:
         self.refresh()
 
     def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
-        """Re-evaluate projections and redraw every plot and boundary."""
+        """Re-evaluate projections and redraw plots and box boundaries.
+
+        Parameters
+        ----------
+        evaluate : bool, default=True
+            If true, request new projection samples from the runtime. If false,
+            redraw the runtime's cached projections without model evaluation.
+
+        Returns
+        -------
+        tuple[ProjectionEvaluation, ...]
+            New or cached projection records in the runtime's configured order.
+
+        Notes
+        -----
+        Model errors are captured in :attr:`last_error` and shown in the status
+        area so an interactive window remains usable. They are not re-raised.
+        """
 
         self.last_error = None
         if evaluate:
@@ -109,7 +182,12 @@ class XRayController:
         return projections
 
     def optimize(self) -> None:
-        """Run box SSO, synchronize controls, and redraw the result."""
+        """Run box SSO, synchronize controls, and redraw the result.
+
+        Optimization updates the session's solution box in place. Failures are
+        stored in :attr:`last_error` and rendered in the status area rather
+        than escaping the GUI callback.
+        """
 
         self._set_status("Optimizing…")
         self.figure.canvas.draw_idle()
@@ -123,7 +201,23 @@ class XRayController:
             self.figure.canvas.draw_idle()
 
     def set_solution_box(self, variable: int, lower: float, upper: float) -> None:
-        """Set one variable's solution bounds and refresh projections."""
+        """Set one variable's solution bounds and refresh projections.
+
+        Parameters
+        ----------
+        variable : int
+            Zero-based design-variable index.
+        lower, upper : float
+            New solution-box bounds. Domain validation enforces ordering and
+            containment in the design space.
+
+        Raises
+        ------
+        IndexError
+            If ``variable`` is outside the configured design dimensions.
+        ValueError
+            If the interval violates the domain's box constraints.
+        """
 
         bounds = self.domain.get_design_box()
         bounds[:, variable] = (lower, upper)
@@ -132,7 +226,24 @@ class XRayController:
         self.refresh()
 
     def set_design_space(self, variable: int, lower: float, upper: float) -> None:
-        """Set one variable's design-space bounds and rebuild its slider."""
+        """Set one design-space interval and rebuild the GUI controls.
+
+        Parameters
+        ----------
+        variable : int
+            Zero-based design-variable index.
+        lower, upper : float
+            New outer design-space bounds. They must continue to contain the
+            current solution interval.
+
+        Raises
+        ------
+        IndexError
+            If ``variable`` is outside the configured design dimensions.
+        ValueError
+            If the new design space excludes part of the solution box or fails
+            lower-level domain validation.
+        """
 
         current = self.domain.variables[variable]
         if lower > current.box_lower or upper < current.box_upper:
@@ -143,7 +254,23 @@ class XRayController:
         self.refresh()
 
     def set_qoi_limits(self, quantity: int, lower: float, upper: float) -> None:
-        """Set one QOI interval and redraw with the resulting labels."""
+        """Set one quantity-of-interest acceptance interval and redraw.
+
+        Parameters
+        ----------
+        quantity : int
+            Zero-based quantity-of-interest index.
+        lower, upper : float
+            Inclusive acceptable limits. The lower limit must not exceed the
+            upper limit.
+
+        Raises
+        ------
+        IndexError
+            If ``quantity`` does not identify a configured QOI.
+        ValueError
+            If ``lower`` exceeds ``upper`` or a limit is otherwise invalid.
+        """
 
         current = self.domain.quantities_of_interest[quantity]
         if lower > upper:
@@ -157,19 +284,55 @@ class XRayController:
         self.refresh()
 
     def set_qoi_active(self, quantity: int, active: bool) -> None:
-        """Enable or disable one quantity of interest."""
+        """Enable or disable one quantity of interest and refresh labels.
+
+        Parameters
+        ----------
+        quantity : int
+            Zero-based QOI index.
+        active : bool
+            Whether this requirement participates in goodness classification.
+        """
 
         self.domain.update_quantities_of_interest_active_status(active, quantity)
         self.refresh()
 
     def set_parameter(self, parameter: int, value: float) -> None:
-        """Set one constant parameter and redraw function-based mappings."""
+        """Set one shared model parameter and redraw function-based mappings.
+
+        Parameters
+        ----------
+        parameter : int
+            Zero-based design-parameter index.
+        value : float
+            Replacement parameter value passed to subsequent mapping calls.
+        """
 
         self.domain.update_design_parameters(value, parameter)
         self.refresh()
 
     def select_nearest(self, pair: tuple[int, int], x: float, y: float) -> np.ndarray | None:
-        """Select and return the projected sample nearest an axis coordinate."""
+        """Select the projected sample nearest an axes coordinate.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Design-variable dimensions shown on the projection axes.
+        x, y : float
+            Cursor coordinate in the pair's design units.
+
+        Returns
+        -------
+        ndarray of shape (n_variables,) or None
+            Defensive copy of the selected full design, or ``None`` when the
+            projection is unavailable or contains no samples.
+
+        Notes
+        -----
+        Distance is normalized by each plotted design-space length, preventing
+        a large-unit variable from dominating selection. Registered callbacks
+        each receive their own copy of the selected row.
+        """
 
         projection = next(
             (item for item in self.runtime.projections if item.dimensions == pair),
@@ -193,7 +356,27 @@ class XRayController:
         return selected
 
     def save(self, directory: str | Path | None = None) -> Path:
-        """Save a timestamped PNG and compressed data archive."""
+        """Save a timestamped figure and compressed session archive.
+
+        Parameters
+        ----------
+        directory : str or pathlib.Path, optional
+            Parent output directory. The default is ``RESULTS/XRay`` below the
+            current working directory.
+
+        Returns
+        -------
+        pathlib.Path
+            Newly created timestamped folder containing ``projections.png``
+            and ``data.npz``.
+
+        Raises
+        ------
+        FileExistsError
+            If the timestamped destination already exists.
+        OSError
+            If the directory, image, or archive cannot be written.
+        """
 
         root = Path.cwd() / "RESULTS" / "XRay" if directory is None else Path(directory)
         folder = root / f"XRay-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
@@ -205,16 +388,31 @@ class XRayController:
         return folder
 
     def show(self, *, block: bool | None = None) -> None:
-        """Display the controller figure with the active Matplotlib backend."""
+        """Display the controller figure with the active Matplotlib backend.
+
+        Parameters
+        ----------
+        block : bool or None, optional
+            Value forwarded to :func:`matplotlib.pyplot.show`. ``None`` lets
+            Matplotlib choose from the current interactive mode and backend.
+        """
 
         plt.show(block=block)
 
     def close(self) -> None:
-        """Close the figure owned by this controller."""
+        """Close the figure owned by this controller and release GUI resources."""
 
         plt.close(self.figure)
 
     def _build_figure(self) -> None:
+        """Create projection axes, status text, controls, and mouse bindings.
+
+        The axes grid follows ``domain.desired_pairs`` and is sized by the
+        configured maximum plots per row. Unused cells are hidden. The method
+        also exposes the figure and axes through the runtime for compatibility
+        with session-level export and inspection.
+        """
+
         pairs = self.domain.desired_pairs
         count = max(1, len(pairs))
         columns = min(self.domain.maximum_number_of_plots_per_row, count)
@@ -270,6 +468,14 @@ class XRayController:
             return
 
     def _build_controls(self, control_height: float) -> None:
+        """Build variable sliders, command buttons, and optional QOI toggles.
+
+        Parameters
+        ----------
+        control_height : float
+            Fraction of figure height reserved beneath the projection grid.
+        """
+
         variable_count = len(self.domain.variables)
         usable_height = max(0.08, control_height - 0.08)
         spacing = usable_height / max(variable_count, 1)
@@ -321,6 +527,8 @@ class XRayController:
         }
 
     def _rebuild_controls(self) -> None:
+        """Remove and recreate controls after a design-space limit change."""
+
         for slider in self.sliders:
             slider.ax.remove()
         for button in self.buttons.values():
@@ -333,6 +541,21 @@ class XRayController:
         self._build_controls(bottom)
 
     def _plot_projection(self, axes: Axes, projection: ProjectionEvaluation) -> None:
+        """Scatter one projection using feasibility and requirement classes.
+
+        Parameters
+        ----------
+        axes : matplotlib.axes.Axes
+            Destination axes for the selected dimension pair.
+        projection : ProjectionEvaluation
+            Sample coordinates and Boolean physical-feasibility/goodness labels.
+
+        Notes
+        -----
+        Bad but feasible samples are colored by the worst or a randomly chosen
+        active violated requirement, according to the domain configuration.
+        """
+
         x, y = projection.dimensions
         infeasible = ~projection.is_feasible
         bad = projection.is_feasible & ~projection.is_good
@@ -368,6 +591,21 @@ class XRayController:
         axes.legend(**dict(self.domain.legend_options))
 
     def _bad_requirement_indices(self, projection: ProjectionEvaluation) -> np.ndarray:
+        """Choose the QOI used to color each feasible-but-bad sample.
+
+        Parameters
+        ----------
+        projection : ProjectionEvaluation
+            Projection whose corresponding full evaluation contains performance
+            deficits by sample and quantity of interest.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Zero-based violated-QOI indices. ``-1`` marks rows without usable
+            deficit metadata or without a selected active violation.
+        """
+
         fallback = np.full(projection.samples.shape[0], -1, dtype=int)
         try:
             index = next(
@@ -396,6 +634,8 @@ class XRayController:
         return fallback
 
     def _format_axes(self, axes: Axes, pair: tuple[int, int]) -> None:
+        """Apply variable limits, labels, units, and a square axes aspect."""
+
         x, y = pair
         variables = self.domain.variables
         axes.set_xlim(variables[x].lower, variables[x].upper)
@@ -405,6 +645,13 @@ class XRayController:
         axes.set_box_aspect(1)
 
     def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> tuple[Line2D, ...]:
+        """Draw and register four draggable solution-box boundary lines.
+
+        Returns the lower/upper vertical lines followed by the lower/upper
+        horizontal lines. This stable order is used when synchronizing all
+        projections that contain the same design variable.
+        """
+
         x, y = pair
         box = self.domain.solution_box
         style = cast(
@@ -434,6 +681,8 @@ class XRayController:
         return lines
 
     def _on_slider(self, variable: int, values: tuple[float, float]) -> None:
+        """Update one solution interval after a range-slider movement."""
+
         if not self._slider_callback_enabled:
             return
         lower, upper = values
@@ -447,6 +696,8 @@ class XRayController:
         self._update_boundary_positions()
 
     def _on_qoi_toggle(self, label: str | None) -> None:
+        """Apply a checkbox's active state to its quantity of interest."""
+
         if label is None:
             return
         labels = self.domain.get_quantities_of_interest_display_names()
@@ -456,12 +707,18 @@ class XRayController:
         self.refresh()
 
     def _on_update(self, _event: Event) -> None:
+        """Handle the update button by evaluating and redrawing projections."""
+
         self.refresh()
 
     def _on_optimize(self, _event: Event) -> None:
+        """Handle the optimize button by running the controller optimization."""
+
         self.optimize()
 
     def _on_save(self, _event: Event) -> None:
+        """Handle the save button while keeping write errors inside the GUI."""
+
         try:
             self.save(self.runtime.save_directory)
         except Exception as error:
@@ -469,6 +726,13 @@ class XRayController:
             self._set_status(str(error), error=True)
 
     def _on_mouse_press(self, event: MouseEvent) -> None:
+        """Start a boundary drag or select the nearest projected design.
+
+        A press within 1.5% of an axes span from a solution boundary begins a
+        drag. Other presses inside a projection select the nearest normalized
+        sample through :meth:`select_nearest`.
+        """
+
         if event.inaxes not in self.axes.values() or event.xdata is None or event.ydata is None:
             return
         pair = next(pair for pair, axes in self.axes.items() if axes is event.inaxes)
@@ -500,6 +764,8 @@ class XRayController:
             self.select_nearest(pair, event.xdata, event.ydata)
 
     def _on_mouse_motion(self, event: MouseEvent) -> None:
+        """Move the active boundary while clamping it to valid box limits."""
+
         boundary = self._active_drag
         if boundary is None:
             return
@@ -517,11 +783,15 @@ class XRayController:
         self._update_boundary_positions()
 
     def _on_mouse_release(self, _event: MouseEvent) -> None:
+        """Finish an active drag and refresh classifications for the new box."""
+
         if self._active_drag is not None:
             self._active_drag = None
             self.refresh()
 
     def _sync_sliders(self) -> None:
+        """Copy domain solution bounds into sliders without recursive callbacks."""
+
         self._slider_callback_enabled = False
         try:
             for slider, variable in zip(self.sliders, self.domain.variables, strict=True):
@@ -530,6 +800,8 @@ class XRayController:
             self._slider_callback_enabled = True
 
     def _update_boundary_positions(self) -> None:
+        """Move every registered line to the domain's current solution bounds."""
+
         for line, boundary in self._boundary_lines.items():
             variable = self.domain.variables[boundary.variable]
             value = variable.box_lower if boundary.is_lower else variable.box_upper
@@ -540,6 +812,8 @@ class XRayController:
         self.figure.canvas.draw_idle()
 
     def _set_status(self, message: str, *, error: bool = False) -> None:
+        """Render status text in the normal or error color."""
+
         artist = cast(Any, self._status_artist)
         artist.set_text(message)
         artist.set_color("C3" if error else "black")
@@ -553,10 +827,40 @@ def create_xray_gui(
     block: bool | None = None,
     rng: np.random.Generator | None = None,
 ) -> XRayController:
-    """Create the Box X-Ray GUI and return its reusable controller.
+    """Create a validated Box X-Ray GUI controller.
 
-    Set ``show=False`` to create the complete figure under a non-interactive
-    backend or to embed it in another application.
+    Parameters
+    ----------
+    domain_configuration : XRayDomain
+        Design variables, quantities of interest, mapping, solution box, and
+        visualization options for the session.
+    gui_runtime_state : XRaySession, optional
+        Existing session to reuse. If omitted, a new session is constructed for
+        ``domain_configuration``. An injected session is rebound to the supplied
+        domain before controller construction.
+    show : bool, default=True
+        Display the completed figure. Set false for tests, headless rendering,
+        or embedding in another application.
+    block : bool or None, optional
+        Blocking behavior forwarded to :meth:`XRayController.show` when
+        ``show`` is true.
+    rng : numpy.random.Generator, optional
+        Generator for projection sampling and optimization. A fresh generator
+        is created when omitted.
+
+    Returns
+    -------
+    XRayController
+        Reusable controller with its figure, controls, runtime, and initial
+        projection evaluation already initialized.
+
+    Raises
+    ------
+    TypeError
+        If ``domain_configuration`` is not :class:`XRayDomain` or
+        ``gui_runtime_state`` is neither :class:`XRaySession` nor ``None``.
+    ValueError
+        If the domain has no design variables or contains invalid state.
     """
 
     if not isinstance(domain_configuration, XRayDomain):
@@ -580,6 +884,8 @@ def create_xray_gui(
 
 
 def _variable_label(name: str | None, unit: str) -> str:
+    """Format an axes label with an optional display name and bracketed unit."""
+
     label = "" if name is None else name
     return f"{label} [{unit}]" if unit else label
 
@@ -587,8 +893,27 @@ def _variable_label(name: str | None, unit: str) -> str:
 def wrap_text_to_limit(text: str, character_limit: int) -> str:
     """Wrap text at spaces without splitting words.
 
-    ``character_limit`` is a preferred width: a word longer than the limit
-    remains intact on its own line.
+    Parameters
+    ----------
+    text : str
+        Text to wrap. Existing spaces delimit words; an empty string is returned
+        unchanged.
+    character_limit : int
+        Positive preferred maximum line width.
+
+    Returns
+    -------
+    str
+        Lines joined with newline characters. A single word longer than the
+        preferred limit remains intact on its own line.
+        X-Ray helper.
+
+    Raises
+    ------
+    TypeError
+        If ``text`` is not a string.
+    ValueError
+        If ``character_limit`` is Boolean, non-integral, or less than one.
     """
 
     if (

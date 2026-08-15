@@ -21,7 +21,24 @@ from numpy.random import Generator, default_rng
 def pareto_search(
     problem: OptimizationProblem, *, options: ParetoSearchOptions | None = None
 ) -> MultiobjectiveOptimizationResult:
-    """Approximate a bounded feasible Pareto front with elitist population search."""
+    """Approximate a bounded feasible Pareto front with elitist population search.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : ParetoSearchOptions | None
+        Population size, generation budget, mutation scale, feasibility
+        tolerance, archive tolerance, and generator controls;
+        :class:`ParetoSearchOptions` defaults are used when omitted.
+
+    Returns
+    -------
+    MultiobjectiveOptimizationResult
+        Nondominated feasible designs/objectives, final population data,
+        termination status, evaluation counts, and generation archive history.
+
+    """
 
     options = ParetoSearchOptions() if options is None else options
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
@@ -161,7 +178,24 @@ def pareto_search(
 
 
 def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarray:
-    """Return the minimization nondominance mask for a sample-major objective matrix."""
+    """Return the minimization nondominance mask for a sample-major objective matrix.
+
+    Parameters
+    ----------
+    objectives : object
+        Sample-major objective values, one objective per column.
+    tolerance : float
+        Nonnegative objective-space margin for dominance. Another row must be no
+        worse by more than this margin in every objective and better by more
+        than the margin in at least one objective to dominate a candidate.
+
+    Returns
+    -------
+    np.ndarray
+        One-dimensional Boolean mask with ``True`` for each nondominated input
+        row and ``False`` for each dominated row.
+
+    """
 
     values = np.asarray(objectives, dtype=np.float64)
     if values.ndim != 2 or values.shape[1] == 0:
@@ -183,6 +217,7 @@ def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarr
 def _initial_population(
     problem: OptimizationProblem, population_size: int, generator: Generator
 ) -> FloatArray:
+    """Construct the initial bounded population from supplied points or sampling."""
     remaining = population_size - problem.initial_design.shape[0]
     sampled = generator.uniform(
         problem.bounds.lower,
@@ -193,6 +228,7 @@ def _initial_population(
 
 
 def _objective_values(problem: OptimizationProblem, points: FloatArray) -> FloatArray:
+    """Evaluate and concatenate all objective columns for a population."""
     raw = np.asarray(problem.objective(points), dtype=np.float64)
     if raw.ndim == 1 and points.shape[0] == 1:
         raw = raw.reshape(1, -1)
@@ -204,6 +240,7 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
 
 
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
+    """Evaluate and concatenate all constraint columns for a population."""
     return (
         ConstraintValues.empty(points.shape[0])
         if problem.constraints is None
@@ -212,6 +249,7 @@ def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> Cons
 
 
 def _constraint_tolerance(problem: OptimizationProblem) -> float:
+    """Resolve the scalar feasibility tolerance from solver options."""
     return 0.0 if problem.constraints is None else problem.constraints.tolerance
 
 
@@ -224,6 +262,7 @@ def _offspring(
     options: ParetoSearchOptions,
     generator: Generator,
 ) -> FloatArray:
+    """Generate bounded offspring through selection, crossover, and mutation."""
     children = np.empty((offspring_size, problem.bounds.dimension), dtype=np.float64)
     for index in range(offspring_size):
         first = _tournament(ranks, crowding, generator)
@@ -243,6 +282,7 @@ def _offspring(
 
 
 def _tournament(ranks: np.ndarray, crowding: FloatArray, generator: Generator) -> int:
+    """Select a tournament winner by rank and then crowding distance."""
     candidates = generator.integers(0, ranks.size, size=2)
     first, second = int(candidates[0]), int(candidates[1])
     if ranks[first] != ranks[second]:
@@ -258,6 +298,7 @@ def _constrained_ranking(
     constraint_tolerance: float,
     front_tolerance: float,
 ) -> tuple[np.ndarray, FloatArray]:
+    """Rank feasible points by dominance and infeasible points by violation."""
     feasible = constraints.feasible(constraint_tolerance)
     violation = constraints.violation(constraint_tolerance)
     ranks = np.empty(objectives.shape[0], dtype=np.int64)
@@ -286,6 +327,7 @@ def _constrained_ranking(
 
 
 def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
+    """Assign successive Pareto-front ranks to objective rows."""
     remaining = np.arange(objectives.shape[0])
     ranks = np.empty(objectives.shape[0], dtype=np.int64)
     rank = 0
@@ -298,6 +340,7 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
 
 
 def _crowding_distance(objectives: FloatArray) -> FloatArray:
+    """Compute NSGA-II crowding distances independently within each front."""
     count, objective_count = objectives.shape
     if count <= 2:
         return np.full(count, np.inf, dtype=np.float64)
@@ -323,6 +366,7 @@ def _update_archive(
     constraint_tolerance: float,
     front_tolerance: float,
 ) -> tuple[FloatArray, FloatArray]:
+    """Merge candidates into the bounded nondominated archive."""
     feasible = new_constraints.feasible(constraint_tolerance)
     if not np.any(feasible):
         return archive_designs, archive_objectives
@@ -337,6 +381,7 @@ def _update_archive(
 
 
 def _front_change(previous: FloatArray, current: FloatArray) -> float:
+    """Measure convergence from distances between successive Pareto fronts."""
     if previous.shape != current.shape or previous.size == 0:
         return np.inf
     forward = np.max(

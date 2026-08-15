@@ -1,4 +1,12 @@
-"""Axis-aligned solution-space optimization and metrics.
+"""Axis-aligned stochastic solution-space optimization.
+
+This module implements the box variant of the Solution Space Optimization
+(SSO) workflow.  A candidate hyperrectangle is repeatedly grown inside the
+design domain, sampled, evaluated, and trimmed to exclude unacceptable
+designs.  Arrays use sample-major shape ``(n_samples, n_variables)`` and all
+indices are zero based.  Geometric values inherit the units of the design
+variables; products of lengths therefore have the corresponding compound
+units.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -39,7 +47,23 @@ BoxMeasure = Callable[[Box, float], float]
 
 
 def box_measure_volume(box: Box, fraction_useful: float = 1.0, *, weight: object = 1.0) -> float:
-    """Return useful weighted hypervolume of ``box``."""
+    """Return the usefulness-weighted generalized volume of a box.
+
+    Parameters
+    ----------
+    box : Box
+        Hyperrectangle to measure.
+    fraction_useful : float, default=1.0
+        Fraction of sampled points considered useful.  The geometric volume
+        is multiplied by this value.
+    weight : array-like, default=1.0
+        Per-dimension exponents, broadcast to ``(box.dimension,)``.
+
+    Returns
+    -------
+    float
+        ``fraction_useful * prod(box.lengths ** weight)``.
+    """
 
     weights = np.broadcast_to(np.asarray(weight, dtype=float), box.lengths.shape)
     return float(fraction_useful * np.prod(box.lengths**weights))
@@ -51,10 +75,29 @@ def box_measure_minimum_length(
     *,
     weight: object = 1.0,
 ) -> float:
-    """Return the smallest weighted interval length.
+    """Return the smallest weighted interval length of a box.
 
     ``fraction_useful`` is accepted for compatibility with the common measure
     callback protocol but intentionally does not alter this measure.
+
+    Parameters
+    ----------
+    box : Box
+        Hyperrectangle to measure.
+    fraction_useful : float, default=1.0
+        Ignored compatibility argument.
+    weight : array-like, default=1.0
+        Positive per-dimension divisors, broadcast to the box dimension.
+
+    Returns
+    -------
+    float
+        Minimum of ``box.lengths / weight``.
+
+    Raises
+    ------
+    ValueError
+        If any broadcast weight is nonpositive.
     """
 
     del fraction_useful
@@ -65,7 +108,28 @@ def box_measure_minimum_length(
 
 
 def grow_box(box: Box, domain: Box, growth_rate: float) -> Box:
-    """Grow both sides by ``growth_rate`` times the full domain width."""
+    """Grow a candidate box on both sides, clipped to the design domain.
+
+    Parameters
+    ----------
+    box : Box
+        Current candidate, which must be contained in ``domain``.
+    domain : Box
+        Immutable outer design limits.
+    growth_rate : float
+        Nonnegative fraction of each full domain width added at each side.
+
+    Returns
+    -------
+    Box
+        Expanded candidate with the same dimension as the inputs.
+
+    Raises
+    ------
+    ValueError
+        If dimensions differ, the rate is invalid, or ``box`` lies outside
+        ``domain``.
+    """
 
     if box.dimension != domain.dimension:
         raise ValueError("box and domain must have equal dimensions")
@@ -81,7 +145,27 @@ def grow_box(box: Box, domain: Box, growth_rate: float) -> Box:
 
 
 def sample_box(box: Box, number_samples: int, rng: np.random.Generator) -> FloatArray:
-    """Draw uniformly distributed sample-major points from a closed box."""
+    """Draw independent uniformly distributed points from a box.
+
+    Parameters
+    ----------
+    box : Box
+        Sampling bounds.
+    number_samples : int
+        Number of points to draw; may be zero.
+    rng : numpy.random.Generator
+        Generator whose state is advanced by the draw.
+
+    Returns
+    -------
+    numpy.ndarray
+        Float array with shape ``(number_samples, box.dimension)``.
+
+    Raises
+    ------
+    ValueError
+        If ``number_samples`` is negative.
+    """
 
     if number_samples < 0:
         raise ValueError("number_samples must be nonnegative")
@@ -95,7 +179,31 @@ def trimming_order(
     mode: TrimmingOrderMode = TrimmingOrderMode.BOTH,
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
-    """Return zero-based full-sample removal indices, one order per column."""
+    """Order excluded samples for greedy trimming.
+
+    Parameters
+    ----------
+    is_exclude : array-like of bool, shape (n_samples,)
+        Mask selecting samples that may be removed.
+    score : array-like of float, shape (n_samples,)
+        Ranking score aligned with ``is_exclude``.
+    mode : TrimmingOrderMode, default=TrimmingOrderMode.BOTH
+        Ascending, descending, both, or random ordering policy.
+    rng : numpy.random.Generator, optional
+        Generator used only for random ordering.
+
+    Returns
+    -------
+    numpy.ndarray
+        Integer array of zero-based sample indices.  Each column is one full
+        removal order; the empty case has shape ``(0, 0)``.
+
+    Raises
+    ------
+    ValueError
+        If the masks are not aligned one-dimensional arrays or a score is not
+        finite.
+    """
 
     exclude = np.asarray(is_exclude, dtype=bool)
     scores = np.asarray(score, dtype=float)
@@ -121,6 +229,7 @@ def _candidate_statistics(
     viable: BoolArray,
     measure: BoxMeasure,
 ) -> tuple[float, int]:
+    """Return candidate measure and viable count for an inclusion mask."""
     viable_count = int(np.count_nonzero(inside & viable))
     inside_count = int(np.count_nonzero(inside))
     fraction = viable_count / inside_count if inside_count else 0.0
@@ -140,7 +249,39 @@ def trim_box(
     """Trim a box by greedily removing nonviable samples.
 
     This algorithm uses viable-anchor passes and a
-    measure/viable-count tie-break.
+    measure/viable-count tie-break.  Each requested order is tried, optionally
+    with viable samples as anchors, and the candidate with greatest measure is
+    returned; viable count breaks exact measure ties.
+
+    Parameters
+    ----------
+    samples : array-like, shape (n_samples, n_variables)
+        Evaluated design points.
+    is_viable : array-like of bool, shape (n_samples,)
+        Samples that a trim should preserve when possible.
+    order : array-like of int, shape (n_removals,) or (n_removals, n_orders)
+        Zero-based indices of points to remove in greedy order.
+    candidate_box : Box, optional
+        Starting box.  If omitted, the sample bounding box is used.
+    measure : callable, default=box_measure_volume
+        Called as ``measure(box, viable_fraction)``.
+    slack : float, default=0.5
+        Interpolation fraction from the nearest viable coordinate toward the
+        removed coordinate; must lie in ``[0, 1]``.
+    passes : TrimmingPasses, default=TrimmingPasses.FULL
+        Controls whether viable-anchor passes are omitted, reduced, or full.
+
+    Returns
+    -------
+    box : Box
+        Best trimmed candidate.
+    measure : float
+        Measure reported for that candidate.
+
+    Raises
+    ------
+    ValueError
+        If array shapes, indices, or ``slack`` are invalid.
     """
 
     points = np.asarray(samples, dtype=float)
@@ -246,7 +387,26 @@ def make_box_lean(
     *,
     slack: float = 0.5,
 ) -> Box:
-    """Remove unsupported edges without removing any retained sample."""
+    """Remove unsupported box edges without losing retained samples.
+
+    Parameters
+    ----------
+    samples : array-like, shape (n_samples, n_variables)
+        Points used to establish support for each boundary.
+    is_keep : array-like of bool, shape (n_samples,)
+        Retained/useful sample mask.
+    order : array-like of int
+        Zero-based candidate-removal order.
+    candidate_box : Box
+        Box to make lean.
+    slack : float, default=0.5
+        Boundary interpolation fraction, consistent with :func:`trim_box`.
+
+    Returns
+    -------
+    Box
+        Leaned box containing exactly the same retained in-box samples.
+    """
 
     points = np.asarray(samples, dtype=float)
     keep = np.asarray(is_keep, dtype=bool)
@@ -262,15 +422,15 @@ def make_box_lean(
             remove_value = coordinate[remove_index]
             for boundary in (0, 1):
                 remaining = (
-                    coordinate >= remove_value
-                    if boundary == 0
-                    else coordinate <= remove_value
+                    coordinate >= remove_value if boundary == 0 else coordinate <= remove_value
                 )
                 candidates = coordinate[inside & remaining & keep]
                 closest = (
-                    float(np.min(candidates)) if boundary == 0 and candidates.size else
-                    float(np.max(candidates)) if boundary == 1 and candidates.size else
-                    float(remove_value)
+                    float(np.min(candidates))
+                    if boundary == 0 and candidates.size
+                    else float(np.max(candidates))
+                    if boundary == 1 and candidates.size
+                    else float(remove_value)
                 )
                 new_bound = float(remove_value * slack + closest * (1 - slack))
                 lower, upper = lean.lower.copy(), lean.upper.copy()
@@ -288,12 +448,27 @@ def make_box_lean(
 
 
 def growth_rate_adaptation_linear(purity: float, target_purity: float) -> float:
-    """Return the direct purity-to-target growth multiplier."""
+    """Return the direct purity-to-target growth multiplier.
+
+    Parameters
+    ----------
+    purity : float
+        Observed acceptable fraction.
+    target_purity : float
+        Desired acceptable fraction.
+
+    Returns
+    -------
+    float
+        Ratio ``purity / target_purity``.  Validation and clipping belong to
+        the optimization orchestrator.
+    """
 
     return float(np.divide(purity, target_purity))
 
 
 def _growth_rate_adaptation_fallback(purity: float, target_purity: float) -> float:
+    """Return the dimension-independent adaptation used for infinite ratios."""
     return float(
         np.divide(1 - target_purity, 1 - purity)
         if purity <= target_purity
@@ -309,7 +484,25 @@ def growth_rate_adaptation_volume(
     *,
     minimum_growth_exponent: float = 1.0,
 ) -> float:
-    """Adapt growth using the accepted-to-rejected volume-ratio model."""
+    """Compute a volume-model growth multiplier.
+
+    Parameters
+    ----------
+    purity, target_purity : float
+        Observed and desired acceptable fractions.
+    dimension : int
+        Number of design variables.
+    acceptable_fraction_of_increase : float
+        Estimated acceptable fraction of the volume added by the last growth.
+    minimum_growth_exponent : float, default=1.0
+        Lower endpoint used to interpolate the effective dimensional exponent.
+
+    Returns
+    -------
+    float
+        Multiplicative growth-rate adjustment.  A nonfinite added-volume
+        fraction selects the dimension-independent fallback.
+    """
 
     if not np.isfinite(acceptable_fraction_of_increase):
         return _growth_rate_adaptation_fallback(purity, target_purity)
@@ -327,7 +520,30 @@ def growth_rate_adaptation_volume_conservative(
     *,
     minimum_growth_exponent: float = 1.0,
 ) -> float:
-    """Adapt growth using the conservative rejected-volume model."""
+    """Compute the conservative rejected-volume growth multiplier.
+
+    Parameters are identical to :func:`growth_rate_adaptation_volume`.  The
+    conservative expression depends only on rejected volume and therefore
+    does not include the observed-to-target purity ratio in its numerator.
+
+    Returns
+    -------
+    float
+        Multiplicative growth-rate adjustment.
+
+    Parameters
+    ----------
+    purity : float
+        Fraction of evaluated points satisfying the target classification.
+    target_purity : float
+        Purity at which the proposed growth rate is accepted unchanged.
+    dimension : int
+        Nonnegative count controlling dimension.
+    acceptable_fraction_of_increase : float
+        Maximum accepted fraction of the proposed volume increase.
+    minimum_growth_exponent : float
+        Count or limit controlling minimum growth exponent.
+    """
 
     if not np.isfinite(acceptable_fraction_of_increase):
         return _growth_rate_adaptation_fallback(purity, target_purity)
@@ -343,11 +559,14 @@ def _adapt_growth(
     dimension: int,
     options: CommonSsoOptions,
 ) -> float:
+    """Adapt and clip a growth rate according to the configured policy."""
     if purity >= 1 and options.do_not_adapt_on_full_purity:
         return rate
-    clipped = float(np.clip(
-        purity, options.minimum_purity_for_adaptation, options.maximum_purity_for_adaptation
-    ))
+    clipped = float(
+        np.clip(
+            purity, options.minimum_purity_for_adaptation, options.maximum_purity_for_adaptation
+        )
+    )
     increase = measure_grown - measure_previous
     acceptable_increase = max(measure_grown * clipped - measure_previous, 0.0)
     fraction = acceptable_increase / increase if increase != 0 else np.nan
@@ -378,6 +597,7 @@ def _record(
     options: BoxSsoOptions,
     timings: IterationTimings,
 ) -> BoxIterationRecord:
+    """Build an immutable iteration record honoring all retention flags."""
     count = samples.shape[0]
     purity = float(np.count_nonzero(labels.is_acceptable) / count) if count else 0.0
     return BoxIterationRecord(
@@ -386,18 +606,14 @@ def _record(
         number_evaluated_samples=count,
         number_good_designs=int(np.count_nonzero(labels.is_good_performance)),
         number_physically_feasible_designs=int(np.count_nonzero(labels.is_physically_feasible)),
-        number_acceptable_and_useful_designs=int(
-            np.count_nonzero(labels.is_acceptable_and_useful)
-        ),
+        number_acceptable_and_useful_designs=int(np.count_nonzero(labels.is_acceptable_and_useful)),
         number_acceptable_designs=int(np.count_nonzero(labels.is_acceptable)),
         number_useful_designs=int(np.count_nonzero(labels.is_useful)),
         measure_before_trim=measure_before,
         measure_after_trim=measure_after,
         purity=purity,
         evaluated_samples=(
-            samples.copy()
-            if options.save_evaluated_samples or options.save_samples
-            else None
+            samples.copy() if options.save_evaluated_samples or options.save_samples else None
         ),
         evaluation=evaluation_data if options.save_evaluation else None,
         labels=labels if options.save_labels else None,
@@ -407,9 +623,7 @@ def _record(
             else None
         ),
         design_score=(
-            labels.score.copy()
-            if options.save_design_score or options.save_labels
-            else None
+            labels.score.copy() if options.save_design_score or options.save_labels else None
         ),
         is_good_performance=(
             labels.is_good_performance.copy()
@@ -427,20 +641,14 @@ def _record(
             else None
         ),
         is_useful=(
-            labels.is_useful.copy()
-            if options.save_is_useful or options.save_labels
-            else None
+            labels.is_useful.copy() if options.save_is_useful or options.save_labels else None
         ),
         timings=timings,
         box_before_trim=(
-            before
-            if options.save_candidate_box_before_trim or options.save_spaces
-            else None
+            before if options.save_candidate_box_before_trim or options.save_spaces else None
         ),
         box_after_trim=(
-            after
-            if options.save_candidate_box_after_trim or options.save_spaces
-            else None
+            after if options.save_candidate_box_after_trim or options.save_spaces else None
         ),
     )
 
@@ -453,7 +661,43 @@ def optimize_box(
     options: BoxSsoOptions | None = None,
     rng: np.random.Generator | None = None,
 ) -> BoxOptimizationResult:
-    """Approximate a box-shaped solution space with stochastic growth/trimming."""
+    """Approximate a box-shaped solution space by stochastic growth and trimming.
+
+    Parameters
+    ----------
+    evaluator : DesignEvaluator or callable
+        Evaluates a sample-major design matrix and returns a value accepted by
+        :func:`designopt.sso.evaluation.coerce_evaluation`.
+    initial_box : Box or array-like
+        Initial viable design or hyperrectangle.  A point has shape ``(n_variables,)``. A
+        shape ``(2, n_variables)`` with lower and upper bounds in the rows.
+    design_space : Box
+        Outer domain that bounds exploration.
+    options : BoxSsoOptions, optional
+        Sampling schedules, stopping rules, retention flags, and strategy
+        callbacks.  Defaults to :class:`BoxSsoOptions`.
+    rng : numpy.random.Generator, optional
+        Explicit generator, taking precedence over ``options.random_state``.
+
+    Returns
+    -------
+    BoxOptimizationResult
+        Final ``candidate_box`` together with the reproducibility state and an
+        ordered exploration/consolidation trace.
+
+    Raises
+    ------
+    ValueError
+        If bounds or callback outputs have invalid shapes/values, or a strategy
+        violates its documented contract.
+
+    Notes
+    -----
+    Exploration grows before sampling; consolidation samples the current box.
+    An iteration with no acceptable, useful, or jointly acceptable/useful
+    point rolls back to the previous candidate.  Optional leanness removes
+    unsupported boundaries without changing the retained useful sample set.
+    """
 
     config = BoxSsoOptions() if options is None else options
     generator = config.random_generator(rng)
@@ -682,7 +926,20 @@ def optimize_box(
 
 
 def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
-    """Convert a box optimization trace into aligned cumulative run metrics."""
+    """Convert a box optimization trace into aligned cumulative metrics.
+
+    Parameters
+    ----------
+    result : BoxOptimizationResult
+        Completed box optimization result.
+
+    Returns
+    -------
+    BoxRunMetrics
+        One-dimensional arrays aligned by iteration.  ``normalized_measure``
+        divides post-trim volume by full design-space volume; a zero-volume
+        design space yields zeros.  ``cumulative_time`` is in seconds.
+    """
 
     records = result.iterations
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)
@@ -702,5 +959,3 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
         growth_rate=np.asarray([item.growth_rate for item in records], dtype=float),
         cumulative_time=np.cumsum(times),
     )
-
-

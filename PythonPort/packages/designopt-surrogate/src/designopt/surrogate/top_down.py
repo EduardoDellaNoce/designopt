@@ -184,10 +184,7 @@ class RegionalCandidateStrategy:
             designs.ndim != 2
             or designs.shape[1] != request.design_space.dimension
             or np.any(~np.isfinite(designs))
-            or (
-                designs.shape[0] > 0
-                and not np.all(request.design_space.classify(designs)[0])
-            )
+            or (designs.shape[0] > 0 and not np.all(request.design_space.classify(designs)[0]))
         ):
             raise ValueError("regional sampling returned invalid designs")
         return CandidateSelection(designs, np.zeros(designs.shape[0], dtype=float))
@@ -198,7 +195,22 @@ def uniform_candidate_sampler(
     number_candidates: int,
     rng: np.random.Generator,
 ) -> FloatArray:
-    """Draw uniformly distributed candidates from an axis-aligned box."""
+    """Draw uniformly distributed candidates from an axis-aligned box.
+
+    Parameters
+    ----------
+    design_space : Box
+        Lower and upper bounds for every design coordinate.
+    number_candidates : int
+        Positive number of rows to draw.
+    rng : numpy.random.Generator
+        Generator controlling the uniform samples.
+
+    Returns
+    -------
+    ndarray of shape (number_candidates, n_dimensions)
+        Sample-major candidates inside ``design_space``.
+    """
 
     if number_candidates <= 0:
         raise ValueError("number_candidates must be positive")
@@ -214,7 +226,22 @@ def normal_direction_sampler(
     dimension: int,
     rng: np.random.Generator,
 ) -> FloatArray:
-    """Draw isotropically distributed line-search directions."""
+    """Draw isotropically distributed nonzero line-search directions.
+
+    Parameters
+    ----------
+    number_directions : int
+        Number of direction rows.
+    dimension : int
+        Components per direction.
+    rng : numpy.random.Generator
+        Generator controlling the standard-normal draws.
+
+    Returns
+    -------
+    ndarray of shape (number_directions, dimension)
+        Nonzero, not-yet-normalized direction vectors.
+    """
 
     directions = rng.normal(size=(number_directions, dimension))
     zero = np.linalg.norm(directions, axis=1) == 0.0
@@ -275,12 +302,8 @@ class DirectionalLineOptimizer:
                 for coordinate, direction_value in enumerate(direction):
                     if direction_value == 0.0:
                         continue
-                    first = (
-                        design_space.lower[coordinate] - start[coordinate]
-                    ) / direction_value
-                    second = (
-                        design_space.upper[coordinate] - start[coordinate]
-                    ) / direction_value
+                    first = (design_space.lower[coordinate] - start[coordinate]) / direction_value
+                    second = (design_space.upper[coordinate] - start[coordinate]) / direction_value
                     lower_step = max(lower_step, min(first, second))
                     upper_step = min(upper_step, max(first, second))
                 if not lower_step < upper_step:
@@ -291,6 +314,22 @@ class DirectionalLineOptimizer:
                     current_start: FloatArray = start,
                     current_direction: FloatArray = direction,
                 ) -> float:
+                    """Return negative acquisition along the current bounded line.
+
+                    Parameters
+                    ----------
+                    step : float
+                        Signed displacement along ``current_direction``.
+                    current_start : ndarray of shape (n_dimensions,)
+                        Captured starting design.
+                    current_direction : ndarray of shape (n_dimensions,)
+                        Captured normalized search direction.
+
+                    Returns
+                    -------
+                    float
+                        Negative acquisition used by scalar minimization.
+                    """
                     design = current_start + step * current_direction
                     return -float(np.asarray(acquisition(design[None, :])).reshape(-1)[0])
 
@@ -309,6 +348,7 @@ class DirectionalLineOptimizer:
 
 
 def _validate_candidates(candidates: object, design_space: Box) -> FloatArray:
+    """Validate finite candidate rows lie inside the requested design box."""
     result = np.asarray(candidates, dtype=float)
     if (
         result.ndim != 2
@@ -329,6 +369,7 @@ def _select_candidates(
     optimizer: CandidateOptimizer | None,
     save_candidates: bool,
 ) -> CandidateSelection:
+    """Choose the highest-scoring finite candidate rows with stable tie ordering."""
     scores = np.asarray(objective(candidates), dtype=float).reshape(-1)
     if scores.shape != (candidates.shape[0],) or np.any(~np.isfinite(scores)):
         raise ValueError("acquisition must return one finite value per candidate")
@@ -358,6 +399,7 @@ def _validate_strategy_options(
     number_selected: int,
     exploration_factor: float,
 ) -> None:
+    """Validate regional strategy controls and return an independent options mapping."""
     for name, value in (
         ("number_candidates", number_candidates),
         ("number_selected", number_selected),
@@ -394,6 +436,18 @@ class LimitCandidateStrategy:
         )
 
         def acquisition(designs: FloatArray) -> FloatArray:
+            """Evaluate limit-misclassification scores for candidate designs.
+
+            Parameters
+            ----------
+            designs : ndarray of shape (n_samples, n_dimensions)
+                Candidate designs.
+
+            Returns
+            -------
+            ndarray of shape (n_samples,)
+                Gaussian limit-acquisition score for each candidate.
+            """
             prediction = request.model.predict(designs)
             lower = request.lower_limits
             upper = request.upper_limits
@@ -444,6 +498,19 @@ class ExplorationCandidateStrategy:
         )
 
         def acquisition(designs: FloatArray) -> FloatArray:
+            """Evaluate uncertainty or maximin exploration scores.
+
+            Parameters
+            ----------
+            designs : ndarray of shape (n_samples, n_dimensions)
+                Candidate designs.
+
+            Returns
+            -------
+            ndarray of shape (n_samples,)
+                Predictive deviation when available, otherwise distance to the
+                nearest retained training design.
+            """
             prediction: Prediction = request.model.predict(designs)
             if prediction.standard_deviation is not None:
                 if request.measure_index is None:
@@ -527,6 +594,7 @@ def _measure(
     designs: FloatArray,
     columns: int | None = None,
 ) -> FloatArray:
+    """Validate and return one zero-based output-measure index."""
     measures = np.asarray(function(designs), dtype=float)
     if measures.ndim == 1:
         measures = measures[:, None]
@@ -543,6 +611,7 @@ def _measure(
 def _limits(value: object, columns: int, *, lower: bool) -> FloatArray:
     # An omitted upper bound is the conventional zero constraint.
     # An omitted lower bound leaves that side open.
+    """Broadcast and validate lower/upper limits for the model output width."""
     omitted_default = -np.inf if lower else 0.0
     nan_default = -np.inf if lower else np.inf
     array = np.asarray(omitted_default if value is None else value, dtype=float)
@@ -569,7 +638,42 @@ def train_top_down(
     initial_model: SurrogateModel | None = None,
     rng: np.random.Generator | None = None,
 ) -> TopDownActiveLearningResult:
-    """Train a surrogate by alternating limit and exploration selections."""
+    """Train a surrogate by alternating limit and exploration selections.
+
+    Parameters
+    ----------
+    model_factory : callable
+        Zero-argument factory for an unfitted surrogate.
+    measure_function : callable
+        Maps ``(n_samples, n_dimensions)`` designs to one or more measure columns.
+    initial_designs : ndarray of shape (n_initial, n_dimensions)
+        Initial bounded designs, ignored when ``initial_model`` is supplied.
+    design_space : Box
+        Bounds for initial and actively selected designs.
+    lower_limits, upper_limits : array_like, optional
+        Scalar or per-measure response bounds. Omitted upper bounds default to zero.
+    iterations : int, default=30
+        Nonnegative number of active-learning iterations.
+    limit_strategy, exploration_strategy : callable, optional
+        Candidate strategies; native Gaussian-risk and uncertainty strategies
+        are used when omitted.
+    individual_limit_cadence, pure_exploration_cadence : int or inf, optional
+        Positive iteration intervals controlling selection modes.
+    acquisition_parameters_initial : object, optional
+        Initial state passed through candidate requests.
+    acquisition_parameters_update_function : callable, optional
+        Updates acquisition state before iterations after the first.
+    initial_model : SurrogateModel, optional
+        Fitted model whose retained samples replace ``initial_designs``.
+    rng : numpy.random.Generator, optional
+        Generator controlling stochastic candidate selection.
+
+    Returns
+    -------
+    TopDownActiveLearningResult
+        Final model, complete training matrices, normalized limits, initial RNG
+        state, and one trace record per requested iteration.
+    """
 
     if iterations < 0:
         raise ValueError("iterations must be nonnegative")
@@ -577,13 +681,10 @@ def train_top_down(
         ("individual_limit_cadence", individual_limit_cadence),
         ("pure_exploration_cadence", pure_exploration_cadence),
     ):
-        if (
-            cadence is not None
-            and (
-                isinstance(cadence, bool)
-                or cadence <= 0
-                or (np.isfinite(cadence) and int(cadence) != cadence)
-            )
+        if cadence is not None and (
+            isinstance(cadence, bool)
+            or cadence <= 0
+            or (np.isfinite(cadence) and int(cadence) != cadence)
         ):
             raise ValueError(f"{name} must be positive or None")
     if initial_model is None:
@@ -778,6 +879,7 @@ def _configured_regional_strategy(
     common_options: Mapping[str, object],
     route_options: Mapping[str, object],
 ) -> RegionalCandidateStrategy:
+    """Bind the requested regional sampler and its immutable options."""
     options = {**common_options, **route_options}
 
     def sample(
@@ -790,6 +892,28 @@ def _configured_regional_strategy(
         *,
         rng: np.random.Generator | None = None,
     ) -> FloatArray:
+        """Invoke the configured regional sampling function.
+
+        Parameters
+        ----------
+        model : SurrogateModel
+            Current fitted model.
+        design_space : Box
+            Candidate bounds.
+        measure_index : int
+            Zero-based selected response column.
+        lower_limit, upper_limit : object
+            Regional response bounds.
+        acquisition_parameters : object
+            Current acquisition state.
+        rng : numpy.random.Generator, optional
+            Generator controlling stochastic sampling.
+
+        Returns
+        -------
+        ndarray of shape (n_candidates, n_dimensions)
+            Candidate rows returned by the configured sampler.
+        """
         return np.asarray(
             function(
                 model,
@@ -808,6 +932,7 @@ def _configured_regional_strategy(
 
 
 def _logging_level(value: int | str | None) -> int | None:
+    """Normalize an optional logging-level value to the standard library representation."""
     if value is None:
         return None
     if isinstance(value, str):
@@ -822,6 +947,7 @@ def _logging_level(value: int | str | None) -> int | None:
 
 
 def _initial_region(value: Box | FloatArray | None, design_space: Box) -> Box:
+    """Resolve the bounded initial sampling region, growing an explicit region when requested."""
     if value is None:
         return design_space
     if isinstance(value, Box):
@@ -884,6 +1010,76 @@ def train_top_down_mapping(
     options are merged with route-specific options, with route-specific values
     taking precedence.  Backend-specific model and sampler keyword arguments
     therefore remain available without weakening type and shape validation.
+
+    Parameters
+    ----------
+    bottom_up_mapping : callable
+        Maps sample-major designs to performance and physical-feasibility data.
+    design_space_lower, design_space_upper : ndarray of shape (n_dimensions,)
+        Finite design bounds.
+    lower_limits, upper_limits : array_like, optional
+        Limits for the selected measure columns.
+    model_type : {"gaussian", "point-prediction"}
+        Native default model and regional sampling family.
+    initial_model : SurrogateModel, optional
+        Existing fitted model; suppresses initial bottom-up sampling.
+    model_factory : ConfigurableModelFactory, optional
+        Configured surrogate factory overriding the family selected by
+        ``model_type``.
+    model_options : mapping, optional
+        Keyword arguments forwarded to the selected model factory.
+    new_model_initial_region : Box or ndarray, optional
+        Initial-sampling box or ``(2, n_dimensions)`` lower/upper matrix.
+    new_model_initial_region_growth : float
+        Nonnegative fractional growth of the initial region within design bounds.
+    iterations, number_initial_evaluations : int
+        Active-learning iteration count and positive initial sample count.
+    measure_choice : {"performance", "physical_feasibility"} or int
+        Bottom-up response group or zero-based combined column to model.
+    individual_limit_cadence : int or float, optional
+        Positive iteration interval for cycling individual finite limits;
+        infinity or ``None`` disables that route.
+    pure_exploration_cadence : int or float, optional
+        Positive iteration interval for pure exploration; infinity or ``None``
+        disables that route.
+    acquisition_parameters_initial : object, optional
+        Initial acquisition state passed to both regional routes.
+    acquisition_parameters_update_function : callable, optional
+        Callback producing the next acquisition state after each iteration.
+    acquisition_parameters_update_options : mapping, optional
+        Keyword arguments forwarded to the acquisition-state update callback.
+    sampling_common_options : mapping, optional
+        Base options merged into both regional sampling calls.
+    sampling_limits_function : ConfigurableRegionalSamplingFunction, optional
+        Limit-boundary sampler overriding the model-family default.
+    sampling_limits_options : mapping, optional
+        Route-specific options overriding common options for limit sampling.
+    sampling_exploration_function : ConfigurableRegionalSamplingFunction, optional
+        Regional exploration sampler overriding the model-family default.
+    sampling_exploration_options : mapping, optional
+        Route-specific options overriding common options for exploration.
+    initial_sampling_function : BoxSamplingFunction, optional
+        Initial design sampler used when ``initial_model`` is absent.
+    initial_sampling_options : mapping, optional
+        Keyword arguments forwarded to ``initial_sampling_function``.
+    limit_strategy : CandidateStrategy, optional
+        Fully configured limit candidate strategy overriding the regional
+        sampling adapter.
+    exploration_strategy : CandidateStrategy, optional
+        Fully configured exploration candidate strategy overriding the regional
+        sampling adapter.
+    logging_level : int, str, or None
+        Standard logging level, ``"off"``, or ``None``.
+    logger : logging.Logger, optional
+        Destination logger.
+    rng : numpy.random.Generator, optional
+        Generator controlling every stochastic stage.
+
+    Returns
+    -------
+    TopDownActiveLearningResult
+        Model, full training data, enriched bottom-up traces, normalized options,
+        and the initial RNG state.
     """
 
     if (
@@ -920,12 +1116,31 @@ def train_top_down_mapping(
     factory_source = default_factory if model_factory is None else model_factory
 
     def configured_factory() -> SurrogateModel:
+        """Construct a surrogate using the mapping workflow configuration.
+
+        Returns
+        -------
+        SurrogateModel
+            New unfitted model from the selected factory and options.
+        """
         return factory_source(**options)
 
     evaluations: list[BottomUpEvaluation] = []
     use_performance = _use_performance(measure_choice)
 
     def evaluate(designs: FloatArray) -> FloatArray:
+        """Evaluate and record the selected bottom-up response group.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Designs passed to the bottom-up mapping.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_measures)
+            Selected performance or physical-feasibility measures.
+        """
         evaluation = _evaluate_bottom_up(bottom_up_mapping, designs)
         evaluations.append(evaluation)
         return _chosen_measure(evaluation, use_performance)
@@ -973,17 +1188,31 @@ def train_top_down_mapping(
         exploration_selector = exploration_strategy
 
     update_options = (
-        {} if acquisition_parameters_update_options is None
+        {}
+        if acquisition_parameters_update_options is None
         else dict(acquisition_parameters_update_options)
     )
     if acquisition_parameters_update_function is None:
         updater = None
     else:
+
         def updater(parameters: object, iteration: int) -> object:
+            """Update acquisition parameters with configured extra options.
+
+            Parameters
+            ----------
+            parameters : object
+                Current acquisition state.
+            iteration : int
+                One-based active-learning iteration number.
+
+            Returns
+            -------
+            object
+                Updated acquisition state returned by the user callback.
+            """
             assert acquisition_parameters_update_function is not None
-            return acquisition_parameters_update_function(
-                parameters, iteration, **update_options
-            )
+            return acquisition_parameters_update_function(parameters, iteration, **update_options)
 
     result = train_top_down(
         configured_factory,

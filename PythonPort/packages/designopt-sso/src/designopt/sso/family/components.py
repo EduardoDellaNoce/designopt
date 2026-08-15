@@ -1,4 +1,12 @@
-"""Shared-design search for component candidate regions.
+"""Shared-design search and grouping for component candidate regions.
+
+Product variants are compatible when their component candidate regions share
+a feasible design.  This module supplies continuous common-design searches,
+greedy/clique/random/score grouping policies, commonality validation, and
+exhaustive or metaheuristic family optimization.  Region and score arrays are
+variant major, component sequences retain caller order, and assignment/group
+indices use the zero-based canonical encoding of the package.  Search caches
+preserve both successful subproblems and failed supersets.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -52,7 +60,25 @@ def uniform_grouping_sampler(
     number_samples: int,
     rng: np.random.Generator,
 ) -> FloatArray:
-    """Draw uniform samples for random product-family grouping."""
+    """Draw uniform samples for random product-family grouping.
+
+    Parameters
+    ----------
+    lower_bounds : FloatArray
+        Lower limit, scalar or broadcast-compatible array.
+    upper_bounds : FloatArray
+        Upper limit, scalar or broadcast-compatible array.
+    number_samples : int
+        Number of independent designs to draw; determines the first dimension
+        of the returned sample-major array.
+    rng : np.random.Generator
+        Random generator whose state is advanced by stochastic operations.
+
+    Returns
+    -------
+    FloatArray
+        Uniform designs with shape ``(number_samples, n_variables)``.
+    """
 
     return rng.uniform(
         lower_bounds,
@@ -66,12 +92,41 @@ class CandidateRegion(Protocol):
     """Minimal geometry contract required by product-family algorithms."""
 
     @property
-    def lower_bounds(self) -> FloatArray: ...
+    def lower_bounds(self) -> FloatArray:
+        """Return the candidate region's lower design bounds.
+
+        Returns
+        -------
+        FloatArray
+            Lower bound for every decision variable in optimizer order.
+        """
+        ...
 
     @property
-    def upper_bounds(self) -> FloatArray: ...
+    def upper_bounds(self) -> FloatArray:
+        """Return the candidate region's upper design bounds.
 
-    def contains(self, designs: FloatArray) -> NDArray[np.bool_]: ...
+        Returns
+        -------
+        FloatArray
+            Upper bound for every decision variable in optimizer order.
+        """
+        ...
+
+    def contains(self, designs: FloatArray) -> NDArray[np.bool_]:
+        """Return a row-aligned mask of designs contained in the region.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Sample-major design values; rows index candidate designs.
+
+        Returns
+        -------
+        NDArray[np.bool_]
+            Boolean membership mask with one entry per design row.
+        """
+        ...
 
 
 class CommonDesignFinder(Protocol):
@@ -83,7 +138,35 @@ class CommonDesignFinder(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class CommonDesignOptions:
-    """Complete native-Python configuration for a shared-design search."""
+    """Complete native-Python configuration for a shared-design search.
+
+    Attributes
+    ----------
+    known_designs : FloatArray | None
+        Optional previously evaluated full-design rows used before optimization.
+    score_function : ScoreFunction | None
+        Optional callable returning one finite score per design row.
+    check_existing_samples : bool
+        Whether ``known_designs`` are tested before continuous optimization.
+    stop_when_existing_feasible : bool
+        Whether an already feasible known design ends the search.
+    check_score_optimization : bool
+        Whether continuous score optimization is attempted after known designs.
+    score_optimizer : Callable[..., OptimizationResult] | None
+        Optional bounded optimizer used for continuous common-design search.
+    score_optimizer_options : Mapping[str, object] | None
+        Keyword arguments forwarded to the score optimizer.
+    use_variant_score : bool
+        Whether each region's variant score replaces its ordinary score.
+    constraint_function : Callable[..., object] | None
+        Optional nonpositive-feasible constraint callable.
+    constraint_options : Mapping[str, object] | None
+        Keyword arguments forwarded to the constraint callable.
+    rng : np.random.Generator | None
+        Random generator used by stochastic operations.
+    maximum_iterations : int
+        Maximum continuous common-design optimization iterations.
+    """
 
     known_designs: FloatArray | None = None
     score_function: ScoreFunction | None = None
@@ -99,9 +182,27 @@ class CommonDesignOptions:
     maximum_iterations: int = 100
 
     def bind(self) -> CommonDesignFinder:
-        """Bind these options into a finder accepted by every grouping workflow."""
+        """Bind these options into a finder accepted by every grouping workflow.
+
+        Returns
+        -------
+        CommonDesignFinder
+            Callable with this assignment scheme fixed as its first argument.
+        """
 
         def finder(regions: Sequence[CandidateRegion]) -> CommonDesignResult:
+            """Invoke the configured common-design search for candidate regions.
+
+            Parameters
+            ----------
+            regions : Sequence[CandidateRegion]
+                Candidate regions in component order.
+
+            Returns
+            -------
+            CommonDesignResult
+                Callable that searches for a common design for supplied region indices.
+            """
             return _find_common_design_with_options(regions, self)
 
         return finder
@@ -109,7 +210,21 @@ class CommonDesignOptions:
 
 @dataclass(frozen=True, slots=True)
 class CliqueGroupingResult:
-    """Deterministic feasible-clique cover and its search evidence."""
+    """Deterministic feasible-clique cover and its search evidence.
+
+    Attributes
+    ----------
+    assignment : AssignmentScheme
+        Restricted-growth group label for every product variant.
+    designs : tuple[FloatArray, ...]
+        Sample-major array; rows index designs and columns follow domain order.
+    bounds : tuple[tuple[FloatArray, FloatArray], ...]
+        Immutable outer design bounds.
+    cache : SearchCache
+        Search cache shared across compatible subproblems.
+    diagnostics : SearchDiagnostics
+        Per-cut or per-search diagnostics retained in execution order.
+    """
 
     assignment: AssignmentScheme
     designs: tuple[FloatArray, ...]
@@ -129,13 +244,24 @@ class CliqueSelectionMethod(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class CliqueSearchOptions:
-    """Selection method and automatic problem-size thresholds."""
+    """Selection method and automatic problem-size thresholds.
+
+    Attributes
+    ----------
+    method : CliqueSelectionMethod
+        Requested grouping or search strategy name.
+    auto_repeat_search_maximum_variants : int
+        Nonnegative count controlling auto repeat search maximum variants.
+    auto_depth_level_maximum_variants : int
+        Nonnegative count controlling auto depth level maximum variants.
+    """
 
     method: CliqueSelectionMethod = CliqueSelectionMethod.AUTO
     auto_repeat_search_maximum_variants: int = 8
     auto_depth_level_maximum_variants: int = 30
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         for name, value in (
             (
                 "auto_repeat_search_maximum_variants",
@@ -149,7 +275,18 @@ class CliqueSearchOptions:
             raise ValueError("repeat-search threshold must not exceed depth-level threshold")
 
     def resolve(self, number_variants: int) -> CliqueSelectionMethod:
-        """Resolve ``AUTO`` to one of the explicit search methods."""
+        """Resolve ``AUTO`` to one of the explicit search methods.
+
+        Parameters
+        ----------
+        number_variants : int
+            Count or limit controlling number variants.
+
+        Returns
+        -------
+        CliqueSelectionMethod
+            Explicit clique-search method selected from the variant-count thresholds.
+        """
 
         if self.method is not CliqueSelectionMethod.AUTO:
             return self.method
@@ -162,12 +299,21 @@ class CliqueSearchOptions:
 
 @dataclass(frozen=True, slots=True)
 class RandomGroupingOptions:
-    """Options for random maximum-coverage component grouping."""
+    """Options for random maximum-coverage component grouping.
+
+    Attributes
+    ----------
+    number_samples : int
+        Number of random designs sampled per grouping attempt.
+    maximum_sampling_attempts : int
+        Maximum resampling attempts before grouping terminates.
+    """
 
     number_samples: int = 10_000
     maximum_sampling_attempts: int = 5
 
     def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
         for name, value in (
             ("number_samples", self.number_samples),
             ("maximum_sampling_attempts", self.maximum_sampling_attempts),
@@ -185,7 +331,23 @@ class ScoreGroupingMethod(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class CommonalityValidationResult:
-    """Feasible and explicitly failed partial commonality patterns."""
+    """Feasible and explicitly failed partial commonality patterns.
+
+    Attributes
+    ----------
+    patterns : NDArray[np.bool_]
+        Canonical commonality/group-membership data.
+    designs : FloatArray
+        Sample-major array; rows index designs and columns follow domain order.
+    lower_bounds : FloatArray
+        Lower limit, scalar or aligned by variable/requirement.
+    upper_bounds : FloatArray
+        Upper limit, scalar or aligned by variable/requirement.
+    failed_patterns : NDArray[np.bool_]
+        Canonical commonality/group-membership data.
+    cache : SearchCache
+        Search cache shared across compatible subproblems.
+    """
 
     patterns: NDArray[np.bool_]
     designs: FloatArray
@@ -196,7 +358,18 @@ class CommonalityValidationResult:
 
 
 def common_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray, FloatArray] | None:
-    """Return the axis-aligned intersection of region bounds."""
+    """Return the axis-aligned intersection of region bounds.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray] | None
+        Intersection box shared by all selected candidate regions.
+    """
     if not regions:
         raise ValueError("at least one candidate region is required")
     bounds = [_region_bounds(region) for region in regions]
@@ -208,7 +381,18 @@ def common_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray, Float
 
 
 def all_inclusive_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray, FloatArray]:
-    """Return the smallest axis-aligned box containing every region bound."""
+    """Return the smallest axis-aligned box containing every region bound.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Smallest box enclosing all selected candidate regions.
+    """
     if not regions:
         raise ValueError("at least one candidate region is required")
     return (
@@ -238,6 +422,40 @@ def find_common_design(
     Existing active/definition samples are pooled and ranked by their worst
     region score before the optional continuous score search.  Callback option
     mappings are expanded as keyword arguments.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    known_designs : FloatArray | None
+        Optional previously evaluated full-design rows used before optimization.
+    score_function : ScoreFunction | None
+        Scalar or row-aligned score values used for ranking.
+    check_existing_samples : bool
+        Sample data or sampling control in sample-major convention.
+    stop_when_existing_feasible : bool
+        Whether an already feasible known design ends the search.
+    check_score_optimization : bool
+        Scalar or row-aligned score values used for ranking.
+    score_optimizer : Callable[..., OptimizationResult] | None
+        Scalar or row-aligned score values used for ranking.
+    score_optimizer_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``score_optimizer``.
+    use_variant_score : bool
+        Whether to convert per-region deficits to the standard variant score.
+    constraint_function : Callable[..., object] | None
+        Optional nonpositive-feasible constraint callable.
+    constraint_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``constraint_function``.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+    maximum_iterations : int
+        Count or limit controlling maximum iterations.
+
+    Returns
+    -------
+    CommonDesignResult
+        Common-design search result for the selected region indices.
     """
 
     if not regions:
@@ -258,6 +476,18 @@ def find_common_design(
     best_score = np.inf
 
     def feasibility(designs: FloatArray) -> NDArray[np.bool_]:
+        """Return the Boolean feasibility mask for candidate designs.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Sample-major design values; rows index candidate designs.
+
+        Returns
+        -------
+        NDArray[np.bool_]
+            Whether the candidate design satisfies every selected region.
+        """
         matrix = np.atleast_2d(np.asarray(designs, dtype=np.float64))
         return np.all(
             np.column_stack([_region_classification(region, matrix)[0] for region in regions]),
@@ -308,13 +538,25 @@ def find_common_design(
             upper,
         )
 
-    initial_design = (lower + upper) / 2 if best_design is None else np.clip(
-        best_design, lower, upper
+    initial_design = (
+        (lower + upper) / 2 if best_design is None else np.clip(best_design, lower, upper)
     )
 
     if score_function is None:
 
         def objective(design: FloatArray) -> float:
+            """Return built-in cumulative region score for one design.
+
+            Parameters
+            ----------
+            design : FloatArray
+                One candidate design vector.
+
+            Returns
+            -------
+            float
+                Scalar cumulative component score for ``design``.
+            """
             nonlocal evaluations
             evaluations += 1
             return float(
@@ -327,6 +569,18 @@ def find_common_design(
     else:
 
         def objective(design: FloatArray) -> float:
+            """Return the validated custom score for one design.
+
+            Parameters
+            ----------
+            design : FloatArray
+                One candidate design vector.
+
+            Returns
+            -------
+            float
+                Finite scalar produced by the user-supplied score function.
+            """
             nonlocal evaluations
             evaluations += 1
             values = np.asarray(score_function(np.atleast_2d(design)), dtype=np.float64)
@@ -338,6 +592,18 @@ def find_common_design(
     constraint_kwargs = dict(constraint_options or {})
 
     def constraint(design: FloatArray) -> FloatArray:
+        """Return optimizer constraint values for one candidate design.
+
+        Parameters
+        ----------
+        design : FloatArray
+            One candidate design vector.
+
+        Returns
+        -------
+        FloatArray
+            Constraint values using the package's nonpositive-feasibility convention.
+        """
         if constraint_function is None:
             return np.empty(0, dtype=np.float64)
         return _constraint_values(constraint_function(design, **constraint_kwargs))
@@ -347,11 +613,21 @@ def find_common_design(
         optimizer_kwargs = dict(score_optimizer_options or {})
         optimizer_kwargs.setdefault("maxiter", maximum_iterations)
         optimizer_kwargs.setdefault("polish", True)
-        optimizer_kwargs.setdefault(
-            "seed", int(generator.integers(0, np.iinfo(np.uint32).max))
-        )
+        optimizer_kwargs.setdefault("seed", int(generator.integers(0, np.iinfo(np.uint32).max)))
 
         def penalized_objective(design: FloatArray) -> float:
+            """Add a quadratic exterior penalty to violated constraints.
+
+            Parameters
+            ----------
+            design : FloatArray
+                One candidate design vector.
+
+            Returns
+            -------
+            float
+                Objective plus a quadratic penalty for positive constraint violations.
+            """
             value = objective(design)
             violations = constraint(design)
             if violations.size:
@@ -406,6 +682,20 @@ def greedy_compatible_groups(
 
     Pairwise compatibility alone is insufficient for nonconvex regions, so
     every proposed group is verified with :func:`find_common_design`.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
+        Scalar or row-aligned score values used for ranking.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+
+    Returns
+    -------
+    tuple[AssignmentScheme, tuple[FloatArray, ...]]
+        Canonical variant assignment and one feasible common design per group.
     """
     result = clique_compatible_groups(
         regions,
@@ -430,18 +720,38 @@ def clique_compatible_groups(
     Pairwise compatibility builds the graph. A maximum-degree seed and stable
     candidate ordering produce a greedy clique; if its complete intersection
     is infeasible, subsets are tried in descending size and lexical order.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
+        Scalar or row-aligned score values used for ranking.
+    common_design_finder : CommonDesignFinder | None
+        Callable used by ``clique_compatible_groups`` for common design finder operations.
+    common_design_options : CommonDesignOptions | None
+        Native common-design search configuration; mutually exclusive with
+        ``common_design_finder``.
+    cache : SearchCache | None
+        Search cache shared across compatible subproblems.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+    options : CliqueSearchOptions | None
+        Clique selection method and variant-count thresholds used to resolve
+        automatic repeat, depth-level, or pure-backtracking search.
+
+    Returns
+    -------
+    CliqueGroupingResult
+        Clique-cover assignment, common designs and bounds, cache, and diagnostics.
     """
 
     if common_design_finder is not None and common_design_options is not None:
         raise ValueError("provide common_design_finder or common_design_options, not both")
     if score_function_factory is not None and common_design_options is not None:
-        raise ValueError(
-            "score_function_factory cannot be combined with common_design_options"
-        )
+        raise ValueError("score_function_factory cannot be combined with common_design_options")
     configured_finder = (
-        common_design_options.bind()
-        if common_design_options is not None
-        else common_design_finder
+        common_design_options.bind() if common_design_options is not None else common_design_finder
     )
     started = perf_counter()
     settings = options or CliqueSearchOptions()
@@ -535,6 +845,25 @@ def random_compatible_groups(
 
     Ties in coverage are resolved by the most frequently observed membership
     pattern and then by the smallest worst candidate-region score.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    options : RandomGroupingOptions | None
+        Samples per coverage attempt and maximum number of resampling attempts
+        allowed for each remaining variant set.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+    sampler : GroupingSampler
+        Sample data or sampling control in sample-major convention.
+    sampler_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``sampler``.
+
+    Returns
+    -------
+    CliqueGroupingResult
+        Sample-derived grouping, selected common designs and bounds, and diagnostics.
     """
 
     if not regions:
@@ -640,6 +969,29 @@ def score_compatible_groups(
     The native exhaustive subset search remains the reliable default.  Select
     :attr:`ScoreGroupingMethod.WORST_INCOMPATIBLE_REMOVAL` for the heuristic that
     removes the worst incompatible variant after each failed search.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    method : ScoreGroupingMethod
+        Requested grouping or search strategy name.
+    common_design_finder : CommonDesignFinder | None
+        Callable used by ``score_compatible_groups`` for common design finder operations.
+    common_design_options : CommonDesignOptions | None
+        Native common-design search configuration; mutually exclusive with
+        ``common_design_finder``.
+    score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
+        Scalar or row-aligned score values used for ranking.
+    cache : SearchCache | None
+        Search cache shared across compatible subproblems.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+
+    Returns
+    -------
+    CliqueGroupingResult
+        Grouping returned by the selected score-guided method.
     """
 
     try:
@@ -675,6 +1027,27 @@ def exhaustive_score_compatible_groups(
     Equal-size feasible subsets are ordered lexicographically for
     reproducibility.  This is the improved native algorithm and avoids the
     documented unreliable worst-member deletion rule of the score heuristic.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    common_design_finder : CommonDesignFinder | None
+        Callable used by ``exhaustive_score_compatible_groups`` for common design finder operations.
+    common_design_options : CommonDesignOptions | None
+        Native common-design search configuration; mutually exclusive with
+        ``common_design_finder``.
+    score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
+        Scalar or row-aligned score values used for ranking.
+    cache : SearchCache | None
+        Search cache shared across compatible subproblems.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+
+    Returns
+    -------
+    CliqueGroupingResult
+        Exhaustive maximum-feasible-subset grouping with cached search evidence.
     """
 
     if common_design_finder is not None and common_design_options is not None:
@@ -755,6 +1128,27 @@ def worst_incompatible_score_groups(
     This removal heuristic is unreliable.  It uses local search results, proves
     no optimality, and can give incorrect or suboptimal groupings.  Prefer
     :func:`exhaustive_score_compatible_groups`.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    common_design_finder : CommonDesignFinder | None
+        Callable used by ``worst_incompatible_score_groups`` for common design finder operations.
+    common_design_options : CommonDesignOptions | None
+        Native common-design search configuration; mutually exclusive with
+        ``common_design_finder``.
+    score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
+        Scalar or row-aligned score values used for ranking.
+    cache : SearchCache | None
+        Search cache shared across compatible subproblems.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+
+    Returns
+    -------
+    CliqueGroupingResult
+        Heuristic grouping, selected common designs and bounds, and diagnostics.
     """
 
     if common_design_finder is not None and common_design_options is not None:
@@ -765,9 +1159,7 @@ def worst_incompatible_score_groups(
             "put a fixed score_function in the option mapping instead"
         )
     configured_finder = (
-        common_design_options.bind()
-        if common_design_options is not None
-        else common_design_finder
+        common_design_options.bind() if common_design_options is not None else common_design_finder
     )
     if not regions:
         working_cache = cache if cache is not None else SearchCache()
@@ -798,9 +1190,7 @@ def worst_incompatible_score_groups(
             if len(selected) == 1:
                 lower, upper = _region_bounds(regions[selected[0]])
                 design = (
-                    common.design.copy()
-                    if common.design is not None
-                    else (lower + upper) / 2.0
+                    common.design.copy() if common.design is not None else (lower + upper) / 2.0
                 )
                 common = CommonDesignResult(True, design, 0.0, common.evaluations, lower, upper)
                 working_cache.diagnostics.singleton_fallbacks += 1
@@ -812,9 +1202,9 @@ def worst_incompatible_score_groups(
                 best_design = common.design
             individual_scores = np.asarray(
                 [
-                    _region_classification(
-                        region=regions[index], designs=best_design[None, :]
-                    )[1][0]
+                    _region_classification(region=regions[index], designs=best_design[None, :])[1][
+                        0
+                    ]
                     for index in selected
                 ],
                 dtype=np.float64,
@@ -847,6 +1237,20 @@ def component_cumulative_score(
     With ``use_variant_score=True``, individual region scores are interpreted
     as deficits and converted using the toolbox's standard good/bad scoring
     rule.  Otherwise the worst region score is returned directly.
+
+    Parameters
+    ----------
+    designs : object
+        Sample-major design values; rows index candidate designs.
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    use_variant_score : bool
+        Whether to use the standard variant-score transform; ``None`` selects the default.
+
+    Returns
+    -------
+    FloatArray
+        One cumulative score per design row.
     """
 
     matrix = np.asarray(designs, dtype=np.float64)
@@ -872,18 +1276,36 @@ def validate_component_commonality(
     cache: SearchCache | None = None,
     rng: np.random.Generator | None = None,
 ) -> CommonalityValidationResult:
-    """Evaluate partial commonality patterns level by level with pruning."""
+    """Evaluate partial commonality patterns level by level with pruning.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    common_design_finder : CommonDesignFinder | None
+        Callable used by ``validate_component_commonality`` for common design finder operations.
+    common_design_options : CommonDesignOptions | None
+        Native common-design search configuration; mutually exclusive with
+        ``common_design_finder``.
+    score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
+        Scalar or row-aligned score values used for ranking.
+    cache : SearchCache | None
+        Search cache shared across compatible subproblems.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+
+    Returns
+    -------
+    CommonalityValidationResult
+        Valid and failed sharing patterns, feasible designs and bounds, and cache.
+    """
 
     if common_design_finder is not None and common_design_options is not None:
         raise ValueError("provide common_design_finder or common_design_options, not both")
     if score_function_factory is not None and common_design_options is not None:
-        raise ValueError(
-            "score_function_factory cannot be combined with common_design_options"
-        )
+        raise ValueError("score_function_factory cannot be combined with common_design_options")
     configured_finder = (
-        common_design_options.bind()
-        if common_design_options is not None
-        else common_design_finder
+        common_design_options.bind() if common_design_options is not None else common_design_finder
     )
     if not regions:
         working_cache = cache if cache is not None else SearchCache()
@@ -956,7 +1378,28 @@ def component_product_family_constraints(
     constraint_options: Mapping[str, object] | None = None,
     use_variant_score: bool = True,
 ) -> FloatArray:
-    """Build component-region and optional user inequality constraints."""
+    """Build component-region and optional user inequality constraints.
+
+    Parameters
+    ----------
+    designs : object
+        Sample-major design values; rows index candidate designs.
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    assignment : AssignmentScheme
+        Restricted-growth assignment selecting a region group for each variant.
+    constraint_function : VariantConstraint | None
+        Optional nonpositive-feasible constraint callable.
+    constraint_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``constraint_function``.
+    use_variant_score : bool
+        Whether region membership uses the standard variant-score transform.
+
+    Returns
+    -------
+    FloatArray
+        Nonpositive-feasible constraint matrix aligned with ``designs``.
+    """
 
     values = np.asarray(designs, dtype=np.float64)
     if values.ndim == 1:
@@ -1013,13 +1456,9 @@ def optimize_component_product_family_exhaustive(
     commonality_optimizer: Callable[..., OptimizationResult] | None = None,
     commonality_optimizer_options: Mapping[str, object] | None = None,
     cache: SearchCache | None = None,
-    subproblem_optimization_cache: MutableMapping[
-        tuple[int, ...], OptimizationResult
-    ]
+    subproblem_optimization_cache: MutableMapping[tuple[int, ...], OptimizationResult]
     | None = None,
-    partial_commonality_pattern_cache: MutableMapping[
-        tuple[int, ...], CommonDesignResult
-    ]
+    partial_commonality_pattern_cache: MutableMapping[tuple[int, ...], CommonDesignResult]
     | None = None,
     rng: np.random.Generator | None = None,
 ) -> ExhaustiveFamilyResult:
@@ -1028,6 +1467,50 @@ def optimize_component_product_family_exhaustive(
     The continuous cost solver and commonality-search solver have independent
     callbacks and option mappings.  The two cache mappings can likewise be
     supplied independently for reuse across related searches.
+
+    Parameters
+    ----------
+    cost_function : FamilyCostFunction
+        Callable that scores each continuous design and discrete assignment.
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
+        Bounded B-space optimization strategy.
+    optimizer_options : Mapping[str, object] | None
+        Keyword options forwarded only to the continuous family optimizer.
+    assignment_schemes : Sequence[AssignmentScheme] | None
+        Schemes to optimize in caller order; ``None`` enumerates every scheme.
+    assignment_bounds : Sequence[tuple[object, object]] | None
+        Optional lower/upper continuous bounds aligned with ``assignment_schemes``.
+    initial_designs : Sequence[object] | None
+        Design-variable values in the package's sample-major convention for initial designs.
+    constraint_function : VariantConstraint | None
+        Optional nonpositive-feasible constraint callable.
+    constraint_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``constraint_function``.
+    use_variant_score : bool | None
+        Whether to use the standard variant-score transform; ``None`` selects the default.
+    common_design_finder : CommonDesignFinder | None
+        Optional callable that finds a design shared by selected regions.
+    common_design_options : CommonDesignOptions | None
+        Native common-design search settings used to validate assignments.
+    commonality_optimizer : Callable[..., OptimizationResult] | None
+        Optional continuous optimizer used only for common-design searches.
+    commonality_optimizer_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``commonality_optimizer``.
+    cache : SearchCache | None
+        Search cache shared across compatible subproblems.
+    subproblem_optimization_cache : MutableMapping[tuple[int, ...], OptimizationResult] | None
+        Mutable cache of subproblem optimization cache reused across subproblems.
+    partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
+        Reusable common-design results keyed by sorted region-index tuples.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+
+    Returns
+    -------
+    ExhaustiveFamilyResult
+        Optimization result including the best design and retained diagnostics.
     """
 
     if not regions:
@@ -1052,27 +1535,21 @@ def optimize_component_product_family_exhaustive(
         constraint_function
         if constraint_function is not None
         else (
-            common_design_options.constraint_function
-            if common_design_options is not None
-            else None
+            common_design_options.constraint_function if common_design_options is not None else None
         )
     )
     active_constraint_options = (
         constraint_options
         if constraint_options is not None
         else (
-            common_design_options.constraint_options
-            if common_design_options is not None
-            else None
+            common_design_options.constraint_options if common_design_options is not None else None
         )
     )
     active_variant_score = (
         use_variant_score
         if use_variant_score is not None
         else (
-            common_design_options.use_variant_score
-            if common_design_options is not None
-            else True
+            common_design_options.use_variant_score if common_design_options is not None else True
         )
     )
     configured_finder = _configured_subproblem_finder(
@@ -1103,9 +1580,7 @@ def optimize_component_product_family_exhaustive(
                 precomputed_bounds=(
                     None if assignment_bounds is None else assignment_bounds[index]
                 ),
-                precomputed_initial=(
-                    None if initial_designs is None else initial_designs[index]
-                ),
+                precomputed_initial=(None if initial_designs is None else initial_designs[index]),
             ),
         )
         for index, assignment in enumerate(schemes)
@@ -1131,13 +1606,9 @@ def optimize_component_product_family_metaheuristic(
     commonality_optimizer: Callable[..., OptimizationResult] | None = None,
     commonality_optimizer_options: Mapping[str, object] | None = None,
     cache: SearchCache | None = None,
-    subproblem_optimization_cache: MutableMapping[
-        tuple[int, ...], OptimizationResult
-    ]
+    subproblem_optimization_cache: MutableMapping[tuple[int, ...], OptimizationResult]
     | None = None,
-    partial_commonality_pattern_cache: MutableMapping[
-        tuple[int, ...], CommonDesignResult
-    ]
+    partial_commonality_pattern_cache: MutableMapping[tuple[int, ...], CommonDesignResult]
     | None = None,
     rng: np.random.Generator | None = None,
 ) -> MetaheuristicFamilyResult:
@@ -1147,6 +1618,48 @@ def optimize_component_product_family_metaheuristic(
     defaults of ten candidates and one hundred generations.
     Injected three-argument metaheuristics remain fully supported; a mapping
     in ``metaheuristic_options`` is expanded as keyword arguments for them.
+
+    Parameters
+    ----------
+    cost_function : FamilyCostFunction
+        Callable that scores each continuous design and discrete assignment.
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    metaheuristic : object
+        Assignment-search object or callable used to explore discrete schemes.
+    metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
+        Native genetic options or keywords for an injected assignment solver.
+    optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
+        Bounded B-space optimization strategy.
+    optimizer_options : Mapping[str, object] | None
+        Keyword options forwarded only to the continuous family optimizer.
+    constraint_function : VariantConstraint | None
+        Optional nonpositive-feasible constraint callable.
+    constraint_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``constraint_function``.
+    use_variant_score : bool | None
+        Whether to use the standard variant-score transform; ``None`` selects the default.
+    common_design_finder : CommonDesignFinder | None
+        Optional callable that finds a design shared by selected regions.
+    common_design_options : CommonDesignOptions | None
+        Native common-design search settings used to validate assignments.
+    commonality_optimizer : Callable[..., OptimizationResult] | None
+        Optional continuous optimizer used only for common-design searches.
+    commonality_optimizer_options : Mapping[str, object] | None
+        Keyword options forwarded only to ``commonality_optimizer``.
+    cache : SearchCache | None
+        Search cache shared across compatible subproblems.
+    subproblem_optimization_cache : MutableMapping[tuple[int, ...], OptimizationResult] | None
+        Mutable cache of subproblem optimization cache reused across subproblems.
+    partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
+        Reusable common-design results keyed by sorted region-index tuples.
+    rng : np.random.Generator | None
+        Random generator whose state is advanced by stochastic operations.
+
+    Returns
+    -------
+    MetaheuristicFamilyResult
+        Optimization result including the best design and retained diagnostics.
     """
 
     if not regions:
@@ -1162,27 +1675,21 @@ def optimize_component_product_family_metaheuristic(
         constraint_function
         if constraint_function is not None
         else (
-            common_design_options.constraint_function
-            if common_design_options is not None
-            else None
+            common_design_options.constraint_function if common_design_options is not None else None
         )
     )
     active_constraint_options = (
         constraint_options
         if constraint_options is not None
         else (
-            common_design_options.constraint_options
-            if common_design_options is not None
-            else None
+            common_design_options.constraint_options if common_design_options is not None else None
         )
     )
     active_variant_score = (
         use_variant_score
         if use_variant_score is not None
         else (
-            common_design_options.use_variant_score
-            if common_design_options is not None
-            else True
+            common_design_options.use_variant_score if common_design_options is not None else True
         )
     )
     configured_finder = _configured_subproblem_finder(
@@ -1199,6 +1706,18 @@ def optimize_component_product_family_metaheuristic(
     upper = np.arange(1, len(regions), dtype=np.int64)
 
     def objective(values: NDArray[np.int64]) -> float:
+        """Return the scalar optimization objective for one candidate.
+
+        Parameters
+        ----------
+        values : NDArray[np.int64]
+            Candidate assignment chromosome using zero-based region indices.
+
+        Returns
+        -------
+        float
+            Finite scalar objective or penalized cost for the candidate.
+        """
         assignment = _assignment_from_metaheuristic(values, len(regions), lower, upper)
         result = _optimize_component_assignment(
             cost_function,
@@ -1221,9 +1740,7 @@ def optimize_component_product_family_metaheuristic(
         elif isinstance(metaheuristic_options, AssignmentGeneticOptions):
             genetic_options = metaheuristic_options
         else:
-            genetic_options = AssignmentGeneticOptions(
-                **cast(Any, dict(metaheuristic_options))
-            )
+            genetic_options = AssignmentGeneticOptions(**cast(Any, dict(metaheuristic_options)))
         outer_result = genetic_assignment_metaheuristic(
             objective,
             lower.copy(),
@@ -1289,6 +1806,7 @@ def _optimize_component_assignment(
     precomputed_bounds: tuple[object, object] | None = None,
     precomputed_initial: object | None = None,
 ) -> OptimizationResult:
+    """Optimize the internal component assignment subproblem."""
     if len(assignment.groups) != len(regions):
         raise ValueError("assignment width must match the number of product variants")
     cached = cache.get_subproblem(assignment)
@@ -1345,6 +1863,18 @@ def _optimize_component_assignment(
         raise ValueError("initial design must lie within the assignment bounds")
 
     def objective(design: FloatArray) -> float:
+        """Return the scalar optimization objective for one candidate.
+
+        Parameters
+        ----------
+        design : FloatArray
+            One candidate design vector.
+
+        Returns
+        -------
+        float
+            Finite scalar objective or penalized cost for the candidate.
+        """
         return float(cost_function(np.asarray(design, dtype=np.float64), assignment))
 
     constraint = _component_constraint(
@@ -1377,6 +1907,7 @@ def _run_bounded_optimizer(
     constraint: Callable[[FloatArray], FloatArray] | None,
     options: Mapping[str, object] | None,
 ) -> OptimizationResult:
+    """Run the internal bounded optimizer step."""
     configurable_optimizer = cast(Callable[..., OptimizationResult], optimizer)
     return configurable_optimizer(
         objective,
@@ -1393,19 +1924,16 @@ def _resolve_search_cache(
     subproblems: MutableMapping[tuple[int, ...], OptimizationResult] | None,
     commonality: MutableMapping[tuple[int, ...], CommonDesignResult] | None,
 ) -> SearchCache:
+    """Resolve search cache from explicit and default inputs."""
     if cache is None:
         return SearchCache(
             common_designs={} if commonality is None else commonality,
             subproblem_optimizations={} if subproblems is None else subproblems,
         )
     if subproblems is not None and subproblems is not cache.subproblem_optimizations:
-        raise ValueError(
-            "subproblem_optimization_cache must be the mapping owned by cache"
-        )
+        raise ValueError("subproblem_optimization_cache must be the mapping owned by cache")
     if commonality is not None and commonality is not cache.common_designs:
-        raise ValueError(
-            "partial_commonality_pattern_cache must be the mapping owned by cache"
-        )
+        raise ValueError("partial_commonality_pattern_cache must be the mapping owned by cache")
     return cache
 
 
@@ -1419,6 +1947,7 @@ def _configured_subproblem_finder(
     use_variant_score: bool,
     rng: np.random.Generator,
 ) -> CommonDesignFinder | None:
+    """Configure subproblem finder for the current workflow."""
     if finder is not None:
         if options is not None or optimizer is not None or optimizer_options is not None:
             raise ValueError(
@@ -1434,9 +1963,7 @@ def _configured_subproblem_finder(
         check_score_optimization=settings.check_score_optimization,
         score_optimizer=optimizer if optimizer is not None else settings.score_optimizer,
         score_optimizer_options=(
-            optimizer_options
-            if optimizer_options is not None
-            else settings.score_optimizer_options
+            optimizer_options if optimizer_options is not None else settings.score_optimizer_options
         ),
         use_variant_score=use_variant_score,
         constraint_function=constraint_function,
@@ -1455,6 +1982,7 @@ def _evaluate_common_pattern(
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
     rng: np.random.Generator,
 ) -> CommonDesignResult:
+    """Evaluate one internal candidate while preserving sample-major shape."""
     cached = cache.get_common_design(members)
     if cached is not None:
         return cached
@@ -1496,6 +2024,7 @@ def _select_feasible_clique(
     rng: np.random.Generator,
     method: CliqueSelectionMethod,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
+    """Select feasible clique using validated indices or policy options."""
     if method is CliqueSelectionMethod.REPEAT_SEARCH:
         for size in range(len(remaining), 0, -1):
             for members in combinations(remaining, size):
@@ -1545,6 +2074,7 @@ def _greedy_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.bool_],
 ) -> tuple[int, ...]:
+    """Run the greedy clique clique-search strategy."""
     degrees = {index: int(np.sum(compatibility[index, list(remaining)])) for index in remaining}
     seed = min(remaining, key=lambda index: (-degrees[index], index))
     clique = [seed]
@@ -1567,6 +2097,7 @@ def _pure_backtracking_clique(
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
     rng: np.random.Generator,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
+    """Run the pure backtracking clique clique-search strategy."""
     clique = _greedy_clique(remaining, compatibility)
     while clique:
         result = _evaluate_common_pattern(
@@ -1597,6 +2128,7 @@ def _depth_level_clique(
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
     rng: np.random.Generator,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
+    """Run the depth level clique clique-search strategy."""
     clique = _greedy_clique(remaining, compatibility)
     seed = clique[0]
     alternatives = tuple(clique[1:])
@@ -1628,10 +2160,23 @@ def _component_constraint(
     constraint_options: Mapping[str, object] | None,
     use_variant_score: bool,
 ) -> Callable[[FloatArray], FloatArray]:
+    """Compute internal component constraint data."""
     dimension = _region_bounds(regions[0])[0].size
     constraint_kwargs = dict(constraint_options or {})
 
     def evaluate(design: FloatArray) -> FloatArray:
+        """Evaluate candidate data using the enclosing workflow contract.
+
+        Parameters
+        ----------
+        design : FloatArray
+            One candidate design vector.
+
+        Returns
+        -------
+        FloatArray
+            Region and user-constraint violations for every assignment group.
+        """
         values = np.asarray(design, dtype=np.float64).reshape(-1)
         if values.size != dimension * assignment.number_of_groups:
             raise ValueError("design width does not match assignment component variants")
@@ -1661,6 +2206,7 @@ def _validated_optimization_result(
     upper_bounds: FloatArray,
     constraint: Callable[[FloatArray], FloatArray],
 ) -> OptimizationResult:
+    """Validate an injected optimizer result before using its design and cost."""
     if result.design is None:
         return result
     design = result.design
@@ -1680,6 +2226,7 @@ def _assignment_from_metaheuristic(
     lower_bounds: NDArray[np.int64],
     upper_bounds: NDArray[np.int64],
 ) -> AssignmentScheme:
+    """Construct internal assignment from metaheuristic data."""
     raw = np.asarray(values)
     if raw.ndim != 1 or np.iscomplexobj(raw) or not np.all(np.isfinite(raw)):
         raise ValueError("metaheuristic assignments must be a finite real vector")
@@ -1700,6 +2247,7 @@ def _result_bounds(
     result: CommonDesignResult,
     regions: Sequence[CandidateRegion],
 ) -> tuple[FloatArray, FloatArray]:
+    """Extract bounds from an optimization result."""
     if result.lower_bounds is not None and result.upper_bounds is not None:
         return result.lower_bounds, result.upper_bounds
     bounds = common_bounds(regions)
@@ -1712,6 +2260,7 @@ def _find_common_design_with_options(
     regions: Sequence[CandidateRegion],
     options: CommonDesignOptions,
 ) -> CommonDesignResult:
+    """Find common design with options for the current candidate data."""
     return find_common_design(
         regions,
         known_designs=options.known_designs,
@@ -1733,6 +2282,7 @@ def _region_classification(
     region: CandidateRegion,
     designs: FloatArray,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
+    """Return normalized classification data for a candidate region."""
     candidate: Any = region
     if hasattr(candidate, "classify"):
         result = candidate.classify(designs)
@@ -1761,21 +2311,19 @@ def _region_classification(
 
 
 def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
+    """Construct or evaluate internal matrix data."""
     candidates = np.asarray(value, dtype=np.float64)
     if candidates.size == 0:
         return np.empty((0, dimension), dtype=np.float64)
     if candidates.ndim == 1:
         candidates = candidates[None, :]
-    if (
-        candidates.ndim != 2
-        or candidates.shape[1] != dimension
-        or np.any(~np.isfinite(candidates))
-    ):
+    if candidates.ndim != 2 or candidates.shape[1] != dimension or np.any(~np.isfinite(candidates)):
         raise ValueError(f"{name} must be a finite sample-major matrix")
     return candidates
 
 
 def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
+    """Construct or evaluate internal vector data."""
     vector = np.asarray(value, dtype=np.float64)
     if vector.ndim != 1 or vector.size != size or np.any(~np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector of length {size}")
@@ -1795,8 +2343,10 @@ def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatAr
             return samples
 
     definition = getattr(candidate, "definition", None)
-    if definition is not None and hasattr(definition, "samples") and hasattr(
-        definition, "is_inside"
+    if (
+        definition is not None
+        and hasattr(definition, "samples")
+        and hasattr(definition, "is_inside")
     ):
         samples = _candidate_matrix(definition.samples, dimension, "region definition samples")
         inside = np.asarray(definition.is_inside, dtype=np.bool_).reshape(-1)
@@ -1807,6 +2357,7 @@ def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatAr
 
 
 def _constraint_values(value: object) -> FloatArray:
+    """Build or evaluate internal optimizer constraints."""
     if isinstance(value, tuple):
         if len(value) != 2:
             raise ValueError("constraint tuple must contain inequality and equality values")
@@ -1821,6 +2372,7 @@ def _constraint_values(value: object) -> FloatArray:
 
 
 def _region_bounds(region: CandidateRegion) -> tuple[FloatArray, FloatArray]:
+    """Return normalized bounds data for a candidate region."""
     candidate: Any = region
     if hasattr(candidate, "lower_bounds") and hasattr(candidate, "upper_bounds"):
         lower = np.asarray(candidate.lower_bounds, dtype=np.float64)
@@ -1842,6 +2394,7 @@ def _region_bounds(region: CandidateRegion) -> tuple[FloatArray, FloatArray]:
 
 
 def _validate_regions(regions: Sequence[CandidateRegion]) -> None:
+    """Validate regions and raise on contract violations."""
     dimension: int | None = None
     for region in regions:
         lower, _ = _region_bounds(region)

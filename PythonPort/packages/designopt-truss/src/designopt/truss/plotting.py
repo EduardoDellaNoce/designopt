@@ -38,6 +38,7 @@ def _geometry(
     node_positions: object,
     connectivity: object,
 ) -> tuple[FloatArray, IntArray, FloatArray]:
+    """Validate 2-D/3-D nodes and connectivity and return element segments."""
     positions = as_samples(node_positions, name="node_positions")
     if positions.shape[1] not in (2, 3):
         raise ValueError("node_positions must have two or three columns")
@@ -75,6 +76,7 @@ def _segments(node_positions: object, connectivity: object) -> FloatArray:
 
 
 def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
+    """Require ordinary axes for 2-D geometry and ``Axes3D`` for 3-D geometry."""
     if dimension == 3 and not isinstance(axes, Axes3D):
         raise ValueError("three-dimensional node_positions require three-dimensional axes")
     if dimension == 2 and isinstance(axes, Axes3D):
@@ -88,6 +90,12 @@ def _line_widths(
     minimum_linewidth: float | None,
     maximum_linewidth: float,
 ) -> FloatArray:
+    """Map scalar or per-element areas linearly to display widths.
+
+    ``None`` or NaN minimum width anchors scaling at zero area and zero width;
+    an explicit minimum maps the smallest observed area to that width. Equal
+    areas always use ``maximum_linewidth``.
+    """
     raw_areas = np.asarray(cross_section_areas)
     if np.iscomplexobj(raw_areas):
         raise ValueError("cross_section_areas must contain finite nonnegative values")
@@ -125,6 +133,7 @@ def _line_widths(
 
 
 def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
+    """Merge artist mappings while canonicalizing common line-option aliases."""
     merged: dict[str, object] = {}
     for options in option_groups:
         if options is not None:
@@ -145,6 +154,7 @@ def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
 
 
 def _split_marker_options(options: dict[str, object]) -> tuple[dict[str, Any], dict[str, object]]:
+    """Separate scatter-marker properties from collection properties."""
     collection_options = {
         key: value for key, value in options.items() if key not in _MARKER_OPTION_NAMES
     }
@@ -157,6 +167,7 @@ def _make_collection(
     segments: FloatArray,
     options: dict[str, object],
 ) -> tuple[TrussLineCollection, dict[str, object]]:
+    """Create and add a 2-D or 3-D line collection for element segments."""
     collection_options, marker_options = _split_marker_options(options)
     if segments.shape[2] == 2:
         collection: TrussLineCollection = LineCollection(list(segments), **collection_options)
@@ -169,6 +180,7 @@ def _make_collection(
 
 
 def _marker_indices(number_endpoints: int, markevery: object) -> np.ndarray:
+    """Resolve Matplotlib-style marker selection to endpoint indices."""
     if markevery is None:
         return np.arange(number_endpoints, dtype=np.int64)
     if isinstance(markevery, (int, np.integer)) and not isinstance(markevery, (bool, np.bool_)):
@@ -203,6 +215,7 @@ def _add_markers(
     scalar_values: FloatArray | None = None,
     norm: Normalize | None = None,
 ) -> None:
+    """Render optional endpoint markers matching collection colors or values."""
     marker = marker_options.get("marker")
     if marker is None:
         return
@@ -255,6 +268,7 @@ def _add_markers(
 
 
 def _autoscale(axes: Axes, positions: FloatArray) -> None:
+    """Autoscale 2-D or 3-D axes to include all supplied positions."""
     if positions.shape[1] == 2:
         axes.update_datalim(positions)
         axes.autoscale_view()
@@ -268,6 +282,7 @@ def _add_bar_numbers(
     segments: FloatArray,
     options: ArtistOptions | None,
 ) -> None:
+    """Label one-based element numbers at segment midpoints."""
     text_options = cast(dict[str, Any], {"horizontalalignment": "center", **(options or {})})
     midpoints = np.mean(segments, axis=1)
     for element_index, midpoint in enumerate(midpoints, start=1):
@@ -296,6 +311,38 @@ def plot_truss_deformation(
 ) -> tuple[TrussLineCollection, TrussLineCollection | None]:
     """Plot an undeformed truss and its optionally scaled deformed geometry.
 
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two- or three-dimensional destination matching the node coordinates.
+    node_positions : array_like of shape (n_nodes, 2 or 3)
+        Undeformed finite node coordinates.
+    connectivity : array_like of shape (n_elements, 2)
+        Zero-based node pairs.
+    node_displacements : array_like, optional
+        Displacements matching ``node_positions``. Omission plots no deformed copy.
+    cross_section_areas : array_like, default=1.0
+        Nonnegative scalar or one value per element used for linewidth scaling.
+    deformation_scale : float, default=1.0
+        Finite multiplier applied to displacements.
+    minimum_linewidth, maximum_linewidth : float, optional
+        Nonnegative linewidth mapping bounds.
+    truss_options, undeformed_options, deformed_options : mapping, optional
+        Shared and geometry-specific collection/marker options.
+    show_bar_numbers : bool, default=False
+        Label one-based element indices at undeformed midpoints.
+    bar_number_options : mapping, optional
+        Keyword arguments forwarded to ``axes.text``.
+
+    Returns
+    -------
+    undeformed : LineCollection or Line3DCollection
+        Undeformed element collection.
+    deformed : LineCollection, Line3DCollection, or None
+        Deformed collection when displacements were supplied.
+
+    Notes
+    -----
     ``cross_section_areas`` may be scalar or contain one value per element.
     With no ``minimum_linewidth``, widths are scaled from an area/width origin
     of zero to the largest area and ``maximum_linewidth``.  Supplying a minimum
@@ -369,6 +416,32 @@ def plot_truss_element_response(
 ) -> TrussLineCollection:
     """Color two- or three-dimensional truss elements by scalar response.
 
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two- or three-dimensional destination.
+    node_positions, connectivity : array_like
+        Finite node coordinates and zero-based element node pairs.
+    element_response : array_like
+        One finite scalar per element used for colormapping.
+    cross_section_areas : array_like, default=1.0
+        Scalar or per-element values used for linewidths.
+    minimum_linewidth, maximum_linewidth : float, optional
+        Nonnegative linewidth scaling bounds.
+    plot_options : mapping, optional
+        Typed Matplotlib collection and marker properties.
+    show_colorbar : bool, default=True
+        Add a colorbar for the response scale.
+    **collection_options : object
+        Direct options taking precedence over ``plot_options``.
+
+    Returns
+    -------
+    LineCollection or Line3DCollection
+        Response-colored collection added to ``axes``.
+
+    Notes
+    -----
     ``plot_options`` is the typed mapping form of the Matplotlib collection
     options.  Direct keyword options from the original Python API remain
     supported and take precedence.  Linewidth options supplied in either map

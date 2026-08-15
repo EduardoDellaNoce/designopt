@@ -24,7 +24,40 @@ def plot_surrogate_boundary(
     interpolation_points: int = 100,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
-    """Plot a learned boundary with up to two free design dimensions."""
+    """Plot a learned boundary with up to two free design dimensions.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Axes modified by the plotted markers or contour.
+    model : SurrogateModel
+        Fitted model whose retained designs define the plotting bounds.
+    performance_limit : float
+        Predicted measure level to locate.
+    measure_index : int, default=0
+        Zero-based prediction column used for the boundary.
+    fixed_variables : array_like, optional
+        One value per design variable. NaN marks a free coordinate; exactly one
+        or two coordinates must be free. All coordinates are free when omitted.
+    interpolation_points : int, default=100
+        Number of grid coordinates along each free dimension; must be at least
+        two.
+    **artist_options : object
+        Keyword properties forwarded to :meth:`Axes.plot` in one dimension or
+        :meth:`Axes.contour` in two dimensions.
+
+    Returns
+    -------
+    tuple of matplotlib.artist.Artist
+        Created crossing-marker lines for one free dimension, or the child
+        artists of the two-dimensional contour set. The tuple can be empty when
+        the requested level is not crossed.
+
+    Notes
+    -----
+    The method modifies ``axes`` in place and does not extrapolate the grid
+    beyond the coordinate-wise extrema of the model's training designs.
+    """
     if model.design_samples is None:
         raise RuntimeError("the surrogate has not been fitted")
     if interpolation_points < 2:

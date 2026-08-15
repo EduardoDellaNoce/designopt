@@ -17,7 +17,12 @@ OdeFunction = Callable[..., object]
 
 
 class RungeKuttaMethod(StrEnum):
-    """Supported fixed-step explicit Runge--Kutta tableaus."""
+    """Supported fixed-step explicit Runge--Kutta tableaus.
+
+    Members range from first-order forward Euler through the fixed-step
+    fifth-order Dormand--Prince formula. No member performs adaptive step-size
+    control.
+    """
 
     FORWARD_EULER = "ForwardEuler"
     HEUN = "HeunMethod"
@@ -29,7 +34,23 @@ class RungeKuttaMethod(StrEnum):
 
     @classmethod
     def parse(cls, value: RungeKuttaMethod | str) -> RungeKuttaMethod:
-        """Parse case-insensitive method names."""
+        """Parse a method name.
+
+        Parameters
+        ----------
+        value : RungeKuttaMethod or str
+            Enum member or case-insensitive member value.
+
+        Returns
+        -------
+        RungeKuttaMethod
+            Normalized method.
+
+        Raises
+        ------
+        ValueError
+            If the name is unknown.
+        """
 
         if isinstance(value, cls):
             return value
@@ -41,7 +62,18 @@ class RungeKuttaMethod(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class OdeResult:
-    """Integrated state and optional auxiliary output trajectories."""
+    """Integrated state and optional auxiliary-output trajectories.
+
+    Parameters
+    ----------
+    times : numpy.ndarray
+        Evaluation times with shape ``(n_times,)``.
+    states : numpy.ndarray
+        State trajectory with shape ``(n_times, n_states)``.
+    outputs : numpy.ndarray, optional
+        Auxiliary trajectory with shape ``(n_times, n_outputs)`` when the ODE
+        returns ``(derivative, output)``; otherwise ``None``.
+    """
 
     times: FloatArray
     states: FloatArray
@@ -58,9 +90,40 @@ def integrate_runge_kutta(
 ) -> OdeResult:
     """Integrate an ODE at specified times with a fixed-step explicit tableau.
 
-    Arrays are Python-idiomatic and time-major: states are
-    ``(n_times, n_states)`` and external inputs are ``(n_times, n_inputs)``.
-    Inputs are held from the previous output time during every internal stage.
+    Parameters
+    ----------
+    ode_function : callable
+        Called as ``f(state, time)`` without external inputs or
+        ``f(state, input_value, time)`` otherwise. It must return one finite
+        derivative per state and may return ``(derivative, auxiliary_output)``.
+    time_values : array_like
+        Nonempty, finite, strictly increasing integration times.
+    initial_state : array_like
+        Nonempty finite initial-state vector.
+    external_input : array_like, optional
+        Time-major array with shape ``(n_times, n_inputs)``. A vector is
+        interpreted as one input channel.
+    method : RungeKuttaMethod or str, default=RungeKuttaMethod.FORWARD_EULER
+        Fixed explicit tableau used on every supplied time interval.
+
+    Returns
+    -------
+    OdeResult
+        Copies of the times, the time-major state trajectory, and an optional
+        time-major auxiliary-output trajectory.
+
+    Raises
+    ------
+    ValueError
+        If times, state, external input, derivatives, or auxiliary outputs have
+        invalid shapes or contain non-finite values, or if auxiliary output is
+        returned inconsistently.
+
+    Notes
+    -----
+    The method uses exactly the intervals in ``time_values``; it performs no
+    error estimation or adaptive refinement. External inputs are held at the
+    previous output-time value during all internal stages of an interval.
     """
 
     times = as_vector(time_values, name="time_values")
@@ -107,6 +170,7 @@ def _invoke(
     input_value: FloatArray | None,
     time: float,
 ) -> object:
+    """Call an ODE using its input-free or externally forced signature."""
     return function(state, time) if input_value is None else function(state, input_value, time)
 
 
@@ -117,6 +181,7 @@ def _derivative(
     time: float,
     n_state: int,
 ) -> FloatArray:
+    """Extract and validate the derivative returned for one Runge--Kutta stage."""
     value = _invoke(function, state, input_value, time)
     derivative = value[0] if isinstance(value, tuple) else value
     result = np.asarray(derivative, dtype=np.float64).reshape(-1)
@@ -131,6 +196,7 @@ def _auxiliary_trajectory(
     inputs: FloatArray | None,
     times: FloatArray,
 ) -> FloatArray | None:
+    """Evaluate a consistently shaped auxiliary output along the trajectory."""
     first = _invoke(function, states[0], None if inputs is None else inputs[0], float(times[0]))
     if not isinstance(first, tuple) or len(first) < 2:
         return None
@@ -156,6 +222,7 @@ def _auxiliary_trajectory(
 
 
 def _tableau(method: RungeKuttaMethod) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Return the explicit Butcher matrices ``(A, b, c)`` for ``method``."""
     if method is RungeKuttaMethod.FORWARD_EULER:
         return np.array([[0.0]]), np.array([1.0]), np.array([0.0])
     if method is RungeKuttaMethod.HEUN:

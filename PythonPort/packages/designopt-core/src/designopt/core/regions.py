@@ -20,7 +20,20 @@ RegionCriterion = Callable[[FloatArray], object]
 
 @dataclass(frozen=True, slots=True)
 class DesignSpaceGridData:
-    """Evaluation points, outputs, and optional function metadata for a grid."""
+    """Evaluation points, outputs, and metadata for a design-space grid.
+
+    Parameters
+    ----------
+    points_evaluated : numpy.ndarray
+        Full sample-major design matrix passed to the callback.
+    function_values : numpy.ndarray
+        Primary scalar output, kept as a one-column sample matrix.
+    secondary_function_values : numpy.ndarray, optional
+        Secondary scalar output (normally equality constraints), or an empty
+        matrix when that constraint channel is absent.
+    evaluation_data : object, optional
+        Uninterpreted auxiliary callback output.
+    """
 
     points_evaluated: FloatArray
     function_values: FloatArray
@@ -41,7 +54,39 @@ def compute_design_space_grid_value(
 ) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
     """Evaluate a callable on a structured one-, two-, or three-dimensional grid.
 
-    Objective and constraint option mappings are expanded as keyword arguments.
+    Parameters
+    ----------
+    function : callable
+        Vectorized objective, constraint, or general scalar callback.
+    design_space : Box
+        Axis-aligned bounds for the full design vector.
+    number_points : int or sequence of int, default=100
+        Positive grid count for each free dimension.
+    fixed_variables : array_like, optional
+        One value per design dimension. NaN marks a free dimension; finite
+        entries fix a dimension within its bounds. Exactly one to three
+        dimensions must remain free.
+    is_objective_function, is_constraint_function : bool, default=False
+        Interpret tuple outputs using the corresponding toolbox convention.
+    objective_options, constraint_options : mapping, optional
+        Keyword arguments expanded into the selected callback type.
+
+    Returns
+    -------
+    grid : numpy.ndarray or tuple of numpy.ndarray
+        Coordinate grids with the scalar output in the final axis. Constraints
+        return separate inequality and equality grids.
+    data : DesignSpaceGridData
+        Flattened evaluated points, raw sample-major outputs, and metadata.
+
+    Raises
+    ------
+    ValueError
+        If fixed variables, grid counts, callback rows, or scalar-output
+        requirements are invalid.
+
+    Notes
+    -----
     A single-output constraint is interpreted as inequalities with an empty
     equality channel.
     """
@@ -91,12 +136,24 @@ def compute_design_space_grid_value(
     else:
         primary_raw = raw
     primary = _grid_values(primary_raw, points.shape[0], "function values")
-    if primary.shape[1] != 1 or (
-        secondary is not None and secondary.shape[1] not in {0, 1}
-    ):
+    if primary.shape[1] != 1 or (secondary is not None and secondary.shape[1] not in {0, 1}):
         raise ValueError("grid visualization requires scalar primary and secondary outputs")
 
     def full_grid(values: FloatArray) -> FloatArray:
+        """Append one output channel to the structured coordinate grids.
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            Sample-major scalar channel with one row per grid point. An empty
+            second dimension requests coordinates without an output channel.
+
+        Returns
+        -------
+        numpy.ndarray
+            Structured grid whose final axis contains the free coordinates and,
+            when present, the scalar output values.
+        """
         grid_shape = grids[0].shape
         coordinates = [grid.reshape(grid_shape) for grid in grids]
         if values.shape[1] == 0:
@@ -115,6 +172,7 @@ def compute_design_space_grid_value(
 
 
 def _grid_values(value: object, count: int, name: str) -> FloatArray:
+    """Coerce a grid callback channel to one finite row per point."""
     values = np.asarray(value, dtype=np.float64)
     if values.ndim == 1:
         values = values[:, None]
@@ -130,7 +188,26 @@ def closest_points_with_different_labels(
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
 ) -> BoolArray:
-    """Mark samples nearest to at least one opposite-labeled sample."""
+    """Mark samples nearest to at least one opposite-labeled sample.
+
+    Parameters
+    ----------
+    samples : array_like
+        Finite sample-major points.
+    labels : array_like of bool
+        One binary class label per row.
+    metric : str, default="euclidean"
+        Distance metric understood by :func:`scipy.spatial.distance.cdist`.
+    distance_options : mapping, optional
+        Additional metric-specific keyword arguments.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean selection mask. For every point in each class, its nearest
+        point in the opposite class is marked. A single-class input returns an
+        all-false mask.
+    """
 
     points = as_samples(samples)
     label_array = _labels(labels, points.shape[0])
@@ -152,7 +229,27 @@ def boundary_samples(
     labels: object,
     metrics: Sequence[str] = ("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis"),
 ) -> BoolArray:
-    """Estimate a class boundary by combining nearest points under metrics."""
+    """Estimate a class boundary by combining several distance metrics.
+
+    Parameters
+    ----------
+    samples : array_like
+        Sample-major finite points.
+    labels : array_like of bool
+        One class label per row.
+    metrics : sequence of str
+        Distance metrics combined into the estimate.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean boundary-selection mask.
+
+    Returns a Boolean mask equal to the union of
+    :func:`closest_points_with_different_labels` selections for ``metrics``.
+    The defaults combine Euclidean, standardized Euclidean, city-block,
+    Chebyshev, and Mahalanobis distance.
+    """
 
     points = as_samples(samples)
     label_array = _labels(labels, points.shape[0])
@@ -168,12 +265,16 @@ def _distances(
     metric: str,
     options: Mapping[str, object] | None = None,
 ) -> FloatArray:
+    """Compute pairwise distances with stable defaults for scaled metrics.
+
+    Degenerate standardized variances are replaced by one. Mahalanobis
+    distance uses the pseudoinverse of the pooled covariance unless ``VI`` is
+    supplied. The historical spelling ``"chebychev"`` is accepted.
+    """
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
     supplied = dict(options or {})
     if normalized_metric == "seuclidean":
-        variance = np.asarray(
-            supplied.pop("V", np.var(np.vstack((first, second)), axis=0, ddof=1))
-        )
+        variance = np.asarray(supplied.pop("V", np.var(np.vstack((first, second)), axis=0, ddof=1)))
         variance[~np.isfinite(variance) | (variance <= 0.0)] = 1.0
         return np.asarray(
             cdist(first, second, metric="seuclidean", V=variance, **supplied),
@@ -202,7 +303,26 @@ def select_max_distance(
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
 ) -> IntArray:
-    """Greedily select query rows farthest from references and selections."""
+    """Greedily select query rows farthest from references and prior selections.
+
+    Parameters
+    ----------
+    reference, query : array_like
+        Sample-major point matrices with equal column counts. ``reference`` may
+        have zero rows.
+    n_select : int, optional
+        Number of query rows to select; defaults to all rows.
+    normalize_dimensions : bool, default=True
+        Translate and scale pooled points before measuring distances.
+    metric, distance_options : optional
+        SciPy distance name and keyword arguments.
+
+    Returns
+    -------
+    numpy.ndarray
+        Zero-based query-row indices in greedy selection order. Each chosen row
+        maximizes its minimum distance to references and earlier selections.
+    """
 
     query_points = as_samples(query)
     reference_points = as_samples(reference)
@@ -229,9 +349,9 @@ def select_max_distance(
     for index in range(count):
         chosen = int(np.argmax(distance))
         selected[index] = chosen
-        new_distance = _distances(
-            query_points, query_points[[chosen]], metric, distance_options
-        )[:, 0]
+        new_distance = _distances(query_points, query_points[[chosen]], metric, distance_options)[
+            :, 0
+        ]
         distance = np.minimum(distance, new_distance)
         distance[selected[: index + 1]] = -np.inf
     return selected
@@ -245,7 +365,27 @@ def sort_min_distance(
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
 ) -> tuple[IntArray, FloatArray]:
-    """Find the greedy nearest-neighbor path with smallest maximum segment."""
+    """Find a greedy nearest-neighbor path with a small worst segment.
+
+    Parameters
+    ----------
+    query : array_like
+        Sample-major points to order.
+    n_initial_points : int, optional
+        Number of leading rows to try as starting points. Values are clipped to
+        ``[1, n_samples]``; all rows are tried by default.
+    normalize_dimensions : bool, default=True
+        Normalize columns before distance calculation.
+    metric, distance_options : optional
+        SciPy distance name and keyword arguments.
+
+    Returns
+    -------
+    order : numpy.ndarray
+        Zero-based row order of the best greedy path.
+    path_distance : numpy.ndarray
+        Distance from the preceding row; the first entry is zero.
+    """
 
     points = as_samples(query)
     n_sample = points.shape[0]
@@ -291,7 +431,33 @@ def region_limit_line_search(
     first_search: str = "bracketing",
     tolerance: float | None = None,
 ) -> tuple[FloatArray, FloatArray | None]:
-    """Find the last inside and first outside steps along bounded rays."""
+    """Find the last same-state and first changed-state steps along bounded rays.
+
+    Parameters
+    ----------
+    region_criterion : callable or None
+        Vectorized predicate returning one Boolean per sample, optionally as the
+        first element of a tuple. ``None`` searches only for the box boundary.
+    initial_points, directions : array_like
+        Equally shaped matrices. Each row defines ``initial + step * direction``.
+    design_space : Box
+        Inclusive bounds containing all initial points.
+    max_iterations : int, default=20
+        Iteration budget for the initial search and binary refinement.
+    first_search : {"bracketing", "linear", "none"}, default="bracketing"
+        Strategy used to find a criterion-state change before bisection.
+    tolerance : float, optional
+        Positive absolute step-width stopping tolerance for bisection.
+
+    Returns
+    -------
+    inside_step : numpy.ndarray
+        Last step retaining the initial predicate state, or the box-boundary
+        step if no state change was found.
+    outside_step : numpy.ndarray or None
+        First step with a changed state. Rows without a change are NaN. ``None``
+        is returned when ``region_criterion`` is absent.
+    """
 
     initial = as_samples(initial_points)
     direction = as_samples(directions)
@@ -380,8 +546,27 @@ def grow_positive_label_region(
 ) -> tuple[FloatArray, BoolArray]:
     """Grow and shrink labeled samples radially around the positive centroid.
 
-    Labels for the expanded unique sample are assigned by normalized distance
-    to the nearest original positive point.
+    Parameters
+    ----------
+    samples : array_like
+        Original points inside ``design_space``.
+    labels : array_like of bool
+        One label per point; at least one must be true.
+    design_space : Box
+        Bounds used for direction scaling and clipping.
+    growth_rate : float
+        Nonnegative radial displacement and labeling radius in normalized box
+        coordinates.
+    metric : str, default="euclidean"
+        Distance metric for assigning labels to expanded points.
+
+    Returns
+    -------
+    expanded_samples : numpy.ndarray
+        Unique original, outward-grown, and inward-shrunk points.
+    expanded_labels : numpy.ndarray
+        Labels based on normalized distance to the nearest original positive
+        sample.
     """
 
     points = as_samples(samples)
@@ -418,6 +603,7 @@ def grow_positive_label_region(
 
 
 def _labels(value: object, size: int) -> BoolArray:
+    """Validate one Boolean label per sample."""
     labels = np.asarray(value)
     if labels.dtype != np.bool_ or labels.ndim != 1 or labels.size != size:
         raise ValueError("labels must be a boolean vector with one entry per sample")
@@ -425,6 +611,7 @@ def _labels(value: object, size: int) -> BoolArray:
 
 
 def _criterion_state(criterion: RegionCriterion, samples: FloatArray) -> BoolArray:
+    """Extract and validate a region predicate's primary Boolean state."""
     value = criterion(samples)
     if isinstance(value, tuple):
         value = value[0]
