@@ -24,17 +24,21 @@ points require the same practical explanations, even when they are omitted
 from the public API reference. Verify every documented statement against the
 Python implementation.
 
-From `PythonPort`, run the relevant Nox sessions or the equivalent commands:
+The Python workspace deliberately uses local verification scripts rather than
+GitHub Actions or GitLab CI. From `PythonPort`, prepare the locked environment
+and run the relevant local test script while editing:
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
-uv run pytest -q
-uv run ruff check .
-uv run mypy
-uv run lint-imports
-uv run mkdocs build --strict
-uv run nox -s isolated
+uv run python run_all_tests.py packages/designopt-core/tests
 ```
+
+Before requesting review, run `uv run python run_local_quality_checks.py` and
+inspect its JUnit and coverage output below `artifacts/`. Before a release or
+important handoff, run `uv run python run_pre_release_checks.py`; it composes
+the source, typing, dependency, documentation, isolation, wheel, test,
+and coverage gates that protect the whole workspace. Nox sessions remain
+available for focused isolation checks.
 
 Plot tests must use a noninteractive backend and close figures. Optional
 dependencies belong behind actionable import errors. New library source files

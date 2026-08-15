@@ -62,16 +62,54 @@ from designopt.point import Bounds, OptimizationProblem, solve
 from designopt.sso import BoxSsoOptions, optimize_box
 ```
 
-## Development
+## Local verification without hosted CI
+
+The Python workspace is verified with scripts run
+from a local checkout. It does not use GitHub Actions or GitLab CI. Prepare the
+locked development environment once with:
 
 ```shell
-uv run pytest -q
-uv run ruff check .
-uv run mypy
-uv run lint-imports
-uv run mkdocs build --strict
-uv run nox
+uv sync --locked --all-packages --group dev --group docs
 ```
+
+During development, run the complete test suite or pass one or more
+PythonPort-relative test paths:
+
+```shell
+uv run python run_all_tests.py
+uv run python run_all_tests.py packages/designopt-core/tests
+```
+
+Create the local equivalents of hosted test artifacts with:
+
+```shell
+uv run python run_local_quality_checks.py
+```
+
+This command enforces the 75% branch-coverage threshold configured in
+`pyproject.toml` and writes:
+
+- `artifacts/test-results.xml`
+- `artifacts/coverage.xml`
+- `artifacts/coverage/index.html`
+
+Before a release or important handoff, run the composed local gate:
+
+```shell
+uv run python run_pre_release_checks.py
+```
+
+It checks the lock file, Ruff, strict mypy, package dependency contracts,
+strict documentation, each distribution in
+dependency isolation, built-wheel imports, the complete test suite, and branch
+coverage. Results and environment information are saved in
+`artifacts/pre-release/pre-release-report.json`; JUnit and coverage artifacts
+are written beside that report. The report is also updated after a failed
+stage, so a local failure remains diagnosable.
+
+Individual isolated checks remain available as Nox sessions, for example
+`uv run nox -s isolated`, `uv run nox -s package`, and
+`uv run nox -s lint types docs`.
 
 Deterministic behavior is checked with tolerances. Stochastic behavior is
 checked through invariants, reproducibility with explicit seeds, and

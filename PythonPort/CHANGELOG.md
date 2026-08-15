@@ -46,9 +46,10 @@
   and run-archive console capture.
 - Added nine Python tutorials, vectorized benchmark functions, automated
   behavioral tests, and executable architecture/typing/license checks.
-- Added executable examples, a locked optional/development dependency
-  graph, GitLab validation on Python 3.12--3.14, a 75% branch-coverage gate, wheel
-  verification.
+- Added executable examples, a locked optional/development dependency graph,
+  locally executed test/quality/pre-release scripts, a 75% branch-coverage
+  gate, and isolated-package and wheel verification. The workspace intentionally
+  has no GitHub or GitLab CI configuration.
 - Completed all 50 benchmark functions and added engineering,
   quadrotor, truss-design, and consolidated point-optimization applications.
 - Added exact line-search/Pareto behavior, complete result/progress plotting,

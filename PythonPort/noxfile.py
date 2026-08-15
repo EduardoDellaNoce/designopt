@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 
 import nox
+
+nox.options.default_venv_backend = "uv"
 
 PACKAGE_INSTALLS: dict[str, tuple[str, ...]] = {
     "core": ("packages/designopt-core[all]",),
@@ -42,6 +45,15 @@ WORKSPACE_INSTALLS = (
     "apps/designopt-xray",
 )
 
+WHEEL_IMPORTS = (
+    "designopt.core",
+    "designopt.point",
+    "designopt.surrogate",
+    "designopt.sso",
+    "designopt.truss",
+    "designopt_xray",
+)
+
 
 def _install_editable(session: nox.Session, packages: Sequence[str]) -> None:
     """Install local distributions into a Nox environment in editable mode.
@@ -57,6 +69,12 @@ def _install_editable(session: nox.Session, packages: Sequence[str]) -> None:
 
     for package in packages:
         session.install("-e", package)
+
+
+def _wheel_import_statement() -> str:
+    """Return a Python smoke statement importing every built distribution."""
+
+    return "; ".join(f"import {module}" for module in WHEEL_IMPORTS)
 
 
 @nox.session
@@ -168,3 +186,39 @@ def docs(session: nox.Session) -> None:
     _install_editable(session, WORKSPACE_INSTALLS)
     session.install("mkdocs-material>=9.5,<10", "mkdocstrings[python]>=0.27,<1")
     session.run("mkdocs", "build", "--strict")
+
+
+@nox.session
+def package(session: nox.Session) -> None:
+    """Build every wheel, install the wheel set, and import each distribution.
+
+    Parameters
+    ----------
+    session : nox.Session
+        Clean environment used to install and import the newly built wheels.
+
+    Notes
+    -----
+    Wheels are built into Nox's temporary session directory rather than the
+    source tree. Supplying every wheel to one installation command ensures
+    that inter-distribution requirements resolve to the artifacts just built.
+    """
+
+    distribution_root = Path(session.create_tmp()) / "dist"
+    session.run(
+        "uv",
+        "build",
+        "--all-packages",
+        "--wheel",
+        "--out-dir",
+        str(distribution_root),
+        external=True,
+    )
+    wheels = tuple(sorted(distribution_root.glob("*.whl")))
+    if len(wheels) != len(WHEEL_IMPORTS):
+        session.error(
+            f"Expected {len(WHEEL_IMPORTS)} wheels but found {len(wheels)} in "
+            f"{distribution_root}."
+        )
+    session.install(*(str(wheel.resolve()) for wheel in wheels))
+    session.run("python", "-c", _wheel_import_statement())

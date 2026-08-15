@@ -97,7 +97,17 @@ def _documented_source_files() -> tuple[Path, ...]:
         for path in sorted(root.rglob("*.py"))
         if "tests" not in path.parts
     )
-    return (*_library_source_files(), PYTHON_ROOT / "noxfile.py", *scripts)
+    local_check_scripts = (
+        PYTHON_ROOT / "run_all_tests.py",
+        PYTHON_ROOT / "run_local_quality_checks.py",
+        PYTHON_ROOT / "run_pre_release_checks.py",
+    )
+    return (
+        *_library_source_files(),
+        PYTHON_ROOT / "noxfile.py",
+        *local_check_scripts,
+        *scripts,
+    )
 
 
 def _is_dunder(name: str) -> bool:
@@ -486,3 +496,17 @@ def test_examples_are_a_separate_project() -> None:
     assert project["license"] == "MIT OR Apache-2.0"
     assert (PYTHON_ROOT / "examples" / "LICENSE-MIT").is_file()
     assert (PYTHON_ROOT / "examples" / "LICENSE-APACHE").is_file()
+
+
+def test_python_verification_remains_local() -> None:
+    """Hosted GitHub and GitLab pipelines must not replace the local check scripts."""
+
+    repository_root = PYTHON_ROOT.parent
+    assert not (repository_root / ".gitlab-ci.yml").exists()
+    assert not (repository_root / ".github" / "workflows").exists()
+    for script in (
+        "run_all_tests.py",
+        "run_local_quality_checks.py",
+        "run_pre_release_checks.py",
+    ):
+        assert (PYTHON_ROOT / script).is_file()

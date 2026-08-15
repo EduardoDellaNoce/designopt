@@ -1,0 +1,67 @@
+"""Create local JUnit and coverage artifacts for the DesignOpt test suite.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+from pathlib import Path
+
+from run_all_tests import main as run_tests
+
+PYTHON_ROOT = Path(__file__).resolve().parent
+DEFAULT_ARTIFACT_ROOT = PYTHON_ROOT / "artifacts"
+
+
+def _parser() -> argparse.ArgumentParser:
+    """Build the command-line parser for artifact-producing test runs."""
+
+    parser = argparse.ArgumentParser(
+        description="Run all DesignOpt tests with local quality artifacts.",
+    )
+    parser.add_argument(
+        "artifact_root",
+        nargs="?",
+        type=Path,
+        default=DEFAULT_ARTIFACT_ROOT,
+        help="Artifact directory (default: PythonPort/artifacts).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the strict suite with JUnit, Cobertura, and HTML coverage output.
+
+    Parameters
+    ----------
+    argv : sequence of str or None, optional
+        Command-line arguments without the executable name. The sole optional
+        argument selects the artifact root.
+
+    Returns
+    -------
+    int
+        Zero when all tests pass and the configured coverage threshold is met;
+        otherwise pytest's nonzero process status.
+    """
+
+    options = _parser().parse_args(argv)
+    artifact_root = options.artifact_root.resolve()
+    return run_tests(
+        (
+            "--junit-file",
+            str(artifact_root / "test-results.xml"),
+            "--coverage",
+            "--coverage-html",
+            str(artifact_root / "coverage"),
+            "--coverage-xml",
+            str(artifact_root / "coverage.xml"),
+        )
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

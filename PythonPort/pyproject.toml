@@ -45,7 +45,7 @@ designopt-xray = { workspace = true }
 [tool.pytest.ini_options]
 addopts = "--strict-config --strict-markers"
 pythonpath = ["."]
-testpaths = ["packages", "apps", "examples", "policy"]
+testpaths = ["packages", "apps", "examples", "policy", "tests"]
 
 [tool.coverage.run]
 branch = true
