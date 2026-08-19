@@ -20,10 +20,42 @@ from itertools import combinations, product
 from typing import Literal, overload
 
 import numpy as np
-from numpy.typing import NDArray
+from designopt.core.arrays import BoolArray as BoolArray
+from designopt.core.arrays import IntArray as IntArray
 
-BoolArray = NDArray[np.bool_]
-IntArray = NDArray[np.int64]
+type OrderMode = Literal["by_groups", "rgs", "byComponentVariants", "byGroups"]
+
+_ORDER_MODE_ALIASES: dict[str, Literal["by_groups", "rgs"]] = {
+    "by_groups": "by_groups",
+    "rgs": "rgs",
+    # The CamelCase spellings "byComponentVariants" and "byGroups" both fold onto
+    # the "by_groups" sort.
+    "byComponentVariants": "by_groups",
+    "byGroups": "by_groups",
+}
+
+
+def _normalize_order_mode(order: str) -> Literal["by_groups", "rgs"]:
+    """Fold CamelCase and Python ``OrderMode`` spellings onto the two sort modes.
+
+    Parameters
+    ----------
+    order : str
+        ``"by_groups"``/``"rgs"`` (Python spellings) or the CamelCase
+        ``"byComponentVariants"``/``"byGroups"`` aliases.
+
+    Returns
+    -------
+    Literal['by_groups', 'rgs']
+        The normalized Python sort mode.
+    """
+
+    try:
+        return _ORDER_MODE_ALIASES[order]
+    except KeyError:
+        raise ValueError(
+            "order must be 'by_groups', 'rgs', 'byComponentVariants', or 'byGroups'"
+        ) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +290,7 @@ def bell_number(n_elements: int) -> int:
 def all_assignment_schemes(
     n_variants: int,
     *,
-    order: Literal["by_groups", "rgs"] = "by_groups",
+    order: OrderMode = "by_groups",
     maximum_schemes: int | None = None,
 ) -> tuple[AssignmentScheme, ...]:
     """Enumerate set partitions exactly once as restricted-growth strings.
@@ -282,8 +314,7 @@ def all_assignment_schemes(
         Every canonical scheme of width ``n_variants`` in the requested order.
     """
     _validate_nonnegative_integer(n_variants, "n_variants")
-    if order not in ("by_groups", "rgs"):
-        raise ValueError("order must be 'by_groups' or 'rgs'")
+    order = _normalize_order_mode(order)
     if maximum_schemes is not None and (
         isinstance(maximum_schemes, bool)
         or not isinstance(maximum_schemes, int)
@@ -409,7 +440,7 @@ def _pattern_matrix(value: object, name: str = "patterns") -> BoolArray:
 def restricted_assignment_schemes(
     allowed_patterns: BoolArray,
     *,
-    order: Literal["by_groups", "rgs"] = "by_groups",
+    order: OrderMode = "by_groups",
 ) -> tuple[AssignmentScheme, ...]:
     """Return restricted assignments for one component type.
 
@@ -434,7 +465,7 @@ def restricted_assignment_schemes(
 def restricted_assignment_schemes(
     allowed_patterns: Sequence[object],
     *,
-    order: Literal["by_groups", "rgs"] = "by_groups",
+    order: OrderMode = "by_groups",
 ) -> ComponentAssignmentSchemes:
     """Return restricted assignments for multiple component types.
 
@@ -458,13 +489,19 @@ def restricted_assignment_schemes(
 def restricted_assignment_schemes(
     allowed_patterns: object,
     *,
-    order: Literal["by_groups", "rgs"] = "by_groups",
+    order: OrderMode = "by_groups",
 ) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
     """Generate schemes whose every membership is explicitly allowed.
 
     A single matrix preserves the original tuple return.  A sequence of
     matrices is treated as independent component types and returns an
     explicit :class:`ComponentAssignmentSchemes` aggregate.
+
+    Schemes are built directly by a pruned backtracking (depth-first) search
+    over restricted-growth strings: a partial scheme is abandoned as soon as
+    one of its groups can no longer grow into any allowed pattern, so the
+    complete set of Bell(``n``) schemes is never enumerated.  Allowed patterns
+    are normalized first by dropping empty and duplicate rows.
 
     Parameters
     ----------
@@ -492,23 +529,140 @@ def restricted_assignment_schemes(
     return _restricted_assignment_schemes_single(allowed_patterns, order=order)
 
 
+def _normalize_allowed_patterns(patterns: BoolArray) -> BoolArray:
+    """Drop empty and duplicate allowed rows, keeping first-occurrence order.
+
+    Parameters
+    ----------
+    patterns : BoolArray
+        Boolean sharing rows with one variant per column.
+
+    Returns
+    -------
+    BoolArray
+        Rows selecting at least one variant, without repetitions.
+    """
+
+    if patterns.size == 0:
+        return patterns
+    nonempty = patterns[np.any(patterns, axis=1)]
+    seen: set[tuple[int, ...]] = set()
+    keep: list[int] = []
+    for index, row in enumerate(nonempty):
+        key = tuple(np.flatnonzero(row).tolist())
+        if key not in seen:
+            seen.add(key)
+            keep.append(index)
+    return nonempty[np.asarray(keep, dtype=np.intp)]
+
+
+def _generate_allowed_assignment_schemes(
+    n_variants: int,
+    allowed: BoolArray,
+) -> list[tuple[int, ...]]:
+    """Enumerate restricted-growth strings by pruned depth-first search.
+
+    Each partially built group keeps the bit set of allowed rows that still
+    contain every one of its variants.  A branch dies as soon as a group has
+    no compatible row left, or no compatible row large enough to cover the
+    group once the current variant joins it, so complete schemes are never
+    materialized for infeasible branches.  A finished scheme is accepted only
+    when every group matches one allowed row exactly, which the leaf test
+    checks by requiring a compatible row of exactly the group cardinality.
+
+    Parameters
+    ----------
+    n_variants : int
+        Number of product variants represented by each pattern or assignment.
+    allowed : BoolArray
+        Normalized Boolean sharing rows with one variant per column.
+
+    Returns
+    -------
+    list[tuple[int, ...]]
+        Zero-based restricted-growth strings in generation (``"rgs"``) order.
+    """
+
+    if n_variants == 0:
+        return [()]
+    if allowed.shape[0] == 0:
+        return []
+    column_masks: list[int] = []
+    for variant in range(n_variants):
+        mask = 0
+        for row in np.flatnonzero(allowed[:, variant]).tolist():
+            mask |= 1 << row
+        column_masks.append(mask)
+    if any(mask == 0 for mask in column_masks):
+        return []
+    size_eq = [0] * (n_variants + 2)
+    for row, size in enumerate(np.sum(allowed, axis=1).tolist()):
+        size_eq[size] |= 1 << row
+    size_at_least = [0] * (n_variants + 2)
+    for size in range(n_variants, 0, -1):
+        size_at_least[size] = size_at_least[size + 1] | size_eq[size]
+
+    schemes: list[tuple[int, ...]] = []
+    current = [0] * n_variants
+    compatible: list[int] = [column_masks[0]]
+    group_size: list[int] = [1]
+
+    def search(position: int) -> None:
+        """Extend the partial restricted-growth string at *position*.
+
+        Parameters
+        ----------
+        position : int
+            Index of the product variant to assign next.
+        """
+
+        n_groups = len(compatible)
+        if position == n_variants:
+            for group in range(n_groups):
+                if not size_eq[group_size[group]] & compatible[group]:
+                    return
+            schemes.append(tuple(current))
+            return
+        column = column_masks[position]
+        for group in range(n_groups):
+            new_compatible = compatible[group] & column
+            new_size = group_size[group] + 1
+            if not new_compatible or not size_at_least[new_size] & new_compatible:
+                continue
+            current[position] = group
+            previous = compatible[group]
+            compatible[group] = new_compatible
+            group_size[group] = new_size
+            search(position + 1)
+            compatible[group] = previous
+            group_size[group] = new_size - 1
+        current[position] = n_groups
+        compatible.append(column)
+        group_size.append(1)
+        search(position + 1)
+        compatible.pop()
+        group_size.pop()
+
+    search(1)
+    return schemes
+
+
 def _restricted_assignment_schemes_single(
     allowed_patterns: object,
     *,
-    order: Literal["by_groups", "rgs"],
+    order: OrderMode,
 ) -> tuple[AssignmentScheme, ...]:
     """Generate restricted schemes for one component type."""
 
+    order = _normalize_order_mode(order)
     patterns = _pattern_matrix(allowed_patterns, "allowed_patterns")
     if patterns.size == 0:
         return ()
-    allowed = {tuple(np.flatnonzero(row).tolist()) for row in patterns if np.any(row)}
-    result = tuple(
-        scheme
-        for scheme in all_assignment_schemes(patterns.shape[1], order=order)
-        if all(membership in allowed for membership in scheme.memberships)
-    )
-    return result
+    allowed = _normalize_allowed_patterns(patterns)
+    groups = _generate_allowed_assignment_schemes(patterns.shape[1], allowed)
+    if order == "by_groups":
+        groups.sort(key=lambda labels: (max(labels, default=-1) + 1, labels))
+    return tuple(AssignmentScheme(labels) for labels in groups)
 
 
 def canonicalize_assignment(groups: IntArray) -> AssignmentScheme:
@@ -632,7 +786,7 @@ def assignment_schemes_from_commonality(
     assignment_schemes: Sequence[AssignmentScheme] | None = None,
     unspecified_are_invalid: bool = True,
     cadence_removal: int = 10,
-    order: Literal["by_groups", "rgs"] = "by_groups",
+    order: OrderMode = "by_groups",
 ) -> tuple[AssignmentScheme, ...]:
     """Filter assignment schemes for one component type.
 
@@ -672,7 +826,7 @@ def assignment_schemes_from_commonality(
     | None = None,
     unspecified_are_invalid: bool = True,
     cadence_removal: int = 10,
-    order: Literal["by_groups", "rgs"] = "by_groups",
+    order: OrderMode = "by_groups",
 ) -> ComponentAssignmentSchemes:
     """Filter assignment schemes for multiple component types.
 
@@ -713,7 +867,7 @@ def assignment_schemes_from_commonality(
     | None = None,
     unspecified_are_invalid: bool = True,
     cadence_removal: int = 10,
-    order: Literal["by_groups", "rgs"] = "by_groups",
+    order: OrderMode = "by_groups",
 ) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
     """Filter assignment schemes using valid and invalid sharing patterns.
 
@@ -871,7 +1025,7 @@ def _assignment_schemes_from_commonality_single(
     assignment_schemes: Sequence[AssignmentScheme] | None,
     unspecified_are_invalid: bool,
     cadence_removal: int,
-    order: Literal["by_groups", "rgs"],
+    order: OrderMode,
 ) -> tuple[AssignmentScheme, ...]:
     """Filter assignment schemes for one component type."""
 
