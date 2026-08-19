@@ -316,8 +316,22 @@ class IterationTimings:
         Seconds spent evaluating candidate points.
     label : float
         Seconds spent labeling evaluated points.
+    count : float
+        Seconds spent counting label occurrences.
+    shape : float
+        Seconds spent generating boundary-shape samples.  Component runs only.
+    prepare : float
+        Seconds spent assembling the trimming sample set.  Component runs only.
+    trimming_order : float
+        Seconds spent computing the removal order.  Component runs only; the
+        box workflow includes its ordering in ``trim``.
     trim : float
         Seconds spent trimming the candidate region.
+    leanness : float
+        Seconds spent applying the leanness pass.  Component runs only; the
+        box workflow includes its leanness pass in ``trim``.
+    measure : float
+        Seconds spent measuring the candidate region.
     convergence : float
         Seconds spent checking convergence.
     total : float
@@ -329,7 +343,13 @@ class IterationTimings:
     generate: float = 0.0
     evaluate: float = 0.0
     label: float = 0.0
+    count: float = 0.0
+    shape: float = 0.0
+    prepare: float = 0.0
+    trimming_order: float = 0.0
     trim: float = 0.0
+    leanness: float = 0.0
+    measure: float = 0.0
     convergence: float = 0.0
     total: float = 0.0
 
@@ -423,10 +443,18 @@ class BoxIterationRecord(SsoIterationRecord):
         Axis-aligned lower and upper limits in design-variable order.
     box_after_trim : Box | None
         Axis-aligned lower and upper limits in design-variable order.
+    interval_size_before_trim : FloatArray
+        Per-design-variable candidate-box side lengths before trimming, with
+        shape ``(n_variables,)``.  Always recorded, unlike ``box_before_trim``.
+    interval_size_after_trim : FloatArray
+        Per-design-variable candidate-box side lengths after trimming, with
+        shape ``(n_variables,)``.  Always recorded, unlike ``box_after_trim``.
     """
 
     box_before_trim: Box | None = None
     box_after_trim: Box | None = None
+    interval_size_before_trim: FloatArray = field(default_factory=lambda: np.empty(0, dtype=float))
+    interval_size_after_trim: FloatArray = field(default_factory=lambda: np.empty(0, dtype=float))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1154,13 +1182,33 @@ def _iterations_within_budget(schedule: Schedule, budget: int) -> int:
     return specified + (budget - int(cumulative[-1])) // schedule[-1]
 
 
+def _empty_int_series() -> IntArray:
+    """Return an empty per-iteration integer series."""
+    return np.empty(0, dtype=int)
+
+
+def _empty_float_series() -> FloatArray:
+    """Return an empty per-iteration floating-point series."""
+    return np.empty(0, dtype=float)
+
+
+def _empty_float_matrix() -> FloatArray:
+    """Return an empty per-iteration, per-variable floating-point matrix."""
+    return np.empty((0, 0), dtype=float)
+
+
 @dataclass(frozen=True, slots=True)
 class BoxRunMetrics:
     """Aligned one-dimensional time series derived from a box result.
 
-    Every array has length ``n_iterations``.  Measures use the measure
-    callback's units, ``normalized_measure`` is dimensionless, and
-    ``cumulative_time`` is in seconds.
+    Every array has ``n_iterations`` rows.  Measures use the measure
+    callback's units, normalized measures and change ratios are
+    dimensionless, and all time series are in seconds.  Per-design-variable
+    series have shape ``(n_iterations, n_variables)``.
+
+    Change ratios divide each iteration by its predecessor, with a zero
+    predecessor for the first iteration; the first entry is therefore
+    ``inf`` (or ``nan`` for a zero measure).
 
     Attributes
     ----------
@@ -1177,11 +1225,75 @@ class BoxRunMetrics:
     measure_after_trim : FloatArray
         Candidate-box measure after trimming at each recorded iteration.
     normalized_measure : FloatArray
-        Candidate-box measure normalized by the design-space measure.
+        Post-trim candidate-box measure normalized by the design-space
+        measure, both evaluated with the configured measure callback.
     growth_rate : FloatArray
         Growth rate applied at each recorded iteration.
     cumulative_time : FloatArray
         Wall-clock duration or cumulative time in seconds.
+    index_exploration_start : int | None
+        Zero-based index of the first exploration iteration, or ``None``
+        when the phase is absent.
+    index_exploration_end : int | None
+        Zero-based index of the last exploration iteration, or ``None``.
+    index_consolidation_start : int | None
+        Zero-based index of the first consolidation iteration, or ``None``.
+    index_consolidation_end : int | None
+        Zero-based index of the last consolidation iteration, or ``None``.
+    is_using_requirement_spaces : bool
+        Whether any iteration produced a useless design, meaning requirement
+        spaces are relevant for the run.
+    phase_iteration_number : IntArray
+        One-based iteration ordinal restarting at each algorithm phase.
+    number_good_designs : IntArray
+        Number of rows labeled good at each recorded iteration.
+    number_physically_feasible_designs : IntArray
+        Number of physically feasible rows at each recorded iteration.
+    number_acceptable_designs : IntArray
+        Number of acceptable rows at each recorded iteration.
+    number_useful_designs : IntArray
+        Number of useful rows at each recorded iteration.
+    number_acceptable_and_useful_designs : IntArray
+        Number of jointly acceptable and useful rows at each iteration.
+    normalized_measure_before_trim : FloatArray
+        Pre-trim candidate-box measure normalized by the design-space measure.
+    interval_size_before_trim : FloatArray
+        Per-design-variable candidate-box side lengths before trimming.
+    normalized_interval_size_before_trim : FloatArray
+        ``interval_size_before_trim`` divided by the design-space side lengths.
+    interval_size_after_trim : FloatArray
+        Per-design-variable candidate-box side lengths after trimming.
+    normalized_interval_size_after_trim : FloatArray
+        ``interval_size_after_trim`` divided by the design-space side lengths.
+    ratio_measure_change_before_trim : FloatArray
+        Iteration-over-iteration ratio of the pre-trim measure.
+    ratio_measure_change_after_trim : FloatArray
+        Iteration-over-iteration ratio of the post-trim measure.
+    ratio_interval_size_change_before_trim : FloatArray
+        Iteration-over-iteration ratio of the pre-trim interval sizes.
+    ratio_interval_size_change_after_trim : FloatArray
+        Iteration-over-iteration ratio of the post-trim interval sizes.
+    time_elapsed_adapt_growth_rate : FloatArray
+        Per-iteration seconds spent adapting the growth rate.
+    time_elapsed_grow : FloatArray
+        Per-iteration seconds spent growing the candidate region.
+    time_elapsed_generate : FloatArray
+        Per-iteration seconds spent generating candidate points.
+    time_elapsed_evaluate : FloatArray
+        Per-iteration seconds spent evaluating candidate points.
+    time_elapsed_label : FloatArray
+        Per-iteration seconds spent labeling evaluated points.
+    time_elapsed_count : FloatArray
+        Per-iteration seconds spent counting label occurrences.
+    time_elapsed_measure : FloatArray
+        Per-iteration seconds spent measuring the candidate region.
+    time_elapsed_trim : FloatArray
+        Per-iteration seconds spent trimming the candidate region.
+    time_elapsed_convergence : FloatArray
+        Per-iteration seconds spent checking convergence.
+    time_elapsed_iteration : FloatArray
+        Total per-iteration wall-clock seconds; ``cumulative_time`` is its
+        cumulative sum.
     """
 
     phase: tuple[OptimizationPhase, ...]
@@ -1193,6 +1305,48 @@ class BoxRunMetrics:
     normalized_measure: FloatArray
     growth_rate: FloatArray
     cumulative_time: FloatArray
+    index_exploration_start: int | None = None
+    index_exploration_end: int | None = None
+    index_consolidation_start: int | None = None
+    index_consolidation_end: int | None = None
+    is_using_requirement_spaces: bool = False
+    phase_iteration_number: IntArray = field(default_factory=_empty_int_series)
+    number_good_designs: IntArray = field(default_factory=_empty_int_series)
+    number_physically_feasible_designs: IntArray = field(default_factory=_empty_int_series)
+    number_acceptable_designs: IntArray = field(default_factory=_empty_int_series)
+    number_useful_designs: IntArray = field(default_factory=_empty_int_series)
+    number_acceptable_and_useful_designs: IntArray = field(default_factory=_empty_int_series)
+    normalized_measure_before_trim: FloatArray = field(default_factory=_empty_float_series)
+    interval_size_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    normalized_interval_size_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    interval_size_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    normalized_interval_size_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    ratio_measure_change_before_trim: FloatArray = field(default_factory=_empty_float_series)
+    ratio_measure_change_after_trim: FloatArray = field(default_factory=_empty_float_series)
+    ratio_interval_size_change_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    ratio_interval_size_change_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    time_elapsed_adapt_growth_rate: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_grow: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_generate: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_evaluate: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_label: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_count: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_measure: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_trim: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_convergence: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_iteration: FloatArray = field(default_factory=_empty_float_series)
+
+    @property
+    def normalized_measure_after_trim(self) -> FloatArray:
+        """Return ``normalized_measure`` under an explicit after-trim name.
+
+        Returns
+        -------
+        FloatArray
+            Post-trim measure normalized by the design-space measure, with
+            shape ``(n_iterations,)``.
+        """
+        return self.normalized_measure
 
 
 @dataclass(frozen=True, slots=True)
@@ -1213,11 +1367,50 @@ class ComponentRunMetrics(BoxRunMetrics):
         Pre-trim component measures indexed by iteration and component.
     component_measure_after_trim : FloatArray
         Post-trim component measures indexed by iteration and component.
+    normalized_component_measure_before_trim : FloatArray
+        ``component_measure_before_trim`` divided by the design-space volume
+        of the corresponding component.
+    normalized_component_measure_after_trim : FloatArray
+        ``component_measure_after_trim`` divided by the design-space volume
+        of the corresponding component.
+    ratio_component_measure_change_before_trim : FloatArray
+        Iteration-over-iteration ratio of the pre-trim component measures.
+    ratio_component_measure_change_after_trim : FloatArray
+        Iteration-over-iteration ratio of the post-trim component measures.
+    time_elapsed_shape : FloatArray
+        Per-iteration seconds spent generating boundary-shape samples.
+    time_elapsed_prepare : FloatArray
+        Per-iteration seconds spent assembling the trimming sample set.
+    time_elapsed_trimming_order : FloatArray
+        Per-iteration seconds spent computing the removal order.
+    time_elapsed_leanness : FloatArray
+        Per-iteration seconds spent applying the leanness pass.
+
+    Notes
+    -----
+    ``measure_before_trim``/``measure_after_trim`` and their normalized and
+    ratio counterparts inherited from :class:`BoxRunMetrics` are the total
+    (all-component) series; the total measures are normalized by the volume
+    design space.
     """
 
-    generated_padding: IntArray
-    used_padding: IntArray
-    padding_ratio: FloatArray
-    shape_samples: IntArray
-    component_measure_before_trim: FloatArray
-    component_measure_after_trim: FloatArray
+    generated_padding: IntArray = field(default_factory=_empty_int_series)
+    used_padding: IntArray = field(default_factory=_empty_int_series)
+    padding_ratio: FloatArray = field(default_factory=_empty_float_series)
+    shape_samples: IntArray = field(default_factory=_empty_int_series)
+    component_measure_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    component_measure_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    normalized_component_measure_before_trim: FloatArray = field(
+        default_factory=_empty_float_matrix
+    )
+    normalized_component_measure_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    ratio_component_measure_change_before_trim: FloatArray = field(
+        default_factory=_empty_float_matrix
+    )
+    ratio_component_measure_change_after_trim: FloatArray = field(
+        default_factory=_empty_float_matrix
+    )
+    time_elapsed_shape: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_prepare: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_trimming_order: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_leanness: FloatArray = field(default_factory=_empty_float_series)

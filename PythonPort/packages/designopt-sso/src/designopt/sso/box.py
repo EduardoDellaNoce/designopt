@@ -33,9 +33,11 @@ from .models import (
     DesignEvaluation,
     DesignLabels,
     FloatArray,
+    IntArray,
     IterationTimings,
     LeannessPolicy,
     OptimizationPhase,
+    SsoIterationRecord,
     TrimmingOrderMode,
     TrimmingPasses,
     coerce_box,
@@ -383,7 +385,7 @@ def make_box_lean(
     samples: object,
     is_keep: object,
     order: object,
-    candidate_box: Box,
+    candidate_box: Box | None = None,
     *,
     slack: float = 0.5,
 ) -> Box:
@@ -397,8 +399,9 @@ def make_box_lean(
         Retained/useful sample mask.
     order : array-like of int
         Zero-based candidate-removal order.
-    candidate_box : Box
-        Box to make lean.
+    candidate_box : Box, optional
+        Box to make lean.  If omitted, the relaxed bounding box of the
+        retained samples is used.
     slack : float, default=0.5
         Boundary interpolation fraction, consistent with :func:`trim_box`.
 
@@ -406,12 +409,17 @@ def make_box_lean(
     -------
     Box
         Leaned box containing exactly the same retained in-box samples.
+
+    Raises
+    ------
+    ValueError
+        If ``candidate_box`` is omitted and no sample is retained.
     """
 
     points = np.asarray(samples, dtype=float)
     keep = np.asarray(is_keep, dtype=bool)
     removal = np.asarray(order, dtype=int).reshape(-1)
-    lean = candidate_box
+    lean = candidate_box if candidate_box is not None else bounding_boxes(points, keep)[1]
     inside = lean.classify(points)[0]
     keep_reference = inside & keep
     for remove_index in removal:
@@ -650,6 +658,8 @@ def _record(
         box_after_trim=(
             after if options.save_candidate_box_after_trim or options.save_spaces else None
         ),
+        interval_size_before_trim=before.lengths.copy(),
+        interval_size_after_trim=after.lengths.copy(),
     )
 
 
@@ -767,11 +777,13 @@ def optimize_box(
             labels = label_evaluation(evaluation_data, config.requirement_space)
             last_leanness_data = (samples, labels)
             label_time = perf_counter() - start
+            start = perf_counter()
             acceptable_count = int(np.count_nonzero(labels.is_acceptable))
             useful_count = int(np.count_nonzero(labels.is_useful))
             joint_count = int(np.count_nonzero(labels.is_acceptable_and_useful))
             purity = acceptable_count / requested if requested else 0.0
             useful_fraction = useful_count / requested if requested else 0.0
+            count_time = perf_counter() - start
             if config.allows_logging("debug"):
                 _LOGGER.debug(
                     "box SSO %s iteration %d counts: samples=%d good=%d "
@@ -785,7 +797,9 @@ def optimize_box(
                     useful_count,
                     joint_count,
                 )
+            start = perf_counter()
             measure_before = float(measure_fn(before, useful_fraction))
+            measure_time = perf_counter() - start
             rollback = (
                 acceptable_count == 0
                 or useful_count == 0
@@ -844,6 +858,7 @@ def optimize_box(
                     )
                     measure_after = float(measure_fn(after, fraction))
             trim_time = perf_counter() - start
+            start = perf_counter()
             converged = False
             if phase is OptimizationPhase.EXPLORATION and not config.fixed_exploration_iterations:
                 denominator = max(abs(measure_after), np.finfo(float).eps)
@@ -854,13 +869,17 @@ def optimize_box(
                 and not config.fixed_consolidation_iterations
             ):
                 converged = purity >= config.consolidation_purity
+            convergence_time = perf_counter() - start
             timings = IterationTimings(
                 adapt_growth_rate=adapt_time,
                 grow=grow_time,
                 generate=generate_time,
                 evaluate=evaluate_time,
                 label=label_time,
+                count=count_time,
+                measure=measure_time,
                 trim=trim_time,
+                convergence=convergence_time,
                 total=perf_counter() - start_total,
             )
             records.append(
@@ -925,6 +944,97 @@ def optimize_box(
     )
 
 
+def _phase_indices(
+    phases: Sequence[OptimizationPhase],
+) -> tuple[int | None, int | None, int | None, int | None]:
+    """Return zero-based first/last indices of both algorithm phases.
+
+    Parameters
+    ----------
+    phases : sequence of OptimizationPhase
+        Chronological phase of every recorded iteration.
+
+    Returns
+    -------
+    tuple of (int or None)
+        ``(exploration_start, exploration_end, consolidation_start,
+        consolidation_end)``; an entry is ``None`` when its phase is absent.
+    """
+    exploration = [
+        index for index, phase in enumerate(phases) if phase is OptimizationPhase.EXPLORATION
+    ]
+    consolidation = [
+        index for index, phase in enumerate(phases) if phase is OptimizationPhase.CONSOLIDATION
+    ]
+    return (
+        exploration[0] if exploration else None,
+        exploration[-1] if exploration else None,
+        consolidation[0] if consolidation else None,
+        consolidation[-1] if consolidation else None,
+    )
+
+
+def _phase_iteration_number(phases: Sequence[OptimizationPhase]) -> IntArray:
+    """Return the one-based iteration ordinal restarting at each phase.
+
+    Parameters
+    ----------
+    phases : sequence of OptimizationPhase
+        Chronological phase of every recorded iteration.
+
+    Returns
+    -------
+    IntArray
+        Ordinals with shape ``(n_iterations,)``.
+    """
+    numbers: list[int] = []
+    counters: dict[OptimizationPhase, int] = {}
+    for phase in phases:
+        counters[phase] = counters.get(phase, 0) + 1
+        numbers.append(counters[phase])
+    return np.asarray(numbers, dtype=int)
+
+
+def _change_ratio(values: FloatArray) -> FloatArray:
+    """Return each row divided by its predecessor, with a zero predecessor first.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Series with shape ``(n_iterations,)`` or ``(n_iterations, n_columns)``.
+
+    Returns
+    -------
+    FloatArray
+        Ratios of the same shape.  The first entry is ``inf`` for a positive
+        value and ``nan`` for a zero value.
+    """
+    series = np.asarray(values, dtype=float)
+    if series.shape[0] == 0:
+        return series
+    previous = np.concatenate((np.zeros_like(series[:1]), series[:-1]), axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.asarray(series / previous, dtype=float)
+
+
+def _stage_times(records: Sequence[SsoIterationRecord], stage: str) -> FloatArray:
+    """Return the per-iteration seconds recorded for one timing stage.
+
+    Parameters
+    ----------
+    records : sequence of SsoIterationRecord
+        Chronological iteration records.
+    stage : str
+        Attribute name on :class:`IterationTimings`.
+
+    Returns
+    -------
+    FloatArray
+        Seconds with shape ``(n_iterations,)``.
+    """
+    return np.asarray([getattr(item.timings, stage) for item in records], dtype=float)
+
+
 def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     """Convert a box optimization trace into aligned cumulative metrics.
 
@@ -936,26 +1046,97 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     Returns
     -------
     BoxRunMetrics
-        One-dimensional arrays aligned by iteration.  ``normalized_measure``
-        divides post-trim volume by full design-space volume; a zero-volume
-        design space yields zeros.  ``cumulative_time`` is in seconds.
+        Series aligned by iteration.  Measures are normalized by the design
+        space evaluated with the configured measure callback; a zero-measure
+        design space yields zeros.  Interval sizes are normalized by the
+        design-space side lengths.  Times are in seconds.
+
+    Notes
+    -----
+    Change ratios divide each iteration by its predecessor with a zero
+    predecessor for the first iteration, so the leading entry is ``inf`` (or
+    ``nan`` for a zero measure).
     """
 
     records = result.iterations
+    phases = tuple(item.phase for item in records)
+    options = result.options
+    configured = options.measure if isinstance(options, BoxSsoOptions) else None
+    measure_fn = box_measure_volume if configured is None else configured
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)
     before = np.asarray([item.measure_before_trim for item in records], dtype=float)
     after = np.asarray([item.measure_after_trim for item in records], dtype=float)
-    full = box_measure_volume(result.design_space)
-    normalized = np.divide(after, full, out=np.zeros_like(after), where=full != 0)
-    times = np.asarray([item.timings.total for item in records], dtype=float)
+    full = float(measure_fn(result.design_space, 1.0))
+    normalized_before = np.divide(before, full, out=np.zeros_like(before), where=full != 0)
+    normalized_after = np.divide(after, full, out=np.zeros_like(after), where=full != 0)
+    design_space_intervals = result.design_space.lengths
+    dimension = design_space_intervals.size
+    interval_before = (
+        np.stack([item.interval_size_before_trim for item in records], axis=0)
+        if records
+        else np.empty((0, dimension), dtype=float)
+    )
+    interval_after = (
+        np.stack([item.interval_size_after_trim for item in records], axis=0)
+        if records
+        else np.empty((0, dimension), dtype=float)
+    )
+    scale = np.where(design_space_intervals != 0.0, design_space_intervals, 1.0)
+    exploration_start, exploration_end, consolidation_start, consolidation_end = _phase_indices(
+        phases
+    )
+    times = _stage_times(records, "total")
     return BoxRunMetrics(
-        phase=tuple(item.phase for item in records),
+        phase=phases,
         evaluations=evaluations,
         cumulative_evaluations=np.cumsum(evaluations),
         purity=np.asarray([item.purity for item in records], dtype=float),
         measure_before_trim=before,
         measure_after_trim=after,
-        normalized_measure=normalized,
+        normalized_measure=normalized_after,
         growth_rate=np.asarray([item.growth_rate for item in records], dtype=float),
         cumulative_time=np.cumsum(times),
+        index_exploration_start=exploration_start,
+        index_exploration_end=exploration_end,
+        index_consolidation_start=consolidation_start,
+        index_consolidation_end=consolidation_end,
+        is_using_requirement_spaces=bool(
+            np.any(
+                np.asarray([item.number_useful_designs for item in records], dtype=int)
+                != evaluations
+            )
+        ),
+        phase_iteration_number=_phase_iteration_number(phases),
+        number_good_designs=np.asarray([item.number_good_designs for item in records], dtype=int),
+        number_physically_feasible_designs=np.asarray(
+            [item.number_physically_feasible_designs for item in records], dtype=int
+        ),
+        number_acceptable_designs=np.asarray(
+            [item.number_acceptable_designs for item in records], dtype=int
+        ),
+        number_useful_designs=np.asarray(
+            [item.number_useful_designs for item in records], dtype=int
+        ),
+        number_acceptable_and_useful_designs=np.asarray(
+            [item.number_acceptable_and_useful_designs for item in records], dtype=int
+        ),
+        normalized_measure_before_trim=normalized_before,
+        interval_size_before_trim=interval_before,
+        normalized_interval_size_before_trim=interval_before / scale,
+        interval_size_after_trim=interval_after,
+        normalized_interval_size_after_trim=interval_after / scale,
+        ratio_measure_change_before_trim=_change_ratio(before),
+        ratio_measure_change_after_trim=_change_ratio(after),
+        ratio_interval_size_change_before_trim=_change_ratio(interval_before),
+        ratio_interval_size_change_after_trim=_change_ratio(interval_after),
+        time_elapsed_adapt_growth_rate=_stage_times(records, "adapt_growth_rate"),
+        time_elapsed_grow=_stage_times(records, "grow"),
+        time_elapsed_generate=_stage_times(records, "generate"),
+        time_elapsed_evaluate=_stage_times(records, "evaluate"),
+        time_elapsed_label=_stage_times(records, "label"),
+        time_elapsed_count=_stage_times(records, "count"),
+        time_elapsed_measure=_stage_times(records, "measure"),
+        time_elapsed_trim=_stage_times(records, "trim"),
+        time_elapsed_convergence=_stage_times(records, "convergence"),
+        time_elapsed_iteration=times,
     )
