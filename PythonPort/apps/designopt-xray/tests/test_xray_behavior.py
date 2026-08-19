@@ -24,7 +24,7 @@ from designopt.sso import (
     parse_xray_workbook,
 )
 from designopt_xray import create_xray_gui
-from designopt_xray.gui import wrap_text_to_limit
+from designopt_xray.gui import main, wrap_text_to_limit
 from numpy.testing import assert_allclose
 
 
@@ -321,6 +321,57 @@ def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path
         folder = controller.save(tmp_path)
         assert (folder / "projections.png").is_file()
         assert (folder / "data.npz").is_file()
+        assert (folder / "results.csv").is_file()
+        assert (folder / "plot_axis_x-x_y-y.png").is_file()
+        with np.load(folder / "data.npz") as archive:
+            assert "projection_0_requirement_violated" in archive.files
+    finally:
+        controller.close()
+
+
+def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> None:
+    """patch_relative_width/patch_alpha/patch_options drive the rendered patches."""
+
+    plt.switch_backend("Agg")
+    domain = XRayDomain(
+        _DeficitEvaluator(),
+        _variables(),
+        (QuantityOfInterest("q", upper=0.5),),
+        number_samples_per_plot=8,
+        patch_relative_width=0.2,
+        patch_alpha=0.4,
+        patch_options={"edgecolor": "red"},
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = create_xray_gui(
+        domain,
+        runtime,
+        show=False,
+        rng=np.random.default_rng(3),
+    )
+    try:
+        axes = next(iter(controller.axes.values()))
+        pair = next(iter(controller.axes))
+        assert len(controller._boundary_patches) == 4
+        for patch_artist, boundary in controller._boundary_patches.items():
+            assert patch_artist in axes.patches
+            assert patch_artist.get_alpha() == 0.4
+            assert patch_artist.get_edgecolor()[:3] == (1.0, 0.0, 0.0)
+            variable = domain.variables[boundary.variable]
+            expected_half_width = 0.2 * (variable.upper - variable.lower)
+            if boundary.vertical:
+                assert patch_artist.get_width() == pytest.approx(2.0 * expected_half_width)
+            else:
+                assert patch_artist.get_height() == pytest.approx(2.0 * expected_half_width)
+
+        lower = domain.variables[pair[0]].box_lower
+        # A press just inside the wide (20%) patch, well beyond the old
+        # hard-coded 1.5% tolerance, must still start a drag.
+        span = domain.variables[pair[0]].upper - domain.variables[pair[0]].lower
+        near_event = SimpleNamespace(inaxes=axes, xdata=lower + 0.1 * span, ydata=0.0)
+        controller._on_mouse_press(near_event)  # type: ignore[arg-type]
+        assert controller._active_drag is not None
+        controller._on_mouse_release(near_event)  # type: ignore[arg-type]
     finally:
         controller.close()
 
@@ -421,3 +472,56 @@ def test_controller_handles_empty_projections_and_evaluator_failures() -> None:
         assert controller.last_error is not None
     finally:
         controller.close()
+
+
+def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Path) -> None:
+    """The console script parses a workbook, imports its evaluator, and seeds the run."""
+
+    workbook = _Workbook()
+    openpyxl_module = ModuleType("openpyxl")
+    openpyxl_module.load_workbook = lambda *_args, **_kwargs: workbook  # type: ignore[attr-defined]
+    model_module = ModuleType("designopt_xray_command_line_model")
+    model_module.model = _DeficitEvaluator()  # type: ignore[attr-defined]
+    filename = tmp_path / "box.xlsx"
+    filename.write_bytes(b"fixture")
+    captured: dict[str, object] = {}
+
+    def _record(
+        domain: XRayDomain,
+        session: XRaySession | None = None,
+        *,
+        show: bool = True,
+        block: bool | None = None,
+        rng: np.random.Generator | None = None,
+    ) -> object:
+        captured.update(domain=domain, session=session, show=show, block=block, rng=rng)
+        return object()
+
+    modules = {
+        "openpyxl": openpyxl_module,
+        "designopt_xray_command_line_model": model_module,
+    }
+    with patch.dict(sys.modules, modules), patch("designopt_xray.gui.create_xray_gui", _record):
+        status = main(
+            [
+                str(filename),
+                "--evaluator",
+                "designopt_xray_command_line_model:model",
+                "--seed",
+                "7",
+            ]
+        )
+
+    assert status == 0
+    assert isinstance(captured["domain"], XRayDomain)
+    assert captured["domain"].evaluator is model_module.model  # type: ignore[union-attr]
+    assert isinstance(captured["session"], XRaySession)
+    assert captured["show"] is True
+    assert captured["block"] is True
+    seeded = np.random.default_rng(7)
+    assert captured["rng"].bit_generator.state == seeded.bit_generator.state  # type: ignore[union-attr]
+
+    with pytest.raises(ValueError, match="MODULE:ATTRIBUTE"):
+        main([str(filename), "--evaluator", "designopt_xray_command_line_model"])
+    with patch.dict(sys.modules, modules), pytest.raises(ValueError, match="does not define"):
+        main([str(filename), "--evaluator", "designopt_xray_command_line_model:missing"])

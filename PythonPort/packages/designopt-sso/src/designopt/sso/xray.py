@@ -1314,7 +1314,10 @@ class XRaySession:
         return self.optimization
 
     def export_npz(self, filename: str | Path) -> Path:
-        """Save bounds, projections, and classification arrays without GUI dependencies.
+        """Save bounds, projections, evaluation data, and optimization data.
+
+        The archive retains everything needed to reconstruct the session's plots
+        and classification without a display, in one compressed NumPy file.
 
         Parameters
         ----------
@@ -1333,6 +1336,8 @@ class XRaySession:
             "solution_box": self.domain.solution_box.as_array(),
             "qoi_limits": self.domain.get_quantities_of_interest_limits(),
             "qoi_active": self.domain.get_quantities_of_interest_active_status(),
+            "design_variable_names": np.asarray(self.domain.get_design_variable_names()),
+            "qoi_names": np.asarray(self.domain.get_quantities_of_interest_names()),
         }
         for index, projection in enumerate(self.projections):
             data[f"projection_{index}_dimensions"] = np.asarray(projection.dimensions)
@@ -1340,8 +1345,134 @@ class XRaySession:
             data[f"projection_{index}_score"] = projection.score
             data[f"projection_{index}_is_good"] = projection.is_good
             data[f"projection_{index}_is_feasible"] = projection.is_feasible
+            data[f"projection_{index}_requirement_violated"] = projection.requirement_violated
+            if index < len(self.evaluation_data):
+                evaluation = self.evaluation_data[index]
+                performance = getattr(evaluation, "performance_deficit", None)
+                physical = getattr(evaluation, "physical_feasibility_deficit", None)
+                if performance is not None:
+                    data[f"projection_{index}_performance_deficit"] = np.asarray(performance)
+                if physical is not None:
+                    data[f"projection_{index}_physical_feasibility_deficit"] = np.asarray(physical)
+        if self.optimization is not None:
+            data.update(self._optimization_arrays())
         save_archive = cast(Callable[..., None], np.savez_compressed)
         save_archive(path, **cast(dict[str, Any], data))
+        return path
+
+    def _optimization_arrays(self) -> dict[str, object]:
+        """Flatten the retained box-optimization result into archive arrays.
+
+        Returns
+        -------
+        dict[str, object]
+            ``optimization_*`` entries covering the candidate box and, for
+            each retained iteration, phase, growth rate, sample counts,
+            candidate-space measures, purity, and (where retained) the
+            pre-/post-trim boxes.
+        """
+
+        optimization = self.optimization
+        if optimization is None:
+            return {}
+        iterations = optimization.iterations
+        arrays: dict[str, object] = {
+            "optimization_candidate_box": optimization.candidate_box.as_array(),
+            "optimization_number_iterations": len(iterations),
+        }
+        if not iterations:
+            return arrays
+        arrays["optimization_phase"] = np.asarray([str(item.phase) for item in iterations])
+        arrays["optimization_growth_rate"] = np.asarray([item.growth_rate for item in iterations])
+        arrays["optimization_measure_before_trim"] = np.asarray(
+            [item.measure_before_trim for item in iterations]
+        )
+        arrays["optimization_measure_after_trim"] = np.asarray(
+            [item.measure_after_trim for item in iterations]
+        )
+        arrays["optimization_purity"] = np.asarray([item.purity for item in iterations])
+        arrays["optimization_number_evaluated_samples"] = np.asarray(
+            [item.number_evaluated_samples for item in iterations]
+        )
+        arrays["optimization_number_good_designs"] = np.asarray(
+            [item.number_good_designs for item in iterations]
+        )
+        arrays["optimization_number_physically_feasible_designs"] = np.asarray(
+            [item.number_physically_feasible_designs for item in iterations]
+        )
+        arrays["optimization_number_acceptable_and_useful_designs"] = np.asarray(
+            [item.number_acceptable_and_useful_designs for item in iterations]
+        )
+        for index, item in enumerate(iterations):
+            if item.box_before_trim is not None:
+                arrays[f"optimization_iteration_{index}_box_before_trim"] = (
+                    item.box_before_trim.as_array()
+                )
+            if item.box_after_trim is not None:
+                arrays[f"optimization_iteration_{index}_box_after_trim"] = (
+                    item.box_after_trim.as_array()
+                )
+        return arrays
+
+    def export_results_table(self, filename: str | Path) -> Path:
+        """Write a tabular design-sample results export as a CSV file.
+
+        The file has one row per evaluated sample, with design-variable columns,
+        one performance-deficit column per quantity of interest (the domain retains
+        only deficits), and a trailing ``Good``/``Bad`` classification column. Rows
+        from every evaluated projection are concatenated in projection order.
+        ``.xlsx`` is not produced because the package has no workbook writer;
+        see ``designopt.core.io`` for the read-only workbook support.
+
+        Parameters
+        ----------
+        filename : str | Path
+            Output ``.csv`` path.
+
+        Returns
+        -------
+        Path
+            Path of the CSV file written to disk.
+
+        Raises
+        ------
+        RuntimeError
+            If no projections have been evaluated yet.
+        """
+
+        if not self.projections:
+            raise RuntimeError(
+                "export_results_table requires evaluated projections; "
+                "call evaluate_projections first"
+            )
+        variable_names = self.domain.get_design_variable_names()
+        quantity_names = self.domain.get_quantities_of_interest_names()
+        header = [
+            *variable_names,
+            *(f"deficit_{name}" for name in quantity_names),
+            "classification",
+        ]
+        path = Path(filename)
+        with path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(header)
+            for index, projection in enumerate(self.projections):
+                deficit = None
+                if index < len(self.evaluation_data):
+                    deficit = getattr(self.evaluation_data[index], "performance_deficit", None)
+                deficit_array = (
+                    np.zeros((projection.samples.shape[0], 0))
+                    if deficit is None
+                    else np.asarray(deficit)
+                )
+                for row_index in range(projection.samples.shape[0]):
+                    classification = "Good" if bool(projection.is_good[row_index]) else "Bad"
+                    row = [
+                        *projection.samples[row_index].tolist(),
+                        *deficit_array[row_index].tolist(),
+                        classification,
+                    ]
+                    writer.writerow(row)
         return path
 
     def _sample(
