@@ -145,6 +145,27 @@ class BatchCompatibilityTests(unittest.TestCase):
         self.assertEqual(options.random_state, 17)
         self.assertEqual(options.logging_level, "debug")
 
+    def test_trimming_order_options_translate_order_preference_key(self) -> None:
+        """A TrimmingOrderOptions name/value payload with OrderPreference works."""
+
+        options = sso_stochastic_options(
+            "box",
+            {"TrimmingOrderOptions": ("OrderPreference", "score-low-to-high")},
+        )
+        assert isinstance(options, BoxSsoOptions)
+        assert options.trimming_orderer is not None
+        order = options.trimming_orderer(np.array([True, True]), np.array([1.0, 2.0]))
+        np.testing.assert_array_equal(order, np.array([[0], [1]]))
+
+        both_options = sso_stochastic_options(
+            "box",
+            {"TrimmingOrderOptions": ("OrderPreference", "score")},
+        )
+        assert isinstance(both_options, BoxSsoOptions)
+        assert both_options.trimming_orderer is not None
+        both_order = both_options.trimming_orderer(np.array([True, True]), np.array([1.0, 2.0]))
+        np.testing.assert_array_equal(both_order, np.array([[0, 1], [1, 0]]))
+
     def test_box_iteration_retains_only_requested_trace_fields(self) -> None:
         """One save flag does not retain neighbouring labels or geometry."""
 

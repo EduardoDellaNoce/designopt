@@ -479,6 +479,7 @@ _CALLBACK_OPTION_ALIASES = {
     "number_generated_candidate_samples": "number_candidate_samples",
     "line_walk_steps": "steps_per_sample",
     "selection_criterion": "selection",
+    "order_preference": "mode",
 }
 
 
