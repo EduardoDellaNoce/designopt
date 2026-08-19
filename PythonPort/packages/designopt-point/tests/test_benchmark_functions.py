@@ -56,11 +56,7 @@ class BenchmarkFunctionTests(unittest.TestCase):
             places=12,
         )
         self.assertAlmostEqual(
-            float(
-                functions.hartman4(
-                    np.array([[0.1873, 0.1906, 0.5566, 0.2647]])
-                )[0]
-            ),
+            float(functions.hartman4(np.array([[0.1873, 0.1906, 0.5566, 0.2647]]))[0]),
             -3.134353168721455,
             places=12,
         )
@@ -86,21 +82,13 @@ class BenchmarkFunctionTests(unittest.TestCase):
         expected_shekel = 1 / 0.1 + 1 / 36.2 + 1 / 64.2 + 1 / 16.4 + 1 / 20.6
         np.testing.assert_allclose(functions.shekel(shekel_point), expected_shekel)
 
-        canonical_centers = np.array(
-            [[3.0, 5.0], [5.0, 2.0], [2.0, 1.0], [1.0, 4.0], [7.0, 9.0]]
-        )
+        canonical_centers = np.array([[3.0, 5.0], [5.0, 2.0], [2.0, 1.0], [1.0, 4.0], [7.0, 9.0]])
         canonical_coefficients = np.array([1.0, 2.0, 5.0, 2.0, 3.0])
         np.testing.assert_allclose(
             functions.langermann(canonical_centers[:1]),
             np.sum(
-                np.exp(
-                    -np.sum((canonical_centers[:1] - canonical_centers) ** 2, axis=1)
-                    / np.pi
-                )
-                * np.cos(
-                    np.pi
-                    * np.sum((canonical_centers[:1] - canonical_centers) ** 2, axis=1)
-                )
+                np.exp(-np.sum((canonical_centers[:1] - canonical_centers) ** 2, axis=1) / np.pi)
+                * np.cos(np.pi * np.sum((canonical_centers[:1] - canonical_centers) ** 2, axis=1))
                 * canonical_coefficients
             ),
         )

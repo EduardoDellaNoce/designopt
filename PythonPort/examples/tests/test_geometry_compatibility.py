@@ -66,8 +66,8 @@ class GeometryCompatibilityTests(unittest.TestCase):
         query = np.array([[0.5, 0.5], [2.0, 0.5]])
         indices, measure = compute_convex_hull(points)
         self.assertAlmostEqual(measure, 1.0)
-        references, normals, found_indices, found_measure = (
-            find_convex_hull_facet_normal_inside(points)
+        references, normals, found_indices, found_measure = find_convex_hull_facet_normal_inside(
+            points
         )
         np.testing.assert_array_equal(found_indices, indices)
         self.assertAlmostEqual(found_measure, measure)
@@ -120,9 +120,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertEqual(geometry.dimension, 3)
         np.testing.assert_allclose(
             geometry.quadratic_form,
-            geometry.rotation
-            @ np.diag(1.0 / geometry.semi_axes**2)
-            @ geometry.rotation.T,
+            geometry.rotation @ np.diag(1.0 / geometry.semi_axes**2) @ geometry.rotation.T,
         )
 
         points = np.array([[1.0, 2.0, 3.0], [3.0, 2.0, 3.0]])
@@ -235,9 +233,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         np.testing.assert_allclose(line.get_xdata(), [0.0, 2.0])
 
         axes_3d = figure.add_subplot(132, projection="3d")
-        points = np.array(
-            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        )
+        points = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
         hull = plot_convex_hull_3d(axes_3d, points, [[0, 1, 2], [0, 1, 3]])
         self.assertIn(hull, axes_3d.collections)
         surface = plot_ellipsoid_3d(
@@ -313,9 +309,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
     def test_color_palettes_and_converters(self) -> None:
         """Named palettes, hexadecimal widths, and colormaps return normalized RGB."""
 
-        np.testing.assert_allclose(
-            color_palette_ibm("blue"), np.array([[100, 143, 255]]) / 255
-        )
+        np.testing.assert_allclose(color_palette_ibm("blue"), np.array([[100, 143, 255]]) / 255)
         np.testing.assert_allclose(
             color_palette_okabe_ito("orange"), np.array([[230, 159, 0]]) / 255
         )

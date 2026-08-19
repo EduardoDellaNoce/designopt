@@ -311,9 +311,7 @@ def quadrotor_uav_model(
     pitch_ratio = (pitch_m - inch_to_meter) / (7.0 * inch_to_meter)
     thrust_coefficient = 0.04 + 0.03 * pitch_ratio
     torque_coefficient = 0.005 + 0.008 * pitch_ratio
-    rotational_speed = np.sqrt(
-        maximum_torque / (torque_coefficient * 1.225 * diameter_m**5)
-    )
+    rotational_speed = np.sqrt(maximum_torque / (torque_coefficient * 1.225 * diameter_m**5))
     thrust_per_motor = thrust_coefficient * 1.225 * rotational_speed**2 * diameter_m**4
     maximum_thrust = 4.0 * thrust_per_motor
     thrust_to_weight = maximum_thrust / weight
@@ -426,8 +424,7 @@ def reference_design() -> FloatArray:
     """
 
     return np.array(
-        [[2600.0, 48.0, 28.0, 5.0, 120.0, 60.0, 27.0, 2600.0, 210.0, 250.0,
-          5.0, 3.0, 20.0]],
+        [[2600.0, 48.0, 28.0, 5.0, 120.0, 60.0, 27.0, 2600.0, 210.0, 250.0, 5.0, 3.0, 20.0]],
         dtype=np.float64,
     )
 

@@ -481,9 +481,7 @@ def _car_crash_outputs(
     returned columns are remaining energy, acceleration, and force order.
     """
 
-    energy = 0.5 * mass * speed**2 - (
-        force_1 * displacement_1 + force_2 * displacement_2
-    )
+    energy = 0.5 * mass * speed**2 - (force_1 * displacement_1 + force_2 * displacement_2)
     return np.column_stack((energy, force_2 / mass, force_1 - force_2))
 
 

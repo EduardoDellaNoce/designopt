@@ -261,6 +261,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
 
         def objective(point: np.ndarray) -> float:
             return float((point[0] - 1.0) ** 2)
+
         zero = golden_section_search(objective, np.array([0.0]), np.array([1.0]), 0.0)
         self.assertEqual(zero.step_size, 0.0)
         self.assertEqual(zero.iterations[0].search_type, "zero_length")

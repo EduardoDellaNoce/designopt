@@ -91,9 +91,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not been fitted"):
             PolynomialSurrogate().predict(np.array([[0.0]]))
         with self.assertRaisesRegex(ValueError, "no finite training"):
-            PolynomialSurrogate(1).fit(
-                np.array([[np.nan], [np.inf]]), np.array([1.0, 2.0])
-            )
+            PolynomialSurrogate(1).fit(np.array([[np.nan], [np.inf]]), np.array([1.0, 2.0]))
         filtered = PolynomialSurrogate(1).fit(
             np.array([[0.0], [1.0], [2.0], [np.nan], [4.0]]),
             np.array([1.0, 3.0, 5.0, 7.0, np.inf]),
@@ -245,17 +243,15 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             np.array([[1.0, 0.1], [1.0, 0.2], [1.0, 0.3]]),
         )
         selected = predict_measures(
-            GaussianProcessSurrogate(
-                optimize_hyperparameters=False
-            ).fit(np.array([[0.0], [1.0], [2.0]]), multi.mean),
+            GaussianProcessSurrogate(optimize_hyperparameters=False).fit(
+                np.array([[0.0], [1.0], [2.0]]), multi.mean
+            ),
             np.array([[0.0], [1.0], [2.0]]),
             1,
         )
         self.assertEqual(selected.mean.shape, (3, 1))
         with self.assertRaisesRegex(ValueError, "must not exceed"):
-            gaussian_misclassification_acquisition(
-                prediction, np.array([2.0]), np.array([1.0])
-            )
+            gaussian_misclassification_acquisition(prediction, np.array([2.0]), np.array([1.0]))
         with self.assertRaisesRegex(ValueError, "exploration_factor"):
             gaussian_misclassification_acquisition(
                 prediction, np.array([0.0]), np.array([1.0]), -1.0
@@ -359,7 +355,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         try:
             import sklearn  # noqa: F401
         except ImportError:
-            self.skipTest("scikit-learn optional extra is not installed")
+            self.skipTest("scikit-learn is not installed")
         x = np.linspace(-1.0, 1.0, 20)[:, None]
         y = (x[:, 0] ** 2)[:, None]
         factories = (
@@ -419,7 +415,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             direction_sampler=lambda count, dimension, rng: np.ones((count, dimension))
         )
         result = optimizer(
-            lambda designs: -(designs[:, 0] - 0.3) ** 2,
+            lambda designs: -((designs[:, 0] - 0.3) ** 2),
             Box(np.array([-1.0]), np.array([1.0])),
             np.array([[-0.8]]),
             np.random.default_rng(2),

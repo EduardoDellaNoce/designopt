@@ -140,9 +140,7 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     if family.startswith("himmelblau"):
         constraints = (
             NonlinearConstraints(
-                inequality=lambda points: np.column_stack(
-                    (points[:, 0], points[:, 1] - 2.0)
-                )
+                inequality=lambda points: np.column_stack((points[:, 0], points[:, 1] - 2.0))
             )
             if family.endswith("constrained")
             else None

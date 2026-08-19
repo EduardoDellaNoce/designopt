@@ -112,7 +112,7 @@ class SurrogateTests(unittest.TestCase):
         try:
             from sklearn.linear_model import LinearRegression
         except ImportError:
-            self.skipTest("scikit-learn optional extra is not installed")
+            self.skipTest("scikit-learn is not installed")
 
         x = np.array([[0.0], [1.0], [2.0]])
         model = SklearnRegressorSurrogate(LinearRegression()).fit(x[:2], 2 * x[:2, 0] + 1)
@@ -145,9 +145,8 @@ class SurrogateTests(unittest.TestCase):
             return designs**2
 
         def model_factory() -> GaussianProcessSurrogate:
-            return GaussianProcessSurrogate(
-                length_scale=0.4, optimize_hyperparameters=False
-            )
+            return GaussianProcessSurrogate(length_scale=0.4, optimize_hyperparameters=False)
+
         result: TopDownActiveLearningResult = train_top_down(
             model_factory,
             measure,
@@ -174,9 +173,7 @@ class SurrogateTests(unittest.TestCase):
         self.assertGreaterEqual(result.design_samples.shape[0], 4)
 
     def test_uncertainty_threshold_finds_first_observed_misclassification(self) -> None:
-        model = LinearSurrogate().fit(
-            np.array([[0.0], [1.0]]), np.zeros((2, 1), dtype=float)
-        )
+        model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.zeros((2, 1), dtype=float))
         result = validate_uncertainty_threshold(
             model,
             np.array([[0.0], [0.5], [1.0]]),
@@ -190,13 +187,11 @@ class SurrogateTests(unittest.TestCase):
         try:
             import sklearn  # noqa: F401
         except ImportError:
-            self.skipTest("scikit-learn optional extra is not installed")
+            self.skipTest("scikit-learn is not installed")
 
         designs = np.array([[-2.0], [-1.0], [1.0], [2.0]])
         labels = np.array([False, False, True, True])
-        two_class = train_svm_classifier(
-            designs, labels, two_class_options={"C": 10.0}
-        )
+        two_class = train_svm_classifier(designs, labels, two_class_options={"C": 10.0})
         prediction = two_class.predict(designs)
         self.assertGreaterEqual(np.mean(prediction.labels == labels), 0.75)
         one_class = train_svm_classifier(designs[:2], np.array([False, False]))

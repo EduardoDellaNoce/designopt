@@ -163,9 +163,7 @@ class ProductFamilyCommonalityCompletionTests(unittest.TestCase):
         np.testing.assert_array_equal(
             result.components[0].values_by_assignment[0][1], [11, 22, 33, 44]
         )
-        np.testing.assert_array_equal(
-            result.components[1].values_by_assignment[0][0], [50, 60]
-        )
+        np.testing.assert_array_equal(result.components[1].values_by_assignment[0][0], [50, 60])
         singular = vectors_for_assignment_scheme(
             patterns,
             (AssignmentScheme((0, 0, 1)), AssignmentScheme((0, 1, 0))),
@@ -199,9 +197,7 @@ class ProductFamilyScoreHeuristicCompletionTests(unittest.TestCase):
             del initial, constraint
             markers.append(marker)
             candidates = np.array([[0.75], [2.5]])
-            candidates = candidates[
-                np.all((candidates >= lower) & (candidates <= upper), axis=1)
-            ]
+            candidates = candidates[np.all((candidates >= lower) & (candidates <= upper), axis=1)]
             costs = np.array([objective(candidate) for candidate in candidates])
             index = int(np.argmin(costs))
             return OptimizationResult(candidates[index], float(costs[index]), marker)

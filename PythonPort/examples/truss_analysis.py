@@ -31,9 +31,7 @@ def run() -> TrussResult:
         cross_section_areas=np.full(3, 1.0e-4),
         young_moduli=np.full(3, 210.0e9),
         node_forces=np.array([[0.0, 0.0], [0.0, 0.0], [0.0, -10_000.0]]),
-        prescribed_displacements=np.array(
-            [[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]]
-        ),
+        prescribed_displacements=np.array([[0.0, 0.0], [np.nan, 0.0], [np.nan, np.nan]]),
     )
     return analyze_truss(model)
 

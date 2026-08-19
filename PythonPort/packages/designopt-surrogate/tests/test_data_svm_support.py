@@ -99,9 +99,7 @@ class WorkbookDataTests(unittest.TestCase):
         self.assertEqual(data.measure_names, ("response",))
 
     def test_quantity_columns_preserve_requested_order(self) -> None:
-        workbook = _FakeWorkbook(
-            [_FakeWorksheet((("A", "B", "C"), (1, 2, 3), (4, 5, 6)))]
-        )
+        workbook = _FakeWorkbook([_FakeWorksheet((("A", "B", "C"), (1, 2, 3), (4, 5, 6)))])
         module = _openpyxl_module(workbook)
         with patch.dict(sys.modules, {"openpyxl": module}):
             data = read_workbook_model_data("unused.xlsx", quantity_columns=(2, 0))

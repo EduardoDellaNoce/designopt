@@ -58,9 +58,10 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             CornerRemovalRegion,
         )
         for constructor in constructors:
-            with self.subTest(
-                constructor=constructor.__name__
-            ), self.assertRaisesRegex(ValueError, "positive width"):
+            with (
+                self.subTest(constructor=constructor.__name__),
+                self.assertRaisesRegex(ValueError, "positive width"),
+            ):
                 constructor(invalid)
 
     def test_bounding_box_generation_slack_update_and_growth(self) -> None:
@@ -71,9 +72,9 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             dtype=float,
         )
         labels = np.array([True, True, False, False, False, False])
-        strict = BoundingBoxRegion(
-            Box(np.array([-2.0, -3.0]), np.array([4.0, 5.0]))
-        ).generated(points, labels)
+        strict = BoundingBoxRegion(Box(np.array([-2.0, -3.0]), np.array([4.0, 5.0]))).generated(
+            points, labels
+        )
         relaxed = BoundingBoxRegion(
             Box(np.array([-0.5, -1.0]), np.array([2.5, 3.0])),
             sampling_box_slack=1.0,
@@ -84,9 +85,9 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(relaxed.sampling_box.as_array(), [[-0.5, -1], [2.5, 3]])
         self.assertEqual(strict.measure, 2.0)
         self.assertEqual(strict.definition.is_shape.shape, (6,))  # type: ignore[union-attr]
-        replacement = BoundingBoxRegion(
-            Box(np.array([-1.0]), np.array([4.0]))
-        ).generated([[0.0], [1.0]])
+        replacement = BoundingBoxRegion(Box(np.array([-1.0]), np.array([4.0]))).generated(
+            [[0.0], [1.0]]
+        )
         replacement = replacement.update_candidate_space([[2.0]], [True])
         replacement = replacement.expanded(0.25)
         assert replacement.box is not None

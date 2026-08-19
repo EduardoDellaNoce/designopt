@@ -39,9 +39,7 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         mapping = CallableMapping(
             lambda sample: (sample[:, 0], sample[:, 1], metadata),
         )
-        evaluation = MappingEvaluator(mapping).evaluate(
-            np.array([[-1.0, 2.0], [1.0, -2.0]])
-        )
+        evaluation = MappingEvaluator(mapping).evaluate(np.array([[-1.0, 2.0], [1.0, -2.0]]))
         assert_allclose(evaluation.performance_deficit, [[-1.0], [1.0]])
         assert_allclose(evaluation.physical_feasibility_deficit, [[2.0], [-2.0]])
         output = cast(MappingEvaluationOutput, evaluation.metadata)

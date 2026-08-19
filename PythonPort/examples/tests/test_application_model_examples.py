@@ -32,15 +32,11 @@ class AnalyticalApplicationTests(unittest.TestCase):
             np.array([[33_360.0, 175.0, 0.0], [33_360.0, 200.0, -100_000.0]]),
         )
 
-        design_5d = np.array(
-            [[350e3, 350e3, 2000.0, 0.3, 0.3], [300e3, 400e3, 1500.0, 0.2, 0.4]]
-        )
+        design_5d = np.array([[350e3, 350e3, 2000.0, 0.3, 0.3], [300e3, 400e3, 1500.0, 0.2, 0.4]])
         result_5d = analytical.car_crash_5d(design_5d, 15.6)
         np.testing.assert_allclose(
             result_5d,
-            np.array(
-                [[33_360.0, 175.0, 0.0], [-37_480.0, 266.6666666666667, -100_000.0]]
-            ),
+            np.array([[33_360.0, 175.0, 0.0], [-37_480.0, 266.6666666666667, -100_000.0]]),
         )
 
     def test_ellipse_and_multicenter_distance_layouts(self) -> None:

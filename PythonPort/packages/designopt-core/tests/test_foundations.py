@@ -225,6 +225,8 @@ class SamplingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
 def test_sample_evaluation_normalizes_vectorized_and_scalar_callables() -> None:
     """The shared callable dispatcher preserves sample-major output shape."""
 
@@ -233,4 +235,3 @@ def test_sample_evaluation_normalizes_vectorized_and_scalar_callables() -> None:
     scalar = evaluate_samples(lambda value: np.sum(value), samples, vectorized=False)
     assert_allclose(vectorized, [[3.0], [7.0]])
     assert_allclose(scalar, vectorized)
-

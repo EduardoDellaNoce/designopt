@@ -65,6 +65,7 @@ from designopt.sso import (
     trim_components,
     trimming_order,
 )
+from designopt.sso.evaluation import MultiFidelityOutput
 
 
 class CircleEvaluator:
@@ -229,9 +230,7 @@ class RegionTests(unittest.TestCase):
         np.testing.assert_allclose(corner[0].anchor, [0.2, 0.2])
 
     def test_component_sampling(self) -> None:
-        regions = (
-            BoundingBoxRegion(self.bounds, Box(np.array([0.0, 0.0]), np.array([0.5, 1.0]))),
-        )
+        regions = (BoundingBoxRegion(self.bounds, Box(np.array([0.0, 0.0]), np.array([0.5, 1.0]))),)
         layout = ComponentLayout((np.array([0, 1]),), 2)
         result = sample_all_feasible(regions, layout, 30, np.random.default_rng(1))
         self.assertEqual(result.samples.shape, (30, 2))

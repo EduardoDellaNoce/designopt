@@ -64,9 +64,7 @@ class CountingThresholdEvaluator:
 
         self.batch_sizes.append(samples.shape[0])
         performance = (
-            np.full(samples.shape[0], -1.0)
-            if self.all_acceptable
-            else samples[:, 0] - 0.5
+            np.full(samples.shape[0], -1.0) if self.all_acceptable else samples[:, 0] - 0.5
         )
         physical = samples[:, 0] - 0.5 if self.all_acceptable else np.full(samples.shape[0], -1.0)
         return DesignEvaluation(performance[:, None], physical[:, None])
@@ -120,9 +118,7 @@ class RecordingComponentTrimmer:
         self.calls.append((points.copy(), viable.copy()))
         measures = np.asarray(
             [
-                region.sampling_box.measure
-                if region.measure is None
-                else float(region.measure)
+                region.sampling_box.measure if region.measure is None else float(region.measure)
                 for region in regions
             ]
         )
@@ -750,9 +746,7 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
     def test_planar_and_corner_methods_consume_every_strategy_option(self) -> None:
         """Reference, normalization, slack, corner, tolerance, and backend flags work."""
 
-        points = np.array(
-            [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]]
-        )
+        points = np.array([[0.0, 0.0], [0.5, 0.5], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]])
         keep = np.array([False, False, True, True, True])
         for reference in ("all", "keep", "boundary", "boundary-center", "center"):
             removal, cuts = planar_trimming_candidates(
@@ -796,9 +790,7 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
         viable = np.array([True, True, False, False])
         excluded = ~viable
         inside = np.ones(4, dtype=bool)
-        removal = np.array(
-            [[False, False], [False, True], [True, True], [False, True]]
-        )
+        removal = np.array([[False, False], [False, True], [True, True], [False, True]])
         self.assertEqual(
             component_trimming_cost(
                 points,

@@ -138,12 +138,8 @@ class ProductFamilyTests(unittest.TestCase):
         """The pooled minimax sample honors the early-stop option."""
 
         regions = (
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])
-            ),
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
-            ),
+            SampledIntervalRegion(np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])),
+            SampledIntervalRegion(np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))),
         )
 
         def unexpected_optimizer(*args: object, **kwargs: object) -> OptimizationResult:
@@ -162,12 +158,8 @@ class ProductFamilyTests(unittest.TestCase):
         """Injected callbacks receive keyword options and the best sample start."""
 
         regions = (
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])
-            ),
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
-            ),
+            SampledIntervalRegion(np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])),
+            SampledIntervalRegion(np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))),
         )
         calls: list[int] = []
 
@@ -202,12 +194,8 @@ class ProductFamilyTests(unittest.TestCase):
         """Disabling score search retains the best infeasible existing sample."""
 
         regions = (
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([3.0]), 0.0, 0.5, np.array([[0.25]])
-            ),
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([3.0]), 2.5, 3.0, np.empty((0, 1))
-            ),
+            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 0.0, 0.5, np.array([[0.25]])),
+            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 2.5, 3.0, np.empty((0, 1))),
         )
         result = find_common_design(regions, check_score_optimization=False)
         self.assertFalse(result.feasible)
@@ -261,9 +249,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         schemes = (AssignmentScheme((0, 0)), AssignmentScheme((0, 1)))
         starts = (np.array([0.75]), np.array([0.25, 1.25]))
         result = optimize_component_product_family_exhaustive(
-            lambda design, assignment: float(
-                np.sum(design) + 10 * assignment.number_of_groups
-            ),
+            lambda design, assignment: float(np.sum(design) + 10 * assignment.number_of_groups),
             regions,
             optimizer=midpoint_optimizer,
             assignment_schemes=schemes,
@@ -334,9 +320,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
     def test_native_assignment_ga_is_default_and_returns_complete_trace(self) -> None:
         """The public nested workflow works without an injected outer solver."""
 
-        regions = tuple(
-            BoxRegion(np.array([0.0]), np.array([2.0])) for _ in range(3)
-        )
+        regions = tuple(BoxRegion(np.array([0.0]), np.array([2.0])) for _ in range(3))
 
         def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
             lower = np.max(np.vstack([region.lower_bounds for region in selected]), axis=0)
@@ -393,15 +377,9 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         """Outer, commonality, cost, and constraint options remain independent."""
 
         regions = (
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([3.0]), 0.0, 1.0, np.empty((0, 1))
-            ),
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([3.0]), 0.5, 1.5, np.empty((0, 1))
-            ),
-            SampledIntervalRegion(
-                np.array([0.0]), np.array([3.0]), 2.0, 3.0, np.empty((0, 1))
-            ),
+            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 0.0, 1.0, np.empty((0, 1))),
+            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 0.5, 1.5, np.empty((0, 1))),
+            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 2.0, 3.0, np.empty((0, 1))),
         )
         calls: dict[str, list[int]] = {"outer": [], "commonality": [], "cost": []}
 
@@ -430,9 +408,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         ) -> OptimizationResult:
             calls["commonality"].append(marker)
             candidates = np.array([[0.75], [2.5]])
-            candidates = candidates[
-                np.all((candidates >= lower) & (candidates <= upper), axis=1)
-            ]
+            candidates = candidates[np.all((candidates >= lower) & (candidates <= upper), axis=1)]
             candidate_costs = np.asarray(
                 [objective(candidate) for candidate in candidates],
                 dtype=np.float64,
@@ -460,9 +436,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         subproblems: dict[tuple[int, ...], OptimizationResult] = {}
         commonality: dict[tuple[int, ...], CommonDesignResult] = {}
         result = optimize_component_product_family_metaheuristic(
-            lambda design, assignment: float(
-                10 * assignment.number_of_groups + np.sum(design)
-            ),
+            lambda design, assignment: float(10 * assignment.number_of_groups + np.sum(design)),
             regions,
             metaheuristic=outer,
             metaheuristic_options={"marker": 9},
@@ -531,11 +505,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             sentinel: int,
         ) -> OptimizationResult:
             del lower, upper
-            violation = (
-                np.empty(0, dtype=np.float64)
-                if constraint is None
-                else constraint(initial)
-            )
+            violation = np.empty(0, dtype=np.float64) if constraint is None else constraint(initial)
             calls.append((initial.copy(), sentinel, violation.copy()))
             return OptimizationResult(initial, objective(initial), violation)
 
@@ -549,8 +519,10 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             optimizer_options={"sentinel": 7},
             assignment_schemes_by_component=(schemes,),
             assignment_bounds_by_component=(
-                ((np.array([0.0]), np.array([2.0])),
-                 (np.array([0.0, 10.0]), np.array([2.0, 12.0]))),
+                (
+                    (np.array([0.0]), np.array([2.0])),
+                    (np.array([0.0, 10.0]), np.array([2.0, 12.0])),
+                ),
             ),
             constraint_function=lambda design, *, offset: design - offset,
             constraint_options={"offset": 5.0},
@@ -573,9 +545,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
     def test_failed_pattern_prunes_superset_without_finder_call(self) -> None:
         cache = SearchCache()
         cache.store_common_design((0, 1), CommonDesignResult(False, None, np.inf, 1))
-        regions = tuple(
-            BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3)
-        )
+        regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
         finder_calls = 0
 
         def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
@@ -607,9 +577,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertEqual(result.diagnostics.failed_superset_prunes, 1)
 
     def test_clique_search_backtracks_from_infeasible_triple(self) -> None:
-        regions = tuple(
-            BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3)
-        )
+        regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
 
         def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
             if len(selected) == 3:
