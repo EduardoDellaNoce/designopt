@@ -633,15 +633,64 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
     return normalized
 
 
+#: Hand-written color-name table with fixed channel values. Most entries agree
+#: with the CSS/Matplotlib named colors that :func:`convert_color_name_or_hexcode_to_rgb`
+#: otherwise falls back to, but a handful (``green``, ``brown``, ``salmon``)
+#: diverge visibly, so every table name is pinned here to keep its exact
+#: channel values regardless of Matplotlib's own color table.
+_COLOR_NAME_TABLE: Final[dict[str, tuple[float, float, float]]] = {
+    "red": (1.0, 0.0, 0.0),
+    "green": (0.0, 1.0, 0.0),
+    "blue": (0.0, 0.0, 1.0),
+    "yellow": (1.0, 1.0, 0.0),
+    "black": (0.0, 0.0, 0.0),
+    "white": (1.0, 1.0, 1.0),
+    "cyan": (0.0, 1.0, 1.0),
+    "magenta": (1.0, 0.0, 1.0),
+    "gray": (0.5, 0.5, 0.5),
+    "orange": (1.0, 0.65, 0.0),
+    "pink": (1.0, 0.75, 0.8),
+    "purple": (0.5, 0.0, 0.5),
+    "brown": (0.6, 0.4, 0.2),
+    "lime": (0.0, 1.0, 0.0),
+    "navy": (0.0, 0.0, 0.5),
+    "teal": (0.0, 0.5, 0.5),
+    "olive": (0.5, 0.5, 0.0),
+    "maroon": (0.5, 0.0, 0.0),
+    "aqua": (0.0, 1.0, 1.0),
+    "silver": (0.75, 0.75, 0.75),
+    "gold": (1.0, 0.84, 0.0),
+    "indigo": (0.29, 0.0, 0.51),
+    "violet": (0.93, 0.51, 0.93),
+    "coral": (1.0, 0.5, 0.31),
+    "salmon": (1.0, 0.55, 0.41),
+    "khaki": (0.94, 0.9, 0.55),
+    "tan": (0.82, 0.71, 0.55),
+    "turquoise": (0.25, 0.88, 0.82),
+    "chocolate": (0.82, 0.41, 0.12),
+    "crimson": (0.86, 0.08, 0.24),
+    "darkgreen": (0.0, 0.39, 0.0),
+    "darkblue": (0.0, 0.0, 0.55),
+    "darkred": (0.55, 0.0, 0.0),
+    "darkgray": (0.66, 0.66, 0.66),
+    "lightblue": (0.68, 0.85, 0.9),
+    "lightgreen": (0.56, 0.93, 0.56),
+    "lightcoral": (0.94, 0.5, 0.5),
+    "lightyellow": (1.0, 1.0, 0.88),
+    "lightgray": (0.83, 0.83, 0.83),
+    "lightpink": (1.0, 0.71, 0.76),
+}
+
+
 def convert_color_name_or_hexcode_to_rgb(
     value: str | Sequence[str],
 ) -> NDArray[np.float64]:
-    """Convert Matplotlib color names or hexadecimal codes to RGB rows.
+    """Convert color names or hexadecimal codes to RGB rows.
 
     Parameters
     ----------
     value : str or sequence of str
-        Matplotlib color names or RGB hex strings.
+        Color names or RGB hex strings.
 
     Returns
     -------
@@ -649,14 +698,26 @@ def convert_color_name_or_hexcode_to_rgb(
         Normalized array with shape ``(n_colors, 3)``.
 
     A scalar string returns a ``(1, 3)`` array; a sequence returns one row per
-    entry. Invalid names propagate Matplotlib's color-conversion error.
+    entry. Names from the ~40-entry table
+    (:data:`_COLOR_NAME_TABLE`) resolve to its exact RGB values,
+    even where they diverge from Matplotlib's CSS-derived table (e.g.
+    ``'green'``, ``'brown'``, ``'salmon'``). Any other name falls back to
+    Matplotlib's :func:`matplotlib.colors.to_rgb`, which also accepts names
+    outside the table. Invalid
+    names propagate Matplotlib's color-conversion error.
     """
 
     values = (value,) if isinstance(value, str) else value
-    result = [
-        convert_hexcode_to_rgb(entry)[0] if is_hex_color(entry) else np.asarray(to_rgb(entry))
-        for entry in values
-    ]
+    result = []
+    for entry in values:
+        if is_hex_color(entry):
+            result.append(convert_hexcode_to_rgb(entry)[0])
+            continue
+        table_rgb = _COLOR_NAME_TABLE.get(entry.lower())
+        if table_rgb is not None:
+            result.append(np.asarray(table_rgb))
+        else:
+            result.append(np.asarray(to_rgb(entry)))
     return np.asarray(result, dtype=np.float64)
 
 

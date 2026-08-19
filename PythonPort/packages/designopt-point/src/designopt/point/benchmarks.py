@@ -10,10 +10,12 @@ comparisons surprisingly difficult to trust.
 
 from __future__ import annotations
 
-import numpy as np
-from numpy.typing import NDArray
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
-FloatArray = NDArray[np.float64]
+import numpy as np
+from designopt.core.arrays import FloatArray
+from numpy.typing import ArrayLike
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
@@ -1137,3 +1139,737 @@ def shekel(points: FloatArray) -> FloatArray:
     offsets = np.array([0.1, 0.2, 0.2, 0.4, 0.6])
     squared_distance = np.sum((x[:, None, :] - centers[None, :, :]) ** 2, axis=2)
     return np.sum(1.0 / (squared_distance + offsets[None, :]), axis=1)
+
+
+# ---------------------------------------------------------------------------
+# Engineering benchmark: electrostatic parallel-plate micro-actuator.
+# ---------------------------------------------------------------------------
+
+_VACUUM_PERMITTIVITY = 8.8541878128e-12  # F/m
+
+
+def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> FloatArray:
+    """Evaluate the electrostatic parallel-plate micro-actuator model.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 3) or (n_samples, 4)
+        Column 0 is the rest electrode gap in micrometers, column 1 is the
+        electrode area in square micrometers, column 2 is the spring
+        stiffness in N/m, and the optional column 3 is the dielectric
+        permittivity in pF/m (defaults to the vacuum permittivity when
+        omitted).
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 2)
+        Column 0 is the pull-in gap in micrometers, column 1 is the pull-in
+        voltage in volts.
+    """
+
+    x = np.asarray(points, dtype=np.float64)
+    if x.ndim == 1:
+        x = x[None, :]
+    if x.ndim != 2 or not np.all(np.isfinite(x)):
+        raise ValueError("points must be a finite sample-major array")
+    if x.shape[1] not in (3, 4):
+        raise ValueError("this function requires 3 or 4 dimensions")
+
+    gap_rest = x[:, 0] * 1e-6  # micrometer to meter
+    electrode_area = x[:, 1] * 1e-12  # square micrometer to square meter
+    spring_stiffness = x[:, 2]
+
+    # Picofarad per meter to farad per meter, or the vacuum default.
+    permittivity = x[:, 3] * 1e-12 if x.shape[1] >= 4 else np.full(x.shape[0], _VACUUM_PERMITTIVITY)
+
+    # Gap at pull-in: maximum displacement of the actuator (meter to micrometer).
+    gap_pull_in = 1e6 * gap_rest / 3
+    # Voltage required to reach pull-in.
+    voltage_pull_in = np.sqrt(
+        8.0 / 27.0 * spring_stiffness * gap_rest**3 / (permittivity * electrode_area)
+    )
+    return np.column_stack((gap_pull_in, voltage_pull_in))
+
+
+# ---------------------------------------------------------------------------
+# Mixed (composite) benchmarks
+# ---------------------------------------------------------------------------
+
+
+def trid_zakharov(points: FloatArray) -> FloatArray:
+    """Evaluate the Trid and Zakharov benchmarks side by side.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 2)
+        Column 0 is Trid, column 1 is Zakharov.
+    """
+
+    return np.column_stack((trid(points), zakharov(points)))
+
+
+def goldstein_price_three_hump_camel(points: FloatArray) -> FloatArray:
+    """Evaluate the Goldstein-Price and Three-Hump Camel benchmarks side by side.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 2)
+        Finite sample-major coordinates.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 2)
+        Column 0 is Goldstein-Price, column 1 is Three-Hump Camel.
+    """
+
+    return np.column_stack((goldstein_price(points), three_hump_camel(points)))
+
+
+def colville_dixon_price(points: FloatArray) -> FloatArray:
+    """Evaluate the Colville and Dixon-Price benchmarks side by side.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, n_dimensions)
+        Finite sample-major coordinates; Colville requires exactly four.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 2)
+        Column 0 is Colville, column 1 is Dixon-Price.
+    """
+
+    return np.column_stack((colville(points), dixon_price(points)))
+
+
+# ---------------------------------------------------------------------------
+# Benchmark registry
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BenchmarkDefinition:
+    """Metadata describing one entry of the benchmark registry.
+
+    Each entry holds a display name, the vectorized benchmark function, the
+    design-space bounds, the desired output limits, and the A-space mask.
+
+    Attributes
+    ----------
+    display_name : str
+        Human-readable name for display purposes.
+    function : callable
+        Vectorized benchmark function accepting a sample-major array.
+    design_space_lower_bound : ndarray of shape (n_dimensions,)
+        Lower bounds of the design space.
+    design_space_upper_bound : ndarray of shape (n_dimensions,)
+        Upper bounds of the design space.
+    desired_output_lower_limit : ndarray of shape (n_outputs,)
+        Lower limit(s) for the desired output; ``-inf`` entries mean
+        unbounded below.
+    desired_output_upper_limit : ndarray of shape (n_outputs,)
+        Upper limit(s) for the desired output; ``+inf`` entries mean
+        unbounded above.
+    compensation_is_a_space : tuple of bool
+        Per-dimension A-space mask for solution-compensation spaces. True marks
+        an A-space (early-decision) variable; false marks a B-space variable.
+    """
+
+    display_name: str
+    function: Callable[[FloatArray], FloatArray]
+    design_space_lower_bound: FloatArray
+    design_space_upper_bound: FloatArray
+    desired_output_lower_limit: FloatArray
+    desired_output_upper_limit: FloatArray
+    compensation_is_a_space: tuple[bool, ...]
+
+    def __post_init__(self) -> None:
+        lower = np.atleast_1d(np.asarray(self.design_space_lower_bound, dtype=np.float64))
+        upper = np.atleast_1d(np.asarray(self.design_space_upper_bound, dtype=np.float64))
+        if lower.shape != upper.shape:
+            raise ValueError("design space lower/upper bounds must share a shape")
+        if len(self.compensation_is_a_space) != lower.shape[0]:
+            raise ValueError("compensation_is_a_space must have one entry per design variable")
+        object.__setattr__(self, "design_space_lower_bound", lower)
+        object.__setattr__(self, "design_space_upper_bound", upper)
+        object.__setattr__(
+            self,
+            "desired_output_lower_limit",
+            np.atleast_1d(np.asarray(self.desired_output_lower_limit, dtype=np.float64)),
+        )
+        object.__setattr__(
+            self,
+            "desired_output_upper_limit",
+            np.atleast_1d(np.asarray(self.desired_output_upper_limit, dtype=np.float64)),
+        )
+
+
+def _def(
+    display_name: str,
+    function: Callable[[FloatArray], FloatArray],
+    lower: ArrayLike,
+    upper: ArrayLike,
+    output_lower: ArrayLike,
+    output_upper: ArrayLike,
+    compensation_is_a_space: tuple[bool, ...],
+) -> BenchmarkDefinition:
+    """Build a :class:`BenchmarkDefinition` from loosely typed registry literals."""
+
+    return BenchmarkDefinition(
+        display_name=display_name,
+        function=function,
+        design_space_lower_bound=np.asarray(lower, dtype=np.float64),
+        design_space_upper_bound=np.asarray(upper, dtype=np.float64),
+        desired_output_lower_limit=np.asarray(output_lower, dtype=np.float64),
+        desired_output_upper_limit=np.asarray(output_upper, dtype=np.float64),
+        compensation_is_a_space=compensation_is_a_space,
+    )
+
+
+def _uniform(bound: float, dimensions: int) -> FloatArray:
+    """Return a constant bound vector repeated across ``dimensions`` variables."""
+
+    return np.full(dimensions, bound, dtype=np.float64)
+
+
+BENCHMARK_REGISTRY: Mapping[str, BenchmarkDefinition] = {
+    # -- Math benchmarks --------------------------------------------------
+    "Ackley-2": _def("Ackley (2D)", ackley, -_uniform(5, 2), _uniform(5, 2), 3, 6, (True, False)),
+    "Ackley-10-RegularLimits": _def(
+        "Ackley (10D)",
+        ackley,
+        -_uniform(5, 10),
+        _uniform(5, 10),
+        4,
+        8,
+        (True,) * 5 + (False,) * 5,
+    ),
+    "Ackley-10-WavyLimits": _def(
+        "Ackley (10D)",
+        ackley,
+        -_uniform(5, 10),
+        _uniform(5, 10),
+        8,
+        11,
+        (True,) * 5 + (False,) * 5,
+    ),
+    "Beale": _def(
+        "Beale (2D)",
+        beale,
+        [-4.5, -4.5],
+        [4.5, 4.5],
+        -np.inf,
+        20,
+        (True, False),
+    ),
+    "Bohachevsky1": _def(
+        "Bohachevsky1 (2D)",
+        bohachevsky_1,
+        -_uniform(100, 2),
+        _uniform(100, 2),
+        -np.inf,
+        500,
+        (True, False),
+    ),
+    "Bohachevsky2": _def(
+        "Bohachevsky2 (2D)",
+        bohachevsky_2,
+        -_uniform(100, 2),
+        _uniform(100, 2),
+        1000,
+        np.inf,
+        (True, False),
+    ),
+    "Bohachevsky3": _def(
+        "Bohachevsky3 (2D)",
+        bohachevsky_3,
+        -_uniform(100, 2),
+        _uniform(100, 2),
+        500,
+        1000,
+        (True, False),
+    ),
+    "Booth": _def(
+        "Booth (2D)",
+        booth,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        -np.inf,
+        100,
+        (False, True),
+    ),
+    "Branin": _def("Branin (2D)", branin, [-5, 0], [10, 15], 10, 20, (True, False)),
+    "Bukin6": _def(
+        "Bukin Function N. 6 (2D)",
+        bukin_6,
+        [-15, -3],
+        [-5, 3],
+        10,
+        40,
+        (False, True),
+    ),
+    "Colville": _def(
+        "Colville (4D)",
+        colville,
+        -_uniform(10, 4),
+        _uniform(10, 4),
+        1e5,
+        2e5,
+        (True, False, True, False),
+    ),
+    "CrossInTray": _def(
+        "Cross-in-Tray (2D)",
+        cross_in_tray,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        -np.inf,
+        -1.6,
+        (True, False),
+    ),
+    "Dejong5": _def(
+        "Dejong Function N. 5 (2D)",
+        dejong5,
+        -_uniform(65.536, 2),
+        _uniform(65.536, 2),
+        100,
+        400,
+        (True, False),
+    ),
+    "DixonPrice-2": _def(
+        "Dixon-Price (2D)",
+        dixon_price,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        -np.inf,
+        20,
+        (True, False),
+    ),
+    "DixonPrice-10": _def(
+        "Dixon-Price (10D)",
+        dixon_price,
+        -_uniform(10, 10),
+        _uniform(10, 10),
+        -np.inf,
+        2e3,
+        (True,) * 5 + (False,) * 5,
+    ),
+    "DropWave": _def(
+        "Drop-Wave (2D)",
+        drop_wave,
+        -_uniform(5.12, 2),
+        _uniform(5.12, 2),
+        -np.inf,
+        -0.5,
+        (True, False),
+    ),
+    "Easom": _def(
+        "Easom (2D)",
+        easom,
+        _uniform(0, 2),
+        _uniform(7, 2),
+        -0.6,
+        -0.4,
+        (True, False),
+    ),
+    "Eggholder": _def(
+        "Eggholder (2D)",
+        eggholder,
+        -_uniform(512, 2),
+        _uniform(512, 2),
+        0,
+        np.inf,
+        (True, False),
+    ),
+    "ForresterEtAl2008": _def(
+        "Forrester et al. (2008) (1D)",
+        forrester_2008,
+        [0],
+        [1],
+        0,
+        5,
+        (True,),
+    ),
+    "GoldsteinPrice": _def(
+        "Goldstein-Price (2D)",
+        goldstein_price,
+        -_uniform(2, 2),
+        _uniform(2, 2),
+        -np.inf,
+        500,
+        (True, False),
+    ),
+    "GramacyLee2012": _def(
+        "Gramacy and Lee (2012) (1D)",
+        gramacy_lee_2012,
+        [0],
+        [1],
+        -2,
+        2,
+        (True,),
+    ),
+    "Griewank-2": _def(
+        "Griewank (2D)",
+        griewank,
+        -_uniform(5, 2),
+        _uniform(5, 2),
+        1.5,
+        np.inf,
+        (True, False),
+    ),
+    "Hartman3": _def(
+        "Hartman (3D)",
+        hartman3,
+        _uniform(0, 3),
+        _uniform(1, 3),
+        -0.7,
+        -0.3,
+        (True, True, False),
+    ),
+    "Hartman4": _def(
+        "Hartman (4D)",
+        hartman4,
+        _uniform(0, 4),
+        _uniform(1, 4),
+        -0.7,
+        -0.3,
+        (True, True, False, False),
+    ),
+    "Hartman6": _def(
+        "Hartman (6D)",
+        hartman6,
+        _uniform(0, 6),
+        _uniform(1, 6),
+        -0.3,
+        -0.1,
+        (True, True, True, False, False, False),
+    ),
+    "HolderTable": _def(
+        "Holder Table (2D)",
+        holder_table,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        -10,
+        -5,
+        (True, False),
+    ),
+    "Langermann-2": _def(
+        "Langermann (2D)",
+        langermann,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        -1,
+        np.inf,
+        (True, False),
+    ),
+    "Levy-2": _def(
+        "Levy (2D)",
+        levy,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        -np.inf,
+        1.34822e5,
+        (False, True),
+    ),
+    "Levy13": _def(
+        "Levy13 (2D)",
+        levy_13,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        50,
+        110,
+        (False, True),
+    ),
+    "Matyas": _def(
+        "Matyas (2D)",
+        matyas,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        5,
+        10,
+        (True, False),
+    ),
+    "McCormick": _def(
+        "McCormick (2D)",
+        mccormick,
+        [-1.5, -3],
+        [4, 4],
+        3,
+        10,
+        (True, False),
+    ),
+    "Michalewicz-2": _def(
+        "Michalewicz (2D)",
+        michalewicz,
+        _uniform(0, 2),
+        _uniform(np.pi, 2),
+        -0.6,
+        np.inf,
+        (True, False),
+    ),
+    "Peaks": _def(
+        "Peaks (2D)",
+        peaks,
+        -_uniform(5, 2),
+        _uniform(5, 2),
+        -2,
+        2,
+        (True, False),
+    ),
+    "Perm0DB-2": _def(
+        "Perm Function 0, d, Beta (2D)",
+        perm0db,
+        -_uniform(2, 2),
+        _uniform(2, 2),
+        -np.inf,
+        500,
+        (True, False),
+    ),
+    "PermDB-2": _def(
+        "Perm Function d, Beta (2D)",
+        permdb,
+        -_uniform(2, 2),
+        _uniform(2, 2),
+        40,
+        60,
+        (True, False),
+    ),
+    "Powell-4": _def(
+        "Powell (4D)",
+        powell,
+        -_uniform(4, 4),
+        _uniform(5, 4),
+        -np.inf,
+        np.inf,
+        (True, True, False, False),
+    ),
+    "PowerSum-4": _def(
+        "Power Sum (4D)",
+        power_sum,
+        _uniform(0, 4),
+        _uniform(4, 4),
+        -np.inf,
+        np.inf,
+        (True, False, True, False),
+    ),
+    "Rastrigin-2": _def(
+        "Rastrigin (2D)",
+        rastrigin,
+        -_uniform(5, 2),
+        _uniform(5, 2),
+        40,
+        50,
+        (True, False),
+    ),
+    "Rosenbrock-2": _def(
+        "Rosenbrock (2D)",
+        rosenbrock,
+        -_uniform(5, 2),
+        _uniform(10, 2),
+        1e3,
+        2e4,
+        (True, False),
+    ),
+    "RotatedHyperEllipsoid-2": _def(
+        "Rotated Hyper-Ellipsoid (2D)",
+        rotated_hyper_ellipsoid,
+        -_uniform(65.536, 2),
+        _uniform(65.536, 2),
+        2000,
+        4000,
+        (True, False),
+    ),
+    "Schaffer2": _def(
+        "Schaffer2 (2D)",
+        schaffer_2,
+        -_uniform(100, 2),
+        _uniform(100, 2),
+        0.3,
+        0.6,
+        (True, False),
+    ),
+    "Schaffer4": _def(
+        "Schaffer4 (2D)",
+        schaffer_4,
+        -_uniform(100, 2),
+        _uniform(100, 2),
+        -np.inf,
+        np.inf,
+        (True, False),
+    ),
+    "Schwefel-2": _def(
+        "Schwefel (2D)",
+        schwefel,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        -np.inf,
+        836,
+        (True, False),
+    ),
+    "Shekel": _def(
+        "Shekel (4D)",
+        shekel,
+        _uniform(0, 4),
+        _uniform(10, 4),
+        5,
+        8,
+        (True, True, False, False),
+    ),
+    "Shubert": _def(
+        "Shubert (2D)",
+        shubert,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        -6,
+        -2,
+        (True, False),
+    ),
+    "SixHumpCamel": _def(
+        "Six-Hump Camel (2D)",
+        six_hump_camel,
+        [-3, -2],
+        [3, 2],
+        -np.inf,
+        5,
+        (True, False),
+    ),
+    "Sphere-2": _def(
+        "Sphere (2D)",
+        sphere,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        50,
+        100,
+        (True, False),
+    ),
+    "StyblinskiTang-2": _def(
+        "Styblinski-Tang (2D)",
+        styblinski_tang,
+        -_uniform(5, 2),
+        _uniform(5, 2),
+        -np.inf,
+        -50,
+        (True, False),
+    ),
+    "SumOfDifferentPowers-2": _def(
+        "Sum of Different Powers (2D)",
+        sum_of_different_powers,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        200,
+        400,
+        (False, True),
+    ),
+    "SumSquares-2": _def(
+        "Sum Squares (2D)",
+        sum_squares,
+        -_uniform(10, 2),
+        _uniform(10, 2),
+        150,
+        np.inf,
+        (False, True),
+    ),
+    "ThreeHumpCamel": _def(
+        "Three-Hump Camel (2D)",
+        three_hump_camel,
+        -_uniform(2, 2),
+        _uniform(2, 2),
+        0.5,
+        1,
+        (True, False),
+    ),
+    "Trid-2": _def(
+        "Trid (2D)",
+        trid,
+        -_uniform(4, 2),
+        _uniform(4, 2),
+        10,
+        np.inf,
+        (True, False),
+    ),
+    "Zakharov-2": _def(
+        "Zakharov (2D)",
+        zakharov,
+        -_uniform(5, 2),
+        _uniform(10, 2),
+        -np.inf,
+        100,
+        (False, True),
+    ),
+    # -- Mixed (composite) benchmarks --------------------------------------
+    "TridZakharov": _def(
+        "Trid + Zakharov (2D)",
+        trid_zakharov,
+        -_uniform(4, 2),
+        _uniform(4, 2),
+        [10, -np.inf],
+        [np.inf, 100],
+        (True, False),
+    ),
+    "GoldsteinPriceThreeHumpCamel": _def(
+        "Goldstein-Price + Three-Hump Camel (2D)",
+        goldstein_price_three_hump_camel,
+        -_uniform(2, 2),
+        _uniform(2, 2),
+        [-np.inf, 0.5],
+        [500, 1],
+        (True, False),
+    ),
+    "ColvilleDixonPrice": _def(
+        "Colville + Dixon-Price (4D)",
+        colville_dixon_price,
+        -_uniform(10, 4),
+        _uniform(10, 4),
+        [1e5, -np.inf],
+        [2e5, 2e3],
+        (True, True, False, False),
+    ),
+    # -- Engineering benchmarks ---------------------------------------------
+    "MicroActuator3D": _def(
+        "Electrostatic Parallel-Plate Micro Actuator (3D)",
+        electrostatic_parallel_plate_micro_actuator_model,
+        [0.5, 400, 0.1],
+        [10, 250000, 100],
+        [1, -np.inf],
+        [np.inf, 100],
+        (True, True, False),
+    ),
+    "MicroActuator4D": _def(
+        "Electrostatic Parallel-Plate Micro Actuator (4D)",
+        electrostatic_parallel_plate_micro_actuator_model,
+        [0.5, 400, 0.1, 9],
+        [10, 250000, 100, 38],
+        [1, -np.inf],
+        [np.inf, 100],
+        (True, True, False, False),
+    ),
+}
+
+
+def get_benchmark(name: str) -> BenchmarkDefinition:
+    """Look up one benchmark registry entry by its registry key.
+
+    Parameters
+    ----------
+    name : str
+        Registry key, e.g. ``"Ackley-2"`` or ``"MicroActuator3D"``.
+
+    Returns
+    -------
+    BenchmarkDefinition
+        The matching registry entry.
+
+    Raises
+    ------
+    KeyError
+        If ``name`` is not a registered benchmark.
+    """
+
+    try:
+        return BENCHMARK_REGISTRY[name]
+    except KeyError as error:
+        raise KeyError(f"unknown benchmark {name!r}") from error

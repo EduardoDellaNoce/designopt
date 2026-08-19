@@ -1,0 +1,231 @@
+"""Sweep solution-compensation-space configurations across the benchmark registry.
+
+For a selection of
+benchmarks from :data:`designopt.point.benchmarks.BENCHMARK_REGISTRY`, build a
+bottom-up :class:`~designopt.sso.MappingEvaluator` and compare two
+:class:`~designopt.sso.CompensationEvaluator` configurations --
+"ModeA" (a single closest-evaluated reuse candidate, unbounded optimizations)
+and "ModeB" (a richer closest-evaluated pool, bounded optimizations, bad
+designs included in the cache) -- across several Monte Carlo batches of Latin
+hypercube samples drawn in the compensation (A-)space. Good/feasible and
+bad/infeasible counts are tallied per mode and printed as a summary table.
+
+This example keeps the comparative sweep. It does not validate feasibility with a
+million-point random sample in B-space, and it writes no figures or archive files.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+from designopt.core.geometry import Box
+from designopt.core.sampling import latin_hypercube_sample
+from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
+from designopt.sso import CompensationEvaluator, MappingEvaluator
+
+#: Benchmarks with a clean A/B split and cheap evaluations, chosen for a
+#: sweep that finishes quickly as a library example.
+DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
+    "Booth",
+    "Branin",
+    "McCormick",
+    "ThreeHumpCamel",
+    "StyblinskiTang-2",
+    "Trid-2",
+)
+
+
+@dataclass(frozen=True)
+class CompensationModeResult:
+    """Aggregate outcome for one compensation-evaluator configuration.
+
+    Attributes
+    ----------
+    mode_name : str
+        Configuration label (``"ModeA"`` or ``"ModeB"``).
+    good_feasible_count : int
+        Number of compensated designs that satisfied every requirement.
+    bad_infeasible_count : int
+        Number of compensated designs that violated at least one requirement.
+    n_samples : int
+        Total number of A-space samples evaluated across all runs.
+    """
+
+    mode_name: str
+    good_feasible_count: int
+    bad_infeasible_count: int
+    n_samples: int
+
+    @property
+    def feasible_fraction(self) -> float:
+        """Return the fraction of samples that compensated to feasibility.
+
+        Returns
+        -------
+        float
+            ``good_feasible_count / n_samples``, or ``nan`` if no samples ran.
+        """
+
+        return self.good_feasible_count / self.n_samples if self.n_samples else float("nan")
+
+
+@dataclass(frozen=True)
+class CompensationBenchmarkResult:
+    """Per-benchmark results across every compensation-evaluator mode.
+
+    Attributes
+    ----------
+    benchmark_key : str
+        Registry key, e.g. ``"Booth"``.
+    display_name : str
+        Human-readable benchmark name.
+    mode_results : tuple of CompensationModeResult
+        One aggregate result per evaluator configuration.
+    """
+
+    benchmark_key: str
+    display_name: str
+    mode_results: tuple[CompensationModeResult, ...]
+
+
+def _compensation_evaluator_modes(
+    base_evaluator: MappingEvaluator,
+    entry: BenchmarkDefinition,
+) -> dict[str, CompensationEvaluator]:
+    """Build the ModeA / ModeB compensation-evaluator configurations.
+
+    Parameters
+    ----------
+    base_evaluator : MappingEvaluator
+        Full-design evaluator wrapping the benchmark function and its limits.
+    entry : BenchmarkDefinition
+        Registry entry supplying the A/B-space partition and bounds.
+
+    Returns
+    -------
+    dict[str, CompensationEvaluator]
+        ``"ModeA"`` reuses a single closest-evaluated candidate with
+        unbounded optimizations (one-candidate reuse); ``"ModeB"``
+        pools every closest-evaluated candidate (including bad designs) but
+        caps the number of optimizations per sample (reuse with a finite optimization limit).
+        budget-bounded reuse).
+    """
+
+    mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
+    lower = entry.design_space_lower_bound
+    upper = entry.design_space_upper_bound
+    return {
+        "ModeA": CompensationEvaluator(
+            base_evaluator=base_evaluator,
+            a_space_mask=mask,
+            design_space_lower=lower,
+            design_space_upper=upper,
+            maximum_closest_evaluated=1,
+            maximum_optimizations=None,
+            include_bad_in_closest=False,
+            append_new_closest=True,
+        ),
+        "ModeB": CompensationEvaluator(
+            base_evaluator=base_evaluator,
+            a_space_mask=mask,
+            design_space_lower=lower,
+            design_space_upper=upper,
+            maximum_closest_evaluated=None,
+            maximum_optimizations=3,
+            include_bad_in_closest=True,
+            append_new_closest=True,
+        ),
+    }
+
+
+def run_compensation_sweep(
+    *,
+    benchmark_keys: Sequence[str] = DEFAULT_BENCHMARK_KEYS,
+    n_points_per_run: int = 20,
+    n_runs: int = 2,
+    seed: int = 13,
+) -> tuple[CompensationBenchmarkResult, ...]:
+    """Run the ModeA/ModeB compensation sweep over a benchmark selection.
+
+    Parameters
+    ----------
+    benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
+        Registry keys to sweep; each must appear in
+        :data:`~designopt.point.benchmarks.BENCHMARK_REGISTRY`.
+    n_points_per_run : int, default=20
+        Number of Latin-hypercube A-space samples drawn per Monte Carlo run.
+    n_runs : int, default=2
+        Number of independent Monte Carlo runs per benchmark.
+    seed : int, default=13
+        Base seed; run ``i`` uses ``seed + i``.
+
+    Returns
+    -------
+    tuple of CompensationBenchmarkResult
+        One result per requested benchmark, in the given order.
+    """
+
+    results: list[CompensationBenchmarkResult] = []
+    for key in benchmark_keys:
+        entry = BENCHMARK_REGISTRY[key]
+        base_evaluator = MappingEvaluator(
+            entry.function,
+            performance_lower=entry.desired_output_lower_limit,
+            performance_upper=entry.desired_output_upper_limit,
+        )
+        modes = _compensation_evaluator_modes(base_evaluator, entry)
+        mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
+        a_space_box = Box(
+            lower=entry.design_space_lower_bound[mask],
+            upper=entry.design_space_upper_bound[mask],
+        )
+
+        counters = {name: [0, 0, 0] for name in modes}
+        for run_index in range(n_runs):
+            rng = np.random.default_rng(seed + run_index)
+            a_samples = latin_hypercube_sample(a_space_box, n_points_per_run, rng=rng)
+            for name, evaluator in modes.items():
+                evaluation = evaluator.evaluate(a_samples)
+                feasible = np.all(evaluation.performance_deficit <= 0, axis=1)
+                if evaluation.physical_feasibility_deficit.shape[1] > 0:
+                    feasible &= np.all(evaluation.physical_feasibility_deficit <= 0, axis=1)
+                counters[name][0] += int(np.sum(feasible))
+                counters[name][1] += int(np.sum(~feasible))
+                counters[name][2] += int(a_samples.shape[0])
+
+        mode_results = tuple(
+            CompensationModeResult(name, good, bad, total)
+            for name, (good, bad, total) in counters.items()
+        )
+        results.append(CompensationBenchmarkResult(key, entry.display_name, mode_results))
+    return tuple(results)
+
+
+def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -> None:
+    """Print a per-benchmark, per-mode summary table.
+
+    Parameters
+    ----------
+    results : sequence of CompensationBenchmarkResult
+        Output of :func:`run_compensation_sweep`.
+    """
+
+    for result in results:
+        print(f"\n{result.display_name} ({result.benchmark_key})")
+        for mode in result.mode_results:
+            print(
+                f"  {mode.mode_name:>6s}: "
+                f"{mode.good_feasible_count}/{mode.n_samples} feasible "
+                f"({100.0 * mode.feasible_fraction:5.1f}%), "
+                f"{mode.bad_infeasible_count} infeasible"
+            )
+
+
+if __name__ == "__main__":
+    sweep_results = run_compensation_sweep()
+    print_compensation_summary(sweep_results)
