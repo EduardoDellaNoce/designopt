@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import numpy as np
-from designopt.core._arrays import FloatArray, as_samples
+from designopt.core.arrays import FloatArray, as_samples
 
 
 def evaluate_samples(

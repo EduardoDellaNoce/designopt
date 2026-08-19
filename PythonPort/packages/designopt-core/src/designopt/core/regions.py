@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core._arrays import BoolArray, FloatArray, IntArray, as_samples
+from designopt.core.arrays import BoolArray, FloatArray, IntArray, as_samples
 from designopt.core.evaluation import measure_normalization_factor
 from designopt.core.geometry.box import Box
 from scipy.spatial.distance import cdist

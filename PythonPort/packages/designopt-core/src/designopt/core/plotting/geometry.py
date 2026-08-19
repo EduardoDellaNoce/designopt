@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import numpy as np
-from designopt.core._arrays import FloatArray, IntArray, as_samples, as_vector
+from designopt.core.arrays import FloatArray, IntArray, as_samples, as_vector
 from designopt.core.geometry.ellipsoid import Ellipsoid, ellipsoid_3d
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PolyCollection

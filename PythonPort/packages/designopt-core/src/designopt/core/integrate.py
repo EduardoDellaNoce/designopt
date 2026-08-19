@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import numpy as np
-from designopt.core._arrays import FloatArray, as_vector
+from designopt.core.arrays import FloatArray, as_vector
 
 OdeFunction = Callable[..., object]
 

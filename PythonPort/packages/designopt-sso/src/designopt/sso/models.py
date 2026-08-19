@@ -21,9 +21,11 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 import numpy as np
 from designopt.core import DesignEvaluation as DesignEvaluation
 from designopt.core import RequirementSpace as RequirementSpace
-from designopt.core._arrays import read_only_array
+from designopt.core.arrays import BoolArray as BoolArray
+from designopt.core.arrays import FloatArray as FloatArray
+from designopt.core.arrays import IntArray as IntArray
+from designopt.core.arrays import read_only_array
 from designopt.core.geometry import Box as Box
-from numpy.typing import NDArray
 
 if TYPE_CHECKING:
     from .component import (
@@ -36,9 +38,6 @@ if TYPE_CHECKING:
     )
     from .regions import CandidateRegion, ComponentLayout, SamplingResult
 
-type FloatArray = NDArray[np.float64]
-type BoolArray = NDArray[np.bool_]
-type IntArray = NDArray[np.int_]
 type Schedule = int | tuple[int, ...]
 _LOGGING_LEVELS = ("all", "trace", "debug", "info", "warn", "error", "off")
 

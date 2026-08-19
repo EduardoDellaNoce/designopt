@@ -12,7 +12,7 @@ from enum import StrEnum
 from typing import Protocol
 
 import numpy as np
-from designopt.core._arrays import (
+from designopt.core.arrays import (
     BoolArray,
     FloatArray,
     as_samples,

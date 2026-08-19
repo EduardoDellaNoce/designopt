@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
-from designopt.core._arrays import FloatArray, as_vector
+from designopt.core.arrays import FloatArray, as_vector
 from designopt.core.numdiff import finite_difference_coefficients
 
 

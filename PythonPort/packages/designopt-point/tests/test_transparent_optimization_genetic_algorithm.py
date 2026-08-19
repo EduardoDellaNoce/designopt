@@ -12,7 +12,6 @@ from collections.abc import Mapping
 import numpy as np
 from designopt.point import (
     GeneticAlgorithmOptions,
-    GeneticIteration,
     OptimizationProblem,
     arithmetic_crossover,
     boundary_mutation,
@@ -24,6 +23,7 @@ from designopt.point import (
     uniform_mutation,
     variable_exchange_crossover,
 )
+from designopt.point.results import GeneticIteration
 from numpy.random import Generator, default_rng
 from numpy.testing import assert_allclose, assert_array_equal
 
@@ -128,12 +128,8 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
             fitness_one=fitness_one,
             fitness_two=fitness_two,
         )
-        self.assertTrue(
-            np.all((exchange_one == parent_one) | (exchange_one == parent_two))
-        )
-        self.assertTrue(
-            np.all((exchange_two == parent_one) | (exchange_two == parent_two))
-        )
+        self.assertTrue(np.all((exchange_one == parent_one) | (exchange_one == parent_two)))
+        self.assertTrue(np.all((exchange_two == parent_one) | (exchange_two == parent_two)))
 
     def test_mutations_and_selection_respect_bounds_and_parent_distinctness(self) -> None:
         """Mutations stay bounded and roulette pairs never repeat one parent."""
@@ -154,9 +150,7 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
         self.assertEqual(selection.shape, (5, 2))
         self.assertTrue(np.all(selection[:, 0] != selection[:, 1]))
         self.assertEqual(
-            roulette_wheel_selection(
-                np.array([1.0]), default_rng(24), number_of_couples=0
-            ).shape,
+            roulette_wheel_selection(np.array([1.0]), default_rng(24), number_of_couples=0).shape,
             (0, 2),
         )
 
@@ -174,9 +168,7 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 roulette_wheel_selection(values, default_rng(25))
         with self.assertRaises(ValueError):
-            roulette_wheel_selection(
-                np.array([1.0]), default_rng(26), number_of_couples=1
-            )
+            roulette_wheel_selection(np.array([1.0]), default_rng(26), number_of_couples=1)
         for count in (-1, np.nan, np.inf, 1.0 + 1.0j):
             with self.subTest(count=count), self.assertRaises(ValueError):
                 roulette_wheel_selection(
@@ -189,15 +181,9 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
         """Equal independent generators reproduce draws without ambient RNG state."""
 
         fitness = np.array([1.0, 2.0, 3.0, 4.0])
-        first = roulette_wheel_selection(
-            fitness, default_rng(53), number_of_couples=6
-        )
-        second = roulette_wheel_selection(
-            fitness, default_rng(53), number_of_couples=6
-        )
-        third = roulette_wheel_selection(
-            fitness, default_rng(54), number_of_couples=6
-        )
+        first = roulette_wheel_selection(fitness, default_rng(53), number_of_couples=6)
+        second = roulette_wheel_selection(fitness, default_rng(53), number_of_couples=6)
+        third = roulette_wheel_selection(fitness, default_rng(54), number_of_couples=6)
         assert_array_equal(first, second)
         self.assertFalse(np.array_equal(first, third))
 
@@ -303,9 +289,7 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         self.assertEqual(observed["selection"], 2)
         self.assertEqual(observed["crossover"], 0.25)
         self.assertEqual(observed["mutation"], 0.4)
-        expected_fitness = normalized_fitness(
-            result.initial_population_objectives, exponent=2.0
-        )
+        expected_fitness = normalized_fitness(result.initial_population_objectives, exponent=2.0)
         assert_array_equal(observed["fitness_one"], expected_fitness[[0, 2]])
         assert_array_equal(observed["fitness_two"], expected_fitness[[1, 3]])
         assert_array_equal(result.history[0].mutated, np.full((4, 1), 0.4))
@@ -381,12 +365,8 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(calls, [4])
         for iteration in result.history:
-            assert_array_equal(
-                iteration.crossover_is_offspring, np.zeros(4, dtype=np.bool_)
-            )
-            assert_array_equal(
-                iteration.mutation_is_mutated, np.zeros(4, dtype=np.bool_)
-            )
+            assert_array_equal(iteration.crossover_is_offspring, np.zeros(4, dtype=np.bool_))
+            assert_array_equal(iteration.mutation_is_mutated, np.zeros(4, dtype=np.bool_))
             assert_array_equal(iteration.population, result.initial_population)
 
 

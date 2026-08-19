@@ -10,10 +10,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Self
 
 import numpy as np
+from designopt.core.arrays import FloatArray
 from designopt.surrogate.models import CascadeForwardSurrogate, Prediction
-from numpy.typing import NDArray
-
-FloatArray = NDArray[np.float64]
 
 
 class _AdaptiveStepwiseRegressor:

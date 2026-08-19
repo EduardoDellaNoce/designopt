@@ -10,9 +10,7 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
-
-FloatArray = NDArray[np.float64]
+from designopt.core.arrays import FloatArray
 
 
 def _weighted_median(values: FloatArray, weights: FloatArray) -> float:

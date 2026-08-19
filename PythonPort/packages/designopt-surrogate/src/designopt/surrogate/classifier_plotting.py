@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Any, Protocol, cast
 
 import numpy as np
-from designopt.core._arrays import FloatArray, as_samples
+from designopt.core.arrays import FloatArray, as_samples
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection

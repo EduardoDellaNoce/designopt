@@ -1,4 +1,10 @@
-"""Shared array validation helpers for DesignOpt.
+"""Shared array type aliases and validation helpers.
+
+Every DesignOpt distribution depends on :mod:`designopt.core`, so this module
+is the single home for the sample-major array aliases (``FloatArray``,
+``BoolArray``, ``IntArray``) and the coercion helpers that validate rank,
+size, and finiteness at construction boundaries.  Aliases use PEP 695 ``type``
+syntax and integer arrays are always ``numpy.int64``, independent of platform.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,6 +16,17 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import DTypeLike, NDArray
+
+__all__ = [
+    "BoolArray",
+    "FloatArray",
+    "IntArray",
+    "as_float_array",
+    "as_samples",
+    "as_vector",
+    "expand_row",
+    "read_only_array",
+]
 
 type FloatArray = NDArray[np.float64]
 type BoolArray = NDArray[np.bool_]

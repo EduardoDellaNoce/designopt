@@ -11,6 +11,7 @@ from typing import Protocol
 
 import numpy as np
 from designopt.core import measure_normalization_factor, measure_to_deficit
+from designopt.core.arrays import FloatArray, IntArray
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
 from designopt.surrogate.active_learning import (
     BoxSamplingFunction,
@@ -21,8 +22,6 @@ from designopt.surrogate.models import Prediction, SurrogateModel
 from numpy.typing import NDArray
 from scipy.optimize import minimize
 
-type FloatArray = NDArray[np.float64]
-type IntArray = NDArray[np.int64]
 type ScalarAcquisition = Callable[[FloatArray], FloatArray]
 type ConstraintFunction = Callable[[FloatArray], FloatArray]
 

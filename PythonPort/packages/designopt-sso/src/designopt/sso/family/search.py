@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
-from designopt.core._arrays import FloatArray, IntArray, as_vector
+from designopt.core.arrays import FloatArray, IntArray, as_vector
 from designopt.sso.family.common import AssignmentScheme
 from scipy.optimize import minimize
 
@@ -286,7 +286,8 @@ def genetic_assignment_metaheuristic(
         Population, generation, variation, elitism, and stall controls for the
         native integer genetic search; ``None`` uses their defaults.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
 
     Returns
     -------
@@ -299,7 +300,7 @@ def genetic_assignment_metaheuristic(
     upper = np.asarray(upper_bounds, dtype=np.int64)
     if lower.ndim != 1 or upper.shape != lower.shape or np.any(lower > upper):
         raise ValueError("assignment bounds must be equally sized ordered vectors")
-    generator = rng if rng is not None else np.random.default_rng(0)
+    generator = np.random.default_rng() if rng is None else rng
     evaluations = 0
 
     def evaluate(population: IntArray) -> FloatArray:

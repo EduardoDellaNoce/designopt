@@ -22,6 +22,7 @@ from time import perf_counter
 from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
+from designopt.core.arrays import FloatArray
 from designopt.core.evaluation import deficit_to_label_score
 from designopt.sso.family.common import (
     AssignmentScheme,
@@ -49,7 +50,6 @@ from designopt.sso.family.search import (
 from numpy.typing import NDArray
 from scipy.optimize import differential_evolution
 
-FloatArray = NDArray[np.float64]
 ScoreFunction = Callable[[FloatArray], FloatArray]
 GroupingSampler = Callable[..., FloatArray]
 
@@ -609,7 +609,7 @@ def find_common_design(
         return _constraint_values(constraint_function(design, **constraint_kwargs))
 
     if score_optimizer is None:
-        generator = rng if rng is not None else np.random.default_rng(0)
+        generator = np.random.default_rng() if rng is None else rng
         optimizer_kwargs = dict(score_optimizer_options or {})
         optimizer_kwargs.setdefault("maxiter", maximum_iterations)
         optimizer_kwargs.setdefault("polish", True)
@@ -771,7 +771,7 @@ def clique_compatible_groups(
         )
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
-    generator = rng if rng is not None else np.random.default_rng(0)
+    generator = np.random.default_rng() if rng is None else rng
     method = settings.resolve(len(regions))
     compatibility = np.eye(len(regions), dtype=np.bool_)
     for first in range(len(regions)):
@@ -873,7 +873,7 @@ def random_compatible_groups(
         )
     _validate_regions(regions)
     settings = options or RandomGroupingOptions()
-    generator = rng if rng is not None else np.random.default_rng(0)
+    generator = np.random.default_rng() if rng is None else rng
     remaining = list(range(len(regions)))
     groups = np.full(len(regions), -1, dtype=np.int64)
     designs: list[FloatArray] = []
@@ -1068,7 +1068,7 @@ def exhaustive_score_compatible_groups(
         )
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
-    generator = rng if rng is not None else np.random.default_rng(0)
+    generator = np.random.default_rng() if rng is None else rng
     remaining = set(range(len(regions)))
     groups = np.full(len(regions), -1, dtype=np.int64)
     designs: list[FloatArray] = []
@@ -1168,7 +1168,7 @@ def worst_incompatible_score_groups(
         )
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
-    generator = rng if rng is not None else np.random.default_rng(0)
+    generator = np.random.default_rng() if rng is None else rng
     remaining = set(range(len(regions)))
     groups = np.full(len(regions), -1, dtype=np.int64)
     designs: list[FloatArray] = []
@@ -1321,7 +1321,7 @@ def validate_component_commonality(
         )
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
-    generator = rng if rng is not None else np.random.default_rng(0)
+    generator = np.random.default_rng() if rng is None else rng
     dimension = _region_bounds(regions[0])[0].size
     valid_patterns: list[NDArray[np.bool_]] = []
     failed_patterns: list[NDArray[np.bool_]] = []
@@ -1525,7 +1525,7 @@ def optimize_component_product_family_exhaustive(
         raise ValueError("assignment_bounds must contain one pair per assignment scheme")
     if initial_designs is not None and len(initial_designs) != len(schemes):
         raise ValueError("initial_designs must contain one design per assignment scheme")
-    generator = rng if rng is not None else np.random.default_rng(0)
+    generator = np.random.default_rng() if rng is None else rng
     working_cache = _resolve_search_cache(
         cache,
         subproblem_optimization_cache,
@@ -1665,7 +1665,7 @@ def optimize_component_product_family_metaheuristic(
     if not regions:
         raise ValueError("at least one component candidate region is required")
     _validate_regions(regions)
-    generator = rng if rng is not None else np.random.default_rng(0)
+    generator = np.random.default_rng() if rng is None else rng
     working_cache = _resolve_search_cache(
         cache,
         subproblem_optimization_cache,

@@ -17,5 +17,8 @@ dependencies = [
     "numpy>=1.26,<3",
 ]
 
+[project.scripts]
+designopt-xray = "designopt_xray.gui:main"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/designopt_xray"]

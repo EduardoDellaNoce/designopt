@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core._arrays import (
+from designopt.core.arrays import (
     BoolArray,
     FloatArray,
     as_samples,

@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 import numpy as np
-from designopt.core._arrays import FloatArray, IntArray, as_samples
+from designopt.core.arrays import FloatArray, IntArray, as_samples
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize

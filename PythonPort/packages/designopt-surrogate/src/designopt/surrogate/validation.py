@@ -16,6 +16,7 @@ from designopt.core import (
     deficit_to_label_score,
     measure_to_deficit,
 )
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box, bounding_boxes
 from designopt.surrogate.active_learning import (
     BoxSamplingFunction,
@@ -28,8 +29,16 @@ from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
 from designopt.surrogate.models import SurrogateModel
 from numpy.typing import NDArray
 
-FloatArray = NDArray[np.float64]
 ModelFactory = Callable[[], SurrogateModel]
+
+CROSS_VALIDATION_PARTITION_SEED = 0
+"""Seed of the fallback generator that shuffles balanced cross-validation folds.
+
+:func:`cross_validation` is the one documented exception to the library's
+unseeded-fallback convention: omitting ``rng`` produces the same partition on
+every call so reported fold metrics are reproducible without threading a
+generator through calling code.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,7 +158,8 @@ def cross_validate(
         Explicit assignment vectors are never shuffled.
     rng : numpy.random.Generator, optional
         Generator used only for shuffled scalar-count folds. Omission uses a
-        new generator seeded with zero for deterministic partitions.
+        new generator seeded with :data:`CROSS_VALIDATION_PARTITION_SEED` so
+        the partition is reproducible across calls.
     logging_level : int or str, optional
         Standard logging severity used for one progress message per fold. No
         progress messages are emitted when omitted.
@@ -181,7 +191,7 @@ def cross_validate(
         number_folds = int(partition)
         if not 2 <= number_folds <= x.shape[0]:
             raise ValueError("partition count must be between two and the sample count")
-        generator = rng if rng is not None else np.random.default_rng(0)
+        generator = np.random.default_rng(CROSS_VALIDATION_PARTITION_SEED) if rng is None else rng
         order = generator.permutation(x.shape[0]) if shuffle else np.arange(x.shape[0])
         folds = np.empty(x.shape[0], dtype=np.int64)
         folds[order] = np.arange(x.shape[0]) % number_folds

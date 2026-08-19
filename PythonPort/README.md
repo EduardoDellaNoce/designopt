@@ -49,10 +49,21 @@ installed distributions; source-tree-relative imports are not used.
 
 - Design collections have shape `(n_samples, n_dimensions)`.
 - Python indices are zero-based.
-- Stochastic APIs accept an explicit `numpy.random.Generator`.
+- Stochastic APIs accept an explicit `numpy.random.Generator`. Where the
+  argument is optional, omitting it draws a fresh unseeded generator; the only
+  documented exception is
+  `designopt.surrogate.validation.cross_validation`, whose fold partition falls
+  back to `CROSS_VALIDATION_PARTITION_SEED` so reported fold metrics stay
+  reproducible.
+- Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and the array
+  coercion helpers live in `designopt.core.arrays`; integer arrays are always
+  `numpy.int64`.
 - Public APIs use typed dataclasses and protocols.
 - Missing or unprocessed data remains `None`; it is not converted to numeric zero.
-- Public names are Python-native only. Compatibility aliases are intentionally omitted.
+- Module, class, and option names follow Python conventions. The one deliberate
+  exception is the solver dispatch of `designopt.point.solve`, which also accepts
+  the names of the `optimization_*_wrapper` functions; see
+  [docs/point-optimization.md](docs/point-optimization.md).
 
 For example:
 

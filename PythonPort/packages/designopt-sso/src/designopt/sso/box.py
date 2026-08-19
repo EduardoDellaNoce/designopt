@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from time import perf_counter
 
 import numpy as np
+from designopt.core.geometry import bounding_boxes
+from designopt.core.geometry import grow_box as grow_box
 
 from .evaluation import DesignEvaluator, evaluate, label_evaluation
 from .models import (
@@ -107,43 +109,6 @@ def box_measure_minimum_length(
     if np.any(weights <= 0):
         raise ValueError("weight must be positive")
     return float(np.min(box.lengths / weights))
-
-
-def grow_box(box: Box, domain: Box, growth_rate: float) -> Box:
-    """Grow a candidate box on both sides, clipped to the design domain.
-
-    Parameters
-    ----------
-    box : Box
-        Current candidate, which must be contained in ``domain``.
-    domain : Box
-        Immutable outer design limits.
-    growth_rate : float
-        Nonnegative fraction of each full domain width added at each side.
-
-    Returns
-    -------
-    Box
-        Expanded candidate with the same dimension as the inputs.
-
-    Raises
-    ------
-    ValueError
-        If dimensions differ, the rate is invalid, or ``box`` lies outside
-        ``domain``.
-    """
-
-    if box.dimension != domain.dimension:
-        raise ValueError("box and domain must have equal dimensions")
-    if growth_rate < 0 or not np.isfinite(growth_rate):
-        raise ValueError("growth_rate must be finite and nonnegative")
-    if np.any(box.lower < domain.lower) or np.any(box.upper > domain.upper):
-        raise ValueError("box must lie inside domain")
-    delta = growth_rate * domain.lengths
-    return Box(
-        np.maximum(box.lower - delta, domain.lower),
-        np.minimum(box.upper + delta, domain.upper),
-    )
 
 
 def sample_box(box: Box, number_samples: int, rng: np.random.Generator) -> FloatArray:

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from itertools import combinations
 
 import numpy as np
-from designopt.core._arrays import BoolArray, FloatArray, IntArray, as_samples
+from designopt.core.arrays import BoolArray, FloatArray, IntArray, as_samples
 from designopt.core.evaluation import deficit_to_label_score
 from scipy.optimize import linprog
 from scipy.spatial import ConvexHull as ScipyConvexHull

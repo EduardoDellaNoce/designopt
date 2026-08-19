@@ -9,10 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from numpy.typing import NDArray
-
-BoolArray = NDArray[np.bool_]
-FloatArray = NDArray[np.float64]
+from designopt.core.arrays import BoolArray, FloatArray
 
 
 def _is_binary_array(array: np.ndarray) -> bool:

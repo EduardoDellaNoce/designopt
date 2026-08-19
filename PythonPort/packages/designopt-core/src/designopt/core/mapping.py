@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Protocol, cast
 
 import numpy as np
-from designopt.core._arrays import FloatArray, IntArray, as_samples, as_vector
+from designopt.core.arrays import FloatArray, IntArray, as_samples, as_vector
 from scipy.interpolate import PchipInterpolator
 
 type MappingMetadata = object

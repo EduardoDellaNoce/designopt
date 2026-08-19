@@ -12,12 +12,10 @@ from itertools import product
 from typing import Any, Literal, Protocol, Self, runtime_checkable
 
 import numpy as np
-from numpy.typing import NDArray
+from designopt.core.arrays import FloatArray, IntArray
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import least_squares, minimize
 
-FloatArray = NDArray[np.float64]
-IntArray = NDArray[np.int64]
 NonlinearModelFunction = Callable[[FloatArray, FloatArray], FloatArray]
 GaussianKernelFunction = Callable[[FloatArray, FloatArray, FloatArray], FloatArray]
 GaussianBasisFunction = Callable[[FloatArray], FloatArray]

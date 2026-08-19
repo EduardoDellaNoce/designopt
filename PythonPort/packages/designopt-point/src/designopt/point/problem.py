@@ -10,11 +10,9 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 import numpy as np
-from numpy.typing import NDArray
-
-type FloatArray = NDArray[np.float64]
-type BoolArray = NDArray[np.bool_]
-type IntArray = NDArray[np.int64]
+from designopt.core.arrays import BoolArray as BoolArray
+from designopt.core.arrays import FloatArray as FloatArray
+from designopt.core.arrays import IntArray as IntArray
 
 
 @runtime_checkable

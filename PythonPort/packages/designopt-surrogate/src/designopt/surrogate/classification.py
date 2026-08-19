@@ -7,27 +7,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
 import numpy as np
 from designopt.core import BottomUpMapping
+from designopt.core.arrays import BoolArray, FloatArray
 from designopt.core.geometry import Box
 from designopt.surrogate.active_learning import (
     BottomUpEvaluation,
     BoxSamplingFunction,
     _chosen_measure,
     _evaluate_bottom_up,
+    _logging_level,
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
     uniform_design_box_sampler,
 )
-from numpy.typing import NDArray
-
-type FloatArray = NDArray[np.float64]
-type BoolArray = NDArray[np.bool_]
 
 
 @dataclass(frozen=True, slots=True)
@@ -487,6 +486,8 @@ def train_svm_active(
         number_new_samples_per_iteration,
         duplicate_retry_multiplier,
     )
+    level = _logging_level(logging_level)
+    output_logger = logging.getLogger(__name__) if logger is None else logger
     generator = np.random.default_rng() if rng is None else rng
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     use_performance = _use_performance(measure_choice)

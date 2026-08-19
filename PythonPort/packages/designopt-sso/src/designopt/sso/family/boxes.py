@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import cast
 
 import numpy as np
+from designopt.core.arrays import BoolArray, FloatArray
 from designopt.sso.family.common import (
     AssignmentScheme,
     all_assignment_schemes,
@@ -35,10 +36,6 @@ from designopt.sso.family.search import (
     VariantConstraint,
     scipy_bounded_optimizer,
 )
-from numpy.typing import NDArray
-
-BoolArray = NDArray[np.bool_]
-FloatArray = NDArray[np.float64]
 
 
 @dataclass(frozen=True, slots=True)

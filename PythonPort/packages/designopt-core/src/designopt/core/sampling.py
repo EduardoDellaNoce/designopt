@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Literal, cast
 
 import numpy as np
-from designopt.core._arrays import BoolArray, FloatArray, as_vector
+from designopt.core.arrays import BoolArray, FloatArray, as_vector
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
 from numpy.typing import DTypeLike
 from scipy.stats import qmc

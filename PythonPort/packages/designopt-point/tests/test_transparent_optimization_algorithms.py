@@ -19,12 +19,9 @@ from designopt.point import (
     ActiveSetOptions,
     BayesianOptions,
     Bounds,
-    DifferentialEvolutionIteration,
     DifferentialEvolutionOptions,
     GaussianProcess,
     GeneticAlgorithmOptions,
-    GeneticIteration,
-    IterationRecord,
     LinearProgram,
     LocalOptions,
     MmaOptions,
@@ -33,12 +30,10 @@ from designopt.point import (
     OptimizationProblem,
     OptimizationResult,
     OptimizationStatus,
-    ParticleSwarmIteration,
     ParticleSwarmOptions,
     PenaltyOptions,
     QuadraticProgram,
     SamplingOptions,
-    SimplexIteration,
     SimplexOptions,
     SlpOptions,
     SqpOptions,
@@ -56,6 +51,7 @@ from designopt.point import (
     plot_population,
     plot_results,
     quasi_newton,
+    relative_move_limits,
     sampling_optimization,
     scipy_differential_evolution,
     scipy_minimize,
@@ -65,6 +61,13 @@ from designopt.point import (
     solve_linear_program,
     solve_quadratic_program,
     steepest_descent,
+)
+from designopt.point.results import (
+    DifferentialEvolutionIteration,
+    GeneticIteration,
+    IterationRecord,
+    ParticleSwarmIteration,
+    SimplexIteration,
 )
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
@@ -393,6 +396,43 @@ class ConstrainedOptimizationTests(unittest.TestCase):
         self.assertLessEqual(result.x[0], 1.0 + 2e-2)
         self.assertTrue(result.final_constraints.feasible(2e-2)[0])
         self.assertGreater(result.n_iterations, 0)
+
+    def test_penalty_barrier_defaults_base_optimizer_to_differential_evolution(self) -> None:
+        """Omitting base_optimizer selects differential evolution."""
+
+        result = penalty_barrier(
+            _constrained_problem(),
+            options=PenaltyOptions(
+                initial_penalty_factor=0.5,
+                max_iterations=3,
+                tolerance=2e-1,
+                update=lambda _initial, current, _iteration: current / 2.0,
+            ),
+        )
+        self.assertTrue(np.isfinite(result.fun))
+        self.assertGreater(result.n_iterations, 0)
+
+    def test_slp_move_limit_function_overrides_built_in_selection(self) -> None:
+        """An injected move-limit callback is used instead of the relative/absolute built-ins."""
+
+        calls: list[float] = []
+
+        def custom_move_limit(
+            point: object,
+            move_limit: object,
+            lower: object,
+            upper: object,
+        ) -> Bounds:
+            calls.append(float(move_limit))
+            return relative_move_limits(point, move_limit, lower, upper)
+
+        result = sequential_linear_programming(
+            _constrained_problem(),
+            options=SlpOptions(max_iterations=12, tolerance=2e-4, move_limit=0.5),
+            move_limit_function=custom_move_limit,
+        )
+        self.assertTrue(calls)
+        self.assertLessEqual(result.x[0], 1.0 + 2e-3)
 
 
 class SamplingBayesianAndAdapterTests(unittest.TestCase):

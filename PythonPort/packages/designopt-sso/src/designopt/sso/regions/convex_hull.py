@@ -1,0 +1,375 @@
+"""Convex-hull candidate regions defined by vertices and facet equations.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.spatial import ConvexHull
+
+from ..models import Box, FloatArray
+from .base import (
+    RegionClassification,
+    RegionDefinition,
+    _definition_boxes,
+    _points,
+    _strict_logical,
+    _validate_design_bounds,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ConvexHullRegion:
+    """Convex candidate region represented by vertices and facet equations.
+
+    Facet rows follow SciPy's ``normal @ point + offset <= 0`` convention.
+    ``vertices/equations/volume=None`` together denote an uninitialized region.
+    When ``normalize_variables`` is true, fitting occurs in unit-domain
+    coordinates but stored equations are transformed back to physical space.
+
+    Attributes
+    ----------
+    bounds : Box
+        Immutable outer design bounds.
+    vertices : FloatArray | None
+        Row-aligned collection of vertices.
+    equations : FloatArray | None
+        Hull half-space equations with shape ``(n_facets, dimension + 1)``.
+    volume : float | None
+        Convex-hull volume, or ``None`` when no full-dimensional hull exists.
+    definition : RegionDefinition | None
+        Retained region evidence; ``None`` means not yet generated.
+    sampling_box_slack : float
+        Fraction used to relax the tight evidence box toward outer bounds.
+    normalize_variables : bool
+        If true, fit the hull in unit-domain coordinates before transforming
+        its facet equations back to physical design coordinates.
+    normalize_growth_direction : bool
+        If true, scale vertex-to-center directions by the design-domain widths
+        before normalizing hull-growth directions.
+    """
+
+    bounds: Box
+    vertices: FloatArray | None = None
+    equations: FloatArray | None = None
+    volume: float | None = None
+    definition: RegionDefinition | None = None
+    sampling_box_slack: float = 0.0
+    normalize_variables: bool = False
+    normalize_growth_direction: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
+        _validate_design_bounds(self.bounds)
+        if not 0 <= self.sampling_box_slack <= 1:
+            raise ValueError("sampling_box_slack must lie in [0, 1]")
+        normalize_variables = _strict_logical(self.normalize_variables, "normalize_variables")
+        normalize_growth = _strict_logical(
+            self.normalize_growth_direction,
+            "normalize_growth_direction",
+        )
+        object.__setattr__(self, "normalize_variables", normalize_variables)
+        object.__setattr__(self, "normalize_growth_direction", normalize_growth)
+        if (
+            self.definition is not None
+            and self.definition.samples.shape[1] != self.bounds.dimension
+        ):
+            raise ValueError("definition and bounds dimensions differ")
+        if self.vertices is None or self.equations is None or self.volume is None:
+            if not (self.vertices is None and self.equations is None and self.volume is None):
+                raise ValueError("vertices, equations, and volume must be supplied together")
+            return
+        vertices = _points(self.vertices, self.bounds.dimension, "vertices")
+        equations = np.asarray(self.equations, dtype=float)
+        if equations.ndim != 2 or equations.shape[1] != self.bounds.dimension + 1:
+            raise ValueError("equations must have dimension + 1 columns")
+        if not np.isfinite(equations).all() or not np.isfinite(self.volume) or self.volume < 0:
+            raise ValueError("equations and volume must be finite and volume nonnegative")
+        if np.any(vertices < self.bounds.lower) or np.any(vertices > self.bounds.upper):
+            raise ValueError("vertices must lie inside candidate-region bounds")
+        object.__setattr__(self, "vertices", vertices.copy())
+        object.__setattr__(self, "equations", equations.copy())
+
+    @classmethod
+    def fit(
+        cls,
+        bounds: Box,
+        samples: object,
+        is_inside: object,
+        *,
+        sampling_box_slack: float = 0.0,
+        normalize_variables: bool = False,
+        normalize_growth_direction: bool = False,
+    ) -> ConvexHullRegion:
+        """Fit a full-dimensional convex hull to labeled inside samples.
+
+        Parameters
+        ----------
+        bounds : Box
+            Lower and upper design bounds.
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object
+            Boolean membership mask with exactly one entry per sample row.
+        sampling_box_slack : float
+            Fraction used to relax the tight evidence box toward outer bounds.
+        normalize_variables : bool
+            If true, fit the hull in unit-domain coordinates before transforming
+            its facet equations back to physical design coordinates.
+        normalize_growth_direction : bool
+            If true, scale vertex-to-center directions by the design-domain
+            widths before normalizing hull-growth directions.
+
+        Returns
+        -------
+        ConvexHullRegion
+            Fitted hull and retained labeled evidence.
+        """
+        points = _points(samples, bounds.dimension)
+        labels = np.asarray(is_inside, dtype=bool)
+        if labels.shape != (points.shape[0],):
+            raise ValueError("is_inside must have one entry per sample")
+        if np.any(points < bounds.lower) or np.any(points > bounds.upper):
+            raise ValueError("definition samples must lie inside candidate-region bounds")
+        selected = points[labels]
+        if selected.shape[0] <= bounds.dimension:
+            raise ValueError("a full-dimensional convex hull needs at least dimension + 1 points")
+        scale = np.where(bounds.lengths > np.finfo(float).eps, bounds.lengths, 1.0)
+        hull_points = (selected - bounds.lower) / scale if normalize_variables else selected
+        hull = ConvexHull(hull_points)
+        equations = np.asarray(hull.equations, dtype=float).copy()
+        if normalize_variables:
+            normal = equations[:, :-1] / scale
+            equations = np.column_stack((normal, equations[:, -1] - normal @ bounds.lower))
+        physical_hull = ConvexHull(selected)
+        selected_indices = np.flatnonzero(labels)
+        shape = np.zeros(points.shape[0], dtype=bool)
+        shape[selected_indices[np.unique(physical_hull.simplices)]] = True
+        return cls(
+            bounds,
+            selected[hull.vertices].copy(),
+            equations,
+            float(physical_hull.volume),
+            RegionDefinition(points, labels, shape),
+            sampling_box_slack,
+            normalize_variables,
+            normalize_growth_direction,
+        )
+
+    @property
+    def sampling_box(self) -> Box:
+        """Return a slack-relaxed box around the active hull evidence.
+
+        Returns
+        -------
+        Box
+            Axis-aligned proposal limits around the retained hull evidence.
+        """
+        if self.vertices is None:
+            return self.bounds
+        if self.definition is not None:
+            active, relaxed = _definition_boxes(self.definition, self.bounds)
+        else:
+            active = Box(np.min(self.vertices, axis=0), np.max(self.vertices, axis=0))
+            relaxed = self.bounds
+        slack = self.sampling_box_slack
+        return Box(
+            active.lower * (1 - slack) + relaxed.lower * slack,
+            active.upper * (1 - slack) + relaxed.upper * slack,
+        )
+
+    @property
+    def measure(self) -> float | None:
+        """Return hull volume, or ``None`` for an uninitialized region.
+
+        Returns
+        -------
+        float | None
+            Geometric measure, or ``None`` when no measure is available.
+        """
+        return self.volume
+
+    @property
+    def active_design(self) -> FloatArray:
+        """Return retained inside definition points.
+
+        Returns
+        -------
+        FloatArray
+            Retained inside evidence with shape ``(n_active, dimension)``.
+        """
+        if self.definition is None:
+            return np.empty((0, self.bounds.dimension), dtype=float)
+        return self.definition.samples[self.definition.is_inside]
+
+    def generated(
+        self,
+        samples: object,
+        is_inside: object | None = None,
+    ) -> ConvexHullRegion:
+        """Replace the convex-hull definition while preserving options.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+
+        Returns
+        -------
+        ConvexHullRegion
+            New region generated from the supplied samples and trimming cuts.
+        """
+
+        points = _points(samples, self.bounds.dimension)
+        labels = (
+            np.ones(points.shape[0], dtype=bool)
+            if is_inside is None
+            else np.asarray(is_inside, dtype=bool)
+        )
+        return type(self).fit(
+            self.bounds,
+            points,
+            labels,
+            sampling_box_slack=self.sampling_box_slack,
+            normalize_variables=self.normalize_variables,
+            normalize_growth_direction=self.normalize_growth_direction,
+        )
+
+    def generate_candidate_space(
+        self,
+        samples: object,
+        is_inside: object | None = None,
+    ) -> ConvexHullRegion:
+        """Compatibility spelling for :meth:`generated`.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+
+        Returns
+        -------
+        ConvexHullRegion
+            Candidate-space record containing the generated region and diagnostics.
+        """
+
+        return self.generated(samples, is_inside)
+
+    def update_candidate_space(
+        self,
+        samples: object,
+        is_inside: object | None = None,
+        trimming_information: object | None = None,
+    ) -> ConvexHullRegion:
+        """Replace the definition, following the base-region lifecycle.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+        is_inside : object | None
+            Boolean membership label per sample row; ``None`` labels every
+            supplied sample as inside.
+        trimming_information : object | None
+            Structured trimming information consumed by ``update_candidate_space``.
+
+        Returns
+        -------
+        ConvexHullRegion
+            Newly generated immutable hull fitted to the supplied samples.
+        """
+
+        del trimming_information
+        return self.generated(samples, is_inside)
+
+    def classify(self, samples: object) -> RegionClassification:
+        """Classify points by the maximum signed facet violation.
+
+        Parameters
+        ----------
+        samples : object
+            Sample-major values; the leading dimension indexes samples.
+
+        Returns
+        -------
+        RegionClassification
+            Hull-membership mask and maximum half-space residual per row.
+        """
+        points = _points(samples, self.bounds.dimension)
+        if self.equations is None:
+            return RegionClassification(
+                np.ones(points.shape[0], dtype=bool),
+                np.zeros(points.shape[0], dtype=float),
+            )
+        distances = points @ self.equations[:, :-1].T + self.equations[:, -1]
+        score = np.max(distances, axis=1)
+        return RegionClassification(score <= 10 * np.finfo(float).eps, score)
+
+    def expanded(self, growth_rate: float) -> ConvexHullRegion:
+        """Move hull vertices outward, clip to bounds, and refit the hull.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Nonnegative expansion amount interpreted by the concrete region type.
+
+        Returns
+        -------
+        ConvexHullRegion
+            New immutable region expanded within its design bounds.
+        """
+        if not np.isfinite(growth_rate) or growth_rate < 0:
+            raise ValueError("growth_rate must be nonnegative and finite")
+        if self.vertices is None:
+            return self
+        center = np.mean(self.vertices, axis=0)
+        direction = self.vertices - center
+        if self.normalize_growth_direction:
+            direction = direction / np.where(
+                self.bounds.lengths > np.finfo(float).eps,
+                self.bounds.lengths,
+                1.0,
+            )
+        norms = np.linalg.norm(direction, axis=1)
+        unit = np.divide(
+            direction,
+            norms[:, None],
+            out=np.zeros_like(direction),
+            where=norms[:, None] > np.finfo(float).eps,
+        )
+        growth = self.bounds.lengths * unit
+        with np.errstate(divide="ignore", invalid="ignore"):
+            distance = np.where(
+                growth > 0,
+                (self.bounds.upper - self.vertices) / growth,
+                np.where(
+                    growth < 0,
+                    (self.bounds.lower - self.vertices) / growth,
+                    np.inf,
+                ),
+            )
+        steps = np.minimum(growth_rate, np.min(distance, axis=1))
+        expanded = np.clip(
+            self.vertices + steps[:, None] * growth,
+            self.bounds.lower,
+            self.bounds.upper,
+        )
+        expanded = np.unique(np.vstack((self.vertices, expanded)), axis=0)
+        return ConvexHullRegion.fit(
+            self.bounds,
+            expanded,
+            np.ones(expanded.shape[0], dtype=bool),
+            sampling_box_slack=self.sampling_box_slack,
+            normalize_variables=self.normalize_variables,
+            normalize_growth_direction=self.normalize_growth_direction,
+        )

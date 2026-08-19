@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Protocol, cast
 
 import numpy as np
-from designopt.core._arrays import FloatArray
+from designopt.core.arrays import FloatArray
 
 
 class _Worksheet(Protocol):

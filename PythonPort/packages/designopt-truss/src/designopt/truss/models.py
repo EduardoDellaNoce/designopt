@@ -14,12 +14,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from designopt.core.arrays import FloatArray, IntArray
 from designopt.truss.analysis import TrussModel, analyze_truss
 from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
 
-type FloatArray = NDArray[np.float64]
-type IntArray = NDArray[np.int64]
 type MaterialEstimator = Callable[[FloatArray], FloatArray]
 type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArray]
 

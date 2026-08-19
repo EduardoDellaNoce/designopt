@@ -15,6 +15,7 @@ from typing import Any, Protocol
 
 import numpy as np
 from designopt.core import BottomUpMapping
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.surrogate.active_learning import (
     BottomUpEvaluation,
@@ -37,10 +38,8 @@ from designopt.surrogate.sampling import (
     sample_limit_optimal_acquisition,
     sample_limit_random,
 )
-from numpy.typing import NDArray
 from scipy.optimize import minimize_scalar
 
-type FloatArray = NDArray[np.float64]
 type MeasureFunction = Callable[[FloatArray], FloatArray]
 type ModelFactory = Callable[[], SurrogateModel]
 type AcquisitionFunction = Callable[[FloatArray], FloatArray]

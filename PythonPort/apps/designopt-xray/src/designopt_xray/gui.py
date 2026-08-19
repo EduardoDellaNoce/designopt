@@ -14,7 +14,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import argparse
+import importlib
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -936,6 +938,76 @@ def create_xray_gui(
     if show:
         controller.show(block=block)
     return controller
+
+
+def _import_evaluator(reference: str) -> Callable[..., Any]:
+    """Import a ``module:attribute`` reference and return the named callable."""
+
+    module_name, separator, attribute = reference.partition(":")
+    if not separator or not module_name or not attribute:
+        raise ValueError("evaluator reference must use the MODULE:ATTRIBUTE form")
+    module = importlib.import_module(module_name)
+    try:
+        evaluator = getattr(module, attribute)
+    except AttributeError as error:
+        raise ValueError(f"{module_name} does not define {attribute}") from error
+    if not callable(evaluator) and not hasattr(evaluator, "evaluate"):
+        raise ValueError(f"{reference} is neither callable nor an evaluator object")
+    return cast(Callable[..., Any], evaluator)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Open the interactive Box X-Ray window for a workbook-configured problem.
+
+    Parameters
+    ----------
+    argv : Sequence[str], optional
+        Command-line arguments without the program name. ``sys.argv[1:]`` is
+        parsed when omitted.
+
+    Returns
+    -------
+    int
+        Process exit status; zero once the interactive window is closed.
+
+    The workbook is parsed with
+    :func:`~designopt.sso.xray.parse_xray_workbook` and bound to the evaluator
+    named by ``--evaluator``, which must be importable from the running
+    environment. Following the library convention, the projection generator is
+    unseeded unless ``--seed`` is given.
+    """
+
+    parser = argparse.ArgumentParser(
+        prog="designopt-xray",
+        description="Open the interactive Box X-Ray window for a workbook-configured problem.",
+    )
+    parser.add_argument(
+        "workbook",
+        help="Path to the five-sheet Box X-Ray .xlsx workbook describing the problem.",
+    )
+    parser.add_argument(
+        "--evaluator",
+        required=True,
+        metavar="MODULE:ATTRIBUTE",
+        help="Import reference of the system evaluator bound to the parsed domain.",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Seed for the projection generator; omitted draws a fresh unseeded generator.",
+    )
+    arguments = parser.parse_args(argv)
+    evaluator = _import_evaluator(arguments.evaluator)
+    domain, session = parse_xray_workbook(arguments.workbook, evaluator=evaluator)
+    create_xray_gui(
+        domain,
+        session,
+        show=True,
+        block=True,
+        rng=np.random.default_rng(arguments.seed),
+    )
+    return 0
 
 
 def _variable_label(name: str | None, unit: str) -> str:

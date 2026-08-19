@@ -15,7 +15,7 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core._arrays import BoolArray, FloatArray, IntArray, as_samples
+from designopt.core.arrays import BoolArray, FloatArray, IntArray, as_samples
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.linalg import MatrixRankWarning, spsolve
 

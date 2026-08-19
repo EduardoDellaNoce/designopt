@@ -57,3 +57,18 @@
   compensation retention controls, candidate lifecycle semantics,
   product-family multi-component/Bell/heuristic behavior, and low-level
   callback option forwarding.
+- Promoted the shared array aliases and coercion helpers to the public
+  `designopt.core.arrays` module, standardized every package on its PEP 695
+  aliases and one `numpy.int64` integer array type, and removed the duplicated
+  `grow_box` in favor of `designopt.core.geometry`.
+- Split `designopt.sso.regions` and `designopt.point.plotting` into packages of
+  per-region-family and per-plot-domain submodules; every public name stays
+  importable from the original module path.
+- Narrowed the `designopt.point`, `designopt.sso`, and `designopt.surrogate`
+  package roots to entry points, options, enums, and result records; strategy
+  protocols, callback aliases, and per-iteration records are imported from
+  their owning submodules and documented there.
+- Unified the optional-generator policy on fresh unseeded fallbacks, with the
+  reproducible cross-validation partition seed as the one documented exception.
+- Added the `designopt-xray` console script and `python -m designopt_xray`
+  entry point for the X-Ray application.
