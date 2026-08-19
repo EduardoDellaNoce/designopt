@@ -394,6 +394,13 @@ class DifferentialEvolutionIteration(PopulationIteration):
         Donor vectors recorded for this iteration.
     trial_vectors : FloatArray
         Trial vectors recorded for this iteration.
+    recombination_mask : BoolArray
+        Per-individual mask recording whether the trial vector was taken
+        from the donor vector (``True``) or kept from the population
+        (``False``). Recorded explicitly rather than derived from
+        ``trial_vectors == donor_vectors``, which is ambiguous whenever a
+        donor vector coincidentally equals the population vector it was
+        not selected to replace.
     accepted : BoolArray
         Accepted recorded for this iteration.
     """
@@ -401,6 +408,7 @@ class DifferentialEvolutionIteration(PopulationIteration):
     donor_indices: IntArray
     donor_vectors: FloatArray
     trial_vectors: FloatArray
+    recombination_mask: BoolArray
     accepted: BoolArray
 
 
@@ -485,6 +493,9 @@ class BayesianIteration(IterationRecord):
         Evaluated points recorded for this iteration.
     evaluated_objectives : FloatArray
         Evaluated objectives recorded for this iteration.
+    surrogate : object | None
+        Objective surrogate refitted after this iteration's evaluations, kept so
+        the per-iteration progress view can be reconstructed from the trace.
     """
 
     exploration: float
@@ -493,6 +504,7 @@ class BayesianIteration(IterationRecord):
     predicted_improvement: FloatArray
     evaluated_points: FloatArray
     evaluated_objectives: FloatArray
+    surrogate: object | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -743,12 +755,16 @@ class BayesianOptimizationResult(OptimizationResult):
         Stored evaluated constraints.
     surrogate : object
         Stored surrogate.
+    initial_surrogate : object | None
+        Objective surrogate fitted to the initial design of experiments, before
+        the first acquisition iteration.
     """
 
     evaluated_points: FloatArray
     evaluated_objectives: FloatArray
     evaluated_constraints: ConstraintValues
     surrogate: object
+    initial_surrogate: object | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

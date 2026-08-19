@@ -775,6 +775,7 @@ def differential_evolution(
                 donor_indices=donor_indices.copy(),
                 donor_vectors=donors.copy(),
                 trial_vectors=trials.copy(),
+                recombination_mask=use_donor.copy(),
                 accepted=accepted.copy(),
             )
         )

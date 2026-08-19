@@ -1,0 +1,655 @@
+"""Final-result plots: traces, contours, gradients, and Pareto fronts.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal
+
+import matplotlib.pyplot as plt
+import numpy as np
+from designopt.point.results import (
+    GradientIteration,
+    MultiobjectiveOptimizationResult,
+    OptimizationResult,
+)
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d.axes3d import Axes3D
+
+from .base import (
+    HistoryRenderer,
+    PlotOptions,
+    PlotResult,
+    ProgressStyleOptions,
+    _artist_options,
+    _constraint_grids,
+    _finalize_plot,
+    _finite_limits,
+    _history_renderer,
+    _objective_gradient,
+    _objective_grid,
+    _plot_contour_and_path,
+    _plot_history,
+    _set_design_axis_limits,
+    _set_grid,
+    _variable_names,
+)
+
+
+def plot_results(
+    result: OptimizationResult,
+    *,
+    variable_names: tuple[str, ...] | None = None,
+    show_contour: bool = True,
+) -> PlotResult:
+    """Plot design-variable and objective histories for any optimizer result.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Scalar result providing ``point_history`` and ``objective_history``;
+        its problem supplies bounds and the objective for an optional contour.
+    variable_names : tuple[str, ...] | None
+        Optional labels for design variables.
+    show_contour : bool
+        Whether to draw the objective contour background.
+
+    Returns
+    -------
+    PlotResult
+        Figure with design-variable and objective-history axes and, for a
+        two-variable problem when requested, a contour/path axis.
+
+    """
+
+    dimension = result.problem.bounds.dimension
+    names = variable_names or tuple(f"x_{index + 1}" for index in range(dimension))
+    if len(names) != dimension:
+        raise ValueError("variable_names must match the problem dimension.")
+    panel_count = 3 if dimension == 2 and show_contour else 2
+    figure, axes_array = plt.subplots(1, panel_count, figsize=(5.0 * panel_count, 4.0))
+    axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
+    history = result.point_history
+    iterations = np.arange(history.shape[0])
+    for index in range(dimension):
+        axes[0].plot(iterations, history[:, index], marker="o", label=names[index])
+    axes[0].set_xlabel("Iteration")
+    axes[0].set_ylabel("Design variable")
+    axes[0].grid(True)
+    axes[0].legend()
+    axes[1].plot(iterations, result.objective_history, marker="o")
+    axes[1].set_xlabel("Iteration")
+    axes[1].set_ylabel("Objective")
+    axes[1].grid(True)
+    if panel_count == 3:
+        _plot_contour_and_path(result, axes[2], names)
+    figure.tight_layout()
+    return PlotResult(figure=figure, axes=axes)
+
+
+def plot_gradients(result: OptimizationResult) -> PlotResult:
+    """Plot gradient norms and accepted step sizes for a local result.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Local result whose history contains ``GradientIteration`` gradient
+        vectors and accepted step sizes.
+
+    Returns
+    -------
+    PlotResult
+        Figure with gradient-norm and accepted-step-size axes.
+
+    """
+
+    gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
+    figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
+    axes = tuple(np.asarray(axes_array).reshape(-1))
+    axes[0].plot(
+        [item.iteration for item in gradient_steps],
+        [np.linalg.norm(item.gradient) for item in gradient_steps],
+        marker="o",
+    )
+    axes[0].set_ylabel("Gradient norm")
+    axes[1].plot(
+        [item.iteration for item in gradient_steps],
+        [item.step_size for item in gradient_steps],
+        marker="o",
+    )
+    axes[1].set_ylabel("Step size")
+    for axis in axes:
+        axis.set_xlabel("Iteration")
+        axis.grid(True)
+    figure.tight_layout()
+    return PlotResult(figure=figure, axes=axes)
+
+
+def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotResult:
+    """Plot all objective samples made by one recorded line search.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Local result containing ``GradientIteration`` records with line-search traces.
+    iteration : int
+        Index into the retained gradient iterations; negative indices follow
+        normal Python sequence semantics.
+
+    Returns
+    -------
+    PlotResult
+        Figure with sampled objective values and the accepted-step reference line.
+
+    """
+
+    gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
+    if not gradient_steps:
+        raise ValueError("result has no gradient line-search trace.")
+    step = gradient_steps[iteration]
+    if step.line_search is None:
+        raise ValueError("selected iteration has no line-search trace.")
+    figure, axis = plt.subplots()
+    axis.plot(
+        [item.step_size for item in step.line_search.iterations],
+        [
+            np.nan if item.objective is None else item.objective
+            for item in step.line_search.iterations
+        ],
+        marker="o",
+    )
+    axis.axvline(step.line_search.step_size, linestyle="--", color="tab:red")
+    axis.set_xlabel("Step size")
+    axis.set_ylabel("Objective")
+    axis.grid(True)
+    figure.tight_layout()
+    return PlotResult(figure=figure, axes=(axis,))
+
+
+def plot_point_optimization_results(
+    result: OptimizationResult,
+    *,
+    design_variable_names: tuple[str, ...] | None = None,
+    show_contour: bool = True,
+    show_surface: bool = True,
+    show_surface_scatter: bool = False,
+    show_constraints: bool = True,
+    constraints: Callable[[np.ndarray], object] | None = None,
+    contour_levels: int | Sequence[float] = 10,
+    contour_resolution: int = 100,
+    contour_use_design_space_limits: bool = True,
+    use_design_space_as_axis_limits: bool = True,
+    line_type: HistoryRenderer = "line",
+    subplot_structure: Literal["horizontal", "vertical", "separate"] = "horizontal",
+    gradient_arrow_scale: float = 0.25,
+    make_individual_design_variable_plots: bool = False,
+    make_normalized_design_variable_plots: bool = False,
+    style_options: ProgressStyleOptions | None = None,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult:
+    """Create a comprehensive native scalar-optimization result dashboard.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Scalar result providing design/objective histories, problem bounds,
+        objective callback, and optional nonlinear constraints.
+    design_variable_names : tuple[str, ...] | None
+        Labels for the plotted design coordinates.
+    show_contour : bool
+        Whether to draw the objective contour background.
+    show_surface : bool
+        Add a three-dimensional objective surface for a two-variable problem.
+    show_surface_scatter : bool
+        Overlay sampled objective-history points on the surface panel.
+    show_constraints : bool
+        Draw zero-level constraint boundaries on the two-dimensional contour panel.
+    constraints : Callable[[np.ndarray], object] | None
+        Constraint callbacks or evaluated constraint values.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    contour_resolution : int
+        Number of grid samples per plotted design dimension.
+    contour_use_design_space_limits : bool
+        Evaluate contours over problem bounds instead of history limits.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    line_type : HistoryRenderer
+        Requested Matplotlib line or trajectory representation.
+    subplot_structure : Literal['horizontal', 'vertical', 'separate']
+        Arrange panels in a row, in a column, or on separate figures.
+    gradient_arrow_scale : float
+        Nonnegative multiplier for gradient-history arrows on the contour.
+    make_individual_design_variable_plots : bool
+        Add value and relative-error panels for every design variable.
+    make_normalized_design_variable_plots : bool
+        Add combined normalized-value and normalized-error panels.
+    style_options : ProgressStyleOptions | None
+        Per-artist overrides for paths, points, gradients, populations, and contours.
+    plot_options : PlotOptions | None
+        Finalization controls for grid visibility, title, size, saving, and closing.
+
+    Returns
+    -------
+    PlotResult
+        Dashboard figure and all generated axes, or the primary figure/axes when
+        separate auxiliary figures are requested.
+
+    """
+
+    history = result.point_history
+    dimension = history.shape[1]
+    names = _variable_names(dimension, design_variable_names)
+    renderer = _history_renderer(line_type)
+    normalized_structure = subplot_structure.casefold()
+    if normalized_structure not in {"horizontal", "vertical", "separate"}:
+        raise ValueError("subplot_structure must be 'horizontal', 'vertical', or 'separate'.")
+    if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
+        raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
+    styles = style_options or ProgressStyleOptions()
+    has_constraints = show_constraints and (
+        constraints is not None or result.problem.constraints is not None
+    )
+    panels: list[tuple[str, int | None]] = [("design_history", None), ("objective_history", None)]
+    if make_normalized_design_variable_plots:
+        panels.extend((("normalized", None), ("normalized_error", None)))
+    if make_individual_design_variable_plots:
+        for variable_index in range(dimension):
+            panels.extend((("individual", variable_index), ("individual_error", variable_index)))
+    if dimension == 2 and (show_contour or has_constraints):
+        panels.append(("contour", None))
+    if dimension == 2 and show_surface:
+        panels.append(("surface", None))
+
+    panel_count = len(panels)
+    if normalized_structure == "vertical":
+        rows, columns = panel_count, 1
+    elif normalized_structure == "separate":
+        columns = min(2, panel_count)
+        rows = int(np.ceil(panel_count / columns))
+    else:
+        rows, columns = 1, panel_count
+    figure = plt.figure(figsize=(5.0 * columns, 4.0 * rows))
+    axes_list: list[Axes] = []
+    iterations = np.arange(history.shape[0], dtype=np.float64)
+    width = result.problem.bounds.width.copy()
+    variable_dimension = width != 0.0
+    safe_width = width.copy()
+    safe_width[~variable_dimension] = 1.0
+    normalized = (history - result.problem.bounds.lower) / safe_width
+    normalized[:, ~variable_dimension] = 0.0
+    contour_data: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    if dimension == 2 and (show_contour or show_surface or has_constraints):
+        contour_data = _objective_grid(
+            result,
+            0,
+            1,
+            resolution=contour_resolution,
+            use_design_space_limits=contour_use_design_space_limits,
+        )
+
+    for panel_index, (panel, variable) in enumerate(panels, start=1):
+        projection = "3d" if panel == "surface" else None
+        axis = figure.add_subplot(rows, columns, panel_index, projection=projection)
+        axes_list.append(axis)
+        line_options = _artist_options({"marker": "o"}, styles.path)
+        if panel == "design_history":
+            _plot_history(axis, iterations, history, line_type=renderer, options=line_options)
+            for line, name in zip(axis.lines, names, strict=False):
+                line.set_label(name)
+            axis.set_ylabel("Design variable")
+            axis.legend()
+        elif panel == "objective_history":
+            objective_values = result.objective_history
+            _plot_history(
+                axis,
+                iterations,
+                np.column_stack((objective_values, result.fun - objective_values)),
+                line_type=renderer,
+                options=line_options,
+            )
+            for line, label in zip(axis.lines, ("Objective", "Final-value error"), strict=False):
+                line.set_label(label)
+            axis.set_ylabel("Objective")
+            axis.legend()
+        elif panel == "normalized":
+            _plot_history(axis, iterations, normalized, line_type=renderer, options=line_options)
+            for line, name in zip(axis.lines, names, strict=False):
+                line.set_label(name)
+            axis.set_ylim(0.0, 1.0)
+            axis.set_ylabel("Normalized design variable")
+            axis.legend()
+        elif panel == "normalized_error":
+            _plot_history(
+                axis,
+                iterations,
+                normalized[-1] - normalized,
+                line_type=renderer,
+                options=line_options,
+            )
+            axis.set_ylabel("Normalized design error")
+        elif panel in {"individual", "individual_error"}:
+            assert variable is not None
+            values = history[:, variable]
+            if panel == "individual_error":
+                values = history[-1, variable] - values
+                axis.set_ylabel(f"Error in {names[variable]}")
+            else:
+                axis.set_ylabel(names[variable])
+                if use_design_space_as_axis_limits:
+                    axis.set_ylim(
+                        *_finite_limits(
+                            result.problem.bounds.lower[variable],
+                            result.problem.bounds.upper[variable],
+                        )
+                    )
+            _plot_history(axis, iterations, values, line_type=renderer, options=line_options)
+        elif panel == "contour":
+            assert contour_data is not None
+            x_grid, y_grid, objective_grid = contour_data
+            if show_contour:
+                contour = axis.contour(
+                    x_grid,
+                    y_grid,
+                    objective_grid,
+                    levels=contour_levels,
+                    **_artist_options({}, styles.contour),
+                )
+                figure.colorbar(contour, ax=axis, label="Objective")
+            if has_constraints:
+                grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
+                inequality, equality = _constraint_grids(result, grid_points, constraints)
+                for index in range(inequality.shape[1]):
+                    axis.contour(
+                        x_grid,
+                        y_grid,
+                        inequality[:, index].reshape(x_grid.shape),
+                        levels=[0.0],
+                        **_artist_options(
+                            {"colors": "tab:red", "linewidths": 2.0},
+                            styles.inequality_constraint,
+                        ),
+                    )
+                for index in range(equality.shape[1]):
+                    axis.contour(
+                        x_grid,
+                        y_grid,
+                        equality[:, index].reshape(x_grid.shape),
+                        levels=[0.0],
+                        **_artist_options(
+                            {"colors": "tab:blue", "linewidths": 2.0},
+                            styles.equality_constraint,
+                        ),
+                    )
+            span = result.problem.bounds.width[:2]
+            start = result.problem.bounds.lower[:2] + 0.1 * span
+            gradient = _objective_gradient(result, start)[:2]
+            norm = float(np.linalg.norm(gradient))
+            direction = np.zeros(2) if norm == 0.0 else gradient / norm
+            delta = gradient_arrow_scale * span * direction
+            axis.quiver(
+                start[0],
+                start[1],
+                delta[0],
+                delta[1],
+                angles="xy",
+                scale_units="xy",
+                scale=1.0,
+                label="Gradient",
+                **_artist_options({"color": "black"}, styles.gradient_arrow),
+            )
+            axis.plot(history[:, 0], history[:, 1], **line_options)
+            axis.set_xlabel(names[0])
+            axis.set_ylabel(names[1])
+            if use_design_space_as_axis_limits:
+                _set_design_axis_limits(axis, result, 0, 1)
+        else:
+            assert contour_data is not None and isinstance(axis, Axes3D)
+            x_grid, y_grid, objective_grid = contour_data
+            axis.plot_surface(
+                x_grid,
+                y_grid,
+                objective_grid,
+                **_artist_options({"edgecolor": "none", "cmap": "jet"}, styles.surface),
+            )
+            if show_surface_scatter:
+                axis.scatter(
+                    history[:, 0],
+                    history[:, 1],
+                    result.objective_history,
+                    **_artist_options({}, styles.surface_scatter),
+                )
+            axis.set_xlabel(names[0])
+            axis.set_ylabel(names[1])
+            axis.set_zlabel("Objective")
+            if use_design_space_as_axis_limits:
+                axis.set_xlim(
+                    *_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0])
+                )
+                axis.set_ylim(
+                    *_finite_limits(result.problem.bounds.lower[1], result.problem.bounds.upper[1])
+                )
+
+        if panel not in {"contour", "surface"}:
+            axis.set_xlabel("Iteration")
+        _set_grid(axis, True if plot_options is None else plot_options.show_grid)
+
+    axes = tuple(axes_list)
+    figure.tight_layout()
+    return _finalize_plot(
+        PlotResult(figure=figure, axes=axes), plot_options, "optimization_results.png"
+    )
+
+
+def plot_point_optimization_contour_2d(
+    objective: Callable[[np.ndarray], object],
+    bounds: object,
+    *,
+    figure: Figure | None = None,
+    grid_relative_step_size: float = 0.01,
+    contour_levels: int | Sequence[float] = 10,
+    design_variable_names: tuple[str, str] | None = None,
+    contour_options: Mapping[str, Any] | None = None,
+    axis_font_size: float = 14.0,
+    show_colorbar: bool = True,
+    equal_aspect: bool = True,
+    show_grid: bool | str = True,
+    use_design_space_as_axis_limits: bool = True,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult:
+    """Plot a bounded two-dimensional scalar objective contour.
+
+    Parameters
+    ----------
+    objective : Callable[[np.ndarray], object]
+        Objective callback evaluated at sample-major points.
+    bounds : object
+        Two-dimensional :class:`Bounds` defining the evaluation grid.
+    figure : Figure | None
+        Matplotlib figure containing the rendered artists.
+    grid_relative_step_size : float
+        Grid spacing as a fraction of each bound width, in ``(0, 1]``.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    design_variable_names : tuple[str, str] | None
+        Labels for the plotted design coordinates.
+    contour_options : Mapping[str, Any] | None
+        Keyword options forwarded to :meth:`matplotlib.axes.Axes.contour`.
+    axis_font_size : float
+        Positive font size for the two coordinate labels.
+    show_colorbar : bool
+        Add an objective-value colorbar to the contour axes.
+    equal_aspect : bool
+        Display equal physical scaling for both design coordinates.
+    show_grid : bool | str
+        Whether to display axes grid lines.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    plot_options : PlotOptions | None
+        Finalization controls for title, size, saving, grid policy, and closing.
+
+    Returns
+    -------
+    PlotResult
+        Figure and contour axes, reusing ``figure`` when it was supplied.
+
+    """
+
+    from designopt.point.problem import Bounds
+
+    if not isinstance(bounds, Bounds) or bounds.dimension != 2:
+        raise ValueError("bounds must be a two-dimensional Bounds instance.")
+    if not 0.0 < grid_relative_step_size <= 1.0:
+        raise ValueError("grid_relative_step_size must lie in (0, 1].")
+    if not np.isfinite(axis_font_size) or axis_font_size <= 0.0:
+        raise ValueError("axis_font_size must be finite and positive.")
+    count = max(2, int(np.ceil(1.0 / grid_relative_step_size)) + 1)
+    x_values = np.linspace(bounds.lower[0], bounds.upper[0], count)
+    y_values = np.linspace(bounds.lower[1], bounds.upper[1], count)
+    x_grid, y_grid = np.meshgrid(x_values, y_values)
+    points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
+    values = np.asarray(objective(points), dtype=np.float64).reshape(-1)
+    if values.size != points.shape[0] or not np.all(np.isfinite(values)):
+        raise ValueError("objective must return one finite scalar per grid point.")
+    created = plt.figure() if figure is None else figure
+    existing_axes = tuple(axis for axis in created.axes if not isinstance(axis, Axes3D))
+    axis = existing_axes[-1] if existing_axes else created.add_subplot(111)
+    contour = axis.contour(
+        x_grid,
+        y_grid,
+        values.reshape(x_grid.shape),
+        levels=contour_levels,
+        **({} if contour_options is None else contour_options),
+    )
+    names = design_variable_names or ("x_1", "x_2")
+    if len(names) != 2:
+        raise ValueError("design_variable_names must contain two labels.")
+    axis.set_xlabel(names[0], fontsize=axis_font_size)
+    axis.set_ylabel(names[1], fontsize=axis_font_size)
+    if use_design_space_as_axis_limits:
+        axis.set_xlim(*_finite_limits(bounds.lower[0], bounds.upper[0]))
+        axis.set_ylim(*_finite_limits(bounds.lower[1], bounds.upper[1]))
+    if equal_aspect:
+        axis.set_aspect("equal", adjustable="box")
+    _set_grid(axis, show_grid)
+    if show_colorbar:
+        created.colorbar(contour, ax=axis, label="Objective")
+    created.tight_layout()
+    return _finalize_plot(PlotResult(created, (axis,)), plot_options, "objective_contour.png")
+
+
+def plot_point_multiobjective_optimization_results(
+    result: MultiobjectiveOptimizationResult,
+    *,
+    design_variable_names: tuple[str, ...] | None = None,
+    objective_value_names: tuple[str, ...] | None = None,
+    show_population: bool = True,
+    line_type: HistoryRenderer = "line",
+    use_design_space_as_axis_limits: bool = False,
+    show_grid: bool | str = True,
+    style_options: ProgressStyleOptions | None = None,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult:
+    """Plot a Pareto archive in objective space and its first design projection.
+
+    Parameters
+    ----------
+    result : MultiobjectiveOptimizationResult
+        Result providing Pareto designs/objectives and final population data.
+    design_variable_names : tuple[str, ...] | None
+        Labels for the plotted design coordinates.
+    objective_value_names : tuple[str, ...] | None
+        Optional labels for objective-space axes; generated one-based labels are default.
+    show_population : bool
+        Overlay the final population objectives behind the Pareto archive.
+    line_type : HistoryRenderer
+        Requested Matplotlib line or trajectory representation.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    show_grid : bool | str
+        Whether to display axes grid lines.
+    style_options : ProgressStyleOptions | None
+        Overrides for final-population, Pareto-front, and design-space artists.
+    plot_options : PlotOptions | None
+        Grid, title, figure-size, save, and close controls.
+
+    Returns
+    -------
+    PlotResult
+        Figure with objective-space Pareto front and first design-space projection.
+
+    """
+
+    objective_count = result.pareto_objectives.shape[1]
+    if objective_count < 2:
+        raise ValueError("multiobjective plotting requires at least two objectives.")
+    renderer = _history_renderer(line_type)
+    styles = style_options or ProgressStyleOptions()
+    figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
+    axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
+    if show_population:
+        axes[0].scatter(
+            result.final_population_objectives[:, 0],
+            result.final_population_objectives[:, 1],
+            label="population",
+            **_artist_options({"alpha": 0.35}, styles.final_population),
+        )
+    order = np.argsort(result.pareto_objectives[:, 0], kind="stable")
+    front = result.pareto_objectives[order]
+    _plot_history(
+        axes[0],
+        front[:, 0],
+        front[:, 1],
+        line_type=renderer,
+        options=_artist_options({"marker": "o", "label": "Pareto front"}, styles.objective_line),
+    )
+    objective_names = objective_value_names or tuple(
+        f"f_{index + 1}" for index in range(objective_count)
+    )
+    if len(objective_names) != objective_count:
+        raise ValueError("objective_value_names must match the objective count.")
+    axes[0].set_xlabel(objective_names[0])
+    axes[0].set_ylabel(objective_names[1])
+    axes[0].legend()
+    dimension = result.problem.bounds.dimension
+    design_names = design_variable_names or tuple(f"x_{index + 1}" for index in range(dimension))
+    if len(design_names) != dimension:
+        raise ValueError("design_variable_names must match the design dimension.")
+    if dimension == 1:
+        axes[1].scatter(
+            result.pareto_designs[:, 0],
+            result.pareto_objectives[:, 0],
+            **_artist_options({}, styles.optimum_candidate),
+        )
+        axes[1].set_ylabel(objective_names[0])
+        if use_design_space_as_axis_limits:
+            axes[1].set_xlim(
+                *_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0])
+            )
+    else:
+        axes[1].scatter(
+            result.pareto_designs[:, 0],
+            result.pareto_designs[:, 1],
+            **_artist_options({}, styles.optimum_candidate),
+        )
+        axes[1].set_ylabel(design_names[1])
+        if use_design_space_as_axis_limits:
+            axes[1].set_xlim(
+                *_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0])
+            )
+            axes[1].set_ylim(
+                *_finite_limits(result.problem.bounds.lower[1], result.problem.bounds.upper[1])
+            )
+    axes[1].set_xlabel(design_names[0])
+    for axis in axes:
+        _set_grid(axis, show_grid)
+    figure.tight_layout()
+    return _finalize_plot(
+        PlotResult(figure, axes),
+        plot_options,
+        "multiobjective_results.png",
+    )

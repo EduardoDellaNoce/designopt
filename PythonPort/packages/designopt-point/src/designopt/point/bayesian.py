@@ -446,6 +446,7 @@ def bayesian_optimization(
     best_x, best_fun = points[best_index].copy(), float(objectives[best_index])
     initial_x, initial_fun = best_x.copy(), best_fun
     model = _train_model(points, objectives, options, model_trainer)
+    initial_model = model
     history: list[BayesianIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     acquisition: AcquisitionFunction = acquisition_function or (
@@ -584,6 +585,7 @@ def bayesian_optimization(
                 predicted_improvement=improvements,
                 evaluated_points=evaluate_points,
                 evaluated_objectives=evaluate_objectives,
+                surrogate=model,
             )
         )
         if options.stop_callback is not None and options.stop_callback(history[-1]):
@@ -630,6 +632,7 @@ def bayesian_optimization(
         evaluated_objectives=objectives,
         evaluated_constraints=constraints,
         surrogate=model,
+        initial_surrogate=initial_model,
     )
 
 
