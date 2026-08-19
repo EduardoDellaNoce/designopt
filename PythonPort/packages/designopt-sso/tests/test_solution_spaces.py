@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import csv
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -308,6 +309,51 @@ class WorkflowTests(unittest.TestCase):
         )
         output = evaluator.evaluate(np.array([[0.0, 0.0], [1.0, 1.0]]))
         np.testing.assert_allclose(output.performance_deficit[:, 0], [-0.5, -2.0])
+
+    def test_multifidelity_decision_receives_design_sample(self) -> None:
+        """The decision callable sees the design sample.
+
+        The second row is selected from the design coordinate alone, which the
+        single-argument contract cannot express.
+        """
+
+        class Fixed:
+            def __init__(self, offset: float) -> None:
+                self.offset = offset
+
+            def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+                return DesignEvaluation(
+                    samples[:, :1] + self.offset,
+                    -samples[:, :1] - self.offset,
+                )
+
+        seen: dict[str, np.ndarray] = {}
+
+        def decision(samples: np.ndarray, evaluation: DesignEvaluation) -> np.ndarray:
+            seen["samples"] = samples
+            return np.asarray(samples[:, 0] > 1.0, dtype=bool)
+
+        design_sample = np.array([[0.0], [2.0]])
+        output = MultiFidelityEvaluator(Fixed(0.0), Fixed(10.0), decision).evaluate(design_sample)
+        np.testing.assert_allclose(output.performance_deficit, [[0.0], [12.0]])
+        np.testing.assert_allclose(output.physical_feasibility_deficit, [[0.0], [-12.0]])
+        assert isinstance(output.metadata, MultiFidelityOutput)
+        np.testing.assert_array_equal(output.metadata.is_uncertain, [False, True])
+        np.testing.assert_allclose(seen["samples"], design_sample)
+
+        legacy = MultiFidelityEvaluator(
+            Fixed(0.0),
+            Fixed(10.0),
+            lambda evaluation: np.asarray(evaluation.performance_deficit[:, 0] > 1.0, dtype=bool),
+        ).evaluate(design_sample)
+        np.testing.assert_allclose(legacy.performance_deficit, [[0.0], [12.0]])
+
+        variadic = MultiFidelityEvaluator(
+            Fixed(0.0),
+            Fixed(10.0),
+            lambda *arguments: np.asarray(arguments[0][:, 0] > 1.0, dtype=bool),
+        ).evaluate(design_sample)
+        np.testing.assert_allclose(variadic.performance_deficit, [[0.0], [12.0]])
 
     def test_multifidelity_threshold_weights_and_independent_bounds(self) -> None:
         """Threshold decisions honor weights and one-sided bound overrides."""

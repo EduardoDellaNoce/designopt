@@ -40,7 +40,9 @@ def run() -> DesignEvaluation:
     evaluator = MultiFidelityEvaluator(
         low,
         high,
-        lambda evaluation: score_threshold_decision(evaluation, performance_threshold=0.15),
+        lambda samples, evaluation: score_threshold_decision(
+            evaluation, performance_threshold=0.15
+        ),
     )
     return evaluator.evaluate(np.array([[0.0, 0.0], [0.95, 0.0], [2.0, 0.0]]))
 

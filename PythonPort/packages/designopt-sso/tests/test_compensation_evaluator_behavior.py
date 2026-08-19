@@ -234,6 +234,70 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no B-space initial design"):
             no_starts.evaluate(np.array([[0.5]]))
 
+    def test_constructor_partitions_full_space_inputs(self) -> None:
+        """Full-design bounds, initial design, and components split into A-space and B-space."""
+
+        class CountingEvaluator:
+            def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+                return DesignEvaluation(
+                    np.zeros((samples.shape[0], 1)),
+                    np.empty((samples.shape[0], 0)),
+                )
+
+        evaluator = CompensationEvaluator(
+            CountingEvaluator(),
+            np.array([True, False, True]),
+            np.array([0.0, -1.0, 10.0]),
+            np.array([2.0, 1.0, 20.0]),
+            b_space_initial_design=np.array([1.0, 0.25, 15.0]),
+            component_index=[[0, 1], [2]],
+        )
+        np.testing.assert_allclose(evaluator.a_space_lower_bound, [0.0, 10.0])
+        np.testing.assert_allclose(evaluator.a_space_upper_bound, [2.0, 20.0])
+        np.testing.assert_allclose(evaluator.a_space_initial_design, [1.0, 15.0])
+        self.assertEqual(evaluator.a_space_component_index, ((0,), (1,)))
+        np.testing.assert_allclose(evaluator.b_space_lower_bound, [-1.0])
+        np.testing.assert_allclose(evaluator.b_space_upper_bound, [1.0])
+        np.testing.assert_allclose(evaluator.b_space_initial_design, [0.25])
+
+        b_space_only = CompensationEvaluator(
+            CountingEvaluator(),
+            np.array([True, False, True]),
+            np.array([0.0, -1.0, 10.0]),
+            np.array([2.0, 1.0, 20.0]),
+            b_space_initial_design=np.array([0.25]),
+        )
+        self.assertIsNone(b_space_only.a_space_initial_design)
+        self.assertEqual(b_space_only.a_space_component_index, ())
+
+    def test_component_index_remapping_drops_b_space_and_empty_components(self) -> None:
+        """A-space conversion discards B-space columns and emptied components."""
+
+        class CountingEvaluator:
+            def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+                return DesignEvaluation(
+                    np.zeros((samples.shape[0], 1)),
+                    np.empty((samples.shape[0], 0)),
+                )
+
+        evaluator = CompensationEvaluator(
+            CountingEvaluator(),
+            np.array([True, False, True, False, True]),
+            np.zeros(5),
+            np.ones(5),
+            component_index=[[1, 3], [0, 4], [2]],
+        )
+        self.assertEqual(evaluator.a_space_component_index, ((0, 2), (1,)))
+
+        with self.assertRaisesRegex(ValueError, "component indices"):
+            CompensationEvaluator(
+                CountingEvaluator(),
+                np.array([True, False]),
+                np.zeros(2),
+                np.ones(2),
+                component_index=[[0, 2]],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

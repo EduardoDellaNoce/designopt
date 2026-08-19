@@ -15,7 +15,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import inspect
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Protocol, cast, runtime_checkable
@@ -567,13 +568,38 @@ class MultiFidelityOutput:
     high_output: object | None
 
 
+def _decision_accepts_samples(decision: Callable[..., BoolArray]) -> bool:
+    """Return whether a decision callable takes the design sample and evaluation."""
+    try:
+        signature = inspect.signature(decision)
+    except (TypeError, ValueError):
+        return True
+    positional = 0
+    for parameter in signature.parameters.values():
+        if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
+            return True
+        if parameter.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            positional += 1
+    return positional >= 2
+
+
 @dataclass(frozen=True, slots=True)
 class MultiFidelityEvaluator:
     """Use high fidelity only for samples selected by a low-fidelity result.
 
-    ``decision`` receives the complete low-fidelity evaluation and must return
-    a Boolean mask of shape ``(n_samples,)``.  High-fidelity rows replace the
-    corresponding low-fidelity rows without changing input order.
+    ``decision`` receives the evaluated design sample and the complete
+    low-fidelity evaluation, and must return a Boolean mask of shape
+    ``(n_samples,)``.  This is the decision-function contract, in
+    which the sample matrix precedes the low-fidelity deficits and evaluator
+    output, so that a decision may depend on the designs themselves and not
+    only on their deficits.  A single-argument callable receiving just the
+    evaluation is still accepted, and is detected from the callable signature;
+    callables whose signature cannot be inspected are called with both
+    arguments.  High-fidelity rows replace the corresponding low-fidelity rows
+    without changing input order.
 
     Attributes
     ----------
@@ -581,13 +607,19 @@ class MultiFidelityEvaluator:
         Evaluator applied to every input row.
     high_fidelity : DesignEvaluator
         Evaluator applied only to rows selected by ``decision``.
-    decision : Callable[[DesignEvaluation], BoolArray]
-        Callable returning the row-aligned high-fidelity selection mask.
+    decision : Callable[[FloatArray, DesignEvaluation], BoolArray] or \
+Callable[[DesignEvaluation], BoolArray]
+        Callable returning the row-aligned high-fidelity selection mask, taking
+        either the design sample and the low-fidelity evaluation or only the
+        latter.
     """
 
     low_fidelity: DesignEvaluator
     high_fidelity: DesignEvaluator
-    decision: Callable[[DesignEvaluation], BoolArray]
+    decision: (
+        Callable[[FloatArray, DesignEvaluation], BoolArray]
+        | Callable[[DesignEvaluation], BoolArray]
+    )
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
         """Evaluate all rows cheaply and selected uncertain rows accurately.
@@ -603,7 +635,14 @@ class MultiFidelityEvaluator:
             Combined low- and high-fidelity deficits aligned with ``samples``.
         """
         low = evaluate(self.low_fidelity, samples)
-        uncertain = np.asarray(self.decision(low), dtype=bool)
+        if _decision_accepts_samples(self.decision):
+            selected = cast(
+                Callable[[FloatArray, DesignEvaluation], BoolArray],
+                self.decision,
+            )(samples, low)
+        else:
+            selected = cast(Callable[[DesignEvaluation], BoolArray], self.decision)(low)
+        uncertain = np.asarray(selected, dtype=bool)
         if uncertain.shape != (samples.shape[0],):
             raise ValueError("multi-fidelity decision must return shape (n_samples,)")
         performance = low.performance_deficit.copy()
@@ -1115,7 +1154,9 @@ class CompensationEvaluator:
     design_space_upper : FloatArray
         Upper limit, scalar or aligned by variable/requirement.
     b_space_initial_design : FloatArray | None
-        Optional initial vector for optimized B-space variables.
+        Optional initial vector for optimized B-space variables.  A full-design
+        vector is accepted as well and is split by ``a_space_mask``, its A-space
+        part being exposed through ``a_space_initial_design``.
     optimizer : Callable[..., CompensationOptimizationStep]
         Bounded B-space optimization strategy.
     optimizer_options : Mapping[str, object]
@@ -1168,10 +1209,16 @@ class CompensationEvaluator:
         Optional sample-major compensated designs that bypass optimization.
     additional_initial_designs : FloatArray | None
         Additional B-space starting rows tried for every A-space point.
+    component_index : Sequence[Sequence[int]] | None
+        Optional full-design component partition, given as zero-based variable
+        indices per component.  It is remapped into A-space coordinates by
+        ``a_space_component_index`` for downstream component SSO.
     _a_indices : np.ndarray
         Derived zero-based full-design columns belonging to A space.
     _b_indices : np.ndarray
         Derived zero-based full-design columns belonging to B space.
+    _a_space_initial_design : FloatArray | None
+        Derived A-space part of a full-design ``b_space_initial_design``.
     """
 
     base_evaluator: DesignEvaluator
@@ -1205,8 +1252,10 @@ class CompensationEvaluator:
     save_number_initial_evaluations: bool = False
     precomputed_optimal_sample: FloatArray | None = None
     additional_initial_designs: FloatArray | None = None
+    component_index: Sequence[Sequence[int]] | None = None
     _a_indices: np.ndarray = field(init=False, repr=False)
     _b_indices: np.ndarray = field(init=False, repr=False)
+    _a_space_initial_design: FloatArray | None = field(init=False, repr=False, default=None)
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -1226,9 +1275,24 @@ class CompensationEvaluator:
         self._b_indices = np.flatnonzero(~mask)
         if self.b_space_initial_design is not None:
             initial = np.asarray(self.b_space_initial_design, dtype=float).reshape(-1)
-            if initial.shape != (self._b_indices.size,):
+            if initial.shape == (mask.size,):
+                self._a_space_initial_design = np.asarray(initial[self._a_indices], dtype=float)
+                initial = np.asarray(initial[self._b_indices], dtype=float)
+            elif initial.shape != (self._b_indices.size,):
                 raise ValueError("b_space_initial_design has the wrong dimension")
             self.b_space_initial_design = initial
+        if self.component_index is not None:
+            components = tuple(
+                tuple(int(index) for index in group) for group in self.component_index
+            )
+            for group in components:
+                if (
+                    not group
+                    or len(set(group)) != len(group)
+                    or any(index < 0 or index >= mask.size for index in group)
+                ):
+                    raise ValueError("component indices must be unique, nonempty, and in range")
+            self.component_index = components
         if self.precomputed_optimal_sample is not None:
             cached = np.asarray(self.precomputed_optimal_sample, dtype=float)
             if cached.ndim != 2 or cached.shape[1] != mask.size:
@@ -1295,6 +1359,42 @@ class CompensationEvaluator:
             Upper A-space limit for each output dimension.
         """
         return np.asarray(self.design_space_upper[self._a_indices], dtype=float)
+
+    @property
+    def a_space_initial_design(self) -> FloatArray | None:
+        """Return the A-space part of a full-design initial design.
+
+        Returns
+        -------
+        FloatArray | None
+            Initial values of the A-space variables, or ``None`` when the
+            configured initial design covered the B space only.
+        """
+        return self._a_space_initial_design
+
+    @property
+    def a_space_component_index(self) -> tuple[tuple[int, ...], ...]:
+        """Return the configured component partition expressed in A-space columns.
+
+        Full-design variable indices are converted to their position among the
+        A-space variables; indices that belong to the optimized B space are
+        dropped, as are components left without any A-space variable.
+
+        Returns
+        -------
+        tuple[tuple[int, ...], ...]
+            Zero-based A-space indices per surviving component, in the order the
+            components were declared.  Empty when no component partition is set.
+        """
+        if self.component_index is None:
+            return ()
+        position = np.full(self.a_space_mask.size, -1, dtype=int)
+        position[self._a_indices] = np.arange(self._a_indices.size)
+        remapped = (
+            tuple(int(position[index]) for index in group if position[index] >= 0)
+            for group in self.component_index
+        )
+        return tuple(group for group in remapped if group)
 
     @property
     def b_space_lower_bound(self) -> FloatArray:
