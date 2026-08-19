@@ -13,7 +13,6 @@ license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
     "designopt-core>=0.1.0.dev0",
-    "designopt-point>=0.1.0.dev0",
     "matplotlib>=3.8,<4",
     "numpy>=1.26,<3",
     "scipy>=1.11,<2",

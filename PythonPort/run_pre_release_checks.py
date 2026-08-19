@@ -10,9 +10,11 @@ import argparse
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
+import tomllib
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -20,6 +22,18 @@ from pathlib import Path
 
 PYTHON_ROOT = Path(__file__).resolve().parent
 DEFAULT_ARTIFACT_ROOT = PYTHON_ROOT / "artifacts" / "pre-release"
+
+# Require the release metadata files of each Python distribution.
+REQUIRED_METADATA_FILES: tuple[str, ...] = (
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "CHANGELOG.md",
+    "CITATION.cff",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+)
 
 
 @dataclass(frozen=True)
@@ -45,7 +59,119 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_ARTIFACT_ROOT,
         help="Report and coverage directory (default: PythonPort/artifacts/pre-release).",
     )
+    parser.add_argument(
+        "--test-paths",
+        nargs="+",
+        default=(),
+        metavar="PATH",
+        help="Restrict the final test stage to these PythonPort-relative paths.",
+    )
+    parser.add_argument(
+        "--skip-stage",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Skip a stage by its printed name. Repeatable.",
+    )
+    parser.add_argument(
+        "--fail-on-skips",
+        action="store_true",
+        help="Fail the test stage if any collected test is skipped.",
+    )
+    parser.add_argument(
+        "--check-metadata",
+        action="store_true",
+        help=argparse.SUPPRESS,  # Internal entry point used by the metadata stage.
+    )
     return parser
+
+
+def _release_metadata_errors(python_root: Path) -> list[str]:
+    """Return every tracked release-metadata inconsistency, or an empty list.
+
+    Parameters
+    ----------
+    python_root : pathlib.Path
+        Root of the PythonPort workspace.
+
+    Returns
+    -------
+    list of str
+        Human-readable descriptions of every version mismatch or missing
+        file. The rules are:
+        the workspace version (root ``pyproject.toml``) must match every
+        package ``pyproject.toml``, ``CITATION.cff``'s ``version:`` field, and
+        the top ``CHANGELOG.md`` heading; the tracked release files must exist.
+    """
+
+    errors: list[str] = []
+
+    def _toml_version(path: Path) -> str | None:
+        """Return the ``[project] version`` string of ``path``, or ``None`` if unreadable."""
+
+        try:
+            version = tomllib.loads(path.read_text(encoding="utf-8"))["project"]["version"]
+        except (OSError, KeyError, tomllib.TOMLDecodeError):
+            return None
+        return version if isinstance(version, str) else None
+
+    root_pyproject = python_root / "pyproject.toml"
+    expected = _toml_version(root_pyproject)
+    if expected is None:
+        return [f"Could not read a [project] version from {root_pyproject}."]
+
+    package_pyprojects = sorted(python_root.glob("packages/*/pyproject.toml")) + sorted(
+        python_root.glob("apps/*/pyproject.toml")
+    )
+    for pyproject in package_pyprojects:
+        version = _toml_version(pyproject)
+        if version != expected:
+            errors.append(
+                f"{pyproject.relative_to(python_root)} version {version!r} does not match "
+                f"root pyproject.toml version {expected!r}."
+            )
+
+    citation_file = python_root / "CITATION.cff"
+    if citation_file.is_file():
+        citation_text = citation_file.read_text(encoding="utf-8")
+        citation_match = re.search(r'(?m)^version:\s*"([^"]+)"', citation_text)
+        if citation_match is None:
+            errors.append(f"{citation_file.name} has no 'version: \"...\"' entry.")
+        elif citation_match.group(1) != expected:
+            errors.append(
+                f"CITATION.cff version {citation_match.group(1)!r} does not match "
+                f"root pyproject.toml version {expected!r}."
+            )
+
+    changelog_file = python_root / "CHANGELOG.md"
+    if changelog_file.is_file():
+        changelog_text = changelog_file.read_text(encoding="utf-8")
+        changelog_match = re.search(r"(?m)^##\s+(\S+)", changelog_text)
+        if changelog_match is None:
+            errors.append(f"{changelog_file.name} has no '## <version>' heading.")
+        elif changelog_match.group(1) != expected:
+            errors.append(
+                f"CHANGELOG.md heading {changelog_match.group(1)!r} does not match "
+                f"root pyproject.toml version {expected!r}."
+            )
+
+    for name in REQUIRED_METADATA_FILES:
+        if not (python_root / name).is_file():
+            errors.append(f"Required release metadata file is missing: {name}")
+
+    return errors
+
+
+def _run_metadata_check(python_root: Path) -> int:
+    """Print and return the pass/fail outcome of the release-metadata stage."""
+
+    errors = _release_metadata_errors(python_root)
+    for error in errors:
+        print(f"FAIL {error}", file=sys.stderr)
+    if errors:
+        return 1
+    print("Release metadata is consistent.")
+    return 0
 
 
 def _console_script(name: str) -> str:
@@ -119,13 +245,44 @@ def _write_report(
     report_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def _stage_commands(artifact_root: Path) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Build the ordered local checks that replace the hosted CI pipeline."""
+def _nox_command(nox_environment_root: Path, session: str) -> tuple[str, ...]:
+    """Return the argv invoking one isolated Nox session under this gate."""
+
+    return (
+        sys.executable,
+        "-m",
+        "nox",
+        "--envdir",
+        str(nox_environment_root),
+        "-s",
+        session,
+    )
+
+
+def _stage_commands(
+    artifact_root: Path,
+    *,
+    test_paths: Sequence[str] = (),
+    fail_on_skips: bool = False,
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Build the ordered local checks that replace the hosted CI pipeline.
+
+    Parameters
+    ----------
+    artifact_root : pathlib.Path
+        Directory receiving reports and isolated Nox environments.
+    test_paths : sequence of str, optional
+        PythonPort-relative paths restricting the final test stage. An empty
+        sequence (the default) runs the complete workspace suite.
+    fail_on_skips : bool, optional
+        Forward ``--fail-on-skips`` to the final test stage.
+    """
 
     nox_environment_root = artifact_root / ".nox"
     test_command = (
         sys.executable,
         str(PYTHON_ROOT / "run_all_tests.py"),
+        *test_paths,
         "--junit-file",
         str(artifact_root / "test-results.xml"),
         "--coverage",
@@ -133,37 +290,21 @@ def _stage_commands(artifact_root: Path) -> tuple[tuple[str, tuple[str, ...]], .
         str(artifact_root / "coverage"),
         "--coverage-xml",
         str(artifact_root / "coverage.xml"),
+        *(("--fail-on-skips",) if fail_on_skips else ()),
     )
     return (
+        (
+            "Release metadata consistency",
+            (sys.executable, str(PYTHON_ROOT / "run_pre_release_checks.py"), "--check-metadata"),
+        ),
         ("Locked dependency graph", (_console_script("uv"), "lock", "--check")),
         ("Ruff source checks", (sys.executable, "-m", "ruff", "check", ".")),
+        ("Ruff format check", (sys.executable, "-m", "ruff", "format", "--check", ".")),
         ("Strict type checks", (sys.executable, "-m", "mypy")),
         ("Package dependency contracts", (_console_script("lint-imports"),)),
-        ("Strict documentation build", (sys.executable, "-m", "mkdocs", "build", "--strict")),
-        (
-            "Isolated distribution tests",
-            (
-                sys.executable,
-                "-m",
-                "nox",
-                "--envdir",
-                str(nox_environment_root),
-                "-s",
-                "isolated",
-            ),
-        ),
-        (
-            "Wheel build and import check",
-            (
-                sys.executable,
-                "-m",
-                "nox",
-                "--envdir",
-                str(nox_environment_root),
-                "-s",
-                "package",
-            ),
-        ),
+        ("Strict documentation build", _nox_command(nox_environment_root, "docs")),
+        ("Isolated distribution tests", _nox_command(nox_environment_root, "isolated")),
+        ("Wheel build and import check", _nox_command(nox_environment_root, "package")),
         ("Complete tests and branch coverage", test_command),
     )
 
@@ -185,6 +326,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
 
     options = _parser().parse_args(argv)
+    if options.check_metadata:
+        return _run_metadata_check(PYTHON_ROOT)
+
     artifact_root = options.artifact_root.resolve()
     report_file = artifact_root / "pre-release-report.json"
     stage_environment = os.environ.copy()
@@ -193,11 +337,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     stage_environment.setdefault("MPLCONFIGDIR", str(artifact_root / ".mplconfig"))
     started_at = _timestamp()
     stages: list[_StageResult] = []
+    skipped_stage_names = set(options.skip_stage)
 
     print("=== DesignOpt Python local pre-release checks ===", flush=True)
     print(f"Workspace: {PYTHON_ROOT}", flush=True)
     print(f"Started: {started_at}", flush=True)
-    for name, command in _stage_commands(artifact_root):
+    all_stages = _stage_commands(
+        artifact_root,
+        test_paths=tuple(options.test_paths),
+        fail_on_skips=options.fail_on_skips,
+    )
+    unknown_skips = skipped_stage_names - {name for name, _ in all_stages}
+    if unknown_skips:
+        print(
+            f"Unknown --skip-stage name(s): {', '.join(sorted(unknown_skips))}",
+            file=sys.stderr,
+        )
+        return 2
+    for name, command in all_stages:
+        if name in skipped_stage_names:
+            print(f"\n--- {name} (skipped) ---", flush=True)
+            continue
         result = _run_stage(name, command, stage_environment)
         stages.append(result)
         _write_report(

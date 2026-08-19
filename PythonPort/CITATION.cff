@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: "Rodrigues Della Noce"
     given-names: "Eduardo"
-version: "0.1.0-dev"
+version: "0.1.0.dev0"
 license:
   - MIT
   - Apache-2.0

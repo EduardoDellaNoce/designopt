@@ -15,7 +15,6 @@ dependencies = [
 [dependency-groups]
 dev = [
     "build>=1.2,<2",
-    "hypothesis>=6.100,<7",
     "import-linter>=2.1,<3",
     "mypy>=1.11,<2",
     "nox>=2025.2.9",
@@ -46,38 +45,152 @@ designopt-xray = { workspace = true }
 addopts = "--strict-config --strict-markers"
 pythonpath = ["."]
 testpaths = ["packages", "apps", "examples", "policy", "tests"]
+markers = [
+    "slow: exercises a full script end-to-end in a subprocess (deselect with -m 'not slow')",
+]
 
 [tool.coverage.run]
 branch = true
 source = ["designopt", "designopt_xray"]
 
 [tool.coverage.report]
-fail_under = 75
+fail_under = 78
 show_missing = true
 skip_covered = true
+
+[tool.designopt.coverage]
+# coverage.py's [tool.coverage.report] fail_under is a single combined
+# line+branch percentage, so a regression concentrated entirely in branches
+# can hide behind a healthy line-coverage number. run_all_tests.py enforces
+# this second, branch-only floor from the same coverage run whenever
+# --coverage is requested. Both floors are set slightly below the coverage
+# already measured on this workspace so the gate passes today and ratchets
+# upward as tests are added, rather than pinning to an unreachable target.
+# Measured on the full suite: 80.5% combined, 66.6% branch-only.
+branch_fail_under = 65.0
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
 warn_unreachable = true
-packages = ["designopt.core", "designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss", "designopt_xray"]
-disable_error_code = ["import-untyped", "import-not-found"]
+explicit_package_bases = true
+mypy_path = [
+    "packages/designopt-core/src",
+    "packages/designopt-point/src",
+    "packages/designopt-surrogate/src",
+    "packages/designopt-sso/src",
+    "packages/designopt-truss/src",
+    "apps/designopt-xray/src",
+    "examples",
+]
+files = [
+    "packages",
+    "apps",
+    "examples",
+    "policy",
+    "tests",
+    "noxfile.py",
+    "run_all_tests.py",
+    "run_local_quality_checks.py",
+    "run_pre_release_checks.py",
+]
+exclude = ["^dist/", "^site/", "^\\.nox/", "^\\.pytest-tmp/"]
 
 [[tool.mypy.overrides]]
 module = ["designopt.point.benchmarks"]
 # NumPy currently types several vectorized transcendental expressions as Any.
 disable_error_code = ["no-any-return"]
 
+[[tool.mypy.overrides]]
+# Third-party runtime dependencies that ship no inline types and no stub
+# package on PyPI (or whose stub package this workspace does not depend on).
+module = [
+    "scipy.*",
+    "sklearn.*",
+    "openpyxl.*",
+    "mpl_toolkits.mplot3d.*",
+    "cmocean.*",
+]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Widening mypy from library-only packages to tests/examples/policy/scripts
+# (see docs/architecture.md and the pre-release "Strict type checks" stage)
+# surfaced pre-existing type errors in these already-written test and example
+# modules that predate strict checking there. They are ignored here as
+# tracked follow-up debt rather than merged in as an unreviewed mass auto-fix;
+# new and edited files under the widened trees are still type-checked.
+# Remove an entry as its module is fixed.
+module = [
+    "test_xray_behavior",
+    "benchmarking_surrogate",
+    "point_optimization",
+    "tests.test_geometry_compatibility",
+    "tests.test_plotting",
+    "tests.test_visualize_benchmark_functions",
+    "tutorials.tutorial_05_compensation",
+    "tutorials.tutorial_09_component_solution_space",
+    "xray_session",
+    "test_mapping_sampling_integration_behavior",
+    "test_classification_metrics",
+    "test_color_ellipse_sampling_score_behavior",
+    "test_foundations",
+    "test_numerics_io_behavior",
+    "test_coefficient_extraction_behavior",
+    "test_line_search_and_pareto_wrapper_behavior",
+    "test_progress_stage_visualization",
+    "test_transparent_optimization_algorithms",
+    "test_transparent_optimization_genetic_algorithm",
+    "test_transparent_optimization_boundaries",
+    "test_transparent_optimization_behavior",
+    "test_visualization_option_behavior",
+    "test_batch_compatibility",
+    "test_candidate_region_behavior",
+    "test_compensation_evaluator_behavior",
+    "test_postprocessing_behavior",
+    "test_product_family",
+    "test_product_family_batch_completion",
+    "test_product_family_behavior",
+    "test_product_family_restricted_search",
+    "test_projection_option_behavior",
+    "test_solution_spaces",
+    "test_sso_strategy_behavior",
+    "test_trimming_semantics_behavior",
+    "test_active_learning_workflow_behavior",
+    "test_boundary_plot_behavior",
+    "test_data_svm_support",
+    "test_surrogate_family_behavior",
+    "test_surrogates",
+    "test_truss_mechanics_behavior",
+    "test_truss_plotting",
+    "test_project_quality",
+    "policy.tests.test_project_quality",
+]
+ignore_errors = true
+
 [tool.ruff]
 target-version = "py312"
 line-length = 100
 exclude = [".pytest-tmp", "site"]
 
+[tool.ruff.format]
+# The repository stores LF line endings (git core.autocrlf normalizes CRLF
+# checkouts back to LF on commit); pin the formatter to the same convention
+# so `ruff format --check` is stable regardless of a contributor's local
+# autocrlf setting.
+line-ending = "lf"
+
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "N", "ANN", "SIM", "RUF"]
+# "W" (pycodestyle warnings, including W191 tab-indentation) adds zero new
+# violations on top of the existing selection and is enabled below. "D"
+# (pydocstyle) was evaluated too: with `convention = "numpy"` it raises 1463
+# findings across the workspace (docstring style is instead enforced, more
+# precisely, by policy/tests/test_project_quality.py), so it is left
+# unselected rather than merged in as a mass unreviewed auto-fix.
+select = ["E", "F", "I", "B", "UP", "N", "W", "ANN", "SIM", "RUF"]
 
 [tool.importlinter]
-root_packages = ["designopt"]
+root_packages = ["designopt", "designopt_xray"]
 
 [[tool.importlinter.contracts]]
 name = "Core has no upward DesignOpt dependencies"
@@ -108,3 +221,15 @@ name = "Truss is independent of upper layers"
 type = "forbidden"
 source_modules = ["designopt.truss"]
 forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.sso"]
+
+[[tool.importlinter.contracts]]
+name = "No library imports the X-Ray app"
+type = "forbidden"
+source_modules = ["designopt.core", "designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
+forbidden_modules = ["designopt_xray"]
+
+[[tool.importlinter.contracts]]
+name = "X-Ray app depends only on SSO"
+type = "forbidden"
+source_modules = ["designopt_xray"]
+forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.truss"]

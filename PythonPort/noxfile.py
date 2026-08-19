@@ -15,13 +15,11 @@ PACKAGE_INSTALLS: dict[str, tuple[str, ...]] = {
     "surrogate": ("packages/designopt-core", "packages/designopt-surrogate"),
     "sso": (
         "packages/designopt-core",
-        "packages/designopt-point",
         "packages/designopt-sso[io]",
     ),
     "truss": ("packages/designopt-core", "packages/designopt-truss[plot]"),
     "xray": (
         "packages/designopt-core",
-        "packages/designopt-point",
         "packages/designopt-sso[io]",
         "apps/designopt-xray",
     ),
@@ -90,12 +88,23 @@ def tests(session: nox.Session) -> None:
     Notes
     -----
     Pytest discovers package, application, example, and policy tests according
-    to the root ``pyproject.toml`` configuration.
+    to the root ``pyproject.toml`` configuration. Branch coverage is measured
+    and enforced against the thresholds in ``[tool.coverage.report]`` so this
+    session, not only ``run_pre_release_checks.py``, catches a coverage
+    regression.
     """
 
     _install_editable(session, WORKSPACE_INSTALLS)
-    session.install("pytest>=8,<9", "pytest-cov>=5,<7", "hypothesis>=6.100,<7")
-    session.run("pytest", "-q", "--basetemp=.nox/pytest-workspace")
+    session.install("pytest>=8,<9", "pytest-cov>=5,<7")
+    session.run(
+        "pytest",
+        "-q",
+        "--basetemp=.nox/pytest-workspace",
+        "--cov=designopt",
+        "--cov=designopt_xray",
+        "--cov-branch",
+        "--cov-report=term-missing",
+    )
 
 
 @nox.session
@@ -117,7 +126,7 @@ def isolated(session: nox.Session, target: str) -> None:
     """
 
     _install_editable(session, PACKAGE_INSTALLS[target])
-    session.install("pytest>=8,<9", "hypothesis>=6.100,<7")
+    session.install("pytest>=8,<9")
     session.run(
         "pytest",
         "-q",
@@ -137,7 +146,7 @@ def examples(session: nox.Session) -> None:
     """
 
     _install_editable(session, WORKSPACE_INSTALLS)
-    session.install("pytest>=8,<9", "hypothesis>=6.100,<7")
+    session.install("pytest>=8,<9")
     session.run("pytest", "-q", "--basetemp=.nox/pytest-examples", "examples/tests")
 
 
@@ -154,6 +163,7 @@ def lint(session: nox.Session) -> None:
     _install_editable(session, WORKSPACE_INSTALLS)
     session.install("ruff>=0.6,<1", "import-linter>=2.1,<3")
     session.run("ruff", "check", ".")
+    session.run("ruff", "format", "--check", ".")
     session.run("lint-imports")
 
 
@@ -217,8 +227,7 @@ def package(session: nox.Session) -> None:
     wheels = tuple(sorted(distribution_root.glob("*.whl")))
     if len(wheels) != len(WHEEL_IMPORTS):
         session.error(
-            f"Expected {len(WHEEL_IMPORTS)} wheels but found {len(wheels)} in "
-            f"{distribution_root}."
+            f"Expected {len(WHEEL_IMPORTS)} wheels but found {len(wheels)} in {distribution_root}."
         )
     session.install(*(str(wheel.resolve()) for wheel in wheels))
     session.run("python", "-c", _wheel_import_statement())

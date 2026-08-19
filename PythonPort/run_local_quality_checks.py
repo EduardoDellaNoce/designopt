@@ -29,6 +29,18 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_ARTIFACT_ROOT,
         help="Artifact directory (default: PythonPort/artifacts).",
     )
+    parser.add_argument(
+        "--test-paths",
+        nargs="+",
+        default=(),
+        metavar="PATH",
+        help="Restrict the run to these PythonPort-relative test paths.",
+    )
+    parser.add_argument(
+        "--fail-on-skips",
+        action="store_true",
+        help="Fail if any collected test is skipped.",
+    )
     return parser
 
 
@@ -38,20 +50,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     Parameters
     ----------
     argv : sequence of str or None, optional
-        Command-line arguments without the executable name. The sole optional
-        argument selects the artifact root.
+        Command-line arguments without the executable name. The sole
+        positional argument selects the artifact root; ``--test-paths`` and
+        ``--fail-on-skips`` are forwarded to :mod:`run_all_tests`.
 
     Returns
     -------
     int
-        Zero when all tests pass and the configured coverage threshold is met;
-        otherwise pytest's nonzero process status.
+        Zero when all tests pass and the configured coverage thresholds are
+        met; otherwise pytest's nonzero process status.
     """
 
     options = _parser().parse_args(argv)
     artifact_root = options.artifact_root.resolve()
     return run_tests(
         (
+            *options.test_paths,
             "--junit-file",
             str(artifact_root / "test-results.xml"),
             "--coverage",
@@ -59,6 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             str(artifact_root / "coverage"),
             "--coverage-xml",
             str(artifact_root / "coverage.xml"),
+            *(("--fail-on-skips",) if options.fail_on_skips else ()),
         )
     )
 
