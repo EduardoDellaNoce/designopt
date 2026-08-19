@@ -1,4 +1,4 @@
-"""Tests for numerical, safe-I/O, and sparse truss foundations.
+"""Behavioral tests for differentiation, integration, filtering, and I/O.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,12 +38,6 @@ from designopt.core.signal import (
     low_pass_filter_first_order,
     spencer_smoothing,
 )
-from designopt.point.coefficients import (
-    extract_affine_coefficients,
-    extract_program_coefficients,
-    extract_quadratic_coefficients,
-)
-from designopt.truss import TrussModel, analyze_truss, truss_strain, truss_stress
 from numpy.testing import assert_allclose
 
 
@@ -58,9 +52,7 @@ class DifferentiationTests(unittest.TestCase):
 
     def test_gradient_vector_outputs(self) -> None:
         def function(points: np.ndarray) -> np.ndarray:
-            return np.column_stack(
-                (points[:, 0] ** 2 + points[:, 1], points[:, 0] * points[:, 1])
-            )
+            return np.column_stack((points[:, 0] ** 2 + points[:, 1], points[:, 0] * points[:, 1]))
 
         result = gradient(function, [[2.0, 3.0], [1.0, -2.0]], step_size=1e-5)
         assert not isinstance(result, tuple)
@@ -131,8 +123,8 @@ class DifferentiationTests(unittest.TestCase):
         assert_allclose(result.gradient_values[:, 0], expected_gradient, atol=1e-8)
 
 
-class IntegrationAndSignalTests(unittest.TestCase):
-    """Exercise all RK paths and signal filters."""
+class IntegrationTests(unittest.TestCase):
+    """Exercise Runge--Kutta state, auxiliary output, and held-input paths."""
 
     def test_rk4_exponential_and_auxiliary_output(self) -> None:
         def ode(state: np.ndarray, time: float) -> tuple[np.ndarray, np.ndarray]:
@@ -163,80 +155,76 @@ class IntegrationAndSignalTests(unittest.TestCase):
         )
         assert_allclose(result.states[:, 0], [0.0, 1.0, 3.0])
 
-    def test_filters_preserve_shapes_and_cubic_spencer(self) -> None:
-        time = np.linspace(0.0, 1.0, 21)
-        signal = np.sin(time)
-        self.assertEqual(low_pass_filter_first_order(signal, time).shape, signal.shape)
-        self.assertEqual(derivative_with_low_pass_filter(signal, time).shape, signal.shape)
-        x = np.arange(21, dtype=float)
-        assert_allclose(spencer_smoothing(x**3), x**3, atol=1e-10)
+
+class SignalFilteringTests(unittest.TestCase):
+    """Check every signal-filtering contract, rejections included."""
+
+    def test_spencer_smoothing_preserves_cubic_signal(self) -> None:
+        """Spencer's weights and the quadratic edge rule reproduce cubics."""
+
+        sample_points = np.arange(-10.0, 11.0)
+        signal = sample_points**3 - 2.0 * sample_points**2 + 3.0 * sample_points + 1.0
+        assert_allclose(spencer_smoothing(signal), signal, atol=1e-12)
+
+    def test_spencer_smoothing_preserves_input_shape_and_edges(self) -> None:
+        """The first and last three samples are returned unchanged."""
+
+        signal = np.arange(1.0, 22.0)
+        smoothed = spencer_smoothing(signal)
+        self.assertEqual(smoothed.shape, signal.shape)
+        assert_allclose(smoothed[:3], signal[:3])
+        assert_allclose(smoothed[-3:], signal[-3:])
+
+    def test_spencer_smoothing_rejects_short_signals(self) -> None:
+        """Fewer than nine samples cannot fill the smoothing neighborhood."""
+
+        with self.assertRaisesRegex(ValueError, "at least nine samples"):
+            spencer_smoothing(np.arange(1.0, 9.0))
+
+    def test_spencer_smoothing_rejects_matrix_input(self) -> None:
+        """Only one-dimensional signals are accepted."""
+
+        with self.assertRaisesRegex(ValueError, "one-dimensional"):
+            spencer_smoothing(np.ones((3, 3)))
+
+    def test_low_pass_filter_first_order_has_known_step_response(self) -> None:
+        """Trapezoidal integration reproduces the known step response."""
+
+        filtered = low_pass_filter_first_order([0.0, 5.0, 5.0], [0.0, 0.1, 0.2], 0.2)
+        assert_allclose(filtered, [0.0, 1.25, 3.4375], atol=1e-12)
+
+    def test_low_pass_filter_first_order_rejects_invalid_inputs(self) -> None:
+        """Time-vector length, monotonicity, and time constant are validated."""
+
+        with self.assertRaisesRegex(ValueError, "time_values must contain 2 entries"):
+            low_pass_filter_first_order([1.0, 2.0], [0.0, 1.0, 2.0], 0.1)
+        with self.assertRaisesRegex(ValueError, "strictly increasing"):
+            low_pass_filter_first_order([1.0, 2.0], [1.0, 0.0], 0.1)
+        with self.assertRaisesRegex(ValueError, "filter_time_constant must be positive"):
+            low_pass_filter_first_order([1.0, 2.0], [0.0, 1.0], 0.0)
+
+    def test_derivative_filter_caps_initial_stencil_for_short_signal(self) -> None:
+        """The forward stencil shrinks to the available samples and stays finite."""
+
+        derivative = derivative_with_low_pass_filter([0.0, 1.0], [0.0, 1.0], 1.0)
+        self.assertEqual(derivative.shape, (2,))
+        self.assertTrue(np.all(np.isfinite(derivative)))
+        with self.assertRaisesRegex(ValueError, "at least two strictly increasing"):
+            derivative_with_low_pass_filter([1.0], [0.0], 1.0)
 
 
-class CoefficientTests(unittest.TestCase):
-    """Exercise exact affine and symmetric quadratic recovery."""
+class MatrixManipulationSubstitutionTests(unittest.TestCase):
+    """Check that NumPy ``reshape`` gives row-major flattening and its exact inverse."""
 
-    def test_affine_multioutput(self) -> None:
-        def function(points: np.ndarray) -> np.ndarray:
-            return points @ np.array([[2.0, -1.0], [3.0, 4.0]]) + [5.0, 6.0]
+    def test_row_major_reshape_replaces_matrix_to_column_vector_helpers(self) -> None:
+        """``reshape`` reproduces row-major flattening and its exact inverse."""
 
-        coefficients = extract_affine_coefficients(function, 2)
-        assert_allclose(coefficients.linear, [[2.0, 3.0], [-1.0, 4.0]])
-        assert_allclose(coefficients.constant, [5.0, 6.0])
-
-    def test_quadratic_cross_terms(self) -> None:
-        matrix = np.array([[2.0, 0.75], [0.75, -1.0]])
-
-        def function(points: np.ndarray) -> np.ndarray:
-            return (
-                np.einsum("ni,ij,nj->n", points, matrix, points)
-                + points @ [3.0, 4.0]
-                + 5.0
-            )
-
-        coefficients = extract_quadratic_coefficients(function, 2)
-        assert_allclose(coefficients.quadratic[0], matrix)
-        assert_allclose(coefficients.linear[0], [3.0, 4.0])
-        assert_allclose(coefficients.constant, [5.0])
-
-    def test_empty_function_returns_typed_empty_coefficients(self) -> None:
-        """Absent coefficient callbacks produce empty typed records."""
-
-        affine = extract_affine_coefficients(None, 3)
-        quadratic = extract_quadratic_coefficients([], 3)
-        assert not isinstance(affine, tuple)
-        assert not isinstance(quadratic, tuple)
-        self.assertEqual(affine.linear.shape, (0, 3))
-        self.assertEqual(affine.constant.shape, (0,))
-        self.assertEqual(quadratic.quadratic.shape, (0, 3, 3))
-        self.assertEqual(quadratic.linear.shape, (0, 3))
-        self.assertEqual(quadratic.constant.shape, (0,))
-
-    def test_standard_form_program_extraction_and_validation(self) -> None:
-        """Numeric probes recover the standard-form coefficients and validate the model."""
-
-        coefficients = extract_program_coefficients(
-            lambda points: points[:, 0] ** 2 + points[:, 0] * points[:, 1] + 3.0,
-            lambda points: np.column_stack((points[:, 0] - 2.0, -points[:, 1] - 1.0)),
-            [lambda points: points[:, 0] + points[:, 1] - 4.0],
-            2,
-            programming="quadratic",
-        )
-        assert coefficients.quadratic is not None
-        assert_allclose(coefficients.quadratic, [[2.0, 1.0], [1.0, 0.0]])
-        assert_allclose(coefficients.linear, [0.0, 0.0])
-        self.assertEqual(coefficients.constant, 3.0)
-        assert_allclose(coefficients.inequality, [[1.0, 0.0], [0.0, -1.0]])
-        assert_allclose(coefficients.inequality_bound, [2.0, 1.0])
-        assert_allclose(coefficients.equality, [[1.0, 1.0]])
-        assert_allclose(coefficients.equality_bound, [4.0])
-        with self.assertRaisesRegex(ValueError, "not of the requested polynomial degree"):
-            extract_program_coefficients(
-                lambda points: points[:, 0] ** 3,
-                None,
-                None,
-                1,
-                programming="quadratic",
-            )
+        matrix = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+        flattened = matrix.reshape(-1)
+        assert_allclose(flattened, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+        assert_allclose(flattened.reshape(matrix.shape), matrix)
+        rectangular = np.arange(12.0).reshape(3, 4)
+        assert_allclose(rectangular.reshape(-1).reshape(3, 4), rectangular)
 
 
 class SpreadsheetAndArchiveTests(unittest.TestCase):
@@ -311,77 +299,6 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             save_diary_files("case", root=temporary, start_diary=False) as archive,
         ):
             self.assertIsNotNone(archive.path)
-
-
-class TrussTests(unittest.TestCase):
-    """Exercise direct stiffness, prescribed DOFs, signs, and mechanisms."""
-
-    def test_one_dimensional_bar(self) -> None:
-        model = TrussModel(
-            node_positions=np.array([[0.0], [2.0]]),
-            connectivity=np.array([[0, 1]]),
-            cross_section_areas=np.array([2.0]),
-            young_moduli=np.array([100.0]),
-            node_forces=np.array([[0.0], [10.0]]),
-            prescribed_displacements=np.array([[0.0], [np.nan]]),
-        )
-        result = analyze_truss(model)
-        assert_allclose(result.displacements, [[0.0], [0.1]])
-        assert_allclose(result.reactions, [[-10.0], [0.0]])
-        assert_allclose(result.axial_forces, [[-10.0, 10.0]])
-        assert_allclose(result.strain, [0.05])
-        assert_allclose(result.stress, [5.0])
-
-    def test_prescribed_displacement_and_helpers(self) -> None:
-        model = TrussModel(
-            node_positions=np.array([[0.0], [1.0]]),
-            connectivity=np.array([[0, 1]]),
-            cross_section_areas=2.0,
-            young_moduli=10.0,
-            node_forces=np.zeros((2, 1)),
-            prescribed_displacements=np.array([[0.0], [0.1]]),
-        )
-        result = analyze_truss(model)
-        assert_allclose(result.reactions, [[-2.0], [2.0]])
-        assert_allclose(
-            truss_strain(model.node_positions, result.displacements, model.connectivity), [0.1]
-        )
-        assert_allclose(truss_stress(result.axial_forces, 2.0), [1.0])
-
-    def test_mechanism_is_rejected(self) -> None:
-        model = TrussModel(
-            node_positions=np.array([[0.0, 0.0], [1.0, 0.0]]),
-            connectivity=np.array([[0, 1]]),
-            cross_section_areas=1.0,
-            young_moduli=1.0,
-            node_forces=np.zeros((2, 2)),
-            prescribed_displacements=np.array([[0.0, 0.0], [np.nan, np.nan]]),
-        )
-        with self.assertRaises(ValueError):
-            analyze_truss(model)
-
-    def test_fractional_and_nonfinite_connectivity_are_rejected(self) -> None:
-        """Mechanics entry points reject node indices before integer casting."""
-
-        positions = np.array([[0.0], [1.0]])
-        displacements = np.array([[0.0], [0.1]])
-        for connectivity in (
-            np.array([[0.0, 1.9]]),
-            np.array([[0.0, np.nan]]),
-            np.array([[0.0, np.inf]]),
-        ):
-            with self.subTest(connectivity=connectivity), self.assertRaises(ValueError):
-                truss_strain(positions, displacements, connectivity)
-
-        with self.assertRaises(ValueError):
-            TrussModel(
-                node_positions=positions,
-                connectivity=np.array([[0.0, 1.9]]),
-                cross_section_areas=1.0,
-                young_moduli=1.0,
-                node_forces=np.zeros((2, 1)),
-                prescribed_displacements=np.array([[0.0], [np.nan]]),
-            )
 
 
 if __name__ == "__main__":
