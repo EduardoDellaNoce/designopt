@@ -1768,7 +1768,7 @@ def _read_workbook(path: Path) -> dict[str, _WorksheetData]:
         from openpyxl import load_workbook
     except ImportError as error:
         raise ImportError(
-            "Box X-Ray workbook parsing requires: pip install 'designopt[excel]'"
+            "Box X-Ray workbook parsing requires: pip install 'designopt-sso[io]'"
         ) from error
     workbook = cast(Any, load_workbook(path, read_only=False, data_only=True))
     try:

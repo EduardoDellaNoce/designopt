@@ -230,7 +230,7 @@ def train_svm_classifier(
     try:
         from sklearn.svm import SVC, OneClassSVM
     except ImportError as error:  # pragma: no cover - optional dependency
-        raise ImportError("install designopt[surrogates] to train SVM classifiers") from error
+        raise ImportError("install scikit-learn to train SVM classifiers") from error
     samples = np.asarray(design_samples, dtype=float)
     target = np.asarray(labels, dtype=bool).reshape(-1)
     if (

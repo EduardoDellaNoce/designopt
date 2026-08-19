@@ -169,7 +169,7 @@ class SklearnRegressorSurrogate:
         try:
             from sklearn.base import clone
         except ImportError as error:  # pragma: no cover - optional dependency
-            raise ImportError("install designopt[surrogates] to use sklearn models") from error
+            raise ImportError("install scikit-learn to use sklearn models") from error
         x = np.asarray(design_samples, dtype=np.float64)
         y = np.asarray(measures, dtype=np.float64)
         if y.ndim == 1:
@@ -263,7 +263,7 @@ def regression_tree_surrogate(**estimator_options: object) -> SklearnRegressorSu
     try:
         from sklearn.tree import DecisionTreeRegressor
     except ImportError as error:  # pragma: no cover - optional dependency
-        raise ImportError("install designopt[surrogates] to use regression trees") from error
+        raise ImportError("install scikit-learn to use regression trees") from error
     return SklearnRegressorSurrogate(DecisionTreeRegressor(**estimator_options))
 
 
@@ -285,7 +285,7 @@ def ensemble_tree_surrogate(**estimator_options: object) -> SklearnRegressorSurr
     try:
         from sklearn.ensemble import RandomForestRegressor
     except ImportError as error:  # pragma: no cover - optional dependency
-        raise ImportError("install designopt[surrogates] to use tree ensembles") from error
+        raise ImportError("install scikit-learn to use tree ensembles") from error
     options = {"n_estimators": 100, "random_state": 0, **estimator_options}
     return SklearnRegressorSurrogate(RandomForestRegressor(**options))
 
@@ -309,7 +309,7 @@ def kernel_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
         from sklearn.pipeline import make_pipeline
         from sklearn.preprocessing import StandardScaler
     except ImportError as error:  # pragma: no cover - optional dependency
-        raise ImportError("install designopt[surrogates] to use kernel models") from error
+        raise ImportError("install scikit-learn to use kernel models") from error
     options = {"kernel": "rbf", **estimator_options}
     return SklearnRegressorSurrogate(make_pipeline(StandardScaler(), KernelRidge(**options)))
 
@@ -333,7 +333,7 @@ def svm_regression_surrogate(**estimator_options: object) -> SklearnRegressorSur
         from sklearn.preprocessing import StandardScaler
         from sklearn.svm import SVR
     except ImportError as error:  # pragma: no cover - optional dependency
-        raise ImportError("install designopt[surrogates] to use SVM regression") from error
+        raise ImportError("install scikit-learn to use SVM regression") from error
     options = {"kernel": "rbf", **estimator_options}
     return SklearnRegressorSurrogate(make_pipeline(StandardScaler(), SVR(**options)))
 
@@ -357,7 +357,7 @@ def neural_network_surrogate(**estimator_options: object) -> SklearnRegressorSur
         from sklearn.pipeline import make_pipeline
         from sklearn.preprocessing import StandardScaler
     except ImportError as error:  # pragma: no cover - optional dependency
-        raise ImportError("install designopt[surrogates] to use neural networks") from error
+        raise ImportError("install scikit-learn to use neural networks") from error
     options = {"hidden_layer_sizes": (100,), "max_iter": 1_000, "random_state": 0}
     options.update(estimator_options)
     return SklearnRegressorSurrogate(make_pipeline(StandardScaler(), MLPRegressor(**options)))
@@ -396,7 +396,7 @@ def stepwise_linear_surrogate(
         from sklearn.pipeline import make_pipeline
         from sklearn.preprocessing import StandardScaler
     except ImportError as error:  # pragma: no cover - optional dependency
-        raise ImportError("install designopt[surrogates] to use stepwise regression") from error
+        raise ImportError("install scikit-learn to use stepwise regression") from error
     if (
         isinstance(cross_validation, bool)
         or not isinstance(cross_validation, int)

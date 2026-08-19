@@ -191,7 +191,7 @@ def _workbook_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
         from openpyxl import load_workbook
     except ImportError as error:
         raise ImportError(
-            "Excel batch input requires the optional dependency: pip install 'designopt[excel]'"
+            "Excel batch input requires the optional dependency: pip install 'designopt-sso[io]'"
         ) from error
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:

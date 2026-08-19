@@ -117,7 +117,7 @@ def read_workbook_model_data(
     empty values become ``NaN``.
 
     OpenPyXL is imported only when this function is called. Install the
-    ``designopt[excel]`` extra to enable it.
+    ``designopt-core[io]`` extra to enable it.
     """
 
     selected_columns = _validate_quantity_columns(quantity_columns)
@@ -127,7 +127,7 @@ def read_workbook_model_data(
         openpyxl = import_module("openpyxl")
     except ImportError as error:
         raise ImportError(
-            "Excel workbook support requires the optional 'designopt[excel]' extra"
+            "Excel workbook support requires the optional 'designopt-core[io]' extra"
         ) from error
     load_workbook_object = openpyxl.__dict__.get("load_workbook")
     if not callable(load_workbook_object):

@@ -338,6 +338,7 @@ def test_legacy_package_and_compatibility_aliases_are_absent() -> None:
         "designopt.solution_spaces",
         "designopt.surrogates",
         "designopt.product_family",
+        "designopt[",
         "transparent_optimization",
     )
     offenders: list[str] = []
