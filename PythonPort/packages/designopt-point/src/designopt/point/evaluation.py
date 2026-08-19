@@ -91,11 +91,14 @@ class ScalarizationOptions:
     Attributes
     ----------
     weights : FloatArray | None
-        Configured weights.
+        Per-objective weights applied to each term; broadcasts a scalar or
+        defaults to one when omitted.
     normalization : FloatArray | None
-        Configured normalization.
+        Per-objective divisors used to scale lower/upper violation terms;
+        derived from ``nominal``/``lower``/``upper`` when omitted.
     nominal : FloatArray | None
-        Configured nominal.
+        Per-objective target values; the nominal term penalizes deviation
+        from these targets.
     lower : FloatArray | None
         Per-variable lower bounds.
     upper : FloatArray | None
@@ -135,23 +138,34 @@ class EvaluationOptions:
     Attributes
     ----------
     scalarizer : Scalarizer | None
-        Configured scalarizer.
+        Custom function reducing a multi-objective matrix to a scalar merit
+        per sample, used in place of the default linear-weighted sum when
+        the objective returns more than one column.
     penalty_constant : float
-        Configured penalty constant.
+        Weight blending the penalty/barrier terms into the merit value; zero
+        disables penalty-based constraint handling (default sums only the
+        Lagrangian and merit-weight terms).
     inequality_penalty : PenaltyFunction | None
-        Configured inequality penalty.
+        Custom penalty applied to inequality residuals, used in place of the
+        default squared-violation penalty.
     equality_penalty : PenaltyFunction | None
-        Configured equality penalty.
+        Custom penalty applied to equality residuals, used in place of the
+        default squared-residual penalty.
     inequality_barrier : PenaltyFunction | None
-        Configured inequality barrier.
+        Custom interior-point barrier applied to inequality residuals instead
+        of a penalty, active only when ``inequality_penalty`` is unset.
     inequality_lagrange : FloatArray | float
-        Configured inequality lagrange.
+        Per-constraint (or scalar) Lagrange multiplier added linearly to the
+        merit for each inequality residual.
     equality_lagrange : FloatArray | float
-        Configured equality lagrange.
+        Per-constraint (or scalar) Lagrange multiplier added linearly to the
+        merit for each equality residual.
     inequality_merit_weight : FloatArray | float
-        Configured inequality merit weight.
+        Per-constraint (or scalar) weight applied to the positive part of
+        each inequality residual in an augmented-Lagrangian merit term.
     equality_merit_weight : FloatArray | float
-        Configured equality merit weight.
+        Per-constraint (or scalar) weight applied to the absolute value of
+        each equality residual in an augmented-Lagrangian merit term.
     """
 
     scalarizer: Scalarizer | None = None

@@ -495,27 +495,26 @@ def growth_rate_adaptation_volume_conservative(
 ) -> float:
     """Compute the conservative rejected-volume growth multiplier.
 
-    Parameters are identical to :func:`growth_rate_adaptation_volume`.  The
-    conservative expression depends only on rejected volume and therefore
-    does not include the observed-to-target purity ratio in its numerator.
+    The conservative expression depends only on rejected volume and
+    therefore does not include the observed-to-target purity ratio in its
+    numerator, unlike :func:`growth_rate_adaptation_volume`.
+
+    Parameters
+    ----------
+    purity, target_purity : float
+        Observed and desired acceptable fractions.
+    dimension : int
+        Number of design variables.
+    acceptable_fraction_of_increase : float
+        Estimated acceptable fraction of the volume added by the last growth.
+    minimum_growth_exponent : float, default=1.0
+        Lower endpoint used to interpolate the effective dimensional exponent.
 
     Returns
     -------
     float
-        Multiplicative growth-rate adjustment.
-
-    Parameters
-    ----------
-    purity : float
-        Fraction of evaluated points satisfying the target classification.
-    target_purity : float
-        Purity at which the proposed growth rate is accepted unchanged.
-    dimension : int
-        Nonnegative count controlling dimension.
-    acceptable_fraction_of_increase : float
-        Maximum accepted fraction of the proposed volume increase.
-    minimum_growth_exponent : float
-        Count or limit controlling minimum growth exponent.
+        Multiplicative growth-rate adjustment.  A nonfinite added-volume
+        fraction selects the dimension-independent fallback.
     """
 
     if not np.isfinite(acceptable_fraction_of_increase):

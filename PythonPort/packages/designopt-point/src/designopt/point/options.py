@@ -38,15 +38,15 @@ class LocalOptions:
     objective_tolerance : float
         Absolute objective-change convergence tolerance.
     gradient_step : float
-        Configured gradient step.
+        Finite-difference step size used when estimating gradients numerically.
     normalize_direction : bool
-        Configured normalize direction.
+        Whether the search direction is rescaled to unit norm before the line search.
     line_search : GoldenSectionOptions
-        Configured line search.
+        Controls for the golden-section line search along the descent direction.
     evaluation : EvaluationOptions
-        Configured evaluation.
+        Controls for objective/constraint evaluation (caching, parallelism, bounds handling).
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_iterations: int = 100
@@ -80,9 +80,11 @@ class ModifiedNewtonOptions(LocalOptions):
     Attributes
     ----------
     check_positive_definite : bool
-        Configured check positive definite.
+        Whether the Hessian is checked for positive definiteness before use as a
+        descent-direction operator.
     gradient_fallback : bool
-        Configured gradient fallback.
+        Whether the step falls back to steepest descent when the Hessian is not
+        usable (singular or not positive definite).
     """
 
     check_positive_definite: bool = True
@@ -105,15 +107,15 @@ class PopulationOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     population_size : int
-        Configured population size.
+        Number of candidate solutions maintained in the population.
     population_tolerance : float
-        Configured population tolerance.
+        Convergence tolerance on the spread of objective values across the population.
     evaluation : EvaluationOptions
-        Configured evaluation.
+        Controls for objective/constraint evaluation (caching, parallelism, bounds handling).
     generator : Generator | None
         Random seed or generator controlling stochastic operations.
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_iterations: int = 100
@@ -143,11 +145,13 @@ class GeneticAlgorithmOptions(PopulationOptions):
     Attributes
     ----------
     crossover_rate : float
-        Configured crossover rate.
+        Probability that a pair of parents produces offspring by crossover
+        rather than being copied through unchanged.
     mutation_rate : float
-        Configured mutation rate.
+        Per-gene probability of random mutation applied to offspring.
     maximum_population_age : int
-        Configured maximum population age.
+        Number of consecutive generations an individual may survive before
+        it is forced out of the population.
     """
 
     crossover_rate: float = 1.0
@@ -170,9 +174,10 @@ class DifferentialEvolutionOptions(PopulationOptions):
     Attributes
     ----------
     mutation_factor : float
-        Configured mutation factor.
+        Scale factor applied to the difference vector when generating mutants.
     crossover_probability : float
-        Configured crossover probability.
+        Per-gene probability that a mutant component replaces the corresponding
+        target component in the trial vector.
     """
 
     mutation_factor: float = 0.8
@@ -195,19 +200,23 @@ class ParticleSwarmOptions(PopulationOptions):
     Attributes
     ----------
     population_size : int
-        Configured population size.
+        Number of particles in the swarm.
     inertia : float
-        Configured inertia.
+        Weight applied to a particle's previous velocity when updating its velocity.
     cognitive : float
-        Configured cognitive.
+        Weight applied to the pull toward a particle's own best-known position.
     social : float
-        Configured social.
+        Weight applied to the pull toward the swarm's best-known position.
     normalize_coefficients : bool
-        Configured normalize coefficients.
+        Whether the inertia/cognitive/social weights are rescaled to sum to a
+        fixed total before use.
     velocity_bounds : FloatArray | float
-        Configured velocity bounds.
+        Per-dimension (or scalar) cap on particle velocity magnitude, as a
+        fraction of the search-space extent, or an explicit two-row [lower;
+        upper] matrix.
     randomize_coefficients : bool
-        Configured randomize coefficients.
+        Whether the cognitive/social weights are redrawn per particle per
+        iteration instead of held fixed.
     """
 
     population_size: int = 10
@@ -251,19 +260,21 @@ class SamplingOptions:
     max_evaluations : int
         Maximum number of objective evaluations.
     batch_size : int | None
-        Configured batch size.
+        Number of points evaluated per batch, or ``None`` to evaluate all
+        points in a single batch.
     objective_threshold : float
-        Configured objective threshold.
+        Objective value at or below which sampling stops early.
     points : FloatArray | None
         Sample-major design points.
     sampling_function : Callable[..., object] | None
-        Configured sampling function.
+        Custom function generating candidate points, used in place of the
+        default sampler when supplied.
     sampling_options : Mapping[str, object] | None
-        Configured sampling options.
+        Keyword arguments forwarded to ``sampling_function``.
     generator : Generator | None
         Random seed or generator controlling stochastic operations.
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_evaluations: int = 1000
@@ -307,23 +318,26 @@ class PatternSearchOptions:
     max_evaluations : int
         Maximum number of objective evaluations.
     initial_mesh_size : float
-        Configured initial mesh size.
+        Starting step size of the coordinate poll mesh, relative to the
+        bounded search-space extent.
     mesh_expansion : float
-        Configured mesh expansion.
+        Factor by which the mesh size grows after a successful poll.
     mesh_contraction : float
-        Configured mesh contraction.
+        Factor by which the mesh size shrinks after an unsuccessful poll.
     mesh_tolerance : float
-        Configured mesh tolerance.
+        Mesh size below which the search is considered converged.
     objective_tolerance : float
         Absolute objective-change convergence tolerance.
     complete_poll : bool
-        Configured complete poll.
+        Whether every poll direction is evaluated before choosing the best,
+        instead of stopping at the first improving direction.
     randomize_poll : bool
-        Configured randomize poll.
+        Whether the order in which poll directions are tried is randomized
+        each iteration.
     generator : Generator | None
         Random seed or generator controlling stochastic operations.
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_iterations: int = 100
@@ -368,23 +382,28 @@ class ParetoSearchOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     population_size : int
-        Configured population size.
+        Number of candidate solutions maintained in the population.
     offspring_size : int | None
-        Configured offspring size.
+        Number of offspring generated per iteration, or ``None`` to match
+        ``population_size``.
     crossover_rate : float
-        Configured crossover rate.
+        Probability that a pair of parents produces offspring by crossover
+        rather than being copied through unchanged.
     mutation_rate : float
-        Configured mutation rate.
+        Per-gene probability of random mutation applied to offspring.
     mutation_scale : float
-        Configured mutation scale.
+        Standard deviation (relative to the search-space extent) used when
+        drawing mutation perturbations.
     max_stall_iterations : int
-        Configured max stall iterations.
+        Number of consecutive iterations without front improvement allowed
+        before the search stops.
     front_tolerance : float
-        Configured front tolerance.
+        Minimum improvement in the nondominated front considered significant
+        for the stall count.
     generator : Generator | None
         Random seed or generator controlling stochastic operations.
     stop_callback : ParetoStopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_iterations: int = 100
@@ -427,7 +446,7 @@ class SimplexOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
-        Configured tolerance.
+        Pivot/feasibility tolerance used to detect optimality and degeneracy.
     """
 
     max_iterations: int = 100
@@ -448,13 +467,14 @@ class ActiveSetOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
-        Configured tolerance.
+        Feasibility tolerance used to detect optimality and constraint activity.
     lagrange_tolerance : float
-        Configured lagrange tolerance.
+        Tolerance below which a Lagrange multiplier is treated as nonnegative
+        when checking KKT optimality.
     save_tableau : bool
-        Configured save tableau.
+        Whether the final simplex tableau is retained in the result.
     print_tableau : bool
-        Configured print tableau.
+        Whether the tableau is printed at each iteration for diagnostics.
     """
 
     max_iterations: int = 100
@@ -482,25 +502,28 @@ class SlpOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
-        Configured tolerance.
+        Absolute objective-change convergence tolerance.
     move_limit : float
-        Configured move limit.
+        Initial per-variable trust-region move limit, relative to the design
+        variable's bounded range.
     move_limit_update : float
-        Configured move limit update.
+        Factor applied to shrink the move limit after a rejected step.
     minimum_move_limit : float
-        Configured minimum move limit.
+        Smallest move limit allowed before the search is considered stalled.
     max_feasibility_retries : int
-        Configured max feasibility retries.
+        Number of times the move limit is shrunk to recover feasibility of
+        the linearized subproblem before giving up on an iteration.
     line_search : bool
-        Configured line search.
+        Whether a golden-section line search is performed along each accepted
+        step direction.
     normalize_direction : bool
-        Configured normalize direction.
+        Whether the search direction is rescaled to unit norm before the line search.
     line_search_options : GoldenSectionOptions
-        Configured line search options.
+        Controls for the golden-section line search along the descent direction.
     linear_program_options : SimplexOptions
-        Configured linear program options.
+        Controls for the simplex solver used on each linearized subproblem.
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_iterations: int = 100
@@ -547,23 +570,28 @@ class SqpOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
-        Configured tolerance.
+        Absolute objective-change convergence tolerance.
     use_lagrangian_quadratic_formulation : bool
-        Configured use lagrangian quadratic formulation.
+        Whether the quadratic subproblem's Hessian approximates the
+        Lagrangian (including constraint curvature) rather than the
+        objective alone.
     use_bfgs : bool
-        Configured use bfgs.
+        Whether the Hessian approximation is updated via BFGS between
+        iterations instead of being recomputed from scratch.
     normalize_direction : bool
-        Configured normalize direction.
+        Whether the search direction is rescaled to unit norm before the line search.
     initial_inequality_multipliers : FloatArray | None
-        Configured initial inequality multipliers.
+        Starting Lagrange multipliers for the inequality constraints, or
+        ``None`` to initialize them at zero.
     initial_equality_multipliers : FloatArray | None
-        Configured initial equality multipliers.
+        Starting Lagrange multipliers for the equality constraints, or
+        ``None`` to initialize them at zero.
     line_search_options : GoldenSectionOptions
-        Configured line search options.
+        Controls for the golden-section line search along the descent direction.
     quadratic_program_options : ActiveSetOptions
-        Configured quadratic program options.
+        Controls for the active-set solver used on each quadratic subproblem.
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_iterations: int = 100
@@ -611,19 +639,23 @@ class MmaOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
-        Configured tolerance.
+        Absolute objective-change convergence tolerance.
     initial_asymptote_fraction : float
-        Configured initial asymptote fraction.
+        Initial distance of the moving asymptotes from the current design
+        point, as a fraction of the variable's bounded range.
     asymptote_update : float
-        Configured asymptote update.
+        Factor by which the asymptote distance shrinks (oscillating) or
+        grows (monotone) between iterations.
     asymptote_relaxation_exponent : float
-        Configured asymptote relaxation exponent.
+        Exponent controlling how aggressively the asymptote distance is
+        relaxed based on the sign-change history of the design variables.
     move_limit_fraction : float
-        Configured move limit fraction.
+        Per-variable move limit relative to the current asymptote distance.
     subproblem_max_iterations : int
-        Configured subproblem max iterations.
+        Maximum number of iterations allowed when solving the convex,
+        separable MMA subproblem at each outer iteration.
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_iterations: int = 1000
@@ -663,15 +695,17 @@ class PenaltyOptions:
     Attributes
     ----------
     initial_penalty_factor : float
-        Configured initial penalty factor.
+        Starting weight applied to the constraint-violation penalty term.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
-        Configured tolerance.
+        Absolute objective-change convergence tolerance.
     update : Callable[[float, float, int], float] | None
-        Configured update.
+        Custom function computing the next penalty factor from
+        ``(current_factor, constraint_violation, iteration)``, used in place
+        of the default update rule when supplied.
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     initial_penalty_factor: float = 1.0
@@ -701,37 +735,49 @@ class BayesianOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     initial_evaluations : int
-        Configured initial evaluations.
+        Number of design points sampled to initialize the Gaussian-process
+        surrogate before the acquisition loop begins.
     trial_batch_size : int
-        Configured trial batch size.
+        Number of candidate points drawn per iteration when maximizing the
+        acquisition function.
     evaluate_from_batch : int
-        Configured evaluate from batch.
+        Number of top-ranked candidates from each trial batch that are
+        actually evaluated on the objective.
     initial_exploration : float
-        Configured initial exploration.
+        Exploration weight in the acquisition function (e.g. upper-confidence
+        bound), balancing predicted mean against predictive uncertainty.
     objective_threshold : float
-        Configured objective threshold.
+        Objective value at or below which the search stops early.
     constraint_tolerance : float
         Maximum constraint violation considered feasible.
     generator : Generator | None
         Random seed or generator controlling stochastic operations.
     kernel_length_scale : float
-        Configured kernel length scale.
+        Initial length scale of the Gaussian-process kernel.
     noise : float
-        Configured noise.
+        Observation noise variance added to the Gaussian-process kernel
+        diagonal for numerical stability.
     use_surrogate_constraints : bool
-        Configured use surrogate constraints.
+        Whether constraints are also modeled by Gaussian-process surrogates
+        and enforced probabilistically during acquisition, rather than
+        evaluated directly.
     fit_hyperparameters : bool
-        Configured fit hyperparameters.
+        Whether the kernel length scale and noise are refit by maximizing
+        the marginal likelihood after each batch of evaluations.
     length_scale_bounds : tuple[float, float]
-        Configured length scale bounds.
+        Lower and upper bounds enforced on the kernel length scale during
+        hyperparameter fitting.
     noise_bounds : tuple[float, float]
-        Configured noise bounds.
+        Lower and upper bounds enforced on the observation noise during
+        hyperparameter fitting.
     hyperparameter_max_iterations : int
-        Configured hyperparameter max iterations.
+        Maximum number of optimizer iterations used when fitting kernel
+        hyperparameters.
     acquisition_max_iterations : int
-        Configured acquisition max iterations.
+        Maximum number of optimizer iterations used when maximizing the
+        acquisition function.
     stop_callback : StopCallback | None
-        Configured stop callback.
+        Optional user callback invoked each iteration to request early termination.
     """
 
     max_iterations: int = 30

@@ -28,15 +28,20 @@ class GoldenSectionOptions:
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
-        Configured tolerance.
+        Relative sectioning tolerance, as a fraction of the bracket width,
+        used when ``sectioning_relative_tolerance`` is not supplied.
     evaluate_final_step : bool
-        Configured evaluate final step.
+        Whether the objective is evaluated once more at the accepted
+        interpolated step before returning.
     initial_step_relative_factor : float
-        Configured initial step relative factor.
+        Initial trial step, as a fraction of ``maximum_step``, used to start
+        bracketing.
     bracketing_update_factor : float
-        Configured bracketing update factor.
+        Factor by which the trial step is expanded or contracted while
+        searching for a bracket.
     sectioning_relative_tolerance : float | None
-        Configured sectioning relative tolerance.
+        Explicit relative sectioning tolerance overriding ``tolerance`` when
+        supplied.
     """
 
     max_iterations: int = 20
@@ -99,9 +104,11 @@ class BacktrackingOptions:
     Attributes
     ----------
     alpha : float
-        Configured alpha.
+        Armijo sufficient-decrease constant: minimum fraction of the
+        predicted linear decrease that a step must achieve to be accepted.
     beta : float
-        Configured beta.
+        Contraction factor applied to the step size after each rejected
+        trial.
     max_iterations : int
         Maximum number of algorithm iterations.
     """

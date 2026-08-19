@@ -420,6 +420,8 @@ def train_svm_active(
     sampling_function: BoxSamplingFunction = uniform_design_box_sampler,
     sampling_options: Mapping[str, object] | None = None,
     duplicate_retry_multiplier: int = 10,
+    logging_level: int | str | None = "info",
+    logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
 ) -> SvmActiveLearningResult:
     """Train a classifier by repeatedly sampling nearest its decision boundary.
@@ -467,6 +469,10 @@ def train_svm_active(
     duplicate_retry_multiplier : int, default=10
         Positive factor multiplying ``candidate_count`` when the first selected
         batch contains no design distinct from the training data.
+    logging_level : int, str, or None, default="info"
+        Standard logging level, ``"off"``, or ``None``.
+    logger : logging.Logger, optional
+        Destination logger; defaults to a module-level logger.
     rng : Generator, optional
         Random source whose initial state is saved in the result.
 
@@ -499,6 +505,8 @@ def train_svm_active(
     all_physical: FloatArray | None = None
 
     if initial_model is None:
+        if level is not None:
+            output_logger.log(level, "Performing initial random sampling...")
         region = (
             design_space
             if initial_region is None
@@ -562,6 +570,8 @@ def train_svm_active(
 
     records: list[SvmActiveLearningIteration] = []
     for iteration in range(1, iterations + 1):
+        if level is not None:
+            output_logger.log(level, "Starting iteration %d...", iteration)
         candidates = _validate_box_sample(
             sampling_function(
                 design_space,
@@ -581,6 +591,11 @@ def train_svm_active(
         used_retry = False
         if selected.shape[0] == 0:
             used_retry = True
+            if level is not None:
+                output_logger.log(
+                    level,
+                    "  No new unique samples to evaluate. Trying with larger candidate pool...",
+                )
             retry_count = candidate_count * duplicate_retry_multiplier
             candidates = _validate_box_sample(
                 sampling_function(
@@ -599,6 +614,15 @@ def train_svm_active(
                 if not _is_existing(candidate, designs)[0]:
                     selected = candidate
                     break
+            else:
+                if level is not None:
+                    output_logger.log(
+                        logging.WARNING,
+                        "  Exhausted the enlarged candidate pool without finding a "
+                        "distinct replacement candidate; iteration %d selected no "
+                        "new points.",
+                        iteration,
+                    )
 
         model_before = copy.deepcopy(model)
         evaluation = BottomUpEvaluation(None, None)
@@ -633,6 +657,11 @@ def train_svm_active(
                 used_retry,
             )
         )
+        if level is not None:
+            output_logger.log(level, "Done with iteration %d!", iteration)
+
+    if level is not None:
+        output_logger.log(level, "Done in %d iterations!", iterations)
 
     return SvmActiveLearningResult(
         model,

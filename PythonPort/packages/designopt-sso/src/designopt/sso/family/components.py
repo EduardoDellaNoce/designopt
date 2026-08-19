@@ -448,7 +448,8 @@ def find_common_design(
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
     maximum_iterations : int
         Count or limit controlling maximum iterations.
 
@@ -735,7 +736,8 @@ def clique_compatible_groups(
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
     options : CliqueSearchOptions | None
         Clique selection method and variant-count thresholds used to resolve
         automatic repeat, depth-level, or pure-backtracking search.
@@ -854,7 +856,8 @@ def random_compatible_groups(
         Samples per coverage attempt and maximum number of resampling attempts
         allowed for each remaining variant set.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
     sampler : GroupingSampler
         Sample data or sampling control in sample-major convention.
     sampler_options : Mapping[str, object] | None
@@ -1042,7 +1045,8 @@ def exhaustive_score_compatible_groups(
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
 
     Returns
     -------
@@ -1143,7 +1147,8 @@ def worst_incompatible_score_groups(
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
 
     Returns
     -------
@@ -1292,7 +1297,8 @@ def validate_component_commonality(
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
 
     Returns
     -------
@@ -1505,7 +1511,8 @@ def optimize_component_product_family_exhaustive(
     partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
         Reusable common-design results keyed by sorted region-index tuples.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
 
     Returns
     -------
@@ -1654,7 +1661,8 @@ def optimize_component_product_family_metaheuristic(
     partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
         Reusable common-design results keyed by sorted region-index tuples.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator whose state is advanced by stochastic operations. A
+        fresh unseeded generator is created when omitted.
 
     Returns
     -------

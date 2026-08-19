@@ -361,7 +361,13 @@ class XRayController:
         return selected
 
     def save(self, directory: str | Path | None = None) -> Path:
-        """Save a timestamped figure and compressed session archive.
+        """Save a timestamped figure, per-axis images, table, and archive.
+
+        Write the combined ``projections.png`` overview, per-axis PNGs
+        (``plot_axis_x-{name}_y-{name}.png``, 300 dpi), a CSV results table
+        (``results.csv``), and a compressed NumPy archive (``data.npz``) below a
+        timestamped folder. The table uses CSV because the application has no
+        workbook writer.
 
         Parameters
         ----------
@@ -372,25 +378,48 @@ class XRayController:
         Returns
         -------
         pathlib.Path
-            Newly created timestamped folder containing ``projections.png``
-            and ``data.npz``.
+            Newly created timestamped folder containing ``projections.png``,
+            one ``plot_axis_x-*_y-*.png`` file per projection, ``results.csv``
+            (when projections have been evaluated), and ``data.npz``.
 
         Raises
         ------
         FileExistsError
             If the timestamped destination already exists.
         OSError
-            If the directory, image, or archive cannot be written.
+            If the directory, image, table, or archive cannot be written.
         """
 
         root = Path.cwd() / "RESULTS" / "XRay" if directory is None else Path(directory)
         folder = root / f"XRay-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
         folder.mkdir(parents=True, exist_ok=False)
         self.figure.savefig(folder / "projections.png", dpi=300, bbox_inches="tight")
+        self._save_axis_images(folder)
+        if self.runtime.projections:
+            self.runtime.export_results_table(folder / "results.csv")
         self.runtime.export_npz(folder / "data.npz")
         self.runtime.save_directory = root
         self._set_status(f"Saved to {folder}")
         return folder
+
+    def _save_axis_images(self, folder: Path) -> None:
+        """Export one 300-dpi PNG per projection axes, cropped to its bounds.
+
+        Name each file after its design-variable pair.
+        """
+
+        if not self.axes:
+            return
+        self.figure.canvas.draw()
+        renderer = cast(Any, self.figure.canvas).get_renderer()
+        names = self.domain.get_design_variable_names()
+        for pair, axes in self.axes.items():
+            bbox = axes.get_tightbbox(renderer)
+            if bbox is None:
+                continue
+            extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
+            filename = f"plot_axis_x-{names[pair[0]]}_y-{names[pair[1]]}.png"
+            self.figure.savefig(folder / filename, dpi=300, bbox_inches=extent)
 
     def show(self, *, block: bool | None = None) -> None:
         """Display the controller figure with the active Matplotlib backend.
@@ -922,11 +951,7 @@ def create_xray_gui(
 
     if not isinstance(domain_configuration, XRayDomain):
         raise TypeError("domain_configuration must be XRayDomain")
-    runtime = (
-        XRaySession(domain_configuration)
-        if gui_runtime_state is None
-        else gui_runtime_state
-    )
+    runtime = XRaySession(domain_configuration) if gui_runtime_state is None else gui_runtime_state
     if not isinstance(runtime, XRaySession):
         raise TypeError("gui_runtime_state must be XRaySession or None")
     runtime.domain = domain_configuration

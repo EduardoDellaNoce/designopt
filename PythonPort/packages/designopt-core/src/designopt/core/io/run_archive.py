@@ -266,6 +266,8 @@ class ConsoleLogging:
             Optional format string after an identifier and values interpolated
             with the percent operator.
 
+        Notes
+        -----
         Besides normal ``logging``-style ``message, *args`` calls, an initial
         colon-delimited diagnostic identifier may precede the format
         string. The identifier is metadata only; streams receive the
@@ -292,6 +294,8 @@ class ConsoleLogging:
             Optional format string after an identifier and values interpolated
             with the percent operator.
 
+        Notes
+        -----
         An initial colon-delimited identifier is accepted before the
         actual message, using the same convention as :meth:`warn`.
         """
@@ -492,6 +496,8 @@ def archive_files(
     search_folders : iterable of path_like
         Source folders searched in order.
 
+    Notes
+    -----
     Only relative, non-traversing names are accepted. Search folders are tried
     in order, missing files produce warnings, and metadata is preserved with
     :func:`shutil.copy2`.

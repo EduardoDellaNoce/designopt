@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import csv
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from colorsys import hls_to_rgb, rgb_to_hls
@@ -70,15 +71,18 @@ class DesignVariable:
     name : str
         Stable programmatic or human-readable name.
     lower : float
-        Lower limits in canonical variable order.
+        Design-space lower bound for this variable.
     upper : float
-        Upper limits in canonical variable order.
+        Design-space upper bound for this variable.
     box_lower : float
-        Lower limit, scalar or aligned by variable/requirement.
+        Solution-box lower bound for this variable; must lie within
+        ``[lower, upper]`` and at or below ``box_upper``.
     box_upper : float
-        Upper limit, scalar or aligned by variable/requirement.
+        Solution-box upper bound for this variable; must lie within
+        ``[lower, upper]`` and at or above ``box_lower``.
     display_name : str | None
-        Stable programmatic or human-readable name.
+        Display label shown in plots and exports; defaults to ``name`` when
+        left unset.
     description : str
         Human-readable explanation for displays and exported metadata.
     unit : str
@@ -117,19 +121,23 @@ class QuantityOfInterest:
     name : str
         Stable programmatic or human-readable name.
     lower : float
-        Lower limits in canonical variable order.
+        Lower limit below which this quantity is classified as violating,
+        when ``active``.
     upper : float
-        Upper limits in canonical variable order.
+        Upper limit above which this quantity is classified as violating,
+        when ``active``.
     active : bool
         Whether this quantity participates in requirement-limit classification.
     display_name : str | None
-        Stable programmatic or human-readable name.
+        Display label shown in plots and exports; defaults to ``name`` when
+        left unset.
     description : str
         Human-readable explanation for displays and exported metadata.
     unit : str
         Human-readable physical unit label; empty means unspecified.
     violation_color : tuple[float, float, float]
-        Matplotlib-compatible display color.
+        RGB triple, each component in [0, 1], used to mark samples that
+        violate this quantity's limits.
     violation_text : str
         Label displayed when the quantity violates an active limit.
     """
@@ -170,7 +178,8 @@ class DesignParameter:
     value : float
         Current scalar design-parameter value shown by the X-Ray controls.
     display_name : str | None
-        Stable programmatic or human-readable name.
+        Display label shown in plots and exports; defaults to ``name`` when
+        left unset.
     description : str
         Human-readable explanation for displays and exported metadata.
     unit : str
@@ -258,7 +267,9 @@ class XRayDomain:
     number_samples_per_plot : int | None
         Projection sample count per plot; ``None`` requires a call-time value.
     marker_colors_criterion : object | None
-        Matplotlib-compatible display color.
+        Which criterion selects the quantity of interest that drives sample
+        marker coloring: ``"random"``, ``"worst"``, or ``None`` to disable
+        criterion-based coloring.
     plot_options_good : PlotOptions
         Matplotlib options for acceptable projection samples.
     plot_options_bad : PlotOptions
