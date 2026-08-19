@@ -489,8 +489,17 @@ class ComponentBehaviorTests(unittest.TestCase):
             options=options,
         )
         self.assertEqual(result.iterations[0].number_shape_samples_used, 1)
-        self.assertEqual([call[0].shape[0] for call in trimmer.calls], [3, 3])
-        self.assertTrue(trimmer.calls[-1][1][-1])
+        self.assertEqual([call[0].shape[0] for call in trimmer.calls], [3])
+        self.assertTrue(np.all(trimmer.calls[-1][1]))
+        # Final leanness always runs component_trimming_leanness rather than the
+        # configured trimming operation.  The
+        # shape sample is labeled useful and is therefore kept, while the sample
+        # that is not useful is removed.
+        points = np.array([[0.4, 0.4], [0.8, 0.8]])
+        inside = np.ones(points.shape[0], dtype=bool)
+        for region, indices in zip(result.candidate_regions, self.layout.indices, strict=True):
+            inside &= region.classify(points[:, indices]).is_inside  # type: ignore[attr-defined]
+        np.testing.assert_array_equal(inside, np.array([True, False]))
 
     def test_individual_sampler_returns_finite_padding_in_layout_order(self) -> None:
         """Assemble full padding designs for noncontiguous component indices."""

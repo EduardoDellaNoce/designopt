@@ -254,7 +254,11 @@ class TrimmingPasses(StrEnum):
 
 
 class TrimmingOrderMode(StrEnum):
-    """Ordering strategy used when testing candidate cuts."""
+    """Ordering strategy used when testing candidate cuts.
+
+    ``BOTH`` proposes the ascending-score order and its reversal, and the trimming
+    operation keeps whichever removal order yields the better candidate.
+    """
 
     LOW_TO_HIGH = "low_to_high"
     HIGH_TO_LOW = "high_to_low"
@@ -562,7 +566,8 @@ class CommonSsoOptions:
     maximum_function_evaluations : int, optional
         Hard sample-evaluation budget.  An iteration is not partially sampled.
     trimming_order : TrimmingOrderMode
-        Ordering used to propose exclusions.
+        Ordering used to propose exclusions.  The default evaluates both the
+        ascending score order and its reversal and keeps the better outcome.
     random_state : int, numpy.random.Generator, or None
         Seed or reusable generator.  An explicit method argument takes
         precedence.
@@ -602,7 +607,7 @@ class CommonSsoOptions:
     maximum_consolidation_iterations: int | None = None
     fixed_exploration_iterations: bool = True
     fixed_consolidation_iterations: bool = True
-    trimming_order: TrimmingOrderMode = TrimmingOrderMode.LOW_TO_HIGH
+    trimming_order: TrimmingOrderMode = TrimmingOrderMode.BOTH
     growth_adaptation: GrowthAdaptationStrategy | None = None
     trimming_orderer: TrimmingOrderStrategy | None = None
     # Independent retention controls.  The four grouped
@@ -644,6 +649,7 @@ class CommonSsoOptions:
                     "score_low_to_high": TrimmingOrderMode.LOW_TO_HIGH,
                     "score_high_to_low": TrimmingOrderMode.HIGH_TO_LOW,
                     "score_both": TrimmingOrderMode.BOTH,
+                    "score": TrimmingOrderMode.BOTH,
                 },
             ),
         )
