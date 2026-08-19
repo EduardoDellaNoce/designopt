@@ -69,6 +69,13 @@ class BenchmarkRegistryStructureTests(unittest.TestCase):
                 else:
                     self.assertEqual(value.shape, (1, n_outputs))
 
+    def test_gramacy_lee_evaluates_at_its_registered_lower_bound(self) -> None:
+        """The registry's zero endpoint uses the function's continuous limit."""
+
+        entry = get_benchmark("GramacyLee2012")
+        value = entry.function(entry.design_space_lower_bound[None, :])
+        self.assertAlmostEqual(float(value[0]), 5 * np.pi + 1)
+
     def test_get_benchmark_evaluates_the_known_booth_minimum(self) -> None:
         entry = get_benchmark("Ackley-2")
         self.assertEqual(entry.display_name, "Ackley (2D)")

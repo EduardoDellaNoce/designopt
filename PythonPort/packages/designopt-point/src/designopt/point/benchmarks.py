@@ -770,7 +770,8 @@ def gramacy_lee_2012(points: FloatArray) -> FloatArray:
     Parameters
     ----------
     points : ndarray of shape (n_samples, 1)
-        Finite nonzero coordinates.
+        Finite coordinates. At zero, the removable singularity is evaluated by
+        its continuous extension.
 
     Returns
     -------
@@ -779,9 +780,7 @@ def gramacy_lee_2012(points: FloatArray) -> FloatArray:
     """
 
     x = _samples(points, 1)[:, 0]
-    if np.any(x == 0):
-        raise ValueError("gramacy_lee_2012 is undefined at zero")
-    return np.sin(10 * np.pi * x) / (2 * x) + (x - 1) ** 4
+    return 5 * np.pi * np.sinc(10 * x) + (x - 1) ** 4
 
 
 def colville(points: FloatArray) -> FloatArray:

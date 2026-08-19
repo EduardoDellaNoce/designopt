@@ -36,6 +36,14 @@ class TestComputeBenchmarkStatistics:
             result.design_samples[:, 0], np.sort(result.design_samples[:, 0])
         )
 
+    def test_gramacy_lee_grid_includes_its_finite_zero_endpoint(self) -> None:
+        """The structured grid evaluates the registry's zero lower bound."""
+
+        result = compute_benchmark_statistics("GramacyLee2012", n_samples_1d=25)
+        assert result.design_samples[0, 0] == 0.0
+        assert result.output_values[0, 0] == pytest.approx(5 * np.pi + 1)
+        assert np.all(np.isfinite(result.output_values))
+
     def test_2d_benchmark_uses_a_structured_grid_of_the_requested_resolution(self) -> None:
         result = compute_benchmark_statistics("Booth", n_levels_2d=12)
         assert result.design_samples.shape == (144, 2)
