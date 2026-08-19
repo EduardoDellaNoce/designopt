@@ -601,6 +601,73 @@ class UtilityTests(unittest.TestCase):
         self.assertIsNotNone(artist)
         plt.close(figure)
 
+    def _xray_session(self) -> XRaySession:
+        domain = XRayDomain(
+            CircleEvaluator(),
+            (
+                DesignVariable("x", -1, 1, -0.2, 0.2),
+                DesignVariable("y", -1, 1, -0.2, 0.2),
+            ),
+            (QuantityOfInterest("radius", upper=0.5),),
+            desired_pairs=((0, 1),),
+        )
+        return XRaySession(domain)
+
+    def test_export_npz_contains_requirement_violated_and_evaluation_data(self) -> None:
+        session = self._xray_session()
+        session.evaluate_projections(number_samples=25, rng=np.random.default_rng(2))
+        with tempfile.TemporaryDirectory() as directory:
+            path = session.export_npz(Path(directory) / "data.npz")
+            with np.load(path) as archive:
+                keys = set(archive.files)
+                self.assertIn("projection_0_requirement_violated", keys)
+                self.assertIn("projection_0_performance_deficit", keys)
+                self.assertIn("design_variable_names", keys)
+                self.assertIn("qoi_names", keys)
+                np.testing.assert_array_equal(
+                    archive["design_variable_names"], np.array(["x", "y"])
+                )
+                self.assertEqual(archive["projection_0_requirement_violated"].shape, (25,))
+                self.assertEqual(archive["projection_0_performance_deficit"].shape, (25, 1))
+
+    def test_export_npz_contains_optimization_data_after_optimize(self) -> None:
+        session = self._xray_session()
+        options = BoxSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=1,
+            number_samples=40,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        session.optimize(options=options, rng=np.random.default_rng(4))
+        with tempfile.TemporaryDirectory() as directory:
+            path = session.export_npz(Path(directory) / "data.npz")
+            with np.load(path) as archive:
+                self.assertIn("optimization_candidate_box", archive.files)
+                self.assertGreater(int(archive["optimization_number_iterations"]), 0)
+                self.assertIn("optimization_phase", archive.files)
+                self.assertIn("optimization_purity", archive.files)
+
+    def test_export_results_table_writes_csv_with_classification(self) -> None:
+        session = self._xray_session()
+        projections = session.evaluate_projections(number_samples=15, rng=np.random.default_rng(5))
+        with tempfile.TemporaryDirectory() as directory:
+            path = session.export_results_table(Path(directory) / "results.csv")
+            with path.open(encoding="utf-8") as stream:
+                rows = list(csv.reader(stream))
+        header, body = rows[0], rows[1:]
+        self.assertEqual(header, ["x", "y", "deficit_radius", "classification"])
+        self.assertEqual(len(body), 15)
+        expected_classification = [
+            "Good" if is_good else "Bad" for is_good in projections[0].is_good
+        ]
+        self.assertEqual([row[-1] for row in body], expected_classification)
+        self.assertTrue(set(row[-1] for row in body) <= {"Good", "Bad"})
+
+    def test_export_results_table_requires_evaluated_projections(self) -> None:
+        session = self._xray_session()
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(RuntimeError):
+            session.export_results_table(Path(directory) / "results.csv")
+
 
 if __name__ == "__main__":
     unittest.main()

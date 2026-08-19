@@ -25,11 +25,12 @@ from typing import Any, cast
 import matplotlib.pyplot as plt
 import numpy as np
 from designopt.sso.plotting import ProjectionEvaluation
-from designopt.sso.xray import XRayDomain, XRaySession
+from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseEvent
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
 from matplotlib.widgets import Button, CheckButtons, RangeSlider
 
 type SelectionCallback = Callable[[np.ndarray], None]
@@ -110,6 +111,7 @@ class XRayController:
     last_error: Exception | None = field(init=False, default=None)
     _status_artist: object = field(init=False)
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict)
+    _boundary_patches: dict[Rectangle, _Boundary] = field(init=False, default_factory=dict)
     _active_drag: _Boundary | None = field(init=False, default=None)
     _slider_callback_enabled: bool = field(init=False, default=True)
 
@@ -153,6 +155,7 @@ class XRayController:
             projections = self.runtime.projections
         projection_map = {item.dimensions: item for item in projections}
         self._boundary_lines.clear()
+        self._boundary_patches.clear()
         vertical: dict[int, list[Line2D]] = {
             index: [] for index in range(len(self.domain.variables))
         }
@@ -650,6 +653,11 @@ class XRayController:
         Returns the lower/upper vertical lines followed by the lower/upper
         horizontal lines. This stable order is used when synchronizing all
         projections that contain the same design variable.
+
+        A translucent patch is also drawn behind each line, spanning the full
+        opposite axis extent and ``patch_relative_width`` of the line's own
+        axis range:
+        it makes a thin boundary line easier to click and drag.
         """
 
         x, y = pair
@@ -663,22 +671,59 @@ class XRayController:
                 **dict(self.domain.draggable_line_options),
             },
         )
-        lines = (
-            axes.axvline(box.lower[x], **style),
-            axes.axvline(box.upper[x], **style),
-            axes.axhline(box.lower[y], **style),
-            axes.axhline(box.upper[y], **style),
-        )
         boundaries = (
             _Boundary(x, True, True),
             _Boundary(x, False, True),
             _Boundary(y, True, False),
             _Boundary(y, False, False),
         )
+        positions = (box.lower[x], box.upper[x], box.lower[y], box.upper[y])
+        for boundary, position in zip(boundaries, positions, strict=True):
+            self._plot_boundary_patch(axes, boundary, position)
+        lines = (
+            axes.axvline(box.lower[x], **style),
+            axes.axvline(box.upper[x], **style),
+            axes.axhline(box.lower[y], **style),
+            axes.axhline(box.upper[y], **style),
+        )
         for line, boundary in zip(lines, boundaries, strict=True):
             line.set_picker(6)
             self._boundary_lines[line] = boundary
         return lines
+
+    def _plot_boundary_patch(self, axes: Axes, boundary: _Boundary, position: float) -> None:
+        """Draw one draggable-boundary hit-target patch and register it."""
+
+        x_lower, x_upper = axes.get_xlim()
+        y_lower, y_upper = axes.get_ylim()
+        style = cast(
+            dict[str, Any],
+            {
+                "facecolor": self.domain.draggable_lines_color,
+                "edgecolor": "none",
+                "alpha": self.domain.patch_alpha,
+                **dict(self.domain.patch_options),
+            },
+        )
+        if boundary.vertical:
+            half_width = self.domain.patch_relative_width * (x_upper - x_lower)
+            rectangle = Rectangle(
+                (position - half_width, y_lower),
+                2.0 * half_width,
+                y_upper - y_lower,
+                **style,
+            )
+        else:
+            half_width = self.domain.patch_relative_width * (y_upper - y_lower)
+            rectangle = Rectangle(
+                (x_lower, position - half_width),
+                x_upper - x_lower,
+                2.0 * half_width,
+                **style,
+            )
+        rectangle.set_label("_nolegend_")
+        axes.add_patch(rectangle)
+        self._boundary_patches[rectangle] = boundary
 
     def _on_slider(self, variable: int, values: tuple[float, float]) -> None:
         """Update one solution interval after a range-slider movement."""
@@ -728,17 +773,20 @@ class XRayController:
     def _on_mouse_press(self, event: MouseEvent) -> None:
         """Start a boundary drag or select the nearest projected design.
 
-        A press within 1.5% of an axes span from a solution boundary begins a
-        drag. Other presses inside a projection select the nearest normalized
-        sample through :meth:`select_nearest`.
+        A press within ``patch_relative_width`` of an axes span from a
+        solution boundary begins a drag, matching the hit-target width of the
+        rendered patch (default 1%). Other
+        presses inside a projection select the nearest normalized sample
+        through :meth:`select_nearest`.
         """
 
         if event.inaxes not in self.axes.values() or event.xdata is None or event.ydata is None:
             return
         pair = next(pair for pair, axes in self.axes.items() if axes is event.inaxes)
         variables = self.domain.variables
-        tolerance_x = 0.015 * (variables[pair[0]].upper - variables[pair[0]].lower)
-        tolerance_y = 0.015 * (variables[pair[1]].upper - variables[pair[1]].lower)
+        relative_width = self.domain.patch_relative_width
+        tolerance_x = relative_width * (variables[pair[0]].upper - variables[pair[0]].lower)
+        tolerance_y = relative_width * (variables[pair[1]].upper - variables[pair[1]].lower)
         candidates = (
             (
                 abs(event.xdata - variables[pair[0]].box_lower) / tolerance_x,
@@ -800,7 +848,7 @@ class XRayController:
             self._slider_callback_enabled = True
 
     def _update_boundary_positions(self) -> None:
-        """Move every registered line to the domain's current solution bounds."""
+        """Move every registered line and patch to the domain's current bounds."""
 
         for line, boundary in self._boundary_lines.items():
             variable = self.domain.variables[boundary.variable]
@@ -809,6 +857,13 @@ class XRayController:
                 line.set_xdata([value, value])
             else:
                 line.set_ydata([value, value])
+        for patch, boundary in self._boundary_patches.items():
+            variable = self.domain.variables[boundary.variable]
+            value = variable.box_lower if boundary.is_lower else variable.box_upper
+            if boundary.vertical:
+                patch.set_x(value - patch.get_width() / 2.0)
+            else:
+                patch.set_y(value - patch.get_height() / 2.0)
         self.figure.canvas.draw_idle()
 
     def _set_status(self, message: str, *, error: bool = False) -> None:
