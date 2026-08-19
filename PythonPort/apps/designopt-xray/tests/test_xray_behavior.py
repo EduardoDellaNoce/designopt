@@ -340,7 +340,7 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
         number_samples_per_plot=8,
         patch_relative_width=0.2,
         patch_alpha=0.4,
-        patch_options={"edgecolor": "red"},
+        patch_options={"EdgeColor": "red", "FaceColor": "yellow"},
     )
     runtime = XRaySession(domain, save_directory=tmp_path)
     controller = create_xray_gui(
@@ -357,6 +357,7 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
             assert patch_artist in axes.patches
             assert patch_artist.get_alpha() == 0.4
             assert patch_artist.get_edgecolor()[:3] == (1.0, 0.0, 0.0)
+            assert patch_artist.get_facecolor()[:3] == (1.0, 1.0, 0.0)
             variable = domain.variables[boundary.variable]
             expected_half_width = 0.2 * (variable.upper - variable.lower)
             if boundary.vertical:

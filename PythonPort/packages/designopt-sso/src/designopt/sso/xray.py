@@ -1847,6 +1847,8 @@ def _python_keyword(name: str) -> str:
 
 _MATPLOTLIB_OPTION_ALIASES = {
     "color": "color",
+    "edgecolor": "edgecolor",
+    "facecolor": "facecolor",
     "linestyle": "linestyle",
     "linewidth": "linewidth",
     "marker": "marker",
