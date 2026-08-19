@@ -377,6 +377,40 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
         controller.close()
 
 
+def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> None:
+    """Variable names cannot create paths or overwrite another axis export."""
+
+    plt.switch_backend("Agg")
+    variables = (
+        DesignVariable("gain/input", 0, 1, 0.2, 0.8),
+        DesignVariable("gain\\input", 0, 1, 0.2, 0.8),
+        DesignVariable("torque:*?", 0, 1, 0.2, 0.8),
+    )
+    domain = XRayDomain(
+        _DeficitEvaluator(),
+        variables,
+        (QuantityOfInterest("q", upper=0.5),),
+        number_samples_per_plot=8,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = create_xray_gui(
+        domain,
+        runtime,
+        show=False,
+        rng=np.random.default_rng(4),
+    )
+    try:
+        folder = controller.save(tmp_path)
+        filenames = {path.name for path in folder.glob("plot_axis_x-*_y-*.png")}
+        assert filenames == {
+            "plot_axis_x-gain_input_y-gain_input.png",
+            "plot_axis_x-gain_input_y-torque___.png",
+            "plot_axis_x-gain_input_y-torque____x-1_y-2.png",
+        }
+    finally:
+        controller.close()
+
+
 def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path: Path) -> None:
     """Portable widget callbacks update only valid domain state and remain reusable."""
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -36,6 +37,16 @@ from matplotlib.patches import Rectangle
 from matplotlib.widgets import Button, CheckButtons, RangeSlider
 
 type SelectionCallback = Callable[[np.ndarray], None]
+
+
+_INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _filename_component(name: str) -> str:
+    """Return a cross-platform-safe filename component for a variable name."""
+
+    component = _INVALID_FILENAME_CHARACTERS.sub("_", name).strip(" .")
+    return component or "variable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,12 +424,19 @@ class XRayController:
         self.figure.canvas.draw()
         renderer = cast(Any, self.figure.canvas).get_renderer()
         names = self.domain.get_design_variable_names()
+        used_filenames: set[str] = set()
         for pair, axes in self.axes.items():
             bbox = axes.get_tightbbox(renderer)
             if bbox is None:
                 continue
             extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
-            filename = f"plot_axis_x-{names[pair[0]]}_y-{names[pair[1]]}.png"
+            x_name = _filename_component(names[pair[0]])
+            y_name = _filename_component(names[pair[1]])
+            stem = f"plot_axis_x-{x_name}_y-{y_name}"
+            filename = f"{stem}.png"
+            if filename.casefold() in used_filenames:
+                filename = f"{stem}_x-{pair[0]}_y-{pair[1]}.png"
+            used_filenames.add(filename.casefold())
             self.figure.savefig(folder / filename, dpi=300, bbox_inches=extent)
 
     def show(self, *, block: bool | None = None) -> None:
