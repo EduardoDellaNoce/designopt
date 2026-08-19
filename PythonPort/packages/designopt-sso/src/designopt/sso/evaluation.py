@@ -569,21 +569,25 @@ class MultiFidelityOutput:
 
 
 def _decision_accepts_samples(decision: Callable[..., BoolArray]) -> bool:
-    """Return whether a decision callable takes the design sample and evaluation."""
+    """Return whether a decision callable requires the sample and evaluation."""
     try:
         signature = inspect.signature(decision)
     except (TypeError, ValueError):
         return True
-    positional = 0
+    required_positional = 0
     for parameter in signature.parameters.values():
         if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
             return True
-        if parameter.kind in (
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        if (
+            parameter.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+            and parameter.default is inspect.Parameter.empty
         ):
-            positional += 1
-    return positional >= 2
+            required_positional += 1
+    return required_positional >= 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -596,10 +600,11 @@ class MultiFidelityEvaluator:
     which the sample matrix precedes the low-fidelity deficits and evaluator
     output, so that a decision may depend on the designs themselves and not
     only on their deficits.  A single-argument callable receiving just the
-    evaluation is still accepted, and is detected from the callable signature;
-    callables whose signature cannot be inspected are called with both
-    arguments.  High-fidelity rows replace the corresponding low-fidelity rows
-    without changing input order.
+    evaluation is still accepted, and is detected from the callable signature.
+    Optional positional configuration parameters on a legacy callable do not
+    change that classification. Callables whose signature cannot be inspected
+    are called with both arguments. High-fidelity rows replace the corresponding
+    low-fidelity rows without changing input order.
 
     Attributes
     ----------

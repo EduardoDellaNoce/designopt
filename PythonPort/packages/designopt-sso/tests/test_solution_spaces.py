@@ -347,6 +347,18 @@ class WorkflowTests(unittest.TestCase):
         ).evaluate(design_sample)
         np.testing.assert_allclose(legacy.performance_deficit, [[0.0], [12.0]])
 
+        def configurable_legacy_decision(
+            evaluation: DesignEvaluation, threshold: float = 1.0
+        ) -> np.ndarray:
+            return np.asarray(evaluation.performance_deficit[:, 0] > threshold, dtype=bool)
+
+        configurable_legacy = MultiFidelityEvaluator(
+            Fixed(0.0),
+            Fixed(10.0),
+            configurable_legacy_decision,
+        ).evaluate(design_sample)
+        np.testing.assert_allclose(configurable_legacy.performance_deficit, [[0.0], [12.0]])
+
         variadic = MultiFidelityEvaluator(
             Fixed(0.0),
             Fixed(10.0),
