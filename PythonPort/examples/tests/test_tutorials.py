@@ -1,0 +1,87 @@
+"""Subprocess smoke tests for the shipped tutorials and example scripts.
+
+Every script under ``examples/tutorials`` and every top-level ``examples/*.py``
+module with a ``__main__`` block is run headlessly exactly as
+``docs/examples.md`` instructs users to run it. This guards against
+``__main__``-only regressions (such as the tutorial 05 crash this test was
+added to catch) that an import-only test would miss, since importing a module
+never executes its ``if __name__ == "__main__":`` block.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+EXAMPLES_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = EXAMPLES_ROOT.parent
+
+TUTORIAL_SCRIPTS = sorted((EXAMPLES_ROOT / "tutorials").glob("tutorial_*.py"))
+
+# Every top-level example module runnable as a script (has a ``__main__``
+# block), discovered rather than hardcoded so a new example script is
+# automatically covered by this gate.
+EXAMPLE_SCRIPTS = sorted(
+    path
+    for path in EXAMPLES_ROOT.glob("*.py")
+    if '__name__ == "__main__"' in path.read_text(encoding="utf-8")
+)
+
+
+def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
+    """Run ``path`` as a subprocess with a non-interactive plotting backend.
+
+    Parameters
+    ----------
+    path : Path
+        Script to execute exactly as documented (``python <path>``).
+
+    Returns
+    -------
+    subprocess.CompletedProcess[str]
+        Completed process with captured stdout/stderr for failure reporting.
+    """
+
+    env = dict(os.environ)
+    env["MPLBACKEND"] = "Agg"
+    return subprocess.run(
+        [sys.executable, str(path)],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def _assert_runs_cleanly(script: Path) -> None:
+    """Fail with captured stdout/stderr when ``script`` exits nonzero."""
+
+    result = _run_script(script)
+    assert result.returncode == 0, (
+        f"{script.relative_to(REPO_ROOT)} exited with {result.returncode}\n"
+        f"--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("script", TUTORIAL_SCRIPTS, ids=lambda path: path.stem)
+def test_tutorial_runs_cleanly(script: Path) -> None:
+    """Each of the nine tutorials completes without error when run directly."""
+
+    _assert_runs_cleanly(script)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("script", EXAMPLE_SCRIPTS, ids=lambda path: path.stem)
+def test_example_script_runs_cleanly(script: Path) -> None:
+    """Each runnable top-level example script completes without error."""
+
+    _assert_runs_cleanly(script)

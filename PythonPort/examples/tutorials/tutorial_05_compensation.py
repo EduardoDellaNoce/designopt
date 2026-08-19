@@ -41,6 +41,7 @@ def run() -> DesignEvaluation:
         design_space_upper=np.array([1.0, 1.0]),
         b_space_initial_design=np.array([0.5]),
         append_new_closest=True,
+        save_b_space_optimal=True,
     )
     return evaluator.evaluate(np.array([[0.0], [0.25], [0.75], [1.0]]))
 
