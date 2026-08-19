@@ -12,6 +12,7 @@ from inspect import Parameter, signature
 from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
+from designopt.core.evaluation import ScoreFunction, ScoreOptions, deficit_to_label_score
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
 from designopt.point.bayesian import bayesian_optimization
 from designopt.point.constrained import (
@@ -623,8 +624,17 @@ def optimization_pattern_search_wrapper(
     log_evaluations: bool = False,
     find_feasible_initial_point: bool = True,
     return_best_feasible: bool = True,
+    inequality_matrix: object | None = None,
+    inequality_rhs: object | None = None,
+    equality_matrix: object | None = None,
+    equality_rhs: object | None = None,
 ) -> OptimizationResult:
     """Run native bounded pattern search with the toolbox workflow rules.
+
+    Linear constraints may be supplied either on ``problem`` or through these
+    convenience keywords, as in the sibling
+    ``optimization_constrained_local_wrapper``/``optimization_genetic_algorithm_wrapper`` convenience
+    surface.
 
     Parameters
     ----------
@@ -639,6 +649,14 @@ def optimization_pattern_search_wrapper(
         Whether to repair an infeasible initial design before optimization.
     return_best_feasible : bool
         Return the best feasible history point when termination is unsuccessful.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
 
     Returns
     -------
@@ -648,8 +666,15 @@ def optimization_pattern_search_wrapper(
 
     """
 
-    return _run_scalar_wrapper(
+    augmented = _with_wrapper_metadata(
         problem,
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+    )
+    return _run_scalar_wrapper(
+        augmented,
         lambda current: pattern_search(current, options=options),
         log_evaluations=log_evaluations,
         find_feasible_initial_point=find_feasible_initial_point,
@@ -942,6 +967,10 @@ def optimize_performance_score(
     performance_weight: object = 1.0,
     physical_feasibility_weight: object = 1.0,
     fixed_variables: object | None = None,
+    score_good: ScoreFunction | str | None = None,
+    score_bad: ScoreFunction | str | None = None,
+    score_good_options: ScoreOptions = None,
+    score_bad_options: ScoreOptions = None,
     solver: str | SolverFunction = "scipy-minimize",
     options: SolverOptions | None = None,
 ) -> MappedOptimizationResult:
@@ -963,6 +992,14 @@ def optimize_performance_score(
         Nonnegative scalar or per-constraint multiplier for feasibility residuals.
     fixed_variables : object | None
         Boolean mask or zero-based indices held at their initial values.
+    score_good, score_bad : callable or {"worst-case", "max"}, optional
+        Custom scoring rule forwarded to
+        :func:`designopt.core.evaluation.deficit_to_label_score` for
+        satisfying and violating performance rows. The default score is the
+        weighted Euclidean norm of violations for violating rows and the
+        negative weighted geometric mean of margins for satisfying rows.
+    score_good_options, score_bad_options : sequence or mapping, optional
+        Positional or keyword arguments forwarded to the matching callback.
     solver : str | SolverFunction
         Optimization backend invoked by the workflow.
     options : SolverOptions | None
@@ -1013,7 +1050,17 @@ def optimize_performance_score(
             Weighted aggregate positive performance deficit per sample.
 
         """
-        return _deficit_score(performance, performance_weight)
+        if score_good is None and score_bad is None:
+            return _deficit_score(performance, performance_weight)
+        _, score = deficit_to_label_score(
+            performance,
+            performance_weight,
+            score_good=score_good,
+            score_bad=score_bad,
+            score_good_options=score_good_options,
+            score_bad_options=score_bad_options,
+        )
+        return score
 
     def inequality(_performance: FloatArray, physical: FloatArray) -> FloatArray:
         """Evaluate the locally assembled inequality constraints.

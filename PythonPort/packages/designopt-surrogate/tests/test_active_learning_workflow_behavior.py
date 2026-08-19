@@ -259,6 +259,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         ) -> FloatArray:
             del rng
             return np.ones((count, dimension))
+
         boundary = sample_limit_line_search(
             self.model,
             self.box,
@@ -395,8 +396,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             sample_exploration_random,
             sample_exploration_line_search,
         ):
-            with self.subTest(function=function.__name__), self.assertRaisesRegex(
-                ValueError, "NumberOfCandidates"
+            with (
+                self.subTest(function=function.__name__),
+                self.assertRaisesRegex(ValueError, "NumberOfCandidates"),
             ):
                 function(self.model, self.box, 0, 0.0, 1.0, {"WrongField": 1})
         with self.assertRaisesRegex(ValueError, "ExplorationFactor"):
@@ -473,6 +475,34 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertEqual(len(mapping.calls), 0)
         self.assertEqual(result.initial_designs.shape, (0, 1))
 
+    def test_bayesian_uncertainty_logging_level_controls_emitted_records(self) -> None:
+        """logging_level selects the emitted log records, as in train_top_down_mapping."""
+
+        mapping = RecordingMapping()
+        initial = StubSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+
+        with self.assertLogs("designopt.surrogate.active_learning", level="INFO") as captured:
+            train_bayesian_uncertainty(
+                mapping,
+                self.box,
+                iterations=0,
+                initial_model=initial,
+                logging_level="info",
+            )
+        self.assertTrue(captured.output)
+
+        with (
+            self.assertRaises(AssertionError),
+            self.assertLogs("designopt.surrogate.active_learning", level="INFO"),
+        ):
+            train_bayesian_uncertainty(
+                mapping,
+                self.box,
+                iterations=0,
+                initial_model=initial,
+                logging_level=None,
+            )
+
     def test_svm_active_learning_supports_options_retry_and_traces_without_sklearn(self) -> None:
         """Classifier training is injectable, and a duplicate candidate starts a duplicate retry."""
 
@@ -522,6 +552,60 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertEqual(result.iterations[0].mapping_metadata, {"call": 2})
         with self.assertRaisesRegex(ValueError, "number_new_samples"):
             SvmActiveLearningOptions(number_new_samples_per_iteration=0)
+
+    def test_svm_active_learning_logging_level_controls_emitted_records(self) -> None:
+        """logging_level selects the emitted log records, as in train_top_down_mapping."""
+
+        mapping = RecordingMapping()
+
+        def trainer(
+            designs: FloatArray,
+            labels: BoolArray,
+            two_options: Mapping[str, object] | None,
+            one_options: Mapping[str, object] | None,
+        ) -> StubClassifier:
+            del two_options, one_options
+            return StubClassifier(designs.copy(), labels.copy())
+
+        def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+            del box, rng
+            return np.full((count, 1), 0.2)
+
+        with self.assertLogs("designopt.surrogate.classification", level="INFO") as captured:
+            train_svm_active(
+                mapping,
+                self.box,
+                0.5,
+                1.0,
+                iterations=1,
+                number_initial_evaluations=2,
+                classifier_trainer=trainer,
+                candidate_count=2,
+                initial_sampling_function=sampler,
+                sampling_function=sampler,
+                logging_level="info",
+                rng=np.random.default_rng(4),
+            )
+        self.assertTrue(captured.output)
+
+        with (
+            self.assertRaises(AssertionError),
+            self.assertLogs("designopt.surrogate.classification", level="INFO"),
+        ):
+            train_svm_active(
+                mapping,
+                self.box,
+                0.5,
+                1.0,
+                iterations=1,
+                number_initial_evaluations=2,
+                classifier_trainer=trainer,
+                candidate_count=2,
+                initial_sampling_function=sampler,
+                sampling_function=sampler,
+                logging_level=None,
+                rng=np.random.default_rng(4),
+            )
 
     def test_uncertainty_score_search_samples_neighbors_and_records_multioutput(self) -> None:
         """Model validation performs candidate generation and cached binary search."""
@@ -790,17 +874,16 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             individual_limit_cadence=1,
             pure_exploration_cadence=1,
             acquisition_parameters_initial=2,
-            acquisition_parameters_update_function=lambda current, iteration: current
-            + 10 * iteration,
+            acquisition_parameters_update_function=lambda current, iteration: (
+                current + 10 * iteration
+            ),
         )
         self.assertEqual(len(requests), 10)
         np.testing.assert_array_equal(
             result.iterations[0].selected_designs,
             np.array([[0.75], [0.25], [0.5], [0.9], [0.1]]),
         )
-        self.assertEqual(
-            [record.acquisition_parameters for record in result.iterations], [2, 22]
-        )
+        self.assertEqual([record.acquisition_parameters for record in result.iterations], [2, 22])
 
     def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping(
         self,
@@ -844,9 +927,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             self.assertEqual(measure_index, 0)
             self.assertEqual((lower_limit, upper_limit), (0.2, 0.8))
             self.assertEqual(acquisition_parameters, 5)
-            sampler_options_seen.append(
-                {"common_token": common_token, "limit_token": limit_token}
-            )
+            sampler_options_seen.append({"common_token": common_token, "limit_token": limit_token})
             return np.array([[0.5]])
 
         result = train_top_down_mapping(
@@ -891,9 +972,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         """Resume, acquisition-update kwargs, and no-candidate iterations are explicit."""
 
         resumed_mapping = RecordingMapping()
-        initial = StubSurrogate().fit(
-            np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]])
-        )
+        initial = StubSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
         resumed = train_top_down_mapping(
             resumed_mapping,
             np.array([0.0]),

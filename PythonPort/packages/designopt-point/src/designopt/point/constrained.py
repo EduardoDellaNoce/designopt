@@ -25,6 +25,7 @@ from designopt.point.options import (
     SlpOptions,
     SqpOptions,
 )
+from designopt.point.population import differential_evolution
 from designopt.point.problem import (
     Bounds,
     ConstraintValues,
@@ -57,6 +58,7 @@ ConstraintLineSearch = Callable[
     [Callable[[FloatArray], float], FloatArray, FloatArray, float], LineSearchResult
 ]
 LinearSubproblemSolver = Callable[[LinearProgram], OptimizationResult]
+MoveLimitFunction = Callable[[object, "FloatArray | float", object, object], Bounds]
 QuadraticSubproblemSolver = Callable[[QuadraticProgram, FloatArray], QuadraticProgrammingResult]
 MmaSubproblemSolver = Callable[
     [
@@ -450,6 +452,7 @@ def sequential_linear_programming(
     *,
     options: SlpOptions | None = None,
     relative_move_limit: bool = True,
+    move_limit_function: MoveLimitFunction | None = None,
     gradient_function: GradientFunction | None = None,
     jacobian_function: JacobianFunction | None = None,
     linear_solver: LinearSubproblemSolver | None = None,
@@ -468,7 +471,13 @@ def sequential_linear_programming(
         used when omitted.
     relative_move_limit : bool
         Scale the move allowance by ``max(abs(x), 1)`` instead of using an
-        absolute allowance at every coordinate.
+        absolute allowance at every coordinate. Ignored when
+        ``move_limit_function`` is supplied.
+    move_limit_function : MoveLimitFunction | None
+        Optional callback ``(point, move_limit, lower, upper) -> Bounds``
+        implementing a custom move-limit strategy. When
+        omitted, ``relative_move_limit`` selects between the built-in
+        :func:`relative_move_limits` and :func:`absolute_move_limits`.
     gradient_function : GradientFunction | None
         Optional analytic objective-gradient callback.
     jacobian_function : JacobianFunction | None
@@ -507,15 +516,20 @@ def sequential_linear_programming(
         next_constraints: ConstraintValues | None = None
         trial_move = move_limit
         for _ in range(options.max_feasibility_retries):
-            move_bounds = (
-                relative_move_limits(
+            if move_limit_function is not None:
+                move_bounds = move_limit_function(
                     current, trial_move, problem.bounds.lower, problem.bounds.upper
                 )
-                if relative_move_limit
-                else absolute_move_limits(
-                    current, trial_move, problem.bounds.lower, problem.bounds.upper
+            else:
+                move_bounds = (
+                    relative_move_limits(
+                        current, trial_move, problem.bounds.lower, problem.bounds.upper
+                    )
+                    if relative_move_limit
+                    else absolute_move_limits(
+                        current, trial_move, problem.bounds.lower, problem.bounds.upper
+                    )
                 )
-            )
             delta_bounds = Bounds(move_bounds.lower - current, move_bounds.upper - current)
             lp = LinearProgram(
                 linear=objective_gradient,
@@ -1011,7 +1025,7 @@ def method_of_moving_asymptotes(
 def penalty_barrier(
     problem: OptimizationProblem,
     *,
-    base_optimizer: BaseOptimizer,
+    base_optimizer: BaseOptimizer = differential_evolution,
     options: PenaltyOptions | None = None,
     barrier: bool = False,
 ) -> ConstrainedOptimizationResult:
@@ -1021,7 +1035,7 @@ def penalty_barrier(
     ----------
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
-    base_optimizer : BaseOptimizer
+    base_optimizer : BaseOptimizer, default=differential_evolution
         Scalar optimizer applied to each penalized or barrier subproblem.
     options : PenaltyOptions | None
         Initial penalty factor, outer iteration budget, convergence tolerance,

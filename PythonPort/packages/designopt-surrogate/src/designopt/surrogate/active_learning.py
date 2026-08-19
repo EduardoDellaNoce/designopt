@@ -7,23 +7,23 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
 import numpy as np
 from designopt.core import BottomUpMapping, MappingResult
+from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
 from designopt.surrogate.models import (
     GaussianProcessSurrogate,
     Prediction,
     SurrogateModel,
 )
-from numpy.typing import NDArray
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-FloatArray = NDArray[np.float64]
 MeasureFunction = Callable[[FloatArray], FloatArray]
 AcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, float], FloatArray]
 SamplingFunction = Callable[
@@ -624,6 +624,21 @@ def _validate_box_sample(
     return designs
 
 
+def _logging_level(value: int | str | None) -> int | None:
+    """Normalize an optional logging-level value to the standard library representation."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value.casefold() == "off":
+            return logging.CRITICAL + 1
+        result = logging.getLevelName(value.upper())
+        if isinstance(result, int):
+            return result
+    elif isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise ValueError("logging_level must be a standard logging level, 'off', or None")
+
+
 def _stable_unique_rows(values: FloatArray) -> FloatArray:
     """Keep first occurrences of exactly duplicated sample rows in their original order."""
     _, indices = np.unique(values, axis=0, return_index=True)
@@ -671,6 +686,8 @@ def train_bayesian_uncertainty(
     sampling_options: Mapping[str, object] | None = None,
     optimizer: UncertaintyOptimizer = scipy_uncertainty_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
+    logging_level: int | str | None = "info",
+    logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
 ) -> BayesianUncertaintyResult:
     """Train one uncertainty-seeking Gaussian-process model for all measures.
@@ -714,6 +731,10 @@ def train_bayesian_uncertainty(
         deviation.
     optimizer_options : mapping, optional
         Keyword arguments forwarded to ``optimizer``.
+    logging_level : int, str, or None, default="info"
+        Standard logging level, ``"off"``, or ``None``.
+    logger : logging.Logger, optional
+        Destination logger; defaults to a module-level logger.
     rng : numpy.random.Generator, optional
         Random source for sampling. A new generator is created when omitted and
         its pre-training state is retained in the result.
@@ -737,6 +758,8 @@ def train_bayesian_uncertainty(
         initial_region_growth,
         batch_size,
     )
+    level = _logging_level(logging_level)
+    output_logger = logging.getLogger(__name__) if logger is None else logger
     generator = np.random.default_rng() if rng is None else rng
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     use_performance = _use_performance(measure_choice)
@@ -750,6 +773,8 @@ def train_bayesian_uncertainty(
     initial_designs = np.empty((0, design_space.dimension), dtype=float)
     initial_evaluation = BottomUpEvaluation(None, None)
     if initial_model is None:
+        if level is not None:
+            output_logger.log(level, "Performing initial random sampling...")
         initial_designs = _stable_unique_rows(
             _validate_box_sample(
                 initial_sampling_function(
@@ -774,6 +799,8 @@ def train_bayesian_uncertainty(
 
     records: list[BayesianUncertaintyIteration] = []
     for iteration in range(1, iterations + 1):
+        if level is not None:
+            output_logger.log(level, "Starting iteration %d...", iteration)
         selections: list[BayesianMeasureSelection] = []
         proposed = np.empty((measures.shape[1], design_space.dimension), dtype=float)
         for measure_index in range(measures.shape[1]):
@@ -859,6 +886,11 @@ def train_bayesian_uncertainty(
                 evaluation.metadata,
             )
         )
+        if level is not None:
+            output_logger.log(level, "Done with iteration %d!", iteration)
+
+    if level is not None:
+        output_logger.log(level, "Done in %d iterations!", iterations)
 
     return BayesianUncertaintyResult(
         model,

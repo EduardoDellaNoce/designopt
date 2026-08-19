@@ -636,6 +636,50 @@ class CompletionRegressionTests(unittest.TestCase):
         self.assertTrue(np.isfinite(combined.refinement_result.fun))
         self.assertAlmostEqual(combined.fun, 0.0, places=6)
 
+    def test_pattern_search_wrapper_accepts_linear_constraint_kwargs(self) -> None:
+        """The pattern-search wrapper accepts the constraint keywords of its sibling wrappers."""
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: (points[:, 0] - 0.9) ** 2,
+            np.array([0.1]),
+            np.array([0.0]),
+            np.array([1.0]),
+        )
+        constrained = optimization_pattern_search_wrapper(
+            problem,
+            options=PatternSearchOptions(max_iterations=40, initial_mesh_size=0.25),
+            inequality_matrix=np.array([[1.0]]),
+            inequality_rhs=np.array([0.5]),
+        )
+        self.assertLessEqual(constrained.x[0], 0.5 + 1e-6)
+
+    def test_performance_score_forwards_score_options_to_deficit_to_label_score(self) -> None:
+        """A custom score_bad callback replaces the default aggregation."""
+
+        class Evaluator:
+            def evaluate(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
+                performance = (samples[:, [0]] - 0.5) ** 2 - 0.1
+                physical = samples[:, [0]] - 0.75
+                return performance, physical, None
+
+        calls: list[np.ndarray] = []
+
+        def score_bad(violated: np.ndarray, _weights: np.ndarray) -> np.ndarray:
+            calls.append(violated.copy())
+            return np.sum(violated, axis=1) * 100.0
+
+        result = optimize_performance_score(
+            Evaluator(),
+            np.array([0.0]),
+            np.array([0.0]),
+            np.array([1.0]),
+            score_bad=score_bad,
+            solver="sampling",
+            options=SamplingOptions(points=np.array([[0.0], [0.5], [1.0]])),
+        )
+        assert_allclose(result.design, np.array([0.5]))
+        self.assertTrue(calls)
+
     def test_public_constraint_convergence_penalty_and_mma_helpers(self) -> None:
         """Previously absorbed helper APIs keep their behavioral contracts."""
 
