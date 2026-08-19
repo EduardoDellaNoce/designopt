@@ -1,0 +1,125 @@
+# Solution-space optimization API
+
+The `designopt.sso` namespace provides box and component solution-space
+optimization, batch parameter studies, product-family design, and the Box
+X-Ray computation engine. For X-Ray specifically, see
+[Box X-Ray](xray.md).
+
+## Design evaluators
+
+Every optimizer is driven by a `DesignEvaluator`, not a bare system function.
+`MappingEvaluator` wraps a `designopt.core` mapping and a requirement space
+into that protocol. Three further adapters share the same contract:
+
+- `FastForwardEvaluator` substitutes a trained surrogate for the mapping;
+- `MultiFidelityEvaluator` runs a fast evaluator and escalates uncertain
+  samples to an expensive one, using an injected decision callable that
+  receives the design sample and the low-fidelity `DesignEvaluation`, so
+  escalation may depend on the designs
+  themselves and not only on their deficits; `score_threshold_decision`
+  supplies the deficit-only policy, and a single-argument decision callable
+  taking just the evaluation remains accepted;
+- `CompensationEvaluator` splits variables into a fixed A-space and an
+  optimized B-space, running an inner optimization (`scipy_compensation_optimizer`
+  by default) for every A-space sample. Full-design bounds, a full-design
+  `b_space_initial_design`, and an optional full-design `component_index` are
+  split by the same mask, and are read back as `a_space_lower_bound`,
+  `a_space_upper_bound`, `a_space_initial_design`, and
+  `a_space_component_index` for a downstream component SSO run in A-space.
+
+All four return a `DesignEvaluation`: score, requirement labels, and the
+underlying measures. `RequirementSpace` (Omega-0 through Omega-3) and
+`requirement_space_labels` control which combination of performance and
+physical-feasibility results counts as acceptable and useful.
+
+## Box solution spaces
+
+`optimize_box(evaluator, initial_box, design_space, options=BoxSsoOptions())`
+grows a box outward from a feasible seed and trims it back whenever sampling
+finds unacceptable designs, alternating exploration and consolidation phases
+until the schedule in `CommonSsoOptions` is exhausted. `BoxSsoOptions` adds
+box-specific controls: the growth-rate adaptation strategy
+(`growth_rate_adaptation_linear`, `_volume`, `_volume_conservative`, or a
+custom `GrowthAdaptationStrategy`), the trimming measure (`box_measure_volume`
+or `box_measure_minimum_length`), and the trimming passes
+(`TrimmingPasses`). `trim_box`, `sample_box`, `make_box_lean`, and
+`trimming_order` are the individual operations `optimize_box` composes;
+`trimming_order` defaults to `TrimmingOrderMode.BOTH`, the
+`OrderPreference='score'` two-direction search. `postprocess_box` and
+`plot_box_metrics` summarize a `BoxOptimizationResult` (purity, measure,
+growth rate, and cumulative evaluations/time per iteration).
+
+## Component solution spaces
+
+`optimize_components(evaluator, initial_layout, design_space, options=ComponentSsoOptions())`
+finds one independently shaped candidate region per component instead of a
+single box. Region shapes come from `sample_component_shapes`,
+`corner_removal_candidates`, and `planar_cut_candidates`/
+`planar_trimming_candidates`; `ComponentSsoOptions` exposes injectable
+`trimmer`, `trimming_method`, `optimal_choice`, and `cut_cost` strategies,
+following the `TrimmingMethodStrategy`, `OptimalComponentChoiceStrategy`, and
+`CutCostStrategy` protocols. `balanced_component_choice` and
+`preserve_viable_cut_cost` are the built-in strategies; `trim_components`
+composes them into one trimming pass. `postprocess_components` mirrors
+`postprocess_box` for `ComponentOptimizationResult`.
+
+## Candidate-region geometry
+
+`designopt.sso.regions` implements the region protocol shared by box and
+component optimization: `BoundingBoxRegion`, `ConvexHullRegion`,
+`CornerRemovalRegion`, `PlanarRegion`, and `CombinedRegion`, each exposing
+`classify`, `fit`, and `generate_candidate_space` under the `CandidateRegion`
+protocol. `sample_all_feasible`, `sample_individual_feasible`, and
+`sample_set_hit_and_run` generate points inside a region;
+`prune_corner_cuts` and `prune_planar_cuts` remove redundant cut candidates.
+
+## Name-value options
+
+`designopt.sso.batch.sso_stochastic_options('box' | 'component', options)`
+accepts either CamelCase name-value pairs (including nested `*Options` payload
+mappings that configure callback closures such as the trimming orderer) or
+Python keyword arguments, and returns a validated `BoxSsoOptions` or
+`ComponentSsoOptions`. This is the primary name-value entry point;
+native code should prefer constructing the typed dataclasses directly.
+
+## Batch analysis and product families
+
+`run_batch(cases, runner, ...)` executes a sequence of `BatchCase` option
+variants against a shared runner (typically `optimize_box` or
+`optimize_components`), resetting the random seed per case so option effects
+are comparable without unrelated sampling variation, and returns a
+`BatchResult` of per-case `BatchRun`/`BatchSsoResult` records.
+`read_batch_cases` parses cases from a CSV or Excel table (`XLSX`/`XLSM`
+requires the `io` extra). `plot_batch_box_metrics`,
+`plot_batch_component_metrics`, and `plot_sso_comparison_box_component_metrics`
+visualize the resulting comparisons.
+
+`designopt.sso.family` groups boxes, intervals, or components across a
+product family: `box_commonality`/`group_boxes` and
+`interval_commonality`/`group_intervals` for box families;
+`find_common_design`, `clique_compatible_groups`, `greedy_compatible_groups`,
+and `random_compatible_groups` for component-assignment search; and
+`genetic_assignment_metaheuristic` plus the exhaustive
+`optimize_*_product_family_exhaustive` functions for the assignment search
+itself. `all_assignment_schemes`, `restricted_assignment_schemes`, and
+`bell_number` expose the underlying combinatorics.
+
+## Visualization
+
+`plot_box`, `plot_candidate_space_1d`/`_2d`/`_3d`,
+`plot_intervals`, `plot_component_evolution`, and `plot_component_metrics`
+render solution spaces and their optimization histories. `plot_projection`
+and `evaluate_selective_projection`/`plot_selective_projection` evaluate and
+plot two-variable slices through a higher-dimensional design space; the
+latter pair is also what `designopt.sso.xray` builds its interactive
+projections on top of. All plotting functions accept Python keyword options
+and return Matplotlib artists rather than mutating global figure state.
+
+## Extension points
+
+Every strategy protocol (`BoxTrimmingStrategy`, `ComponentTrimmingStrategy`,
+`ComponentSamplingStrategy`, `ComponentShapeStrategy`, `GrowthAdaptationStrategy`,
+`TrimmingOrderStrategy`, `CandidateRegionConstructor`) accepts a plain
+callable matching its signature, so custom trimming, sampling, or growth
+policies do not require subclassing. `functools.partial` is the preferred way
+to bind extra configuration onto a strategy callable.

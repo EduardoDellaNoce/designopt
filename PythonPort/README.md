@@ -97,8 +97,10 @@ Create the local equivalents of hosted test artifacts with:
 uv run python run_local_quality_checks.py
 ```
 
-This command enforces the 75% branch-coverage threshold configured in
-`pyproject.toml` and writes:
+This command enforces both the combined coverage threshold
+(`[tool.coverage.report] fail_under`) and the branch-only coverage floor
+(`[tool.designopt.coverage] branch_fail_under`) configured in
+`pyproject.toml`, and writes:
 
 - `artifacts/test-results.xml`
 - `artifacts/coverage.xml`
@@ -110,13 +112,18 @@ Before a release or important handoff, run the composed local gate:
 uv run python run_pre_release_checks.py
 ```
 
-It checks the lock file, Ruff, strict mypy, package dependency contracts,
-strict documentation, each distribution in
-dependency isolation, built-wheel imports, the complete test suite, and branch
-coverage. Results and environment information are saved in
+It checks release-metadata version consistency, the lock file, Ruff (lint and
+format), strict mypy, package dependency contracts, strict documentation (via
+the isolated `docs` Nox session), each
+distribution in dependency isolation, built-wheel imports, the complete test
+suite, and branch coverage. Results and environment information are saved in
 `artifacts/pre-release/pre-release-report.json`; JUnit and coverage artifacts
 are written beside that report. The report is also updated after a failed
 stage, so a local failure remains diagnosable.
+
+Pass `--test-paths` to restrict the final test stage, `--skip-stage NAME`
+(repeatably) to skip named stages during iteration, and `--fail-on-skips` to
+fail the gate if any collected test is skipped.
 
 Individual isolated checks remain available as Nox sessions, for example
 `uv run nox -s isolated`, `uv run nox -s package`, and

@@ -27,13 +27,13 @@ PEP 420 namespace which can be assembled from separately installed wheels.
 ## Dependency direction
 
 `designopt-core` owns shared protocols and foundations. Point optimization,
-surrogates, and truss analysis depend only on core. SSO depends on core and
-point optimization, but not on concrete surrogate or truss implementations.
-The application depends on the reusable SSO X-Ray engine.
+surrogates, SSO, and truss analysis all depend only on core. The application
+depends on the reusable SSO X-Ray engine.
 
 ```text
-core ──► point ──► sso ──► xray app
+core ──► point
   ├────► surrogate
+  ├────► sso ──► xray app
   └────► truss
 ```
 

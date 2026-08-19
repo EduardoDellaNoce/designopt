@@ -1,7 +1,9 @@
 # Examples
 
 The `examples/` workspace member contains runnable, headless
-scripts and integration tests. The tutorial sequence covers:
+scripts and integration tests. The tutorial sequence (see
+`examples/tutorials/README.md` for learning objectives and prerequisites per
+tutorial) covers:
 
 1. system mappings;
 2. box solution-space optimization;
@@ -15,7 +17,8 @@ scripts and integration tests. The tutorial sequence covers:
 
 Additional scripts cover data-to-model-to-solution-space workflows,
 engineering applications, product families, a quadrotor model, sphere solution
-spaces, point-optimizer comparisons, and truss analysis.
+spaces, point-optimizer comparisons, truss analysis, and a Box X-Ray session.
+See `examples/README.md` for what each script demonstrates.
 
 From the workspace root, run any script with `uv run python`, for example:
 
@@ -23,3 +26,14 @@ From the workspace root, run any script with `uv run python`, for example:
 uv run python examples/tutorials/tutorial_01_system_mapping.py
 uv run python examples/truss_analysis.py
 ```
+
+## Producing a figure
+
+`examples/xray_session.py`, run directly (`uv run python
+examples/xray_session.py`), evaluates the committed
+`XRayInputCarCrash.xlsx` Box X-Ray workbook and saves the combined
+projections figure plus one 300 dpi PNG per projection axes under
+`RESULTS/XRay/`. Imported as a module (`from xray_session import run`), the
+same walkthrough stays headless by default; pass `save_directory=` to write
+the same figures without opening a window. See [Box X-Ray](xray.md) for the
+underlying session and export API.

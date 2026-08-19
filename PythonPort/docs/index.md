@@ -17,3 +17,15 @@ from designopt.sso import BoxSsoOptions, optimize_box
 
 Start with the [architecture](architecture.md) to find the package that owns a task.
 Runnable workflows are listed in the [examples gallery](examples.md).
+
+## Recommended starting points
+
+| Goal | Start here |
+| --- | --- |
+| Find a single optimal design | [Point optimization](point-optimization.md) |
+| Find a region of good designs | [Solution-space optimization](solution-space-optimization.md) |
+| Approximate an expensive model | [Surrogates](surrogates.md) |
+| Inspect a box interactively | [Box X-Ray](xray.md) |
+| Learn by running code | [Examples](examples.md) and `examples/tutorials/` |
+| Understand the package layout | [Architecture](architecture.md) |
+| Look up every public name | [API reference](api.md) |
