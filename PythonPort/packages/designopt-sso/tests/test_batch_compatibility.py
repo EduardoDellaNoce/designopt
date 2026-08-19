@@ -375,7 +375,7 @@ class BatchCompatibilityTests(unittest.TestCase):
         )
 
         box_figures = plot_batch_box_metrics(cases, (box, box))
-        self.assertEqual(len(box_figures), 12)
+        self.assertEqual(len(box_figures), 26)
         for figure in box_figures:
             plt.close(figure)
 
@@ -384,7 +384,7 @@ class BatchCompatibilityTests(unittest.TestCase):
             (component, component),
             box_result=box,
         )
-        self.assertEqual(len(component_figures), 12)
+        self.assertEqual(len(component_figures), 30)
         for figure in component_figures:
             plt.close(figure)
 

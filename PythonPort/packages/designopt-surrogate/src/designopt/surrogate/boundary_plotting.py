@@ -9,9 +9,11 @@ from __future__ import annotations
 from typing import Any, cast
 
 import numpy as np
+from designopt.surrogate.classifier_plotting import _marching_tetrahedra
 from designopt.surrogate.models import SurrogateModel
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 
 def plot_surrogate_boundary(
@@ -22,14 +24,16 @@ def plot_surrogate_boundary(
     measure_index: int = 0,
     fixed_variables: np.ndarray | None = None,
     interpolation_points: int = 100,
+    y_value: float = 0.0,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
-    """Plot a learned boundary with up to two free design dimensions.
+    """Plot a learned boundary with up to three free design dimensions.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
-        Axes modified by the plotted markers or contour.
+        Axes modified by the plotted markers, contour, or surface collection.
+        Three free dimensions require three-dimensional axes.
     model : SurrogateModel
         Fitted model whose retained designs define the plotting bounds.
     performance_limit : float
@@ -37,26 +41,32 @@ def plot_surrogate_boundary(
     measure_index : int, default=0
         Zero-based prediction column used for the boundary.
     fixed_variables : array_like, optional
-        One value per design variable. NaN marks a free coordinate; exactly one
-        or two coordinates must be free. All coordinates are free when omitted.
+        One value per design variable. NaN marks a free coordinate; one, two, or
+        three coordinates must be free. All coordinates are free when omitted.
     interpolation_points : int, default=100
         Number of grid coordinates along each free dimension; must be at least
         two.
+    y_value : float, default=0.0
+        Vertical coordinate used for the one-dimensional crossing markers.
     **artist_options : object
-        Keyword properties forwarded to :meth:`Axes.plot` in one dimension or
-        :meth:`Axes.contour` in two dimensions.
+        Keyword properties forwarded to :meth:`Axes.plot` in one dimension,
+        :meth:`Axes.contour` in two dimensions, or
+        :class:`~mpl_toolkits.mplot3d.art3d.Poly3DCollection` in three.
 
     Returns
     -------
     tuple of matplotlib.artist.Artist
-        Created crossing-marker lines for one free dimension, or the child
-        artists of the two-dimensional contour set. The tuple can be empty when
-        the requested level is not crossed.
+        Created crossing-marker lines for one free dimension, the child artists
+        of the two-dimensional contour set, or a one-element tuple holding the
+        three-dimensional isosurface collection. The tuple can be empty when the
+        requested level is not crossed.
 
     Notes
     -----
     The method modifies ``axes`` in place and does not extrapolate the grid
-    beyond the coordinate-wise extrema of the model's training designs.
+    beyond the coordinate-wise extrema of the model's training designs. The
+    three-dimensional isosurface reuses the package's marching-tetrahedra level-set
+    extraction, so no additional dependency is required.
     """
     if model.design_samples is None:
         raise RuntimeError("the surrogate has not been fitted")
@@ -73,8 +83,8 @@ def plot_surrogate_boundary(
     if fixed.shape != (train.shape[1],):
         raise ValueError("fixed_variables must match the design dimension")
     free = np.flatnonzero(np.isnan(fixed))
-    if not 1 <= free.size <= 2:
-        raise ValueError("one or two design variables must remain free")
+    if not 1 <= free.size <= 3:
+        raise ValueError("one, two, or three design variables must remain free")
     intervals = [np.linspace(lower[index], upper[index], interpolation_points) for index in free]
     if free.size == 1:
         complete = np.tile(fixed, (interpolation_points, 1))
@@ -83,7 +93,29 @@ def plot_surrogate_boundary(
         crossings = np.flatnonzero(np.diff(np.sign(prediction - performance_limit)) != 0)
         crossing_values = intervals[0][crossings]
         options = cast(dict[str, Any], artist_options)
-        return tuple(axes.plot(crossing_values, np.zeros(crossings.size), ".", **options))
+        return tuple(
+            axes.plot(crossing_values, np.full(crossings.size, float(y_value)), ".", **options)
+        )
+    if free.size == 3:
+        grids = np.meshgrid(*intervals, indexing="ij")
+        complete = np.tile(fixed, (grids[0].size, 1))
+        for values, index in zip(grids, free, strict=True):
+            complete[:, index] = values.ravel()
+        prediction = model.predict(complete).mean[:, measure_index].reshape(grids[0].shape)
+        triangles = _marching_tetrahedra(
+            grids[0],
+            grids[1],
+            grids[2],
+            prediction,
+            float(performance_limit),
+        )
+        collection = Poly3DCollection(triangles, **cast(dict[str, Any], artist_options))
+        surface_axes = cast(Any, axes)
+        surface_axes.add_collection3d(collection)
+        surface_axes.set_xlim(float(intervals[0][0]), float(intervals[0][-1]))
+        surface_axes.set_ylim(float(intervals[1][0]), float(intervals[1][-1]))
+        surface_axes.set_zlim(float(intervals[2][0]), float(intervals[2][-1]))
+        return (collection,)
     first, second = np.meshgrid(intervals[0], intervals[1])
     complete = np.tile(fixed, (first.size, 1))
     complete[:, free[0]] = first.ravel()

@@ -61,13 +61,26 @@ def _retain_figure(
     close_after_saving: bool,
     save_options: PlotOptions,
 ) -> None:
-    """Retain, optionally save, and optionally close one figure."""
+    """Retain, optionally save, and optionally close one figure.
+
+    ``save_options`` may carry a ``"formats"`` entry (an iterable of format
+    suffixes, or a single suffix string) requesting more than one saved
+    file per figure. It defaults
+    to ``("png",)`` and is not forwarded to :meth:`Figure.savefig`.
+    """
     figures.append(figure)
     if save_folder is None:
         return
-    output = save_folder / f"{relative_name}.png"
-    output.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(output, **save_options)
+    remaining = dict(save_options)
+    formats = remaining.pop("formats", "png")
+    format_values = (formats,) if isinstance(formats, str) else tuple(formats)
+    if not format_values:
+        raise ValueError("at least one save format is required")
+    save_folder.mkdir(parents=True, exist_ok=True)
+    for format_name in format_values:
+        suffix = str(format_name).lower().lstrip(".")
+        output = save_folder / f"{relative_name}.{suffix}"
+        figure.savefig(output, **remaining)
     if close_after_saving:
         plt.close(figure)
 
@@ -336,7 +349,10 @@ def plot_batch_box_metrics(
     close_after_saving : bool
         Whether figures are closed after a successful save.
     save_options : PlotOptions | None
-        Keyword options forwarded to the figure save operation.
+        Keyword options forwarded to the figure save operation. A
+        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
+        one file per requested format; it defaults to ``("png",)`` and is
+        not forwarded to :meth:`Figure.savefig`.
     individual_options : PlotOptions | None
         Keyword options applied to each individual-run metric plot.
     collated_options : PlotOptions | None
@@ -363,14 +379,14 @@ def plot_batch_box_metrics(
     from .plotting import plot_box_metrics
 
     for case, item in zip(cases, metrics, strict=True):
-        figure, _ = plot_box_metrics(item, line_options=individual_options)
-        _retain_figure(
-            figures,
-            figure,
-            None if folder is None else folder / case.id,
-            "metrics",
-            close_after_saving,
-            save_style,
+        figures.extend(
+            plot_box_metrics(
+                item,
+                line_options=individual_options,
+                save_folder=None if folder is None else folder / case.id,
+                close_after_saving=close_after_saving,
+                save_options=save_style,
+            )
         )
     collated = _plot_options(collated_options, {"linestyle": "-", "marker": "."})
     scatter = _plot_options(
@@ -440,7 +456,10 @@ def plot_batch_component_metrics(
     close_after_saving : bool
         Whether figures are closed after a successful save.
     save_options : PlotOptions | None
-        Keyword options forwarded to the figure save operation.
+        Keyword options forwarded to the figure save operation. A
+        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
+        one file per requested format; it defaults to ``("png",)`` and is
+        not forwarded to :meth:`Figure.savefig`.
     individual_options : PlotOptions | None
         Keyword options applied to each individual-run metric plot.
     collated_options : PlotOptions | None
@@ -483,14 +502,14 @@ def plot_batch_component_metrics(
     from .plotting import plot_component_metrics
 
     for case, item in zip(cases, metrics, strict=True):
-        figure, _ = plot_component_metrics(item, line_options=individual_options)
-        _retain_figure(
-            figures,
-            figure,
-            None if folder is None else folder / case.id,
-            "metrics",
-            close_after_saving,
-            save_style,
+        figures.extend(
+            plot_component_metrics(
+                item,
+                line_options=individual_options,
+                save_folder=None if folder is None else folder / case.id,
+                close_after_saving=close_after_saving,
+                save_options=save_style,
+            )
         )
 
     collated = _plot_options(collated_options, {"linestyle": "-", "marker": "."})
@@ -614,7 +633,10 @@ def plot_sso_comparison_box_component_metrics(
     close_after_saving : bool
         Whether figures are closed after a successful save.
     save_options : PlotOptions | None
-        Keyword options forwarded to the figure save operation.
+        Keyword options forwarded to the figure save operation. A
+        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
+        one file per requested format; it defaults to ``("png",)`` and is
+        not forwarded to :meth:`Figure.savefig`.
     box_labels : Sequence[str] | None
         Display labels aligned with the corresponding box labels entries.
     component_labels : Sequence[str] | None

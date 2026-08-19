@@ -11,6 +11,7 @@ from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
+from designopt.surrogate.boundary_plotting import plot_surrogate_boundary
 from designopt.surrogate.models import SurrogateModel
 from designopt.surrogate.top_down import TopDownActiveLearningResult
 from designopt.surrogate.validation import CrossValidationResult
@@ -244,6 +245,7 @@ def plot_top_down_iteration_progress(
     result: TopDownActiveLearningResult,
     *,
     interpolation_points: int = 50,
+    isosurface_points: int = 21,
     training_options: dict[str, object] | None = None,
     evaluated_options: dict[str, object] | None = None,
     lower_boundary_options: dict[str, object] | None = None,
@@ -257,13 +259,19 @@ def plot_top_down_iteration_progress(
         Completed result retaining a two- or three-dimensional design space,
         measures, limits, and iteration records.
     interpolation_points : int, default=50
-        Number of query coordinates per design dimension; must be at least two.
+        Number of query coordinates per design dimension used for the
+        two-dimensional limit contours; must be at least two.
+    isosurface_points : int, default=21
+        Number of query coordinates per design dimension used for the
+        three-dimensional limit isosurfaces; must be at least two. The default
+        is smaller than ``interpolation_points`` because the level set is
+        extracted cell by cell with marching tetrahedra.
     training_options, evaluated_options : dict, optional
         Scatter properties for model training designs and newly evaluated
         designs, respectively.
     lower_boundary_options, upper_boundary_options : dict, optional
-        Contour properties used for finite lower and upper limits in two
-        dimensions.
+        Artist properties used for finite lower and upper limits: contour
+        properties in two dimensions and surface-collection properties in three.
 
     Returns
     -------
@@ -271,18 +279,18 @@ def plot_top_down_iteration_progress(
         One newly created figure per measure and iteration having a fitted model
         with retained designs. The tuple is empty if no record qualifies.
 
-    Two-dimensional models use prediction contours. Three-dimensional models
-    show near-boundary prediction points and keep the
-    per-measure, per-iteration figure contract without relying on proprietary
-    model plotting methods.
+    Two-dimensional models use prediction contours over the design space and
+    three-dimensional models use marching-tetrahedra isosurfaces over the
+    model's training bounding box. Both cases draw the lower and upper limit
+    boundaries.
     """
 
-    if (
-        isinstance(interpolation_points, bool)
-        or not isinstance(interpolation_points, int)
-        or interpolation_points < 2
+    for name, value in (
+        ("interpolation_points", interpolation_points),
+        ("isosurface_points", isosurface_points),
     ):
-        raise ValueError("interpolation_points must be an integer of at least two")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+            raise ValueError(f"{name} must be an integer of at least two")
     if result.design_space is None:
         raise ValueError("result does not contain its design space")
     dimension = result.design_space.dimension
@@ -296,34 +304,42 @@ def plot_top_down_iteration_progress(
     training_style.update(training_options or {})
     evaluated_style: dict[str, object] = {"s": 18, "color": "black"}
     evaluated_style.update(evaluated_options or {})
-    lower_style: dict[str, object] = {"colors": "red", "alpha": 0.45}
+    lower_style: dict[str, object] = (
+        {"colors": "red", "alpha": 0.45}
+        if dimension == 2
+        else {"facecolor": "red", "edgecolor": "none", "alpha": 0.1}
+    )
     lower_style.update(lower_boundary_options or {})
-    upper_style: dict[str, object] = {"colors": "blue", "alpha": 0.45}
+    upper_style: dict[str, object] = (
+        {"colors": "blue", "alpha": 0.45}
+        if dimension == 2
+        else {"facecolor": "blue", "edgecolor": "none", "alpha": 0.1}
+    )
     upper_style.update(upper_boundary_options or {})
-    coordinates = [
-        np.linspace(lower, upper, interpolation_points)
-        for lower, upper in zip(
-            result.design_space.lower,
-            result.design_space.upper,
-            strict=True,
-        )
-    ]
-    mesh = np.meshgrid(*coordinates, indexing="xy")
-    query = np.column_stack([coordinate.reshape(-1) for coordinate in mesh])
+    if dimension == 2:
+        coordinates = [
+            np.linspace(lower, upper, interpolation_points)
+            for lower, upper in zip(
+                result.design_space.lower,
+                result.design_space.upper,
+                strict=True,
+            )
+        ]
+        mesh = np.meshgrid(*coordinates, indexing="xy")
+        query = np.column_stack([coordinate.reshape(-1) for coordinate in mesh])
     figures: list[Figure] = []
     for measure_index in range(result.measures.shape[1]):
+        lower_limit = result.lower_limits[measure_index]
+        upper_limit = result.upper_limits[measure_index]
         for record in result.iterations:
             model = record.model_before_update
             if model is None or model.design_samples is None:
                 continue
-            prediction = model.predict(query).mean[:, measure_index]
             figure = plt.figure(layout="constrained")
             if dimension == 2:
                 axis = figure.add_subplot(111)
                 plot_axis = cast(Any, axis)
-                surface = prediction.reshape(mesh[0].shape)
-                lower_limit = result.lower_limits[measure_index]
-                upper_limit = result.upper_limits[measure_index]
+                surface = model.predict(query).mean[:, measure_index].reshape(mesh[0].shape)
                 if np.isfinite(lower_limit) and np.min(surface) <= lower_limit <= np.max(surface):
                     plot_axis.contour(
                         mesh[0], mesh[1], surface, levels=[lower_limit], **lower_style
@@ -347,6 +363,17 @@ def plot_top_down_iteration_progress(
             else:
                 axis = figure.add_subplot(111, projection="3d")
                 plot_axis = cast(Any, axis)
+                for limit, style in ((lower_limit, lower_style), (upper_limit, upper_style)):
+                    if not np.isfinite(limit):
+                        continue
+                    plot_surrogate_boundary(
+                        axis,
+                        model,
+                        float(limit),
+                        measure_index=measure_index,
+                        interpolation_points=isosurface_points,
+                        **cast(dict[str, Any], style),
+                    )
                 plot_axis.scatter(
                     model.design_samples[:, 0],
                     model.design_samples[:, 1],
@@ -358,6 +385,18 @@ def plot_top_down_iteration_progress(
                     record.selected_designs[:, 1],
                     record.selected_designs[:, 2],
                     **evaluated_style,
+                )
+                plot_axis.set_xlim(
+                    float(result.design_space.lower[0]),
+                    float(result.design_space.upper[0]),
+                )
+                plot_axis.set_ylim(
+                    float(result.design_space.lower[1]),
+                    float(result.design_space.upper[1]),
+                )
+                plot_axis.set_zlim(
+                    float(result.design_space.lower[2]),
+                    float(result.design_space.upper[2]),
                 )
                 axis.set_xlabel("x_1")
                 axis.set_ylabel("x_2")

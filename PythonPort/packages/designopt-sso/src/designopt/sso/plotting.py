@@ -26,6 +26,7 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 
+from .batch_plotting import _retain_figure
 from .box import postprocess_box
 from .component import postprocess_components
 from .evaluation import DesignEvaluator, MappingEvaluator, evaluate, label_evaluation
@@ -36,6 +37,7 @@ from .models import (
     ComponentOptimizationResult,
     ComponentRunMetrics,
     FloatArray,
+    OptimizationPhase,
     RequirementSpace,
 )
 from .regions import CandidateRegion
@@ -855,12 +857,397 @@ def _plot_box_dimension(
     )
 
 
+_BOX_TIME_STAGES: tuple[tuple[str, str], ...] = (
+    ("adapt_growth_rate", "adapt growth rate"),
+    ("grow", "grow"),
+    ("generate", "generate"),
+    ("evaluate", "evaluate"),
+    ("label", "label"),
+    ("count", "count"),
+    ("measure", "measure"),
+    ("trim", "trim"),
+    ("convergence", "convergence"),
+    ("iteration", "iteration"),
+)
+
+_COMPONENT_TIME_STAGES: tuple[tuple[str, str], ...] = (
+    ("adapt_growth_rate", "adapt growth rate"),
+    ("grow", "grow"),
+    ("generate", "generate"),
+    ("evaluate", "evaluate"),
+    ("label", "label"),
+    ("count", "count"),
+    ("shape", "shape"),
+    ("prepare", "prepare"),
+    ("trimming_order", "trimming order"),
+    ("trim", "trim"),
+    ("leanness", "leanness"),
+    ("measure", "measure"),
+    ("convergence", "convergence"),
+    ("iteration", "iteration"),
+)
+
+
+def _metric_series(metrics: object, *names: str) -> FloatArray | None:
+    """Return the first populated optional metric series as a float array."""
+    for name in names:
+        value = getattr(metrics, name, None)
+        if value is None:
+            continue
+        array = np.asarray(value, dtype=float)
+        if array.size:
+            return array
+    return None
+
+
+def _stage_time_series(metrics: object, stage: str) -> FloatArray | None:
+    """Return one optional per-stage elapsed-time series."""
+    mapping = getattr(metrics, "stage_times", None)
+    if isinstance(mapping, Mapping) and stage in mapping:
+        values = np.asarray(mapping[stage], dtype=float)
+        return values if values.size else None
+    return _metric_series(
+        metrics,
+        f"time_{stage}",
+        f"time_elapsed_{stage}",
+        f"{stage}_time",
+    )
+
+
+def _exploration_end(metrics: BoxRunMetrics) -> int | None:
+    """Return the one-based iteration index that ends the exploration phase."""
+    recorded = getattr(metrics, "index_exploration_end", None)
+    if isinstance(recorded, int) and not isinstance(recorded, bool):
+        return recorded + 1
+    indices = [
+        index
+        for index, value in enumerate(metrics.phase)
+        if OptimizationPhase(value) is OptimizationPhase.EXPLORATION
+    ]
+    return None if not indices else indices[-1] + 1
+
+
+def _normalized_before_trim(metrics: BoxRunMetrics) -> FloatArray | None:
+    """Return the design-space-normalized pre-trim measure when recoverable.
+
+    ``BoxRunMetrics.normalized_measure`` divides the post-trim measure by the
+    design-space measure, so the same constant scale recovers the pre-trim
+    series whenever the metrics do not expose it directly.
+    """
+    explicit = _metric_series(
+        metrics,
+        "measure_before_trim_normalized",
+        "normalized_measure_before_trim",
+        "total_measure_before_trim_normalized",
+    )
+    if explicit is not None:
+        return explicit
+    after = np.asarray(metrics.measure_after_trim, dtype=float)
+    normalized = np.asarray(metrics.normalized_measure, dtype=float)
+    if after.shape != normalized.shape:
+        return None
+    valid = np.isfinite(after) & np.isfinite(normalized) & (after != 0.0)
+    if not np.any(valid):
+        return None
+    scale = float(np.median(normalized[valid] / after[valid]))
+    if not np.isfinite(scale) or scale <= 0.0:
+        return None
+    return np.asarray(metrics.measure_before_trim, dtype=float) * scale
+
+
+def _labeled_sample_counts(
+    metrics: BoxRunMetrics,
+) -> tuple[tuple[str, FloatArray], ...]:
+    """Return the labeled sample-count series available for one run."""
+    requirement_spaces = bool(getattr(metrics, "is_using_requirement_spaces", False))
+    series: list[tuple[str, FloatArray]] = []
+    acceptable_useful = _metric_series(
+        metrics,
+        "number_acceptable_and_useful_designs",
+        "acceptable_and_useful_designs",
+    )
+    if acceptable_useful is None:
+        evaluations = np.asarray(metrics.evaluations, dtype=float)
+        purity = np.asarray(metrics.purity, dtype=float)
+        if evaluations.shape == purity.shape and np.all(np.isfinite(purity)):
+            acceptable_useful = evaluations * purity
+    if acceptable_useful is not None:
+        series.append(
+            (
+                "number of acceptable & useful samples"
+                if requirement_spaces
+                else "number of good samples",
+                acceptable_useful,
+            )
+        )
+    if requirement_spaces:
+        acceptable = _metric_series(metrics, "number_acceptable_designs", "acceptable_designs")
+        if acceptable is not None:
+            series.append(("number of acceptable samples", acceptable))
+        useful = _metric_series(metrics, "number_useful_designs", "useful_designs")
+        if useful is not None:
+            series.append(("number of useful samples", useful))
+    series.append(("sample size", np.asarray(metrics.evaluations, dtype=float)))
+    return tuple(series)
+
+
+def _measure_change_ratio(metrics: BoxRunMetrics) -> tuple[FloatArray, FloatArray]:
+    """Return iteration steps and the pre-trim measure ratio of consecutive steps."""
+    explicit = _metric_series(
+        metrics,
+        "ratio_measure_change_before_trim",
+        "ratio_total_measure_change_before_trim",
+        "measure_change_ratio",
+    )
+    measure = np.asarray(metrics.measure_before_trim, dtype=float)
+    if explicit is not None and explicit.size == measure.size:
+        return np.arange(1, measure.size + 1, dtype=float), explicit
+    ratio = np.divide(
+        measure[1:],
+        measure[:-1],
+        out=np.full(max(0, measure.size - 1), np.nan),
+        where=measure[:-1] != 0.0,
+    )
+    return np.arange(2, measure.size + 1, dtype=float), ratio
+
+
+def _metric_views(
+    metrics: BoxRunMetrics,
+    *,
+    component: bool,
+    line_options: Mapping[str, Any] | None,
+) -> tuple[tuple[str, Figure], ...]:
+    """Build the single-run metric figure set for one optimization run."""
+    options = {} if line_options is None else dict(line_options)
+    steps = np.arange(1, np.asarray(metrics.measure_before_trim).size + 1, dtype=float)
+    exploration_end = _exploration_end(metrics)
+    measure_label = "total measure" if component else "box measure"
+    normalized_label = (
+        "normalized total measure ($V/V_{ds}$)"
+        if component
+        else "normalized box measure ($V/V_{ds}$)"
+    )
+    views: list[tuple[str, Figure]] = []
+
+    def start(ylabel: str | None = None, xlabel: str = "iteration step") -> tuple[Figure, Axes]:
+        """Create one metric axes with the shared iteration-step abscissa.
+
+        Parameters
+        ----------
+        ylabel : str or None, optional
+            Label for the ordinate; omitted when the view sets it itself.
+        xlabel : str, optional
+            Label for the abscissa, defaulting to ``iteration step``.
+
+        Returns
+        -------
+        tuple of (matplotlib.figure.Figure, matplotlib.axes.Axes)
+            The newly created figure and its single axes.
+        """
+        figure, axis = plt.subplots()
+        axis.set_xlabel(xlabel)
+        if ylabel is not None:
+            axis.set_ylabel(ylabel)
+        return figure, axis
+
+    def finish(name: str, figure: Figure, axis: Axes, *, phase_marker: bool = True) -> None:
+        """Add the phase marker, grid, and legend, then retain the figure.
+
+        Parameters
+        ----------
+        name : str
+            View name used as the file name when the figure is saved.
+        figure : matplotlib.figure.Figure
+            Figure holding the view.
+        axis : matplotlib.axes.Axes
+            Axes that received the plotted series.
+        phase_marker : bool, optional
+            Draw the exploration/consolidation transition marker when available.
+        """
+        if phase_marker and exploration_end is not None:
+            axis.axvline(float(exploration_end), color="black", linestyle="-.")
+        axis.grid(visible=True, which="both", alpha=0.25)
+        if axis.get_legend_handles_labels()[0]:
+            axis.legend()
+        views.append((name, figure))
+
+    figure, axis = start(measure_label)
+    axis.plot(steps, metrics.measure_before_trim, label="before trimming operation", **options)
+    axis.plot(steps, metrics.measure_after_trim, label="after trimming operation", **options)
+    finish("TotalMeasure", figure, axis)
+
+    normalized_before = _normalized_before_trim(metrics)
+    figure, axis = start(normalized_label)
+    if normalized_before is not None:
+        axis.plot(steps, normalized_before, label="before trimming operation", **options)
+    axis.plot(steps, metrics.normalized_measure, label="after trimming operation", **options)
+    finish("TotalMeasureNormalized", figure, axis)
+
+    if component:
+        before = _metric_series(
+            metrics,
+            "component_measure_before_trim_normalized",
+            "normalized_component_measure_before_trim",
+        )
+        after = _metric_series(
+            metrics,
+            "component_measure_after_trim_normalized",
+            "normalized_component_measure_after_trim",
+        )
+        normalized_components = before is not None or after is not None
+        if before is None:
+            before = _metric_series(metrics, "component_measure_before_trim")
+        if after is None:
+            after = _metric_series(metrics, "component_measure_after_trim")
+        if before is not None or after is not None:
+            figure, axis = start(
+                "normalized component measures ($V_i/V_{i,ds}$)"
+                if normalized_components
+                else "component measures"
+            )
+            for label, values in (("before", before), ("after", after)):
+                if values is None:
+                    continue
+                columns = np.atleast_2d(values)
+                if columns.shape[0] == steps.size and columns.ndim == 2:
+                    for index in range(columns.shape[1]):
+                        axis.plot(
+                            steps,
+                            columns[:, index],
+                            label=f"component {index + 1} {label} trimming",
+                            **options,
+                        )
+            finish("ComponentMeasures", figure, axis)
+    else:
+        before = _metric_series(
+            metrics,
+            "design_variable_interval_size_before_trim_normalized",
+            "normalized_interval_size_before_trim",
+            "interval_size_before_trim_normalized",
+        )
+        after = _metric_series(
+            metrics,
+            "design_variable_interval_size_after_trim_normalized",
+            "normalized_interval_size_after_trim",
+            "interval_size_after_trim_normalized",
+        )
+        if before is not None or after is not None:
+            figure, axis = start("normalized design variable interval sizes ($I_i/I_{i,ds}$)")
+            for label, values in (("before", before), ("after", after)):
+                if values is None:
+                    continue
+                columns = np.atleast_2d(values)
+                if columns.shape[0] == steps.size and columns.ndim == 2:
+                    for index in range(columns.shape[1]):
+                        axis.plot(
+                            steps,
+                            columns[:, index],
+                            label=f"design variable {index + 1} {label} trimming",
+                            **options,
+                        )
+            finish("IntervalSizeNormalized", figure, axis)
+
+    figure, axis = start("growth rate")
+    axis.plot(steps, metrics.growth_rate, **options)
+    finish("GrowthRate", figure, axis)
+
+    figure, axis = start("number of sample points")
+    for label, values in _labeled_sample_counts(metrics):
+        axis.plot(steps[: values.size], values, label=label, **options)
+    finish("NumberLabelSamplePoints", figure, axis)
+
+    ratio_steps, ratio = _measure_change_ratio(metrics)
+    figure, axis = start(None)
+    axis.plot(ratio_steps, ratio, label="$V_i/V_{i-1}$", **options)
+    axis.plot(steps, metrics.purity, label="sample purity", **options)
+    axis.axhline(1.0, color="black", linestyle="--")
+    axis.set_ylim(0.0, 2.0)
+    finish("TotalMeasureRelativeRatio", figure, axis)
+
+    figure, axis = start(normalized_label, xlabel="sample purity")
+    axis.plot(
+        metrics.purity,
+        metrics.normalized_measure if normalized_before is None else normalized_before,
+        **{"linestyle": "-", "marker": ".", **options},
+    )
+    finish("NormalizedMeasureSample", figure, axis, phase_marker=False)
+
+    figure = plt.figure()
+    axes_3d = cast(Any, figure.add_subplot(projection="3d"))
+    axes_3d.plot(
+        metrics.cumulative_evaluations,
+        metrics.purity,
+        metrics.normalized_measure if normalized_before is None else normalized_before,
+        **{"linestyle": "-", "marker": ".", **options},
+    )
+    axes_3d.set(
+        xlabel="total number of function evaluations",
+        ylabel="sample purity",
+        zlabel=normalized_label,
+    )
+    views.append(("TotalEvaluationsPurityNormalizedMeasure", figure))
+
+    if component:
+        padding = _metric_series(metrics, "padding_ratio", "ratio_padding")
+        if padding is not None:
+            figure, axis = start("ratio of padding samples")
+            axis.plot(steps[: padding.size], padding, **options)
+            finish("PaddingRatio", figure, axis)
+
+    stages = _COMPONENT_TIME_STAGES if component else _BOX_TIME_STAGES
+    stage_series = tuple(
+        (label, values)
+        for stage, label in stages
+        if (values := _stage_time_series(metrics, stage)) is not None
+    )
+    if stage_series:
+        figure, axis = start("time elapsed (s)")
+        for label, values in stage_series:
+            axis.plot(steps[: values.size], values, label=label, **options)
+        finish("TimeElapsed", figure, axis, phase_marker=False)
+
+    figure, axis = start("total time elapsed (s)")
+    axis.plot(steps, metrics.cumulative_time, **options)
+    finish("TotalTimeElapsed", figure, axis, phase_marker=False)
+    return tuple(views)
+
+
+def _emit_metric_views(
+    views: Sequence[tuple[str, Figure]],
+    *,
+    save_folder: str | Path | None,
+    close_after_saving: bool,
+    save_options: Mapping[str, Any] | None,
+    figure_formatter: Callable[[Figure], object] | None,
+) -> tuple[Figure, ...]:
+    """Format, optionally save, and return single-run metric figures in order."""
+    folder = None if save_folder is None else Path(save_folder)
+    style = {} if save_options is None else dict(save_options)
+    figures: list[Figure] = []
+    for name, figure in views:
+        if figure_formatter is not None:
+            figure_formatter(figure)
+        _retain_figure(figures, figure, folder, name, close_after_saving, style)
+    return tuple(figures)
+
+
 def plot_box_metrics(
     result: BoxOptimizationResult | BoxRunMetrics,
     *,
     line_options: Mapping[str, Any] | None = None,
-) -> tuple[Figure, np.ndarray]:
-    """Create a compact, reusable box-optimization metrics dashboard.
+    save_folder: str | Path | None = None,
+    close_after_saving: bool = False,
+    save_options: Mapping[str, Any] | None = None,
+    figure_formatter: Callable[[Figure], object] | None = None,
+) -> tuple[Figure, ...]:
+    """Create the single-run box-optimization metric figure set.
+
+    The function creates one figure per view, in this order: ``TotalMeasure``,
+    ``TotalMeasureNormalized``, ``IntervalSizeNormalized``, ``GrowthRate``,
+    ``NumberLabelSamplePoints``, ``TotalMeasureRelativeRatio``,
+    ``NormalizedMeasureSample``, ``TotalEvaluationsPurityNormalizedMeasure``,
+    ``TimeElapsed``, and ``TotalTimeElapsed``.  Views whose series are absent
+    from the supplied metrics are skipped instead of drawn empty.
 
     Parameters
     ----------
@@ -869,36 +1256,52 @@ def plot_box_metrics(
         evaluations, measure, purity, growth, and elapsed-time metrics.
     line_options : Mapping[str, Any] | None
         Matplotlib keyword options applied to plotted lines.
+    save_folder : str | Path | None
+        Directory in which figures are saved under their view names;
+        ``None`` disables saving.
+    close_after_saving : bool
+        Whether figures are closed after a successful save.
+    save_options : Mapping[str, Any] | None
+        Keyword options forwarded to the figure save operation. A
+        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
+        one file per requested format; it defaults to ``("png",)`` and is
+        not forwarded to :meth:`Figure.savefig`.
+    figure_formatter : Callable[[Figure], object] | None
+        Callable applied to every figure before it is saved.
 
     Returns
     -------
-    tuple[Figure, np.ndarray]
-        Figure and axes array containing the box metric histories.
+    tuple[Figure, ...]
+        Created figures in view order.
     """
 
     metrics = result if isinstance(result, BoxRunMetrics) else postprocess_box(result)
-    options = {} if line_options is None else dict(line_options)
-    figure, axes = plt.subplots(2, 2, squeeze=False)
-    x = metrics.cumulative_evaluations
-    axes[0, 0].plot(x, metrics.normalized_measure, **options)
-    axes[0, 0].set_ylabel("normalized measure")
-    axes[0, 1].plot(x, metrics.purity, **options)
-    axes[0, 1].set_ylabel("purity")
-    axes[1, 0].plot(x, metrics.growth_rate, **options)
-    axes[1, 0].set_ylabel("growth rate")
-    axes[1, 1].plot(x, metrics.cumulative_time, **options)
-    axes[1, 1].set_ylabel("elapsed time")
-    for axis in axes.flat:
-        axis.set_xlabel("evaluations")
-    return figure, axes
+    return _emit_metric_views(
+        _metric_views(metrics, component=False, line_options=line_options),
+        save_folder=save_folder,
+        close_after_saving=close_after_saving,
+        save_options=save_options,
+        figure_formatter=figure_formatter,
+    )
 
 
 def plot_component_metrics(
     result: ComponentOptimizationResult | ComponentRunMetrics,
     *,
     line_options: Mapping[str, Any] | None = None,
-) -> tuple[Figure, np.ndarray]:
-    """Create a compact component-optimization metrics dashboard.
+    save_folder: str | Path | None = None,
+    close_after_saving: bool = False,
+    save_options: Mapping[str, Any] | None = None,
+    figure_formatter: Callable[[Figure], object] | None = None,
+) -> tuple[Figure, ...]:
+    """Create the single-run component-optimization metric figure set.
+
+    The function creates one figure per view, in this order: ``TotalMeasure``,
+    ``TotalMeasureNormalized``, ``ComponentMeasures``, ``GrowthRate``,
+    ``NumberLabelSamplePoints``, ``TotalMeasureRelativeRatio``,
+    ``NormalizedMeasureSample``, ``TotalEvaluationsPurityNormalizedMeasure``,
+    ``PaddingRatio``, ``TimeElapsed``, and ``TotalTimeElapsed``.  Views whose
+    series are absent from the supplied metrics are skipped.
 
     Parameters
     ----------
@@ -908,32 +1311,33 @@ def plot_component_metrics(
         and elapsed-time metrics.
     line_options : Mapping[str, Any] | None
         Matplotlib keyword options applied to plotted lines.
+    save_folder : str | Path | None
+        Directory in which figures are saved under their view names;
+        ``None`` disables saving.
+    close_after_saving : bool
+        Whether figures are closed after a successful save.
+    save_options : Mapping[str, Any] | None
+        Keyword options forwarded to the figure save operation. A
+        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
+        one file per requested format; it defaults to ``("png",)`` and is
+        not forwarded to :meth:`Figure.savefig`.
+    figure_formatter : Callable[[Figure], object] | None
+        Callable applied to every figure before it is saved.
 
     Returns
     -------
-    tuple[Figure, np.ndarray]
-        Figure and axes array containing component metric histories.
+    tuple[Figure, ...]
+        Created figures in view order.
     """
 
     metrics = result if isinstance(result, ComponentRunMetrics) else postprocess_components(result)
-    options = {} if line_options is None else dict(line_options)
-    figure, axes = plt.subplots(2, 3, squeeze=False)
-    x = metrics.cumulative_evaluations
-    axes[0, 0].plot(x, metrics.normalized_measure, **options)
-    axes[0, 0].set_ylabel("normalized measure")
-    axes[0, 1].plot(x, metrics.purity, **options)
-    axes[0, 1].set_ylabel("purity")
-    axes[0, 2].plot(x, metrics.growth_rate, **options)
-    axes[0, 2].set_ylabel("growth rate")
-    axes[1, 0].plot(x, metrics.padding_ratio, **options)
-    axes[1, 0].set_ylabel("padding ratio")
-    axes[1, 1].plot(x, metrics.shape_samples, **options)
-    axes[1, 1].set_ylabel("shape samples")
-    axes[1, 2].plot(x, metrics.cumulative_time, **options)
-    axes[1, 2].set_ylabel("elapsed time")
-    for axis in axes.flat:
-        axis.set_xlabel("evaluations")
-    return figure, axes
+    return _emit_metric_views(
+        _metric_views(metrics, component=True, line_options=line_options),
+        save_folder=save_folder,
+        close_after_saving=close_after_saving,
+        save_options=save_options,
+        figure_formatter=figure_formatter,
+    )
 
 
 def _selected_indices(
@@ -968,6 +1372,7 @@ def plot_component_evolution(
     save_folder: str | Path | None = None,
     close_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
+    figure_formatter: Callable[[Figure], object] | None = None,
 ) -> tuple[Figure, ...]:
     """Plot retained initial, grown, and trimmed component states by iteration.
 
@@ -1011,7 +1416,12 @@ def plot_component_evolution(
     close_after_saving : bool
         Whether figures are closed after a successful save.
     save_options : Mapping[str, Any] | None
-        Keyword options forwarded to the figure save operation.
+        Keyword options forwarded to the figure save operation. A
+        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
+        one file per requested format; it defaults to ``("png",)`` and is
+        not forwarded to :meth:`Figure.savefig`.
+    figure_formatter : Callable[[Figure], object] | None
+        Callable applied to every figure before it is saved.
 
     Returns
     -------
@@ -1114,11 +1524,14 @@ def plot_component_evolution(
                 )
             if plot_legend:
                 axes.legend()
-            figures.append(figure)
-            if folder is not None:
-                output = folder / f"Component{component}" / f"Iteration{iteration}.png"
-                output.parent.mkdir(parents=True, exist_ok=True)
-                figure.savefig(output, **save_style)
-                if close_after_saving:
-                    plt.close(figure)
+            if figure_formatter is not None:
+                figure_formatter(figure)
+            _retain_figure(
+                figures,
+                figure,
+                folder,
+                f"Component{component}/Iteration{iteration}",
+                close_after_saving,
+                save_style,
+            )
     return tuple(figures)
