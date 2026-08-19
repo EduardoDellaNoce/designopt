@@ -14,6 +14,7 @@ from designopt.sso.models import Box
 from designopt.sso.plotting import (
     evaluate_selective_projection,
     plot_projection,
+    plot_selective_projection,
 )
 
 
@@ -97,6 +98,66 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
     assert not axes.get_navigate()
     assert len(axes.lines) == 4
     assert len(axes.patches) == 1
+    plt.close(figure)
+
+
+def test_selective_projection_preserves_shared_axes_labels_from_options() -> None:
+    """User labels supplied via projection_options survive the generic fallback."""
+
+    figure, projections = plot_selective_projection(
+        ProjectionEvaluator(),
+        Box(np.full(3, -0.25), np.full(3, 0.25)),
+        Box(-np.ones(3), np.ones(3)),
+        desired_pairs=((0, 1), (0, 2)),
+        number_samples=5,
+        rng=np.random.default_rng(4),
+        projection_options={"axes_labels": ("shared x", "shared y")},
+    )
+    axes = figure.axes
+    assert len(projections) == 2
+    for subplot in axes:
+        assert subplot.get_xlabel() == "shared x"
+        assert subplot.get_ylabel() == "shared y"
+    plt.close(figure)
+
+
+def test_selective_projection_slices_per_pair_axes_labels() -> None:
+    """A full design-variable label list is sliced per pair."""
+
+    figure, projections = plot_selective_projection(
+        ProjectionEvaluator(),
+        Box(np.full(3, -0.25), np.full(3, 0.25)),
+        Box(-np.ones(3), np.ones(3)),
+        desired_pairs=((0, 1), (0, 2)),
+        number_samples=5,
+        rng=np.random.default_rng(5),
+        axes_labels=("var 0", "var 1", "var 2"),
+        columns=2,
+    )
+    assert len(projections) == 2
+    first_axes, second_axes = figure.axes[0], figure.axes[1]
+    assert first_axes.get_xlabel() == "var 0"
+    assert first_axes.get_ylabel() == "var 1"
+    assert second_axes.get_xlabel() == "var 0"
+    assert second_axes.get_ylabel() == "var 2"
+    plt.close(figure)
+
+
+def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
+    """Without any caller-supplied labels the generic x{i} fallback still applies."""
+
+    figure, projections = plot_selective_projection(
+        ProjectionEvaluator(),
+        Box(np.full(2, -0.25), np.full(2, 0.25)),
+        Box(-np.ones(2), np.ones(2)),
+        desired_pairs=((0, 1),),
+        number_samples=5,
+        rng=np.random.default_rng(6),
+    )
+    assert len(projections) == 1
+    (subplot,) = figure.axes
+    assert subplot.get_xlabel() == "x0"
+    assert subplot.get_ylabel() == "x1"
     plt.close(figure)
 
 

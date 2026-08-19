@@ -685,8 +685,13 @@ def plot_selective_projection(
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
     columns: int = 2,
+    axes_labels: Sequence[str] | None = None,
     figure_options: Mapping[str, Any] | None = None,
     projection_options: Mapping[str, Any] | None = None,
+    save_folder: str | Path | None = None,
+    close_after_saving: bool = False,
+    save_options: Mapping[str, Any] | None = None,
+    figure_formatter: Callable[[Figure], object] | None = None,
 ) -> tuple[Figure, tuple[ProjectionEvaluation, ...]]:
     """Evaluate and plot every requested two-variable design-space projection.
 
@@ -729,10 +734,31 @@ def plot_selective_projection(
         Upper limit, scalar or broadcast-compatible array.
     columns : int
         Display labels aligned with the corresponding columns entries.
+    axes_labels : Sequence[str] | None
+        Display labels for every design variable, one per variable. For each selected pair, the
+        two entries at the pair's variable indices are sliced and used as
+        that subplot's ``xlabel``/``ylabel``, taking precedence over the
+        generic ``x{i}`` fallback and over any ``axes_labels`` entry inside
+        ``projection_options``.
     figure_options : Mapping[str, Any] | None
         Keyword options forwarded when creating projection figures.
     projection_options : Mapping[str, Any] | None
-        Keyword options forwarded to each projection plot.
+        Keyword options forwarded to each projection plot. An
+        ``axes_labels`` entry here is honored as the axis labels for every
+        subplot (unless overridden by the ``axes_labels`` parameter above)
+        instead of being overwritten by the generic ``x{i}`` fallback.
+    save_folder : str | Path | None
+        Directory in which the projection figure is saved as
+        ``SelectiveDesignSpaceProjection``; ``None`` disables saving.
+    close_after_saving : bool
+        Whether the figure is closed after a successful save.
+    save_options : Mapping[str, Any] | None
+        Keyword options forwarded to the figure save operation. A
+        ``"formats"`` entry (iterable of suffixes, or one suffix) saves
+        one file per requested format; it defaults to ``("png",)`` and is
+        not forwarded to :meth:`Figure.savefig`.
+    figure_formatter : Callable[[Figure], object] | None
+        Callable applied to the figure before it is saved.
 
     Returns
     -------
@@ -769,22 +795,38 @@ def plot_selective_projection(
         squeeze=False,
         **({} if figure_options is None else figure_options),
     )
+    projection_kwargs = dict({} if projection_options is None else projection_options)
+    shared_axes_labels = projection_kwargs.pop("axes_labels", None)
     for axes, projection in zip(axes_array.flat, projections, strict=False):
+        first, second = projection.dimensions
+        if axes_labels is not None:
+            pair_labels: tuple[str, str] | None = (axes_labels[first], axes_labels[second])
+        elif shared_axes_labels is not None:
+            pair_labels = shared_axes_labels
+        else:
+            pair_labels = None
         plot_projection(
             axes,
             projection,
-            **({} if projection_options is None else projection_options),
+            axes_labels=pair_labels,
+            **projection_kwargs,
         )
-        first, second = projection.dimensions
+        if pair_labels is None:
+            axes.set(xlabel=f"x{first}", ylabel=f"x{second}")
         axes.set(
-            xlabel=f"x{first}",
-            ylabel=f"x{second}",
             xlim=(design_space.lower[first], design_space.upper[first]),
             ylim=(design_space.lower[second], design_space.upper[second]),
         )
         axes.grid(visible=True, which="both", alpha=0.25)
     for axes in axes_array.flat[len(projections) :]:
         axes.remove()
+    _emit_metric_views(
+        (("SelectiveDesignSpaceProjection", figure),),
+        save_folder=save_folder,
+        close_after_saving=close_after_saving,
+        save_options=save_options,
+        figure_formatter=figure_formatter,
+    )
     return figure, projections
 
 
