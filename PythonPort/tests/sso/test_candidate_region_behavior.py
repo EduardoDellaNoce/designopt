@@ -12,9 +12,10 @@ from collections.abc import Mapping
 import numpy as np
 
 from designopt.sso import (
+    AnalyticalRegion,
     BoundingBoxRegion,
     Box,
-    CombinedRegion,
+    CandidateRegion,
     ComponentLayout,
     ConvexHullRegion,
     CornerCut,
@@ -295,16 +296,31 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         self.assertEqual(state_before[0], state_after[0])
         np.testing.assert_array_equal(state_before[1], state_after[1])
 
-    def test_combination_propagates_unavailable_measure(self) -> None:
-        """Avoid fabricating a numeric product when any component is ungenerated."""
+    def test_analytical_region_supports_queries_but_rejects_mutation(self) -> None:
+        """Expose the minimal protocol while keeping test-only limits explicit."""
 
-        combined = CombinedRegion(
-            (
-                BoundingBoxRegion(Box(np.zeros(1), np.ones(1))).generated([[0.5]]),
-                PlanarRegion(Box(np.zeros(1), np.ones(1))),
-            )
+        definition = RegionDefinition(
+            np.array([[0.25], [0.75]]),
+            np.array([True, False]),
+            np.array([True, True]),
         )
-        self.assertIsNone(combined.measure)
+        region = AnalyticalRegion(
+            Box(np.array([0.0]), np.array([1.0])),
+            score_function=lambda samples: samples[:, 0] - 0.5,
+            sampling_bounds=Box(np.array([0.1]), np.array([0.9])),
+            definition=definition,
+        )
+        self.assertIsInstance(region, CandidateRegion)
+        self.assertIs(region.definition, definition)
+        np.testing.assert_array_equal(
+            region.classify([[0.25], [0.75], [1.25]]).is_inside,
+            [True, False, False],
+        )
+        self.assertIsNone(region.measure)
+        with self.assertRaisesRegex(NotImplementedError, "does not support updates"):
+            region.update_candidate_space([[0.5]], [True])
+        with self.assertRaisesRegex(NotImplementedError, "does not support expansion"):
+            region.expanded(0.1)
 
 
 class CandidateSamplingBehaviorTests(unittest.TestCase):

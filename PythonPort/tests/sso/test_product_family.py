@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from designopt.sso import AnalyticalRegion, Box, RegionDefinition
 from designopt.sso.family import (
     AssignmentGeneticOptions,
     AssignmentGeneticOutput,
@@ -50,23 +51,39 @@ class BoxRegion:
         return np.all((designs >= self.lower_bounds) & (designs <= self.upper_bounds), axis=1)
 
 
-@dataclass(frozen=True)
-class SampledIntervalRegion:
-    """Analytical interval with a wider search envelope and active samples."""
+def interval_score(
+    designs: NDArray[np.float64],
+    feasible_lower: float,
+    feasible_upper: float,
+) -> NDArray[np.float64]:
+    """Return exact continuous interval membership scores."""
 
-    lower_bounds: NDArray[np.float64]
-    upper_bounds: NDArray[np.float64]
-    feasible_lower: float
-    feasible_upper: float
-    active_design: NDArray[np.float64]
+    return np.maximum(feasible_lower - designs[:, 0], designs[:, 0] - feasible_upper)
 
-    def classify(
-        self, designs: NDArray[np.float64]
-    ) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
-        """Return exact continuous interval membership scores."""
 
-        score = np.maximum(self.feasible_lower - designs[:, 0], designs[:, 0] - self.feasible_upper)
-        return score <= 0.0, score
+def analytical_interval_region(
+    lower_bounds: NDArray[np.float64],
+    upper_bounds: NDArray[np.float64],
+    feasible_lower: float,
+    feasible_upper: float,
+    definition_samples: NDArray[np.float64],
+) -> AnalyticalRegion:
+    """Build one analytical interval with optional retained inside evidence."""
+
+    definition = (
+        None
+        if definition_samples.shape[0] == 0
+        else RegionDefinition(
+            definition_samples,
+            np.ones(definition_samples.shape[0], dtype=bool),
+        )
+    )
+    return AnalyticalRegion(
+        Box(lower_bounds, upper_bounds),
+        score_function=interval_score,
+        score_parameters=(feasible_lower, feasible_upper),
+        definition=definition,
+    )
 
 
 def midpoint_optimizer(
@@ -139,8 +156,12 @@ class ProductFamilyTests(unittest.TestCase):
         """The pooled minimax sample honors the early-stop option."""
 
         regions = (
-            SampledIntervalRegion(np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])),
-            SampledIntervalRegion(np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))),
+            analytical_interval_region(
+                np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])
+            ),
+            analytical_interval_region(
+                np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
+            ),
         )
 
         def unexpected_optimizer(*args: object, **kwargs: object) -> OptimizationResult:
@@ -159,8 +180,12 @@ class ProductFamilyTests(unittest.TestCase):
         """Injected callbacks receive keyword options and the best sample start."""
 
         regions = (
-            SampledIntervalRegion(np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])),
-            SampledIntervalRegion(np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))),
+            analytical_interval_region(
+                np.array([0.0]), np.array([2.0]), 0.0, 1.0, np.array([[0.75]])
+            ),
+            analytical_interval_region(
+                np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
+            ),
         )
         calls: list[int] = []
 
@@ -195,8 +220,12 @@ class ProductFamilyTests(unittest.TestCase):
         """Disabling score search retains the best infeasible existing sample."""
 
         regions = (
-            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 0.0, 0.5, np.array([[0.25]])),
-            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 2.5, 3.0, np.empty((0, 1))),
+            analytical_interval_region(
+                np.array([0.0]), np.array([3.0]), 0.0, 0.5, np.array([[0.25]])
+            ),
+            analytical_interval_region(
+                np.array([0.0]), np.array([3.0]), 2.5, 3.0, np.empty((0, 1))
+            ),
         )
         result = find_common_design(regions, check_score_optimization=False)
         self.assertFalse(result.feasible)
@@ -378,9 +407,15 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         """Outer, commonality, cost, and constraint options remain independent."""
 
         regions = (
-            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 0.0, 1.0, np.empty((0, 1))),
-            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 0.5, 1.5, np.empty((0, 1))),
-            SampledIntervalRegion(np.array([0.0]), np.array([3.0]), 2.0, 3.0, np.empty((0, 1))),
+            analytical_interval_region(
+                np.array([0.0]), np.array([3.0]), 0.0, 1.0, np.empty((0, 1))
+            ),
+            analytical_interval_region(
+                np.array([0.0]), np.array([3.0]), 0.5, 1.5, np.empty((0, 1))
+            ),
+            analytical_interval_region(
+                np.array([0.0]), np.array([3.0]), 2.0, 3.0, np.empty((0, 1))
+            ),
         )
         calls: dict[str, list[int]] = {"outer": [], "commonality": [], "cost": []}
 

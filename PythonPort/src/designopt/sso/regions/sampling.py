@@ -16,7 +16,7 @@ from designopt.core.regions import select_max_distance
 
 from ..models import Box, FloatArray, IntArray
 from .base import CandidateRegion, SamplingMethod, _strict_logical
-from .combined import ComponentLayout
+from .layout import ComponentLayout
 
 
 @dataclass(frozen=True, slots=True)
@@ -545,7 +545,12 @@ def sample_set_hit_and_run(
     batches = 0
     for region, indices in zip(regions, layout.indices, strict=True):
         box = region.bounds if sample_design_space else region.sampling_box
-        active = np.asarray(region.active_design, dtype=float)
+        definition = region.definition
+        active = (
+            definition.samples[definition.is_inside]
+            if definition is not None
+            else np.empty((0, indices.size), dtype=float)
+        )
         seeds = (
             active[region.classify(active).is_inside]
             if active.size

@@ -45,7 +45,7 @@ from designopt.sso.family import (
     vectors_for_assignment_scheme,
     vectors_for_assignment_schemes,
 )
-from designopt.sso.regions import BoundingBoxRegion
+from designopt.sso.regions import AnalyticalRegion, BoundingBoxRegion
 
 
 @dataclass(frozen=True)
@@ -59,28 +59,6 @@ class ScoredBoxRegion:
         """Classify designs against the interval bounds."""
 
         return np.all((designs >= self.lower_bounds) & (designs <= self.upper_bounds), axis=1)
-
-
-@dataclass(frozen=True)
-class AnalyticalIntervalRegion:
-    """One-dimensional feasible interval inside a wider sampling envelope."""
-
-    lower_bounds: NDArray[np.float64]
-    upper_bounds: NDArray[np.float64]
-    feasible_lower: float
-    feasible_upper: float
-
-    def classify(
-        self,
-        designs: NDArray[np.float64],
-    ) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
-        """Return exact signed distance from the feasible interval."""
-
-        score = np.maximum(
-            self.feasible_lower - designs[:, 0],
-            designs[:, 0] - self.feasible_upper,
-        )
-        return score <= 0.0, score
 
 
 class ProductFamilyBehaviorTests(unittest.TestCase):
@@ -519,11 +497,12 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "did not find"):
             random_compatible_groups(
                 (
-                    AnalyticalIntervalRegion(
-                        np.array([0.0]),
-                        np.array([1.0]),
-                        0.4,
-                        0.6,
+                    AnalyticalRegion(
+                        Box(np.array([0.0]), np.array([1.0])),
+                        score_function=lambda designs: np.maximum(
+                            0.4 - designs[:, 0],
+                            designs[:, 0] - 0.6,
+                        ),
                     ),
                 ),
                 options=RandomGroupingOptions(

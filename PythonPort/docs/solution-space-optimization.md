@@ -67,9 +67,13 @@ composes them into one trimming pass. `postprocess_components` mirrors
 
 `designopt.sso.regions` implements the region protocol shared by box and
 component optimization: `BoundingBoxRegion`, `ConvexHullRegion`,
-`CornerRemovalRegion`, `PlanarRegion`, and `CombinedRegion`, each exposing
-`classify`, `fit`, and `generate_candidate_space` under the `CandidateRegion`
-protocol. `sample_all_feasible`, `sample_individual_feasible`, and
+`CornerRemovalRegion`, and `PlanarRegion`. The minimal `CandidateRegion`
+protocol exposes design and sampling bounds, measure, retained `definition`
+evidence, membership classification, and expansion. Representation-specific
+generation and update methods remain concrete APIs. `AnalyticalRegion`
+implements queries for tests and demonstrations but explicitly rejects update
+and expansion, so it is not suitable for component SSO.
+`sample_all_feasible`, `sample_individual_feasible`, and
 `sample_set_hit_and_run` generate points inside a region;
 `prune_corner_cuts` and `prune_planar_cuts` remove redundant cut candidates.
 

@@ -194,8 +194,9 @@ class CandidateRegion(Protocol):
 
     ``bounds`` is the immutable outer design domain, while ``sampling_box`` is
     a possibly tighter proposal box.  ``measure`` may be ``None`` when no
-    candidate geometry has yet been generated.  ``active_design`` returns
-    retained inside evidence with shape ``(n_active, dimension)``.
+    candidate geometry has yet been generated. ``definition`` exposes retained
+    evidence semantically without requiring an ``active_design`` convenience
+    property or a particular internal storage layout.
     """
 
     @property
@@ -232,13 +233,14 @@ class CandidateRegion(Protocol):
         ...
 
     @property
-    def active_design(self) -> FloatArray:
-        """Return retained design points classified inside the region.
+    def definition(self) -> RegionDefinition | None:
+        """Return retained candidate-region evidence when available.
 
         Returns
         -------
-        FloatArray
-            Inside evidence with shape ``(n_active, dimension)``.
+        RegionDefinition | None
+            Samples and membership/shape labels, or ``None`` before the region
+            has retained definition evidence.
         """
         ...
 

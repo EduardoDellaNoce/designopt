@@ -2340,17 +2340,9 @@ def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
 
 
 def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatArray:
-    """Return active rows, falling back to an exposed definition."""
+    """Return retained definition rows labeled as inside."""
 
     candidate: Any = region
-    active = getattr(candidate, "active_design", None)
-    if callable(active):
-        active = active()
-    if active is not None:
-        samples = _candidate_matrix(active, dimension, "region active_design")
-        if samples.shape[0]:
-            return samples
-
     definition = getattr(candidate, "definition", None)
     if (
         definition is not None

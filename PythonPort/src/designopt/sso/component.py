@@ -55,9 +55,7 @@ from .models import (
 )
 from .regions import (
     CandidateRegion,
-    CombinedRegion,
     ComponentLayout,
-    ConvexHullRegion,
     CornerCut,
     CornerRemovalRegion,
     PlanarCut,
@@ -1740,32 +1738,12 @@ def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
 
 def _region_shape_points(region: CandidateRegion) -> FloatArray:
     """Return retained boundary-definition points for one region."""
-    if isinstance(region, PlanarRegion):
-        points = [cut.anchor for cut in region.cuts]
-        return (
-            np.asarray(points, dtype=float)
-            if points
-            else np.empty((0, region.bounds.dimension), dtype=float)
-        )
-    if isinstance(region, CornerRemovalRegion):
-        points = [cut.anchor for cut in region.cuts]
-        return (
-            np.asarray(points, dtype=float)
-            if points
-            else np.empty((0, region.bounds.dimension), dtype=float)
-        )
-    if isinstance(region, ConvexHullRegion):
-        return (
-            region.vertices.copy()
-            if region.vertices is not None
-            else np.empty((0, region.bounds.dimension), dtype=float)
-        )
-    if isinstance(region, CombinedRegion):
-        return np.vstack((region.sampling_box.lower, region.sampling_box.upper))
-    active = np.asarray(region.active_design, dtype=float)
-    if active.size:
-        return np.unique(active, axis=0)
-    return np.vstack((region.sampling_box.lower, region.sampling_box.upper))
+    definition = region.definition
+    if definition is not None:
+        shape = definition.samples[definition.is_shape]
+        if shape.size:
+            return np.unique(shape, axis=0)
+    return np.empty((0, region.bounds.dimension), dtype=float)
 
 
 def sample_component_shapes(
@@ -1822,7 +1800,7 @@ def sample_component_shapes(
             points.shape[0],
             rng,
             maximum_padding=None,
-        ).samples
+        ).samples.copy()
         complements[:, indices] = points
         rows.append(complements)
     return np.vstack(rows) if rows else np.empty((0, layout.dimension), dtype=float)

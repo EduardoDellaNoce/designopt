@@ -2,8 +2,8 @@
 
 Component SSO represents each component by an independent region embedded in
 the full design domain.  This package provides bounding-box, convex-hull,
-planar-cut, corner-removal, and combined region implementations plus uniform
-and hit-and-run samplers, one submodule per region family behind the shared
+planar-cut, and corner-removal implementations, a test-only analytical region,
+and uniform and hit-and-run samplers behind the shared
 :class:`~designopt.sso.regions.base.CandidateRegion` protocol.  Point arrays
 are sample major with shape ``(n_samples, dimension)``.  Region tests include
 their boundaries, use zero-based indices, and return a signed/ranked score
@@ -16,6 +16,7 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+from .analytical import AnalyticalRegion
 from .base import (
     MEASURE_ESTIMATION_SEED,
     CandidateRegion,
@@ -24,10 +25,6 @@ from .base import (
     SamplingMethod,
 )
 from .bounding_box import BoundingBoxRegion
-from .combined import (
-    CombinedRegion,
-    ComponentLayout,
-)
 from .convex_hull import ConvexHullRegion
 from .corner import (
     CornerCut,
@@ -35,6 +32,7 @@ from .corner import (
     all_corner_directions,
     prune_corner_cuts,
 )
+from .layout import ComponentLayout
 from .planar import (
     PlanarCut,
     PlanarRegion,
@@ -49,9 +47,9 @@ from .sampling import (
 
 __all__ = [
     "MEASURE_ESTIMATION_SEED",
+    "AnalyticalRegion",
     "BoundingBoxRegion",
     "CandidateRegion",
-    "CombinedRegion",
     "ComponentLayout",
     "ConvexHullRegion",
     "CornerCut",

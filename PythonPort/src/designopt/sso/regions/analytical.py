@@ -1,0 +1,204 @@
+"""Test-only candidate regions defined by analytical score functions.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from ..models import Box
+from .base import (
+    RegionClassification,
+    RegionDefinition,
+    _points,
+    _strict_logical,
+    _validate_design_bounds,
+)
+
+type AnalyticalScoreFunction = Callable[..., object]
+
+
+@dataclass(frozen=True, slots=True)
+class AnalyticalRegion:
+    """Analytical candidate region for tests and demonstrations only.
+
+    The score function receives sample-major points followed by
+    ``score_parameters`` and must return one score per row. Nonpositive scores
+    are inside. The optional sampling box also constrains membership when
+    ``consider_sampling_box`` is true.
+
+    This class intentionally cannot update or expand its geometry and is not a
+    component-SSO region. It implements :class:`CandidateRegion` so query,
+    sampling, plotting, and product-family consumers can use simple analytical
+    fixtures without a second sample-pool test class.
+
+    Parameters
+    ----------
+    bounds : Box
+        Immutable outer design-space bounds.
+    score_function : callable, optional
+        Analytical function returning one score per sample row. An omitted
+        function makes every point inside before optional box classification.
+    score_parameters : tuple[object, ...]
+        Positional arguments forwarded after the sample matrix.
+    sampling_bounds : Box, optional
+        Proposal and optional membership bounds. Values are clipped to
+        ``bounds``; the full design space is used when omitted.
+    definition : RegionDefinition, optional
+        Retained sample, membership, and boundary evidence for generic
+        candidate-region consumers.
+    consider_sampling_box : bool
+        Whether the sampling box contributes to membership and score.
+    """
+
+    bounds: Box
+    score_function: AnalyticalScoreFunction | None = None
+    score_parameters: tuple[object, ...] = ()
+    sampling_bounds: Box | None = None
+    definition: RegionDefinition | None = None
+    consider_sampling_box: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate dimensions, options, and retained definition evidence."""
+
+        _validate_design_bounds(self.bounds)
+        parameters = tuple(self.score_parameters)
+        object.__setattr__(self, "score_parameters", parameters)
+        object.__setattr__(
+            self,
+            "consider_sampling_box",
+            _strict_logical(self.consider_sampling_box, "consider_sampling_box"),
+        )
+        if self.sampling_bounds is not None:
+            if self.sampling_bounds.dimension != self.bounds.dimension:
+                raise ValueError("sampling_bounds and bounds dimensions differ")
+            lower = np.maximum(self.sampling_bounds.lower, self.bounds.lower)
+            upper = np.minimum(self.sampling_bounds.upper, self.bounds.upper)
+            if np.any(lower > upper):
+                raise ValueError("sampling_bounds must overlap candidate-region bounds")
+            object.__setattr__(self, "sampling_bounds", Box(lower, upper))
+        if (
+            self.definition is not None
+            and self.definition.samples.shape[1] != self.bounds.dimension
+        ):
+            raise ValueError("definition and bounds dimensions differ")
+
+    @property
+    def sampling_box(self) -> Box:
+        """Return the clipped sampling bounds or the full design space.
+
+        Returns
+        -------
+        Box
+            Proposal bounds in design-variable order.
+        """
+
+        return self.bounds if self.sampling_bounds is None else self.sampling_bounds
+
+    @property
+    def measure(self) -> None:
+        """Return ``None`` because analytical test-region measure is unavailable.
+
+        Returns
+        -------
+        None
+            Analytical test regions do not compute a geometric measure.
+        """
+
+        return None
+
+    def classify(self, samples: object) -> RegionClassification:
+        """Classify sample rows using the analytical and optional box scores.
+
+        Parameters
+        ----------
+        samples : object
+            Finite sample-major points with one column per design variable.
+
+        Returns
+        -------
+        RegionClassification
+            Inclusive membership and one signed score per sample row.
+        """
+
+        points = _points(samples, self.bounds.dimension)
+        if self.score_function is None:
+            score = np.zeros(points.shape[0], dtype=float)
+            inside = np.ones(points.shape[0], dtype=bool)
+        else:
+            score = np.asarray(
+                self.score_function(points, *self.score_parameters),
+                dtype=float,
+            ).reshape(-1)
+            if score.shape != (points.shape[0],):
+                raise ValueError("score_function must return one score per sample")
+            inside = score <= 0
+        if self.consider_sampling_box:
+            inside_box, score_box = self.sampling_box.classify(points)
+            inside &= inside_box
+            score = np.maximum(score, score_box)
+        return RegionClassification(inside, score)
+
+    def update_candidate_space(
+        self,
+        design_samples: object,
+        is_inside: object,
+        update_data: object | None = None,
+    ) -> AnalyticalRegion:
+        """Report that analytical test regions do not define update behavior.
+
+        Parameters
+        ----------
+        design_samples : object
+            Sample rows that a production region would use for an update.
+        is_inside : object
+            Membership labels aligned with ``design_samples``.
+        update_data : object, optional
+            Representation-specific update data.
+
+        Returns
+        -------
+        AnalyticalRegion
+            Never returned because this operation is unsupported.
+
+        Raises
+        ------
+        NotImplementedError
+            Always, because analytical fixtures have no update rule.
+        """
+
+        del design_samples, is_inside, update_data
+
+        raise NotImplementedError(
+            "AnalyticalRegion does not support updates and cannot be used for component SSO"
+        )
+
+    def expanded(self, growth_rate: float) -> AnalyticalRegion:
+        """Report that analytical test regions do not define expansion behavior.
+
+        Parameters
+        ----------
+        growth_rate : float
+            Growth request that a production region would apply.
+
+        Returns
+        -------
+        AnalyticalRegion
+            Never returned because this operation is unsupported.
+
+        Raises
+        ------
+        NotImplementedError
+            Always, because analytical fixtures have no expansion rule.
+        """
+
+        del growth_rate
+
+        raise NotImplementedError(
+            "AnalyticalRegion does not support expansion and cannot be used for component SSO"
+        )

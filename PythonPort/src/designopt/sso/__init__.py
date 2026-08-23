@@ -102,9 +102,9 @@ from designopt.sso.plotting import (
     plot_selective_projection,
 )
 from designopt.sso.regions import (
+    AnalyticalRegion,
     BoundingBoxRegion,
     CandidateRegion,
-    CombinedRegion,
     ComponentLayout,
     ConvexHullRegion,
     CornerCut,
@@ -130,6 +130,7 @@ from designopt.sso.xray import (
 )
 
 __all__ = [
+    "AnalyticalRegion",
     "BatchCase",
     "BatchResult",
     "BatchRun",
@@ -140,7 +141,6 @@ __all__ = [
     "BoxRunMetrics",
     "BoxSsoOptions",
     "CandidateRegion",
-    "CombinedRegion",
     "CommonSsoOptions",
     "CompensationEvaluationOutput",
     "CompensationEvaluator",
