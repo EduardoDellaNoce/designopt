@@ -1,0 +1,409 @@
+"""Behavior tests for candidate-space geometry and sampling.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import unittest
+from collections.abc import Mapping
+
+import numpy as np
+
+from designopt.sso import (
+    BoundingBoxRegion,
+    Box,
+    CombinedRegion,
+    ComponentLayout,
+    ConvexHullRegion,
+    CornerCut,
+    CornerRemovalRegion,
+    PlanarCut,
+    PlanarRegion,
+    RegionDefinition,
+    sample_all_feasible,
+    sample_individual_feasible,
+    sample_set_hit_and_run,
+)
+
+
+class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
+    """Verify candidate-space geometry behavior."""
+
+    def test_ungenerated_regions_are_unconstrained_and_unavailable(self) -> None:
+        """Preserve empty-state membership and unavailable measure signals."""
+
+        bounds = Box(np.zeros(2), np.ones(2))
+        points = np.array([[-1.0, -1.0], [0.5, 0.5], [2.0, 2.0]])
+        box = BoundingBoxRegion(bounds)
+        planar = PlanarRegion(bounds)
+        corner = CornerRemovalRegion(bounds)
+        hull = ConvexHullRegion(bounds)
+        for region in (box, planar, corner, hull):
+            classification = region.classify(points)
+            np.testing.assert_array_equal(classification.is_inside, np.ones(3, dtype=bool))
+            np.testing.assert_array_equal(classification.score, np.zeros(3))
+            self.assertEqual(region.active_design.shape, (0, 2))
+        self.assertIsNone(planar.measure)
+        self.assertIsNone(corner.measure)
+
+    def test_candidate_bounds_require_positive_width(self) -> None:
+        """Reject malformed and zero-width domains."""
+
+        invalid = Box(np.array([0.0, 1.0]), np.array([1.0, 1.0]))
+        constructors = (
+            BoundingBoxRegion,
+            ConvexHullRegion,
+            PlanarRegion,
+            CornerRemovalRegion,
+        )
+        for constructor in constructors:
+            with (
+                self.subTest(constructor=constructor.__name__),
+                self.assertRaisesRegex(ValueError, "positive width"),
+            ):
+                constructor(invalid)
+
+    def test_bounding_box_generation_slack_update_and_growth(self) -> None:
+        """Match strict/relaxed boxes, shape evidence, replacement, and growth."""
+
+        points = np.array(
+            [[0, 0], [2, 1], [-1, 0], [3, 1], [0, -2], [2, 4]],
+            dtype=float,
+        )
+        labels = np.array([True, True, False, False, False, False])
+        strict = BoundingBoxRegion(Box(np.array([-2.0, -3.0]), np.array([4.0, 5.0]))).generated(
+            points, labels
+        )
+        relaxed = BoundingBoxRegion(
+            Box(np.array([-0.5, -1.0]), np.array([2.5, 3.0])),
+            sampling_box_slack=1.0,
+        ).generated(points, labels)
+        assert strict.box is not None
+        np.testing.assert_allclose(strict.box.as_array(), [[0, 0], [2, 1]])
+        np.testing.assert_allclose(strict.sampling_box.as_array(), [[0, 0], [2, 1]])
+        np.testing.assert_allclose(relaxed.sampling_box.as_array(), [[-0.5, -1], [2.5, 3]])
+        self.assertEqual(strict.measure, 2.0)
+        self.assertEqual(strict.definition.is_shape.shape, (6,))  # type: ignore[union-attr]
+        replacement = BoundingBoxRegion(Box(np.array([-1.0]), np.array([4.0]))).generated(
+            [[0.0], [1.0]]
+        )
+        replacement = replacement.update_candidate_space([[2.0]], [True])
+        replacement = replacement.expanded(0.25)
+        assert replacement.box is not None
+        np.testing.assert_allclose(replacement.box.as_array(), [[0.75], [3.25]])
+
+    def test_convex_hull_shape_marks_only_vertices_and_uses_physical_units(self) -> None:
+        """Retain interior active designs without calling them shape vertices."""
+
+        points = np.array(
+            [[10, 100], [20, 100], [10, 200], [12, 120]],
+            dtype=float,
+        )
+        hull = ConvexHullRegion.fit(
+            Box(np.array([10.0, 100.0]), np.array([20.0, 200.0])),
+            points,
+            np.ones(4, dtype=bool),
+            normalize_variables=True,
+        )
+        self.assertAlmostEqual(hull.measure or 0.0, 500.0)
+        assert hull.definition is not None
+        np.testing.assert_array_equal(hull.definition.is_shape, [True, True, True, False])
+        np.testing.assert_array_equal(
+            hull.classify([[12, 120], [18, 180], [20, 100]]).is_inside,
+            [True, False, True],
+        )
+
+    def test_planar_generation_growth_update_measure_and_shape(self) -> None:
+        """Verify the one-dimensional planar lifecycle and dependent state."""
+
+        samples = np.array([[-2.0], [-0.8], [0.0], [0.9], [2.0]])
+        bounds = Box(np.array([-2.0]), np.array([2.0]))
+        lower = PlanarCut(np.array([0.0]), np.array([-1.0]), np.ones(1))
+        upper = PlanarCut(np.array([0.0]), np.array([1.0]), np.ones(1))
+        region = PlanarRegion(
+            bounds,
+            check_redundant_trimming_update=False,
+            check_duplicate_points_update=True,
+            measure_estimation_factor=5,
+        ).generated(samples, (lower,))
+        np.testing.assert_array_equal(
+            region.classify([[-1.0], [0.0], [0.1]]).is_inside,
+            [True, True, False],
+        )
+        np.testing.assert_allclose(region.sampling_box.as_array(), [[-2.0], [0.0]])
+        self.assertEqual(region.measure, 2.0)
+        region = region.expanded(0.1)
+        np.testing.assert_allclose(region.cuts[0].anchor, [0.4])
+        np.testing.assert_allclose(region.sampling_box.as_array(), [[-2.0], [0.4]])
+        self.assertEqual(region.measure, 2.4)
+        region = region.updated(
+            (upper,),
+            RegionDefinition(samples, np.ones(5, dtype=bool)),
+            prune_redundant=False,
+        )
+        np.testing.assert_array_equal(
+            region.classify([[-0.1], [0.2], [0.5]]).is_inside,
+            [False, True, False],
+        )
+        np.testing.assert_allclose(region.sampling_box.as_array(), [[0.0], [0.4]])
+        self.assertEqual(region.measure, 0.4)
+        assert region.definition is not None
+        self.assertEqual(region.definition.is_shape.shape, region.definition.is_inside.shape)
+
+    def test_planar_controls_normalize_validate_and_prune(self) -> None:
+        """Exercise logical coercion, negative rounding digits, and update cadence."""
+
+        region = PlanarRegion(
+            Box(np.zeros(2), np.ones(2)),
+            normalize_growth_direction=0,  # type: ignore[arg-type]
+            check_redundant_trimming_growth=1,  # type: ignore[arg-type]
+            check_redundant_trimming_update=1,  # type: ignore[arg-type]
+            check_duplicate_points_growth=0,  # type: ignore[arg-type]
+            check_duplicate_points_update=1,  # type: ignore[arg-type]
+            perform_detailed_redundancy_check=0,  # type: ignore[arg-type]
+            use_only_other_anchors_in_redundancy_check=1,  # type: ignore[arg-type]
+            compute_variant_score=1,  # type: ignore[arg-type]
+            redundancy_digit_rounding_tolerance=-2,
+            redundancy_batch_size=8,
+        )
+        self.assertFalse(region.normalize_growth_direction)
+        self.assertTrue(region.check_redundant_trimming_growth)
+        self.assertEqual(region.redundancy_digit_rounding_tolerance, -2)
+        samples = np.array([[0, 0], [0, 1], [0.5, 0], [0.5, 1], [1, 1]], dtype=float)
+        weak = PlanarCut(np.array([0.8, 0.5]), np.array([-1.0, 0.0]), np.ones(2))
+        strong = PlanarCut(np.array([0.6, 0.5]), np.array([-1.0, 0.0]), np.ones(2))
+        region = region.generated(samples, (weak,)).updated(
+            (strong,),
+            RegionDefinition(samples, np.ones(samples.shape[0], dtype=bool)),
+        )
+        self.assertEqual(len(region.cuts), 1)
+        np.testing.assert_allclose(region.cuts[0].anchor, [0.6, 0.5])
+        for name, value in (
+            ("check_redundancy_cadence", 0),
+            ("redundancy_batch_size", 1.5),
+            ("measure_estimation_factor", -1),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                PlanarRegion(Box(np.zeros(1), np.ones(1)), **{name: value})
+
+    def test_planar_variant_score_and_convex_hull_slice(self) -> None:
+        """Match multi-plane scoring and full/fixed-variable hull reconstruction."""
+
+        bounds = Box(np.zeros(2), np.ones(2))
+        samples = np.array(
+            [[0, 0], [0, 1], [0.5, 0], [0.5, 1], [0.75, 0.5], [1, 0], [1, 1]],
+            dtype=float,
+        )
+        cuts = (
+            PlanarCut(np.array([0.6, 0.0]), np.array([-1.0, 0.0]), np.ones(2)),
+            PlanarCut(np.array([0.0, 0.6]), np.array([0.0, -1.0]), np.ones(2)),
+        )
+        variant = PlanarRegion(bounds, compute_variant_score=True).generated(samples, cuts)
+        result = variant.classify([[0.8, 0.8]], include_bounding_box=False)
+        self.assertFalse(result.is_inside[0])
+        self.assertAlmostEqual(result.score[0], np.sqrt(0.08))
+        clipped = PlanarRegion(
+            bounds,
+            check_redundant_trimming_update=False,
+        ).generated(
+            samples,
+            (PlanarCut(np.array([0.75, 0.5]), np.array([-1.0, 0.0]), np.ones(2)),),
+        )
+        points, index, measure = clipped.get_convex_hull()
+        np.testing.assert_allclose(
+            points[np.lexsort((points[:, 1], points[:, 0]))],
+            [[0, 0], [0, 1], [0.75, 0], [0.75, 1]],
+        )
+        self.assertGreater(index.size, 0)
+        self.assertAlmostEqual(measure or 0.0, 0.75)
+        slice_points, slice_index, slice_measure = clipped.get_convex_hull(
+            fixed_variables=[np.nan, 0.5]
+        )
+        np.testing.assert_allclose(slice_points.ravel(), [0.0, 0.75])
+        self.assertGreater(slice_index.size, 0)
+        self.assertAlmostEqual(slice_measure or 0.0, 0.75)
+        with self.assertRaisesRegex(ValueError, "one value per design variable"):
+            clipped.get_convex_hull(fixed_variables=[np.nan, 0.5, 0.75])
+
+    def test_corner_generation_vectorization_variant_update_and_growth(self) -> None:
+        """Check corner membership, score, redundancy, shape, and growth behavior."""
+
+        bounds = Box(np.zeros(2), np.ones(2))
+        samples = np.array(
+            [[0, 0], [0, 1], [1, 0], [1, 1], [0.4, 0.4], [0.6, 0.2]],
+            dtype=float,
+        )
+        cuts = (
+            CornerCut(np.array([0.4, 0.4]), np.array([False, False])),
+            CornerCut(np.array([0.6, 0.2]), np.array([False, False])),
+        )
+        loop = CornerRemovalRegion(bounds).generated(samples, cuts)
+        vector = CornerRemovalRegion(bounds, use_3d_operations=True).generated(samples, cuts)
+        query = np.array([[0.1, 0.1], [0.5, 0.5], [0.5, 0.7]])
+        np.testing.assert_array_equal(
+            loop.classify(query).is_inside,
+            vector.classify(query).is_inside,
+        )
+        variant = CornerRemovalRegion(bounds, compute_variant_score=True).generated(samples, cuts)
+        result = variant.classify([[0.1, 0.1]], include_bounding_box=False)
+        self.assertFalse(result.is_inside[0])
+        self.assertAlmostEqual(result.score[0], np.sqrt(0.1))
+        region = CornerRemovalRegion(
+            bounds,
+            perform_detailed_redundancy_check=False,
+        ).generated(samples, (cuts[0],))
+        region = region.updated(
+            (CornerCut(np.array([0.6, 0.6]), np.array([False, False])),),
+            RegionDefinition(samples, np.ones(samples.shape[0], dtype=bool)),
+        )
+        self.assertEqual(len(region.cuts), 1)
+        np.testing.assert_allclose(region.cuts[0].anchor, [0.6, 0.6])
+        diagonal = CornerRemovalRegion(
+            bounds,
+            growth_direction_type="diagonal",
+        ).generated(samples, (CornerCut(np.array([0.4, 0.4]), np.array([False, False])),))
+        grown = diagonal.expanded(0.1)
+        np.testing.assert_allclose(
+            grown.cuts[0].anchor,
+            np.array([0.4, 0.4]) - 0.1 / np.sqrt(2),
+        )
+
+    def test_corner_shape_flag_and_measure_do_not_touch_global_rng(self) -> None:
+        """Honor anchor-shape policy and isolate stochastic measure estimation."""
+
+        samples = np.array([[0, 0], [0, 1], [1, 0], [1, 1], [0.4, 0.4]], dtype=float)
+        cut = CornerCut(np.array([0.4, 0.4]), np.array([False, False]))
+        included = CornerRemovalRegion(
+            Box(np.zeros(2), np.ones(2)),
+            include_anchors_in_shape_definition=True,
+            measure_estimation_factor=2,
+        ).generated(samples, (cut,))
+        excluded = CornerRemovalRegion(
+            Box(np.zeros(2), np.ones(2)),
+            include_anchors_in_shape_definition=False,
+        ).generated(samples, (cut,))
+        assert included.definition is not None and excluded.definition is not None
+        anchor_index = 4
+        self.assertTrue(included.definition.is_shape[anchor_index])
+        self.assertFalse(excluded.definition.is_shape[anchor_index])
+        np.random.seed(31415)
+        state_before = np.random.get_state()
+        self.assertGreater(included.measure or 0.0, 0.0)
+        state_after = np.random.get_state()
+        self.assertEqual(state_before[0], state_after[0])
+        np.testing.assert_array_equal(state_before[1], state_after[1])
+
+    def test_combination_propagates_unavailable_measure(self) -> None:
+        """Avoid fabricating a numeric product when any component is ungenerated."""
+
+        combined = CombinedRegion(
+            (
+                BoundingBoxRegion(Box(np.zeros(1), np.ones(1))).generated([[0.5]]),
+                PlanarRegion(Box(np.zeros(1), np.ones(1))),
+            )
+        )
+        self.assertIsNone(combined.measure)
+
+
+class CandidateSamplingBehaviorTests(unittest.TestCase):
+    """Check candidate sampling contracts, including scoped method options."""
+
+    def test_all_and_individual_sampler_options_are_forwarded(self) -> None:
+        """Forward one immutable-style option mapping at every sampling call."""
+
+        calls: list[tuple[int, int, float]] = []
+
+        def fixed_sampler(
+            box: Box,
+            number_samples: int,
+            rng: np.random.Generator,
+            **options: object,
+        ) -> np.ndarray:
+            del rng
+            value = float(options["value"])
+            calls.append((box.dimension, number_samples, value))
+            return np.full((number_samples, box.dimension), value)
+
+        regions = (
+            BoundingBoxRegion(Box(np.zeros(1), np.ones(1))),
+            BoundingBoxRegion(Box(np.zeros(1), np.ones(1))),
+        )
+        layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+        options: Mapping[str, object] = {"value": 0.25}
+        all_result = sample_all_feasible(
+            regions,
+            layout,
+            3,
+            np.random.default_rng(1),
+            sampler=fixed_sampler,
+            sampling_method_options=options,
+        )
+        individual = sample_individual_feasible(
+            regions,
+            layout,
+            3,
+            np.random.default_rng(2),
+            sampler=fixed_sampler,
+            sampling_method_options=options,
+        )
+        np.testing.assert_allclose(all_result.samples, 0.25)
+        np.testing.assert_allclose(individual.samples, 0.25)
+        self.assertEqual(calls[0], (2, 3, 0.25))
+        self.assertEqual(calls[1:], [(1, 3, 0.25), (1, 3, 0.25)])
+
+    def test_hit_and_run_direction_options_are_forwarded_and_reproducible(self) -> None:
+        """Pass scoped direction options without widening unrelated sampler calls."""
+
+        option_values: list[float] = []
+
+        def directions(
+            box: Box,
+            number_samples: int,
+            rng: np.random.Generator,
+            **options: object,
+        ) -> np.ndarray:
+            del box, rng
+            value = float(options["direction"])
+            option_values.append(value)
+            return np.full((number_samples, 1), value)
+
+        region = BoundingBoxRegion(Box(np.zeros(1), np.ones(1))).generated([[0.2], [0.8]])
+        layout = ComponentLayout((np.array([0]),), 1)
+        first = sample_set_hit_and_run(
+            (region,),
+            layout,
+            3,
+            np.random.default_rng(17),
+            number_candidate_samples=6,
+            direction_sampler=directions,
+            direction_sampler_options={"direction": 1.0},
+        )
+        second = sample_set_hit_and_run(
+            (region,),
+            layout,
+            3,
+            np.random.default_rng(17),
+            number_candidate_samples=6,
+            direction_sampler=directions,
+            sampling_method_options={"direction": 1.0},
+        )
+        np.testing.assert_allclose(first.samples, second.samples)
+        self.assertTrue(option_values)
+        self.assertTrue(all(value == 1.0 for value in option_values))
+        with self.assertRaisesRegex(ValueError, "not both"):
+            sample_set_hit_and_run(
+                (region,),
+                layout,
+                1,
+                np.random.default_rng(1),
+                number_candidate_samples=2,
+                direction_sampler=directions,
+                sampling_method_options={"direction": 1.0},
+                direction_sampler_options={"direction": 1.0},
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

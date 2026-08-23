@@ -1,10 +1,10 @@
 # Contributing
 
-Keep changes inside the owning distribution and preserve the dependency graph
-documented in `docs/architecture.md`. Cross-distribution imports must use the
-installed `designopt.*` namespace; never reach into another package's `src`
-tree. Do not add `designopt/__init__.py`, because `designopt` is a PEP 420
-namespace shared by multiple wheels.
+Keep changes inside the owning internal module or application and preserve the
+dependency graph documented in `docs/architecture.md`. Cross-module imports
+must use the public `designopt.*` namespace. Do not add
+`designopt/__init__.py`, because `designopt` is a PEP 420 namespace shared by
+the library and application wheels.
 
 Public APIs use snake_case, complete type hints, sample-major arrays, and
 validated dataclasses. Stochastic functions receive an explicit
@@ -30,7 +30,7 @@ and run the relevant local test script while editing:
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
-uv run python run_all_tests.py packages/designopt-core/tests
+uv run python run_all_tests.py tests/core
 ```
 
 Before requesting review, run `uv run python run_local_quality_checks.py` and
@@ -40,12 +40,13 @@ the source, typing, dependency, documentation, isolation, wheel, test,
 and coverage gates that protect the whole workspace. Nox sessions remain
 available for focused isolation checks.
 
-Record user-visible changes under `## Unreleased` in the owning distribution's
-`CHANGELOG.md`. Versions are independent; do not synchronize unrelated
-projects. Use `prepare_release.py <distribution> <version> --dry-run` to inspect
-a proposed metadata update, then run it without `--dry-run` when ready. The
-helper updates metadata and `uv.lock` only—it does not publish, tag, or push.
-The full policy and commands are documented in `docs/releasing.md`.
+Record library changes under `## Unreleased` in the root `CHANGELOG.md` and
+app changes in `apps/designopt-xray/CHANGELOG.md`. The library and app versions
+are independent; all five internal library modules share the library version. Use
+`prepare_release.py <distribution> <version> --dry-run` to inspect a proposed
+metadata update, then run it without `--dry-run` when ready. The helper updates
+metadata and `uv.lock` only—it does not publish, tag, or push. The full policy
+and commands are documented in `docs/releasing.md`.
 
 Plot tests must use a noninteractive backend and close figures. Optional
 dependencies belong behind actionable import errors. New library source files

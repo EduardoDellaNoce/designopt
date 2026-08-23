@@ -1,0 +1,992 @@
+"""Reproducible batch execution for solution-space studies.
+
+Batch tables follow one workbook convention: exact ``ID`` and
+``ReferenceID`` columns identify cases and every remaining cell is an option.
+Python snake-case option names and public CamelCase names are normalized
+to typed SSO option objects.  Each case receives an independent generator at
+the same initial state, enabling controlled sensitivity/comparison studies.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import copy
+import csv
+import inspect
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Any, Protocol, cast
+
+import numpy as np
+
+from designopt.core.io import parse_spreadsheet_value
+
+from .box import (
+    box_measure_volume,
+    growth_rate_adaptation_volume,
+    optimize_box,
+    postprocess_box,
+    sample_box,
+    trim_box,
+    trimming_order,
+)
+from .component import (
+    balanced_component_choice,
+    candidate_cut_method,
+    choose_component_trim_result,
+    optimize_components,
+    postprocess_components,
+    preserve_viable_cut_cost,
+    trim_components,
+)
+from .evaluation import DesignEvaluator
+from .models import (
+    Box,
+    BoxOptimizationResult,
+    BoxRunMetrics,
+    BoxSsoOptions,
+    ComponentOptimizationResult,
+    ComponentRunMetrics,
+    ComponentSsoOptions,
+    LeannessPolicy,
+    RequirementSpace,
+    TrimmingOrderMode,
+    TrimmingPasses,
+)
+from .regions import ComponentLayout, PlanarRegion, sample_individual_feasible
+
+
+@dataclass(frozen=True, slots=True)
+class BatchCase:
+    """One named batch-analysis row and its case-specific options.
+
+    ``reference_id`` links a test case to a reference for comparison plots; an
+    empty string means no reference.  Option values have already been parsed
+    from spreadsheet text but are not validated until options are built.
+
+    Attributes
+    ----------
+    id : str
+        Stable case identifier.
+    reference_id : str
+        Identifier of the comparison reference case; empty means none.
+    options : Mapping[str, object]
+        Validated or pending scoped workflow options.
+    """
+
+    id: str
+    reference_id: str
+    options: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("batch case ID must not be empty")
+        if not isinstance(self.reference_id, str):
+            raise TypeError("batch case reference_id must be a string")
+        if not isinstance(self.options, Mapping):
+            raise TypeError("batch case options must be a mapping")
+        if any(not isinstance(name, str) for name in self.options):
+            raise TypeError("batch case option names must be strings")
+
+
+class ZeroArgumentEvaluatorFactory(Protocol):
+    """Factory creating a fresh evaluator without case context."""
+
+    def __call__(self) -> DesignEvaluator:
+        """Return a fresh design evaluator."""
+
+
+class CaseEvaluatorFactory(Protocol):
+    """Factory creating a fresh evaluator for one batch case."""
+
+    def __call__(self, case: BatchCase) -> DesignEvaluator:
+        """Return a fresh design evaluator configured for ``case``."""
+
+
+type BatchEvaluatorFactory = ZeroArgumentEvaluatorFactory | CaseEvaluatorFactory
+
+
+@dataclass(frozen=True, slots=True)
+class BatchRun:
+    """A generic runner result paired with its source case.
+
+    Attributes
+    ----------
+    case : BatchCase
+        Input case that produced this run.
+    result : object
+        Result returned by the batch runner for ``case``.
+    """
+
+    case: BatchCase
+    result: object
+
+
+@dataclass(frozen=True, slots=True)
+class BatchResult:
+    """Results returned by :func:`run_batch`.
+
+    Attributes
+    ----------
+    runs : tuple[BatchRun, ...]
+        Ordered runs retained for downstream processing.
+    """
+
+    runs: tuple[BatchRun, ...]
+
+
+SsoResult = BoxOptimizationResult | ComponentOptimizationResult
+SsoMetrics = BoxRunMetrics | ComponentRunMetrics
+
+
+@dataclass(frozen=True, slots=True)
+class BatchSsoResult:
+    """Full batch output: cases, solution spaces, metrics, and optimization results.
+
+    All tuple fields are aligned by case order.  ``solution_spaces`` contains
+    boxes for box SSO and region tuples for component SSO.
+
+    Attributes
+    ----------
+    cases : tuple[BatchCase, ...]
+        Ordered cases retained for downstream processing.
+    solution_spaces : tuple[object, ...]
+        Ordered box collection aligned with the corresponding variants or runs.
+    metrics : tuple[SsoMetrics, ...]
+        Structured metrics consumed by ``BatchSsoResult``.
+    optimization_results : tuple[SsoResult, ...]
+        Ordered optimization results retained for downstream processing.
+    """
+
+    cases: tuple[BatchCase, ...]
+    solution_spaces: tuple[object, ...]
+    metrics: tuple[SsoMetrics, ...]
+    optimization_results: tuple[SsoResult, ...]
+
+
+def _parse_value(value: object) -> object:
+    """Parse one spreadsheet value, mapping blank cells/strings to ``None``."""
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    return parse_spreadsheet_value(value)
+
+
+def _csv_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
+    """Read a UTF-8-with-BOM-compatible CSV into headers and row mappings."""
+    with path.open(newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream)
+        headers = list(reader.fieldnames or [])
+        return headers, [cast(dict[str, object], row) for row in reader]
+
+
+def _workbook_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
+    """Read the active Excel sheet in value-only mode and close the workbook."""
+    try:
+        from openpyxl import load_workbook
+    except ImportError as error:
+        raise ImportError(
+            "Excel batch input requires the optional dependency: pip install 'designopt[io]'"
+        ) from error
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        worksheet = workbook.active
+        values = worksheet.iter_rows(values_only=True)
+        try:
+            first = next(values)
+        except StopIteration:
+            return [], []
+        headers = ["" if value is None else str(value) for value in first]
+        rows = [dict(zip(headers, row, strict=True)) for row in values]
+        return headers, rows
+    finally:
+        workbook.close()
+
+
+def read_batch_cases(filename: str | Path) -> tuple[BatchCase, ...]:
+    """Read cases from a CSV or Excel batch table.
+
+    Parameters
+    ----------
+    filename : str or pathlib.Path
+        ``.csv``, ``.xlsx``, or ``.xlsm`` file.  Excel support requires the
+        package's optional ``excel`` dependency.
+
+    Returns
+    -------
+    tuple of BatchCase
+        Cases in source-row order.  Empty option cells become ``None``.
+
+    Raises
+    ------
+    ValueError
+        If the suffix is unsupported or exact ``ID``/``ReferenceID`` headers
+        are absent.
+    ImportError
+        If Excel input is requested without ``openpyxl``.
+    """
+
+    path = Path(filename)
+    if path.suffix.casefold() == ".csv":
+        headers, rows = _csv_rows(path)
+    elif path.suffix.casefold() in {".xlsx", ".xlsm"}:
+        headers, rows = _workbook_rows(path)
+    else:
+        raise ValueError("batch tables must be CSV, XLSX, or XLSM files")
+    required = {"ID", "ReferenceID"}
+    if not required.issubset(headers):
+        raise ValueError("batch table must contain exact ID and ReferenceID columns")
+    option_names = [name for name in headers if name not in required]
+    return tuple(
+        BatchCase(
+            str(row["ID"]),
+            "" if row["ReferenceID"] is None else str(row["ReferenceID"]),
+            {name: _parse_value(row.get(name)) for name in option_names},
+        )
+        for row in rows
+    )
+
+
+def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
+    """Materialize and validate a batch-case sequence before any run starts."""
+
+    if isinstance(cases, (str, bytes)) or not isinstance(cases, Sequence):
+        raise TypeError("cases must be a sequence of BatchCase instances")
+    processed = tuple(cases)
+    for index, case in enumerate(processed):
+        if not isinstance(case, BatchCase):
+            raise TypeError(f"cases[{index}] must be a BatchCase instance")
+    return processed
+
+
+def _create_evaluator(
+    factory: BatchEvaluatorFactory,
+    case: BatchCase,
+) -> DesignEvaluator:
+    """Invoke a zero-argument or case-aware factory without masking failures."""
+
+    try:
+        signature = inspect.signature(factory)
+    except (TypeError, ValueError) as error:
+        raise TypeError("evaluator_factory must expose an inspectable call signature") from error
+    try:
+        signature.bind(case)
+    except TypeError:
+        try:
+            signature.bind()
+        except TypeError as error:
+            raise TypeError(
+                "evaluator_factory must accept either zero arguments or one BatchCase"
+            ) from error
+        evaluator = cast(ZeroArgumentEvaluatorFactory, factory)()
+    else:
+        evaluator = cast(CaseEvaluatorFactory, factory)(case)
+    if not isinstance(evaluator, DesignEvaluator):
+        raise TypeError("evaluator_factory must return a DesignEvaluator")
+    return evaluator
+
+
+def run_batch(
+    cases: Sequence[BatchCase],
+    runner: Callable[..., object],
+    *,
+    fixed_options: Mapping[str, object] | None = None,
+    evaluator_factory: BatchEvaluatorFactory | None = None,
+    seed: int | None = None,
+) -> BatchResult:
+    """Run generic cases with isolated evaluators and identical RNG starts.
+
+    ``case.options`` overrides ``fixed_options``.  ``runner`` is called with
+    keyword arguments ``evaluator`` and ``rng`` plus the merged options.  A new
+    generator seeded with ``seed`` is created per case.
+
+    Returns
+    -------
+    BatchResult
+        Runner outputs paired with their source cases in input order.
+
+    Parameters
+    ----------
+    cases : Sequence[BatchCase]
+        Batch cases in execution and output order.
+    runner : Callable[..., object]
+        Callable used by ``run_batch`` for runner operations.
+    fixed_options : Mapping[str, object] | None
+        Options applied to every batch case before case-specific overrides.
+    evaluator_factory : BatchEvaluatorFactory | None
+        Callable used by ``run_batch`` for evaluator factory operations.
+    seed : int | None
+        Random-state input used to make stochastic operations reproducible.
+    """
+
+    processed = _validate_batch_cases(cases)
+    fixed = {} if fixed_options is None else dict(fixed_options)
+    runs: list[BatchRun] = []
+    for case in processed:
+        options = {**fixed, **case.options}
+        evaluator = (
+            None if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
+        )
+        result = runner(evaluator=evaluator, rng=np.random.default_rng(seed), **options)
+        runs.append(BatchRun(case, result))
+    return BatchResult(tuple(runs))
+
+
+_OPTION_NAME_ALIASES = {
+    "requirement_spaces_type": "requirement_space",
+    "number_samples_per_iteration": "number_samples",
+    "number_samples_per_iteration_exploration": "exploration_samples",
+    "number_samples_per_iteration_consolidation": "consolidation_samples",
+    "use_adaptive_growth_rate": "adaptive_growth",
+    "do_not_adapt_growth_rate_on_full_purity": "do_not_adapt_on_full_purity",
+    "minimum_growth_purity": "minimum_purity_for_adaptation",
+    "maximum_growth_purity": "maximum_purity_for_adaptation",
+    "minimum_growth_adaptation_factor": "minimum_growth_factor",
+    "maximum_growth_adaptation_factor": "maximum_growth_factor",
+    "target_accepted_ratio_exploration": "target_accepted_fraction",
+    "tolerance_measure_change_exploration": "exploration_measure_tolerance",
+    "tolerance_purity_consolidation": "consolidation_purity",
+    "max_iter": "maximum_iterations",
+    "max_function_evaluations": "maximum_function_evaluations",
+    "max_iter_exploration": "maximum_exploration_iterations",
+    "max_iter_consolidation": "maximum_consolidation_iterations",
+    "fix_iter_number_exploration": "fixed_exploration_iterations",
+    "fix_iter_number_consolidation": "fixed_consolidation_iterations",
+    "passes_criterion": "trimming_passes",
+    "minimum_number_padding_samples": "minimum_padding",
+    "maximum_number_padding_samples": "maximum_padding",
+    "use_padding_samples_in_trimming": "use_padding",
+    "use_previous_evaluated_samples_consolidation": "reuse_previous_samples",
+    "save_iteration_evaluated_design_samples_data": "save_evaluated_samples",
+    "save_iteration_evaluation_output_data": "save_evaluation_output",
+    "save_iteration_design_score_data": "save_design_score",
+    "save_iteration_is_good_performance_data": "save_is_good_performance",
+    "save_iteration_is_physically_feasible_data": "save_is_physically_feasible",
+    "save_iteration_is_acceptable_data": "save_is_acceptable",
+    "save_iteration_is_useful_data": "save_is_useful",
+    "save_iteration_candidate_box_before_trim_data": "save_candidate_box_before_trim",
+    "save_iteration_candidate_box_after_trim_data": "save_candidate_box_after_trim",
+    "save_iteration_padding_samples_used_data": "save_padding_samples",
+    "save_iteration_sampling_box_before_trim_data": "save_sampling_box_before_trim",
+    "save_iteration_sampling_box_after_trim_data": "save_sampling_box_after_trim",
+    "save_iteration_candidate_spaces_before_trim_data": "save_candidate_regions_before_trim",
+    "save_iteration_candidate_spaces_after_trim_data": "save_candidate_regions_after_trim",
+    "save_iteration_all_data": "save_all",
+    "random_stream": "random_state",
+    "sampling_method_function": "sampler",
+    "growth_adaptation_factor_function": "growth_adaptation",
+    "trimming_order_function": "trimming_orderer",
+    "trimming_operation_function": "trimmer",
+    "measure_function": "measure",
+    "candidate_space_sampling_function": "candidate_sampler",
+    "trimming_method_function": "trimming_method",
+    "trimming_cost_function": "cut_cost",
+    "trimming_component_choice_function": "component_choice",
+    "trimming_optimal_choice_function": "optimal_choice",
+    "candidate_space_constructor": "candidate_constructor",
+    "shape_type": "shape_type",
+    "shape_type_exploration": "shape_type_exploration",
+    "shape_type_consolidation": "shape_type_consolidation",
+}
+
+_CONFIGURED_FUNCTION_OPTIONS = {
+    "sampling_method_options": "sampler",
+    "growth_adaptation_factor_options": "growth_adaptation",
+    "trimming_order_options": "trimming_orderer",
+    "trimming_operation_options": "trimmer",
+    "measure_options": "measure",
+    "candidate_space_sampling_options": "candidate_sampler",
+    "trimming_method_options": "trimming_method",
+    "trimming_cost_options": "cut_cost",
+    "trimming_component_choice_options": "component_choice",
+    "trimming_optimal_choice_options": "optimal_choice",
+    "candidate_space_options": "candidate_constructor",
+}
+
+
+def _planar_region_constructor(
+    bounds: Box,
+    initial_bounds: Box,
+    **options: object,
+) -> PlanarRegion:
+    """Construct the default planar region with bound table option payloads."""
+
+    return PlanarRegion(
+        bounds,
+        sampling_bounds=initial_bounds,
+        **cast(dict[str, Any], options),
+    )
+
+
+_DEFAULT_BOX_CALLBACKS: Mapping[str, object] = {
+    "sampler": sample_box,
+    "growth_adaptation": growth_rate_adaptation_volume,
+    "trimming_orderer": trimming_order,
+    "trimmer": trim_box,
+    "measure": box_measure_volume,
+}
+
+_DEFAULT_COMPONENT_CALLBACKS: Mapping[str, object] = {
+    "padding_sampler": sample_box,
+    "growth_adaptation": growth_rate_adaptation_volume,
+    "trimming_orderer": trimming_order,
+    "trimmer": trim_components,
+    "candidate_sampler": sample_individual_feasible,
+    "trimming_method": candidate_cut_method,
+    "cut_cost": preserve_viable_cut_cost,
+    "component_choice": balanced_component_choice,
+    "optimal_choice": choose_component_trim_result,
+    "candidate_constructor": _planar_region_constructor,
+}
+
+_NESTED_CALLBACK_DEFAULTS: Mapping[str, object] = {
+    "sampler": sample_box,
+    "measure": box_measure_volume,
+    "trimming_method": candidate_cut_method,
+    "cut_cost": preserve_viable_cut_cost,
+    "component_choice": balanced_component_choice,
+    "optimal_choice": choose_component_trim_result,
+    "candidate_sampler": sample_individual_feasible,
+    "candidate_constructor": _planar_region_constructor,
+}
+
+_NESTED_CALLBACK_OPTIONS = {
+    "sampling_method_options": "sampler",
+    "measure_options": "measure",
+    "trimming_method_options": "trimming_method",
+    "trimming_cost_options": "cut_cost",
+    "trimming_component_choice_options": "component_choice",
+    "trimming_optimal_choice_options": "optimal_choice",
+    "candidate_space_sampling_options": "candidate_sampler",
+    "candidate_space_options": "candidate_constructor",
+}
+
+_CALLBACK_OPTION_ALIASES = {
+    "trimming_passes": "passes",
+    "random_stream": "rng",
+    "random_state": "rng",
+    "use3_d_operations": "use_3d_operations",
+    "max_number_padding_samples": "maximum_padding",
+    "use_design_space_for_sampling": "sample_design_space",
+    "max_iterations": "maximum_batches",
+    "max_function_evaluations": "maximum_evaluations",
+    "maximum_function_evaluations": "maximum_evaluations",
+    "number_generated_candidate_samples": "number_candidate_samples",
+    "line_walk_steps": "steps_per_sample",
+    "selection_criterion": "selection",
+    "order_preference": "mode",
+}
+
+
+def _snake_case(name: str) -> str:
+    """Normalize snake_case or CamelCase option spelling and apply public aliases."""
+    normalized = re.sub(r"(?<!^)(?=[A-Z])", "_", name).casefold()
+    return _OPTION_NAME_ALIASES.get(normalized, normalized)
+
+
+def _enum_value(name: str, value: object) -> object:
+    """Coerce known string-valued public options to their enum contracts."""
+    if name == "requirement_space" and isinstance(value, str):
+        return RequirementSpace.parse(value)
+    if name == "apply_leanness" and isinstance(value, str):
+        return LeannessPolicy(value.casefold().replace("-", "_"))
+    if name == "trimming_passes" and isinstance(value, str):
+        return TrimmingPasses(value.casefold().replace("-", "_"))
+    if name == "trimming_order" and isinstance(value, str):
+        aliases = {
+            "score-low-to-high": TrimmingOrderMode.LOW_TO_HIGH,
+            "score-high-to-low": TrimmingOrderMode.HIGH_TO_LOW,
+            "score": TrimmingOrderMode.BOTH,
+        }
+        normalized = value.casefold()
+        if normalized in aliases:
+            return aliases[normalized]
+        return TrimmingOrderMode(normalized.replace("-", "_"))
+    return value
+
+
+def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
+    option_type: type[OptionsT],
+    fixed: Mapping[str, object],
+    specific: Mapping[str, object],
+) -> OptionsT:
+    """Merge, normalize, bind callbacks, and validate one typed option object."""
+    accepted = {field.name for field in fields(option_type) if field.init}
+    combined = {**fixed, **specific}
+    values: dict[str, object] = {}
+    unknown: list[str] = []
+    callback_options: dict[str, object] = {}
+    candidate_inherits_padding = False
+    save_all = False
+    save_padding = False
+    for original, value in combined.items():
+        name = _snake_case(original)
+        if name in _CONFIGURED_FUNCTION_OPTIONS:
+            callback_name = _CONFIGURED_FUNCTION_OPTIONS[name]
+            if option_type is ComponentSsoOptions and callback_name == "sampler":
+                callback_name = "padding_sampler"
+            callback_options[callback_name] = value
+            continue
+        if name == "save_all":
+            save_all = bool(value)
+            continue
+        if name == "save_padding_samples":
+            save_padding = bool(value)
+            continue
+        if option_type is ComponentSsoOptions and name == "sampler":
+            name = "padding_sampler"
+        if name not in accepted:
+            unknown.append(original)
+        elif value is not None:
+            converted = _enum_value(name, value)
+            values[name] = converted
+    defaults = (
+        _DEFAULT_COMPONENT_CALLBACKS
+        if option_type is ComponentSsoOptions
+        else _DEFAULT_BOX_CALLBACKS
+    )
+    for callback_name in callback_options:
+        if callback_name in accepted:
+            values.setdefault(callback_name, defaults[callback_name])
+    if option_type is ComponentSsoOptions and "candidate_sampler" in callback_options:
+        values.setdefault("candidate_sampler", sample_individual_feasible)
+    if option_type is ComponentSsoOptions and "padding_sampler" in values:
+        candidate_options = callback_options.get("candidate_sampler")
+        candidate_keywords = _callback_keywords(candidate_options)
+        if candidate_keywords is not None and "sampler" not in candidate_keywords:
+            candidate_keywords["sampler"] = values["padding_sampler"]
+            callback_options["candidate_sampler"] = candidate_keywords
+            values.setdefault("candidate_sampler", sample_individual_feasible)
+            candidate_inherits_padding = True
+        elif candidate_options is None:
+            callback_options["candidate_sampler"] = {"sampler": values["padding_sampler"]}
+            values.setdefault("candidate_sampler", sample_individual_feasible)
+            candidate_inherits_padding = True
+    callback_order = sorted(
+        callback_options,
+        key=lambda name: {
+            "padding_sampler": 0,
+            "sampler": 0,
+            "candidate_sampler": 1,
+            "trimmer": 2,
+        }.get(name, 1),
+    )
+    for callback_name in callback_order:
+        raw_options = callback_options[callback_name]
+        if callback_name not in accepted:
+            unknown.append(f"{callback_name}_options")
+            continue
+        callback = values.get(callback_name)
+        if callback is None:
+            continue
+        if (
+            callback_name == "candidate_sampler"
+            and candidate_inherits_padding
+            and isinstance(raw_options, Mapping)
+        ):
+            raw_options = {**raw_options, "sampler": values["padding_sampler"]}
+        values[callback_name] = _configure_callback(
+            callback,
+            raw_options,
+            callback_name=callback_name,
+        )
+    if save_all:
+        values.update(
+            save_evaluated_samples=True,
+            save_evaluation_output=True,
+            save_design_score=True,
+            save_is_good_performance=True,
+            save_is_physically_feasible=True,
+            save_is_acceptable=True,
+            save_is_useful=True,
+            # Preserve the earlier facade's grouped inspection values.
+            save_samples=True,
+            save_evaluation=True,
+            save_labels=True,
+            save_spaces=True,
+        )
+        if option_type is BoxSsoOptions:
+            values.update(
+                save_candidate_box_before_trim=True,
+                save_candidate_box_after_trim=True,
+            )
+        else:
+            values.update(
+                save_sampling_box_before_trim=True,
+                save_sampling_box_after_trim=True,
+                save_candidate_regions_before_trim=True,
+                save_candidate_regions_after_trim=True,
+            )
+            save_padding = True
+    if save_padding and option_type is ComponentSsoOptions:
+        values["save_padding_samples"] = True
+    if unknown:
+        raise ValueError(f"unsupported batch SSO options: {sorted(unknown)}")
+    return option_type(**cast(dict[str, Any], values))
+
+
+def sso_stochastic_options(
+    solution_space_type: str,
+    options: Mapping[str, object] | None = None,
+    **keywords: object,
+) -> BoxSsoOptions | ComponentSsoOptions:
+    """Build validated box or component SSO options from either naming style.
+
+    Python field names and public CamelCase names are both accepted.
+    Callback ``...Options`` payloads are bound into closures, keeping the
+    resulting algorithm API idiomatic and avoiding ignored option cells.
+
+    Parameters
+    ----------
+    solution_space_type : {"box", "component"}
+        Option subclass to construct, case insensitive.
+    options : mapping, optional
+        Base option names and values.
+    **keywords : object
+        Values overriding duplicate keys in ``options``.
+
+    Returns
+    -------
+    BoxSsoOptions or ComponentSsoOptions
+        Fully validated option object with callback options captured in
+        closures.
+    """
+
+    supplied = {**dict(options or {}), **keywords}
+    mode = solution_space_type.casefold()
+    if mode == "box":
+        return _build_options(BoxSsoOptions, {}, supplied)
+    if mode == "component":
+        return _build_options(ComponentSsoOptions, {}, supplied)
+    raise ValueError("solution_space_type must be 'box' or 'component'")
+
+
+def _callback_keywords(
+    raw_options: object,
+    *,
+    callback_name: str = "callback",
+) -> dict[str, object] | None:
+    """Normalize a mapping or a name/value sequence callback payload."""
+
+    def item(name: object, value: object) -> tuple[str, object]:
+        """Normalize one callback option name/value pair.
+
+        Parameters
+        ----------
+        name : object
+            Stable programmatic name used for lookup and serialization.
+        value : object
+            Option value paired with ``name``. Supported enum spellings and
+            the infinite maximum-evaluation sentinel are converted for the
+            callback's Python interface.
+
+        Returns
+        -------
+        tuple[str, object]
+            Normalized snake-case option name and its converted callback value.
+        """
+        normalized = _snake_case(str(name))
+        normalized = _CALLBACK_OPTION_ALIASES.get(normalized, normalized)
+        if callback_name == "trimmer" and normalized == "trimming_slack":
+            normalized = "slack"
+        if normalized == "passes" and isinstance(value, str):
+            value = TrimmingPasses(value.casefold().replace("-", "_"))
+        elif normalized == "mode" and isinstance(value, str):
+            value = _enum_value("trimming_order", value)
+        elif normalized == "selection" and isinstance(value, str):
+            value = value.casefold().replace("-", "_")
+        elif normalized == "maximum_evaluations" and value == np.inf:
+            value = None
+        return normalized, value
+
+    if isinstance(raw_options, Mapping):
+        return dict(item(name, value) for name, value in raw_options.items())
+    if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)):
+        options = tuple(raw_options)
+        if len(options) % 2 == 0 and all(isinstance(name, str) for name in options[::2]):
+            return dict(
+                item(name, value) for name, value in zip(options[::2], options[1::2], strict=True)
+            )
+    return None
+
+
+def _configure_callback(
+    callback: object,
+    raw_options: object,
+    *,
+    callback_name: str = "callback",
+) -> object:
+    """Bind batch option payloads into an idiomatic callback closure."""
+
+    if raw_options is None or (
+        isinstance(raw_options, Sequence)
+        and not isinstance(raw_options, (str, bytes))
+        and len(raw_options) == 0
+    ):
+        return callback
+    if not callable(callback):
+        raise TypeError("callback options require a callable callback")
+    configured_callback = cast(Callable[..., object], callback)
+
+    def invoke(
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+        configured: Mapping[str, object],
+    ) -> object:
+        """Merge configured keywords while respecting supplied positional args.
+
+        Parameters
+        ----------
+        args : tuple[object, ...]
+            Positional arguments forwarded to the configured callback.
+        kwargs : dict[str, object]
+            Call-site keyword arguments. Configured callback options are
+            applied afterward and override duplicate names.
+        configured : Mapping[str, object]
+            Normalized bound callback options; entries matching supplied
+            positional parameters replace those positional values.
+
+        Returns
+        -------
+        object
+            Value returned by the callback after merging configured and call-site arguments.
+        """
+        merged = {**kwargs, **configured}
+        positional = list(args)
+        try:
+            parameters = tuple(inspect.signature(configured_callback).parameters.values())
+        except (TypeError, ValueError):
+            parameters = ()
+        for index, parameter in enumerate(parameters[: len(positional)]):
+            if parameter.name in merged and parameter.kind in {
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            }:
+                positional[index] = merged.pop(parameter.name)
+        return configured_callback(*positional, **merged)
+
+    def bind_nested(mapping: dict[str, object]) -> dict[str, object]:
+        """Recursively bind option payloads for callbacks owned by callbacks.
+
+        Parameters
+        ----------
+        mapping : dict[str, object]
+            Structured mapping consumed by ``bind_nested``.
+
+        Returns
+        -------
+        dict[str, object]
+            Callback wrapper with nested callable options bound recursively.
+        """
+        for options_name, target_name in _NESTED_CALLBACK_OPTIONS.items():
+            if options_name not in mapping:
+                continue
+            nested_options = mapping.pop(options_name)
+            nested_callback = mapping.get(
+                target_name,
+                _NESTED_CALLBACK_DEFAULTS[target_name],
+            )
+            mapping[target_name] = _configure_callback(
+                nested_callback,
+                nested_options,
+                callback_name=target_name,
+            )
+        return mapping
+
+    if isinstance(raw_options, Mapping):
+        mapping_keywords = _callback_keywords(raw_options, callback_name=callback_name)
+        assert mapping_keywords is not None
+        mapping_keywords = bind_nested(mapping_keywords)
+
+        def configured_mapping(*args: object, **kwargs: object) -> object:
+            """Invoke the callback with configured mapping keywords.
+
+            Parameters
+            ----------
+            *args : object
+                Positional arguments supplied by the batch algorithm at call time.
+            **kwargs : object
+                Call-site keywords; configured options override duplicate names.
+
+            Returns
+            -------
+            object
+                Value returned by the configured callback.
+            """
+            return invoke(args, kwargs, mapping_keywords)
+
+        return configured_mapping
+    if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)):
+        options = tuple(raw_options)
+        if len(options) % 2 == 0 and all(isinstance(name, str) for name in options[::2]):
+            pair_keywords = _callback_keywords(options, callback_name=callback_name)
+            assert pair_keywords is not None
+            pair_keywords = bind_nested(pair_keywords)
+
+            def configured_pairs(*args: object, **kwargs: object) -> object:
+                """Invoke the callback with configured name/value-pair keywords.
+
+                Parameters
+                ----------
+                *args : object
+                    Positional arguments supplied by the batch algorithm at call time.
+                **kwargs : object
+                    Call-site keywords; configured options override duplicate names.
+
+                Returns
+                -------
+                object
+                    Value returned by the configured callback.
+                """
+                return invoke(args, kwargs, pair_keywords)
+
+            return configured_pairs
+
+        def configured_positional(*args: object, **kwargs: object) -> object:
+            """Append an explicitly positional callback option sequence.
+
+            Parameters
+            ----------
+            *args : object
+                Positional arguments supplied by the batch algorithm at call time.
+            **kwargs : object
+                Keywords forwarded unchanged to the configured callback.
+
+            Returns
+            -------
+            object
+                Value returned by the configured callback after appending ``options``.
+            """
+            return configured_callback(*args, *options, **kwargs)
+
+        return configured_positional
+    raise TypeError("callback options must be a mapping or a sequence")
+
+
+def _batch_generator(
+    seed: int | None,
+    random_state: int | np.random.Generator | None,
+) -> np.random.Generator:
+    """Give every case an identical, independent initial random state."""
+
+    if seed is not None:
+        return np.random.default_rng(seed)
+    if isinstance(random_state, np.random.Generator):
+        bit_generator_type = type(random_state.bit_generator)
+        bit_generator = bit_generator_type()
+        bit_generator.state = copy.deepcopy(random_state.bit_generator.state)
+        return np.random.Generator(bit_generator)
+    return np.random.default_rng(random_state)
+
+
+def batch_sso_stochastic_analysis(
+    cases: Sequence[BatchCase] | str | Path,
+    evaluator: DesignEvaluator,
+    initial_design: object,
+    design_space_lower: object,
+    design_space_upper: object,
+    *,
+    component_layout: ComponentLayout | None = None,
+    fixed_options: Mapping[str, object] | None = None,
+    evaluator_factory: BatchEvaluatorFactory | None = None,
+    box_optimizer: Callable[..., BoxOptimizationResult] = optimize_box,
+    box_postprocessor: Callable[[BoxOptimizationResult], BoxRunMetrics] = postprocess_box,
+    component_optimizer: Callable[..., ComponentOptimizationResult] = optimize_components,
+    component_postprocessor: Callable[[ComponentOptimizationResult], ComponentRunMetrics] = (
+        postprocess_components
+    ),
+    seed: int | None = None,
+) -> BatchSsoResult:
+    """Run a reproducible batch of box or component SSO analyses.
+
+    Parameters
+    ----------
+    cases : sequence of BatchCase or path-like
+        Materialized cases or a batch table accepted by :func:`read_batch_cases`.
+    evaluator : DesignEvaluator
+        Shared evaluator; ``evaluator_factory`` can create isolated instances.
+    initial_design : object
+        Initial design forwarded to the selected optimizer.
+    design_space_lower, design_space_upper : array-like, shape (n_variables,)
+        Full design-domain bounds.
+    component_layout : ComponentLayout, optional
+        Supplying a layout selects component SSO; omission selects box SSO.
+    fixed_options : mapping, optional
+        Options applied to every case before case-specific overrides.
+    evaluator_factory : callable, optional
+        Factory called with each case to create an isolated evaluator. When
+        omitted, the shared ``evaluator`` instance is reused.
+    box_optimizer : callable
+        Box-SSO optimizer used when ``component_layout`` is omitted.
+    box_postprocessor : callable
+        Converts each box optimization result to its batch metrics.
+    component_optimizer : callable
+        Component-SSO optimizer used when ``component_layout`` is supplied.
+    component_postprocessor : callable
+        Converts each component optimization result to its batch metrics.
+    seed : int, optional
+        Explicit identical seed for every case.
+
+    Returns
+    -------
+    BatchSsoResult
+        Aligned cases, final solution spaces, postprocessed metrics, and full
+        optimization traces.
+    """
+
+    processed = (
+        read_batch_cases(cases) if isinstance(cases, (str, Path)) else _validate_batch_cases(cases)
+    )
+    if not isinstance(evaluator, DesignEvaluator):
+        raise TypeError("evaluator must implement the DesignEvaluator protocol")
+    fixed = dict(fixed_options or {})
+    design_space = Box(
+        np.asarray(design_space_lower, dtype=float),
+        np.asarray(design_space_upper, dtype=float),
+    )
+    solutions: list[object] = []
+    metrics: list[SsoMetrics] = []
+    optimization_results: list[SsoResult] = []
+    for case in processed:
+        current_evaluator = (
+            evaluator if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
+        )
+        if component_layout is None:
+            box_options = _build_options(BoxSsoOptions, fixed, case.options)
+            generator = _batch_generator(seed, box_options.random_state)
+            box_result = box_optimizer(
+                current_evaluator,
+                initial_design,
+                design_space,
+                options=box_options,
+                rng=generator,
+            )
+            solutions.append(box_result.candidate_box)
+            metrics.append(box_postprocessor(box_result))
+            optimization_results.append(box_result)
+        else:
+            component_options = _build_options(ComponentSsoOptions, fixed, case.options)
+            generator = _batch_generator(seed, component_options.random_state)
+            component_result = component_optimizer(
+                current_evaluator,
+                initial_design,
+                design_space,
+                component_layout,
+                options=component_options,
+                rng=generator,
+            )
+            solutions.append(component_result.candidate_regions)
+            metrics.append(component_postprocessor(component_result))
+            optimization_results.append(component_result)
+    return BatchSsoResult(
+        processed,
+        tuple(solutions),
+        tuple(metrics),
+        tuple(optimization_results),
+    )

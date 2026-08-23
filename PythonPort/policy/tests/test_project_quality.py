@@ -12,15 +12,14 @@ import tomllib
 from pathlib import Path
 
 PYTHON_ROOT = Path(__file__).resolve().parents[2]
-PACKAGE_ROOT = PYTHON_ROOT / "packages"
 APP_ROOT = PYTHON_ROOT / "apps" / "designopt-xray"
-UMBRELLA_ROOT = PACKAGE_ROOT / "designopt"
+LIBRARY_ROOT = PYTHON_ROOT
 PACKAGE_SPECS = {
-    "designopt-core": ("designopt.core", set()),
-    "designopt-point": ("designopt.point", {"designopt.core"}),
-    "designopt-surrogate": ("designopt.surrogate", {"designopt.core"}),
-    "designopt-sso": ("designopt.sso", {"designopt.core", "designopt.point"}),
-    "designopt-truss": ("designopt.truss", {"designopt.core"}),
+    "core": ("designopt.core", set()),
+    "point": ("designopt.point", {"designopt.core"}),
+    "surrogate": ("designopt.surrogate", {"designopt.core"}),
+    "sso": ("designopt.sso", {"designopt.core"}),
+    "truss": ("designopt.truss", {"designopt.core"}),
 }
 SNAKE_CASE = re.compile(r"^_*[a-z][a-z0-9_]*$|^_+$")
 FRAMEWORK_METHODS = {"setUp", "tearDown", "setUpClass", "tearDownClass"}
@@ -84,7 +83,7 @@ DOCSTRING_PLACEHOLDERS = (
 def _library_source_files() -> tuple[Path, ...]:
     """Return every source file shipped by a library or application distribution."""
 
-    roots = (*(PACKAGE_ROOT / name / "src" for name in PACKAGE_SPECS), APP_ROOT / "src")
+    roots = (PYTHON_ROOT / "src", APP_ROOT / "src")
     return tuple(path for root in roots for path in sorted(root.rglob("*.py")))
 
 
@@ -278,22 +277,21 @@ def _imports(path: Path) -> set[str]:
     return imported
 
 
-def test_workspace_uses_split_ready_namespace_packages() -> None:
-    """Each distribution owns one namespace subtree and no namespace root initializer."""
+def test_workspace_uses_strong_internal_module_boundaries() -> None:
+    """The library owns five module subtrees without collapsing their boundaries."""
 
-    for distribution, (module, _allowed) in PACKAGE_SPECS.items():
-        source = PACKAGE_ROOT / distribution / "src"
+    source = PYTHON_ROOT / "src"
+    for component, (module, _allowed) in PACKAGE_SPECS.items():
         package = source.joinpath(*module.split("."))
         assert package.is_dir()
         assert (package / "__init__.py").is_file()
         assert not (source / "designopt" / "__init__.py").exists()
-        assert (PACKAGE_ROOT / distribution / "tests").is_dir()
+        assert (PYTHON_ROOT / "tests" / component).is_dir()
     app_source = APP_ROOT / "src"
     assert (app_source / "designopt" / "xray" / "__init__.py").is_file()
     assert not (app_source / "designopt" / "__init__.py").exists()
     assert not (app_source / "designopt_xray").exists()
     assert (APP_ROOT / "tests").is_dir()
-    assert not tuple((PYTHON_ROOT / "src").rglob("*.py"))
 
 
 def test_declared_dependency_direction_matches_runtime_imports() -> None:
@@ -301,9 +299,10 @@ def test_declared_dependency_direction_matches_runtime_imports() -> None:
 
     roots = {module for module, _allowed in PACKAGE_SPECS.values()}
     violations: list[str] = []
-    for distribution, (module, allowed) in PACKAGE_SPECS.items():
-        source = PACKAGE_ROOT / distribution / "src"
-        for path in source.rglob("*.py"):
+    source = PYTHON_ROOT / "src"
+    for _component, (module, allowed) in PACKAGE_SPECS.items():
+        module_root = source.joinpath(*module.split("."))
+        for path in module_root.rglob("*.py"):
             for imported in _imports(path):
                 owner = next(
                     (
@@ -318,11 +317,11 @@ def test_declared_dependency_direction_matches_runtime_imports() -> None:
     assert violations == []
 
 
-def test_distributions_have_independent_metadata_and_split_assets() -> None:
-    """Every future repository is buildable and documented from its own directory."""
+def test_library_and_application_have_independent_release_metadata() -> None:
+    """The library and application are independently buildable and documented."""
 
-    expected_names = set(PACKAGE_SPECS) | {"designopt", "designopt-xray"}
-    roots = [UMBRELLA_ROOT, *(PACKAGE_ROOT / name for name in PACKAGE_SPECS), APP_ROOT]
+    expected_names = {"designopt", "designopt-xray"}
+    roots = [LIBRARY_ROOT, APP_ROOT]
     found: set[str] = set()
     for root in roots:
         with (root / "pyproject.toml").open("rb") as stream:
@@ -336,7 +335,7 @@ def test_distributions_have_independent_metadata_and_split_assets() -> None:
         assert (root / "README.md").is_file()
         assert (root / "CHANGELOG.md").is_file()
     assert found == expected_names
-    assert not (UMBRELLA_ROOT / "src").exists()
+    assert (PYTHON_ROOT / "src" / "designopt").is_dir()
 
 
 def test_legacy_package_and_compatibility_aliases_are_absent() -> None:

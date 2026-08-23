@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-- Reorganized the project as a `uv` workspace of five independently versioned,
-  MIT OR Apache-2.0 distributions sharing the PEP 420 `designopt` namespace.
+- Reorganized the project as a `uv` workspace with one MIT OR Apache-2.0 `designopt`
+  library distribution and the independently versioned `designopt-xray` app.
+- Flattened the main library distribution to the workspace-level
+  `src/designopt` and `tests` directories.
 - Split common, point optimization, surrogate, solution-space, and truss code
-  into `designopt-core`, `designopt-point`, `designopt-surrogate`,
-  `designopt-sso`, and `designopt-truss` with enforced dependency direction.
+  into strong internal `designopt.*` modules with enforced dependency
+  direction while packaging and versioning them together.
+- Added `io`, `colors`, and `all` extras for optional OpenPyXL and cmocean
+  integrations.
 - Isolated the completed Matplotlib X-Ray controller as the `designopt-xray`
   application while retaining its reusable engine in `designopt.sso.xray`.
 - Made the examples an independent workspace member and moved whole-family

@@ -1,0 +1,718 @@
+"""Uniform and hit-and-run sampling across component candidate regions.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.regions import select_max_distance
+
+from ..models import Box, FloatArray, IntArray
+from .base import CandidateRegion, SamplingMethod, _strict_logical
+from .combined import ComponentLayout
+
+
+@dataclass(frozen=True, slots=True)
+class SamplingResult(ImmutableArrayRecord):
+    """Generated feasible samples and padding-generation diagnostics.
+
+    ``samples`` and ``padding_samples`` both have ``layout.dimension`` columns.
+    ``attempted_count`` counts generated proposals and ``batches`` counts
+    proposal batches or completed chains, depending on the sampler.
+
+    Attributes
+    ----------
+    samples : FloatArray
+        Sample-major values; rows index designs or observations.
+    padding_samples : FloatArray
+        Sample-major rejected or auxiliary padding designs.
+    attempted_count : int
+        Nonnegative count controlling attempted count.
+    batches : int
+        Ordered batches retained for downstream processing.
+    """
+
+    samples: FloatArray
+    padding_samples: FloatArray
+    attempted_count: int
+    batches: int
+
+
+def _sampling_options(
+    options: Mapping[str, object] | None,
+    name: str,
+) -> dict[str, object]:
+    """Copy and validate a sampler's scoped keyword options."""
+
+    if options is None:
+        return {}
+    if not isinstance(options, Mapping) or not all(isinstance(option, str) for option in options):
+        raise TypeError(f"{name} must be a string-keyed mapping or None")
+    return dict(options)
+
+
+def _sample_from_method(
+    sampler: SamplingMethod,
+    box: Box,
+    number_samples: int,
+    rng: np.random.Generator,
+    options: Mapping[str, object],
+) -> FloatArray:
+    """Invoke and normalize one injected sampling method."""
+
+    return np.asarray(sampler(box, number_samples, rng, **options), dtype=float)
+
+
+def sample_all_feasible(
+    regions: Sequence[CandidateRegion],
+    layout: ComponentLayout,
+    number_samples: int,
+    rng: np.random.Generator,
+    *,
+    maximum_padding: int | None = None,
+    maximum_batches: int = 1_000,
+    maximum_evaluations: int | None = None,
+    sample_design_space: bool = False,
+    sampler: SamplingMethod | None = None,
+    sampling_method_options: Mapping[str, object] | None = None,
+) -> SamplingResult:
+    """Rejection-sample complete designs feasible in every component region.
+
+    Parameters
+    ----------
+    regions : sequence of CandidateRegion
+        One region per component in ``layout``.
+    layout : ComponentLayout
+        Complete, disjoint zero-based variable partition.
+    number_samples : int
+        Required number of accepted complete designs.
+    rng : numpy.random.Generator
+        Generator used for every proposal.
+    maximum_padding : int, optional
+        Maximum rejected complete designs retained as padding; ``None`` keeps
+        all rejected rows encountered before the last accepted row.
+    maximum_batches : int, default=1000
+        Hard proposal-batch limit.
+    maximum_evaluations : int, optional
+        Hard proposal count; batches are not partially generated.
+    sample_design_space : bool, default=False
+        Sample full region bounds instead of tighter sampling boxes.
+    sampler : callable, optional
+        Proposal sampler returning ``(batch_size, layout.dimension)``.
+    sampling_method_options : mapping, optional
+        Scoped keyword arguments forwarded only to ``sampler``.
+
+    Returns
+    -------
+    SamplingResult
+        Accepted and rejected complete designs plus attempt diagnostics.
+
+    Raises
+    ------
+    RuntimeError
+        If limits are reached before collecting ``number_samples`` rows.
+    """
+
+    if len(regions) != len(layout.indices):
+        raise ValueError("region and component counts differ")
+    if not layout.require_complete:
+        raise ValueError("all-feasible sampling requires a complete component partition")
+    sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
+    _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
+    base_sampler = _sample_uniform if sampler is None else sampler
+    sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
+    accepted: list[FloatArray] = []
+    rejected: list[FloatArray] = []
+    attempted = 0
+    batches = 0
+    need = number_samples
+    while need > 0 and batches < maximum_batches:
+        batch_size = number_samples
+        if maximum_evaluations is not None and attempted + batch_size > maximum_evaluations:
+            break
+        lower = np.empty(layout.dimension, dtype=float)
+        upper = np.empty(layout.dimension, dtype=float)
+        for region, indices in zip(regions, layout.indices, strict=True):
+            box = region.bounds if sample_design_space else region.sampling_box
+            lower[indices] = box.lower
+            upper[indices] = box.upper
+        points = _sample_from_method(
+            base_sampler,
+            Box(lower, upper),
+            batch_size,
+            rng,
+            sampler_options,
+        )
+        if points.shape != (batch_size, layout.dimension) or np.any(~np.isfinite(points)):
+            raise ValueError("sampler returned invalid complete-design samples")
+        inside = np.ones(batch_size, dtype=bool)
+        for region, indices in zip(regions, layout.indices, strict=True):
+            inside &= region.classify(points[:, indices]).is_inside
+        take = min(need, int(np.count_nonzero(inside)))
+        if take:
+            accepted.append(points[inside][:take])
+        if take:
+            accepted_positions = np.flatnonzero(inside)
+            cutoff = int(accepted_positions[take - 1]) + 1
+        else:
+            cutoff = points.shape[0]
+        if np.any(~inside[:cutoff]):
+            rejected.append(points[:cutoff][~inside[:cutoff]])
+        need -= take
+        attempted += batch_size
+        batches += 1
+    samples = np.vstack(accepted) if accepted else np.empty((0, layout.dimension), dtype=float)
+    padding = np.vstack(rejected) if rejected else np.empty((0, layout.dimension), dtype=float)
+    if need:
+        raise RuntimeError("candidate-region sampling limit reached before filling the sample")
+    returned_padding = padding if maximum_padding is None else padding[:maximum_padding]
+    return SamplingResult(samples, returned_padding, attempted, batches)
+
+
+def sample_individual_feasible(
+    regions: Sequence[CandidateRegion],
+    layout: ComponentLayout,
+    number_samples: int,
+    rng: np.random.Generator,
+    *,
+    maximum_padding: int | None = None,
+    maximum_batches: int = 1_000,
+    maximum_evaluations: int | None = None,
+    sample_design_space: bool = False,
+    sampler: SamplingMethod | None = None,
+    sampling_method_options: Mapping[str, object] | None = None,
+    require_complete_component_partition: bool = True,
+) -> SamplingResult:
+    """Sample every component independently, then assemble complete designs.
+
+    Each component rejection-samples until it has ``number_samples`` rows;
+    accepted component rows are combined by row.  Padding rows combine rejected
+    component points, filling shorter components with fresh box proposals.
+
+    Parameters are equivalent to :func:`sample_all_feasible`, except
+    ``require_complete_component_partition`` may permit uncovered output
+    columns (which consequently remain ``NaN``).
+
+    Returns
+    -------
+    SamplingResult
+        Sample-major complete designs and assembled padding diagnostics.
+
+    Raises
+    ------
+    RuntimeError
+        If a component cannot supply enough feasible points within its limits.
+
+    Parameters
+    ----------
+    regions : Sequence[CandidateRegion]
+        Candidate regions in component order.
+    layout : ComponentLayout
+        Zero-based mapping from component to full-design coordinates.
+    number_samples : int
+        Number of feasible rows required from each component and therefore in
+        the assembled full-design sample matrix.
+    rng : np.random.Generator
+        Random generator whose state is advanced by stochastic operations.
+    maximum_padding : int | None
+        Count or limit controlling maximum padding.
+    maximum_batches : int
+        Count or limit controlling maximum batches.
+    maximum_evaluations : int | None
+        Count or limit controlling maximum evaluations.
+    sample_design_space : bool
+        Sample data or sampling control in sample-major convention.
+    sampler : SamplingMethod | None
+        Sample data or sampling control in sample-major convention.
+    sampling_method_options : Mapping[str, object] | None
+        Keyword options forwarded only to the sampling method.
+    require_complete_component_partition : bool
+        Component data in layout order.
+    """
+
+    if len(regions) != len(layout.indices):
+        raise ValueError("region and component counts differ")
+    require_complete_component_partition = _strict_logical(
+        require_complete_component_partition,
+        "require_complete_component_partition",
+    )
+    covered = np.unique(np.concatenate(layout.indices))
+    complete = np.array_equal(covered, np.arange(layout.dimension))
+    if require_complete_component_partition and not complete:
+        raise ValueError("components must form a complete zero-based partition")
+    sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
+    _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
+    if number_samples == 0:
+        empty = np.empty((0, layout.dimension), dtype=float)
+        return SamplingResult(empty, empty.copy(), 0, 0)
+    base_sampler = _sample_uniform if sampler is None else sampler
+    sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
+    samples = np.full((number_samples, layout.dimension), np.nan, dtype=float)
+    padding_components: list[FloatArray] = []
+    attempted_total = 0
+    batches_total = 0
+    for region, indices in zip(regions, layout.indices, strict=True):
+        accepted: list[FloatArray] = []
+        need = number_samples
+        attempted = 0
+        batches = 0
+        rejected: list[FloatArray] = []
+        while need and batches < maximum_batches:
+            batch_size = number_samples
+            if maximum_evaluations is not None and attempted + batch_size > maximum_evaluations:
+                break
+            box = region.bounds if sample_design_space else region.sampling_box
+            points = _sample_from_method(
+                base_sampler,
+                box,
+                batch_size,
+                rng,
+                sampler_options,
+            )
+            if points.shape != (batch_size, indices.size) or np.any(~np.isfinite(points)):
+                raise ValueError("sampler returned invalid component samples")
+            inside = region.classify(points).is_inside
+            take = min(need, int(np.count_nonzero(inside)))
+            if take:
+                accepted.append(points[inside][:take])
+                accepted_positions = np.flatnonzero(inside)
+                cutoff = int(accepted_positions[take - 1]) + 1
+            else:
+                cutoff = points.shape[0]
+            if np.any(~inside[:cutoff]):
+                rejected.append(points[:cutoff][~inside[:cutoff]])
+            need -= take
+            attempted += batch_size
+            batches += 1
+        if need:
+            raise RuntimeError("candidate-region sampling limit reached before filling the sample")
+        samples[:, indices] = np.vstack(accepted)
+        component_padding = (
+            np.vstack(rejected) if rejected else np.empty((0, indices.size), dtype=float)
+        )
+        if maximum_padding is not None:
+            component_padding = component_padding[:maximum_padding]
+        padding_components.append(component_padding)
+        attempted_total += attempted
+        batches_total += batches
+    padding_count = max((item.shape[0] for item in padding_components), default=0)
+    if maximum_padding is not None:
+        padding_count = min(padding_count, maximum_padding)
+    padding = np.full((padding_count, layout.dimension), np.nan, dtype=float)
+    for component_padding, region, indices in zip(
+        padding_components, regions, layout.indices, strict=True
+    ):
+        retained = min(component_padding.shape[0], padding_count)
+        if retained:
+            padding[:retained, indices] = component_padding[:retained]
+        if retained < padding_count:
+            box = region.bounds if sample_design_space else region.sampling_box
+            padding[retained:, indices] = _sample_from_method(
+                base_sampler,
+                box,
+                padding_count - retained,
+                rng,
+                sampler_options,
+            )
+    return SamplingResult(samples, padding, attempted_total, batches_total)
+
+
+def _sample_uniform(
+    box: Box,
+    number_samples: int,
+    rng: np.random.Generator,
+    **options: object,
+) -> FloatArray:
+    """Draw uniform box samples and reject unsupported keyword options."""
+    if options:
+        unknown = ", ".join(sorted(options))
+        raise ValueError(f"uniform sampler does not accept options: {unknown}")
+    return rng.uniform(box.lower, box.upper, (number_samples, box.dimension))
+
+
+def _validate_sampling_limits(
+    number_samples: int,
+    maximum_padding: int | None,
+    maximum_batches: int,
+    maximum_evaluations: int | None,
+) -> None:
+    """Validate rejection-sampling counts and optional hard limits."""
+    for value, name, minimum in (
+        (number_samples, "number_samples", 0),
+        (maximum_batches, "maximum_batches", 1),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{name} must be an integer not less than {minimum}")
+    if maximum_padding is not None and (
+        isinstance(maximum_padding, bool)
+        or not isinstance(maximum_padding, int)
+        or maximum_padding < 0
+    ):
+        raise ValueError("maximum_padding must be a nonnegative integer or None")
+    if maximum_evaluations is not None and (
+        isinstance(maximum_evaluations, bool)
+        or not isinstance(maximum_evaluations, int)
+        or maximum_evaluations <= 0
+    ):
+        raise ValueError("maximum_evaluations must be a positive integer or None")
+
+
+def sample_set_hit_and_run(
+    regions: Sequence[CandidateRegion],
+    layout: ComponentLayout,
+    number_samples: int,
+    rng: np.random.Generator,
+    *,
+    number_chains: int | None = None,
+    number_candidate_samples: int | None = None,
+    steps_per_sample: int = 3,
+    maximum_direction_attempts: int = 100,
+    boundary_refinement_steps: int = 8,
+    sample_design_space: bool = False,
+    direction_sampler: SamplingMethod | None = None,
+    sampler: SamplingMethod | None = None,
+    sampling_method_options: Mapping[str, object] | None = None,
+    direction_sampler_options: Mapping[str, object] | None = None,
+    boundary_locator: Callable[
+        [CandidateRegion, FloatArray, FloatArray, Box, int], tuple[float, float]
+    ]
+    | None = None,
+    selection: str = "max_distance",
+    selection_strategy: Callable[[FloatArray, FloatArray, int, np.random.Generator], IntArray]
+    | None = None,
+    region_limit_line_search_options: int | Sequence[object] | Mapping[str, object] | None = None,
+    selection_distance_options: Sequence[object] | Mapping[str, object] | None = None,
+) -> SamplingResult:
+    """Sample component regions with bounded set hit-and-run walks.
+
+    Each component uses independent chains. Known active designs seed chains;
+    when no definition point is available, bounded rejection sampling locates a
+    seed. Proposals are uniform along the current box chord and retained only
+    when they lie in the candidate region.
+
+    Parameters
+    ----------
+    regions : sequence of CandidateRegion
+        One region per complete-layout component.
+    layout : ComponentLayout
+        Complete, disjoint variable partition.
+    number_samples : int
+        Number of final full designs.
+    rng : numpy.random.Generator
+        Generator for seeds, directions, chord positions, and selection.
+    number_chains, number_candidate_samples : int, optional
+        Alias controls for the candidate chain count; the latter takes
+        precedence and must be at least ``number_samples``.
+    steps_per_sample : int, default=3
+        Hit-and-run transitions per chain.
+    maximum_direction_attempts : int, default=100
+        Limit for finding each valid direction/proposal and any initial seed.
+    boundary_refinement_steps : int, default=8
+        Bisection iterations used by the default boundary locator.
+    sample_design_space : bool, default=False
+        If true, initialize and bound chains with each region's outer design
+        bounds instead of its potentially tighter sampling box.
+    direction_sampler : callable, optional
+        Direction sampler receiving a unit box, count, and generator. This is
+        the preferred name for the legacy ``sampler`` argument.
+    sampler : callable, optional
+        Legacy alias for ``direction_sampler``; supplying both raises an error.
+    sampling_method_options : mapping, optional
+        Legacy keyword options forwarded to the direction sampler.
+    direction_sampler_options : mapping, optional
+        Preferred keyword options forwarded to the direction sampler;
+        supplying both option mappings raises an error.
+    boundary_locator : callable, optional
+        Returns lower and upper signed chord distances for a region, current
+        point, unit direction, bounding box, and refinement-step count.
+    selection : {"max_distance", "random"}, default="max_distance"
+        Built-in policy for reducing candidate chains to requested samples.
+    selection_strategy : callable, optional
+        Custom selector returning ``number_samples`` distinct zero-based
+        indices into the candidate-chain rows.
+    region_limit_line_search_options : int, sequence, or mapping, optional
+        Compatibility form for overriding ``boundary_refinement_steps``.
+    selection_distance_options : sequence or mapping, optional
+        Name-value controls for maximum-distance selection, including
+        normalization, SciPy metric name, and metric keyword arguments.
+
+    Returns
+    -------
+    SamplingResult
+        Selected full designs, no padding rows, and proposal/chain diagnostics.
+
+    Raises
+    ------
+    RuntimeError
+        If no feasible seed can be found.
+    ValueError
+        If limits, layout, strategy options, or injected callback outputs are
+        invalid.
+    """
+
+    if (
+        isinstance(number_samples, bool)
+        or not isinstance(number_samples, int)
+        or number_samples < 0
+    ):
+        raise ValueError("number_samples must be a nonnegative integer")
+    if region_limit_line_search_options is not None:
+        if isinstance(region_limit_line_search_options, Mapping):
+            normalized_options = {
+                str(name).casefold().replace("_", "").replace("-", ""): value
+                for name, value in region_limit_line_search_options.items()
+            }
+            value = normalized_options.get(
+                "maxiterations",
+                normalized_options.get("maximumiterations", boundary_refinement_steps),
+            )
+        elif isinstance(region_limit_line_search_options, Sequence) and not isinstance(
+            region_limit_line_search_options,
+            (str, bytes),
+        ):
+            line_options = tuple(region_limit_line_search_options)
+            if len(line_options) != 1:
+                raise ValueError(
+                    "region_limit_line_search_options must contain one iteration count"
+                )
+            value = line_options[0]
+        else:
+            value = region_limit_line_search_options
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+            raise ValueError("boundary-refinement iterations must be a positive integer")
+        boundary_refinement_steps = int(value)
+    if (
+        isinstance(steps_per_sample, bool)
+        or not isinstance(steps_per_sample, int)
+        or steps_per_sample <= 0
+        or isinstance(maximum_direction_attempts, bool)
+        or not isinstance(maximum_direction_attempts, int)
+        or maximum_direction_attempts <= 0
+        or isinstance(boundary_refinement_steps, bool)
+        or not isinstance(boundary_refinement_steps, int)
+        or boundary_refinement_steps <= 0
+    ):
+        raise ValueError("walk limits must be positive")
+    if len(regions) != len(layout.indices):
+        raise ValueError("region and component counts differ")
+    if not layout.require_complete:
+        raise ValueError("hit-and-run sampling requires a complete component partition")
+    sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
+    if number_samples == 0:
+        empty = np.empty((0, layout.dimension), dtype=float)
+        return SamplingResult(empty, empty.copy(), 0, 0)
+    requested_candidates = (
+        number_candidate_samples if number_candidate_samples is not None else number_chains
+    )
+    chain_count = 10 * number_samples if requested_candidates is None else requested_candidates
+    if (
+        isinstance(chain_count, bool)
+        or not isinstance(chain_count, int)
+        or chain_count < number_samples
+    ):
+        raise ValueError("number_candidate_samples must be an integer at least number_samples")
+    if not isinstance(selection, str):
+        raise TypeError("selection must be str")
+    criterion = selection.casefold().replace("-", "_")
+    if criterion not in ("max_distance", "random"):
+        raise ValueError("selection must be 'max_distance' or 'random'")
+    if sampler is not None and direction_sampler is not None:
+        raise ValueError("provide sampler or direction_sampler, not both")
+    sample_direction = direction_sampler or sampler or _sample_uniform
+    if sampling_method_options is not None and direction_sampler_options is not None:
+        raise ValueError("provide sampling_method_options or direction_sampler_options, not both")
+    direction_options = _sampling_options(
+        (
+            direction_sampler_options
+            if direction_sampler_options is not None
+            else sampling_method_options
+        ),
+        "direction_sampler_options",
+    )
+    locate_boundary = _region_chord if boundary_locator is None else boundary_locator
+    normalize_selection, selection_metric, distance_options = _selection_distance_config(
+        selection_distance_options
+    )
+    samples = np.empty((number_samples, layout.dimension), dtype=float)
+    attempted = 0
+    batches = 0
+    for region, indices in zip(regions, layout.indices, strict=True):
+        box = region.bounds if sample_design_space else region.sampling_box
+        active = np.asarray(region.active_design, dtype=float)
+        seeds = (
+            active[region.classify(active).is_inside]
+            if active.size
+            else np.empty((0, indices.size))
+        )
+        if seeds.shape[0] == 0:
+            for _ in range(maximum_direction_attempts):
+                candidates = rng.uniform(
+                    box.lower,
+                    box.upper,
+                    (max(chain_count * 2, 16), indices.size),
+                )
+                attempted += candidates.shape[0]
+                inside = candidates[region.classify(candidates).is_inside]
+                if inside.shape[0]:
+                    seeds = inside
+                    break
+            if seeds.shape[0] == 0:
+                raise RuntimeError("could not find a feasible hit-and-run seed")
+        seed_indices = rng.integers(0, seeds.shape[0], chain_count)
+        chains = seeds[seed_indices].copy()
+        for chain_index in range(chain_count):
+            current = chains[chain_index]
+            for _ in range(steps_per_sample):
+                moved = False
+                for _ in range(maximum_direction_attempts):
+                    direction_sample = _sample_from_method(
+                        sample_direction,
+                        Box(-np.ones(indices.size), np.ones(indices.size)),
+                        1,
+                        rng,
+                        direction_options,
+                    )
+                    if direction_sample.shape != (1, indices.size) or np.any(
+                        ~np.isfinite(direction_sample)
+                    ):
+                        raise ValueError("direction_sampler returned invalid directions")
+                    direction = direction_sample[0]
+                    norm = np.linalg.norm(direction)
+                    if norm <= np.finfo(float).eps:
+                        continue
+                    direction /= norm
+                    chord_lower, chord_upper = locate_boundary(
+                        region,
+                        current,
+                        direction,
+                        box,
+                        boundary_refinement_steps,
+                    )
+                    if (
+                        not np.isfinite(chord_lower)
+                        or not np.isfinite(chord_upper)
+                        or chord_lower > chord_upper
+                    ):
+                        continue
+                    proposal = current + rng.uniform(chord_lower, chord_upper) * direction
+                    attempted += 1
+                    if region.classify(proposal[None, :]).is_inside[0]:
+                        current = proposal
+                        moved = True
+                        break
+                if not moved:
+                    break
+            chains[chain_index] = current
+            batches += 1
+        if selection_strategy is not None:
+            selected = np.asarray(
+                selection_strategy(seeds, chains, number_samples, rng),
+                dtype=int,
+            ).reshape(-1)
+        elif criterion == "random":
+            selected = rng.choice(chain_count, number_samples, replace=False)
+        else:
+            selected = select_max_distance(
+                seeds,
+                chains,
+                number_samples,
+                normalize_dimensions=normalize_selection,
+                metric=selection_metric,
+                distance_options=distance_options,
+            )
+        if (
+            selected.shape != (number_samples,)
+            or np.any((selected < 0) | (selected >= chain_count))
+            or np.unique(selected).size != selected.size
+        ):
+            raise ValueError("selection_strategy returned invalid candidate indices")
+        samples[:, indices] = chains[selected]
+    return SamplingResult(samples, np.empty((0, layout.dimension)), attempted, batches)
+
+
+def _region_chord(
+    region: CandidateRegion,
+    current: FloatArray,
+    direction: FloatArray,
+    box: Box,
+    refinement_steps: int,
+) -> tuple[float, float]:
+    """Return normalized chord data for a candidate region."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lower_t = np.where(
+            direction > 0,
+            (box.lower - current) / direction,
+            (box.upper - current) / direction,
+        )
+        upper_t = np.where(
+            direction > 0,
+            (box.upper - current) / direction,
+            (box.lower - current) / direction,
+        )
+    chord_lower = float(np.max(lower_t))
+    chord_upper = float(np.min(upper_t))
+
+    def inside_limit(limit: float) -> float:
+        """Return the signed scalar limit used by a region chord search.
+
+        Parameters
+        ----------
+        limit : float
+            Signed chord distance from the current point along the unit direction.
+
+        Returns
+        -------
+        float
+            Signed scalar distance to the active region boundary.
+        """
+        endpoint = current + limit * direction
+        if region.classify(endpoint[None, :]).is_inside[0]:
+            return limit
+        inside_t = 0.0
+        outside_t = limit
+        for _ in range(refinement_steps):
+            midpoint = (inside_t + outside_t) / 2
+            point = current + midpoint * direction
+            if region.classify(point[None, :]).is_inside[0]:
+                inside_t = midpoint
+            else:
+                outside_t = midpoint
+        return inside_t
+
+    return inside_limit(chord_lower), inside_limit(chord_upper)
+
+
+def _selection_distance_config(
+    options: Sequence[object] | Mapping[str, object] | None,
+) -> tuple[bool, str, Mapping[str, object] | None]:
+    """Parse selection-distance options into SciPy distance controls."""
+
+    if options is None:
+        return True, "euclidean", None
+    if isinstance(options, Mapping):
+        supplied = dict(options)
+    elif isinstance(options, Sequence) and not isinstance(options, (str, bytes)):
+        values = tuple(options)
+        if len(values) % 2 or not all(isinstance(name, str) for name in values[::2]):
+            raise ValueError("selection_distance_options must contain name-value pairs")
+        supplied = {str(name): value for name, value in zip(values[::2], values[1::2], strict=True)}
+    else:
+        raise TypeError("selection_distance_options must be a mapping or name-value sequence")
+    normalized = {
+        str(name).casefold().replace("_", "").replace("-", ""): value
+        for name, value in supplied.items()
+    }
+    normalize = normalized.pop("normalizedimensions", True)
+    if not isinstance(normalize, bool):
+        raise TypeError("NormalizeDimensions must be bool")
+    metric = normalized.pop("distance", normalized.pop("metric", "euclidean"))
+    if not isinstance(metric, str):
+        raise TypeError("distance metric must be text")
+    return normalize, metric, normalized or None

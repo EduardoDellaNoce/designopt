@@ -1,0 +1,685 @@
+"""Behavior tests for stochastic solution-space optimization.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import csv
+import tempfile
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+
+import matplotlib
+import numpy as np
+from numpy.typing import NDArray
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+from designopt.sso import (
+    BatchCase,
+    BoundingBoxRegion,
+    Box,
+    BoxSsoOptions,
+    CompensationEvaluationOutput,
+    CompensationEvaluator,
+    CompensationOptimizationStep,
+    ComponentLayout,
+    ComponentSsoOptions,
+    ConvexHullRegion,
+    CornerCut,
+    CornerRemovalRegion,
+    CutDiagnostics,
+    DesignEvaluation,
+    DesignVariable,
+    LeannessPolicy,
+    MultiFidelityEvaluator,
+    OptimizationPhase,
+    PlanarCut,
+    PlanarRegion,
+    QuantityOfInterest,
+    RequirementSpace,
+    TrimmingOrderMode,
+    XRayDomain,
+    XRaySession,
+    box_measure_minimum_length,
+    box_measure_volume,
+    deficit_to_label_score,
+    grow_box,
+    label_evaluation,
+    measure_to_deficit,
+    optimize_box,
+    optimize_components,
+    plot_box,
+    postprocess_box,
+    prune_corner_cuts,
+    prune_planar_cuts,
+    read_batch_cases,
+    sample_all_feasible,
+    sample_individual_feasible,
+    sample_set_hit_and_run,
+    score_threshold_decision,
+    trim_box,
+    trim_components,
+    trimming_order,
+)
+from designopt.sso.evaluation import MultiFidelityOutput
+
+
+class CircleEvaluator:
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        deficit = (np.sum(samples**2, axis=1) - 0.5)[:, None]
+        return DesignEvaluation(deficit, np.empty((samples.shape[0], 0)))
+
+
+class SolutionSpaceModelTests(unittest.TestCase):
+    def test_box_validation_geometry_and_measure(self) -> None:
+        box = Box(np.array([-1.0, 0.0]), np.array([1.0, 4.0]))
+        self.assertEqual(box.dimension, 2)
+        np.testing.assert_array_equal(box.classify([[0, 2], [2, 2]])[0], [True, False])
+        self.assertEqual(box_measure_volume(box), 8.0)
+        self.assertEqual(box_measure_minimum_length(box, weight=[2, 1]), 1.0)
+        with self.assertRaises(ValueError):
+            Box(np.array([1.0]), np.array([0.0]))
+
+    def test_grow_box_clips_to_domain(self) -> None:
+        domain = Box(np.zeros(2), np.ones(2))
+        grown = grow_box(Box(np.array([0.25, 0.4]), np.array([0.5, 0.6])), domain, 0.3)
+        np.testing.assert_allclose(grown.as_array(), [[0, 0.1], [0.8, 0.9]])
+
+    def test_requirement_space_labels(self) -> None:
+        evaluation = DesignEvaluation(
+            np.array([[-1.0], [1.0], [-1.0]]),
+            np.array([[-1.0], [-1.0], [1.0]]),
+        )
+        omega2 = label_evaluation(evaluation, RequirementSpace.OMEGA_2)
+        np.testing.assert_array_equal(omega2.is_acceptable, [True, False, True])
+        np.testing.assert_array_equal(omega2.is_useful, [True, True, False])
+        omega3 = label_evaluation(evaluation, RequirementSpace.OMEGA_3)
+        np.testing.assert_array_equal(omega3.is_acceptable, [True, False, True])
+
+    def test_measure_deficit_and_score(self) -> None:
+        deficit, _ = measure_to_deficit([[0.0], [2.0]], -1, 1)
+        np.testing.assert_allclose(deficit[:, 0], [-0.5, 0.5])
+        labels, scores = deficit_to_label_score(deficit)
+        np.testing.assert_array_equal(labels, [True, False])
+        self.assertLess(scores[0], 0)
+        self.assertGreater(scores[1], 0)
+
+    def test_options_schedule_repeats_last(self) -> None:
+        options = BoxSsoOptions(number_samples=(2, 4))
+        self.assertEqual(options.sample_count(OptimizationPhase.EXPLORATION, 5), 4)
+        self.assertEqual(options.phase_iterations(), (20, 20))
+
+
+class TrimmingTests(unittest.TestCase):
+    def test_orders_map_back_to_full_indices(self) -> None:
+        order = trimming_order(
+            [False, True, True],
+            [0.0, 3.0, 1.0],
+            mode=TrimmingOrderMode.BOTH,
+        )
+        np.testing.assert_array_equal(order, [[2, 1], [1, 2]])
+
+    def test_trim_box_removes_bad_end(self) -> None:
+        samples = np.array([[0.0], [0.5], [1.0]])
+        result, measure = trim_box(
+            samples,
+            np.array([True, True, False]),
+            np.array([2]),
+            Box(np.array([0.0]), np.array([1.0])),
+            slack=0.5,
+        )
+        self.assertAlmostEqual(result.upper[0], 0.75)
+        self.assertAlmostEqual(measure, 0.75)
+
+    def test_component_cut_strategies_are_injectable_and_diagnosed(self) -> None:
+        samples = np.array([[0.0, 0.0], [0.2, 0.2], [1.0, 0.8]])
+        viable = np.array([True, True, False])
+        regions = (
+            PlanarRegion(Box(np.zeros(1), np.ones(1))),
+            PlanarRegion(Box(np.zeros(1), np.ones(1))),
+        )
+        layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+        cost_calls: list[CutDiagnostics] = []
+        choice_calls: list[CutDiagnostics] = []
+
+        def cut_cost(diagnostic: CutDiagnostics) -> tuple[float, ...]:
+            cost_calls.append(diagnostic)
+            return (float(diagnostic.excluded_removed), diagnostic.component_measure)
+
+        def prefer_later_component(diagnostic: CutDiagnostics) -> tuple[float, ...]:
+            choice_calls.append(diagnostic)
+            return (float(diagnostic.component_index),)
+
+        result = trim_components(
+            samples,
+            viable,
+            np.array([2]),
+            regions,
+            layout,
+            cut_cost=cut_cost,
+            component_choice=prefer_later_component,
+        )
+        self.assertTrue(cost_calls)
+        self.assertTrue(choice_calls)
+        self.assertEqual(result.diagnostics[0].component_index, 1)
+        self.assertIsNone(result.cuts[0])
+        self.assertIsNotNone(result.cuts[1])
+
+
+class RegionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.bounds = Box(np.zeros(2), np.ones(2))
+
+    def test_bounding_box_fit_and_growth(self) -> None:
+        region = BoundingBoxRegion.fit(
+            self.bounds,
+            np.array([[0.2, 0.3], [0.7, 0.8], [0.9, 0.1]]),
+            [True, True, False],
+        )
+        classification = region.classify([[0.5, 0.5], [0.9, 0.5]])
+        np.testing.assert_array_equal(classification.is_inside, [True, False])
+        grown = region.expanded(0.2)
+        self.assertIsNotNone(grown.box)
+        assert grown.box is not None
+        np.testing.assert_allclose(grown.box.as_array(), [[0, 0.1], [0.9, 1]])
+
+    def test_convex_hull_membership(self) -> None:
+        points = np.array([[0, 0], [1, 0], [0, 1], [0.2, 0.2]])
+        region = ConvexHullRegion.fit(self.bounds, points, np.ones(4, dtype=bool))
+        classification = region.classify([[0.2, 0.2], [0.8, 0.8]])
+        np.testing.assert_array_equal(classification.is_inside, [True, False])
+
+    def test_planar_and_corner_regions(self) -> None:
+        planar = PlanarRegion(
+            self.bounds,
+            (PlanarCut(np.array([0.5, 0.0]), np.array([1.0, 0.0]), np.ones(2)),),
+        )
+        classification = planar.classify([[0.6, 0.5], [0.4, 0.5]])
+        np.testing.assert_array_equal(classification.is_inside, [True, False])
+        corner = CornerRemovalRegion(
+            self.bounds,
+            (CornerCut(np.array([0.5, 0.5]), np.array([True, True])),),
+        )
+        classification = corner.classify([[0.4, 0.8], [0.8, 0.8]])
+        np.testing.assert_array_equal(classification.is_inside, [True, False])
+
+    def test_candidate_cut_redundancy_pruning(self) -> None:
+        one_dimensional = Box(np.array([0.0]), np.array([1.0]))
+        planar = prune_planar_cuts(
+            (
+                PlanarCut(np.array([0.2]), np.array([1.0]), np.ones(1)),
+                PlanarCut(np.array([0.4]), np.array([1.0]), np.ones(1)),
+                PlanarCut(np.array([0.4]), np.array([2.0]), np.full(1, 2.0)),
+            ),
+            one_dimensional,
+        )
+        self.assertEqual(len(planar), 1)
+        self.assertAlmostEqual(planar[0].threshold, 0.4)
+        corner = prune_corner_cuts(
+            (
+                CornerCut(np.array([0.2, 0.2]), np.array([True, True])),
+                CornerCut(np.array([0.5, 0.5]), np.array([True, True])),
+                CornerCut(np.array([0.5, 0.5]), np.array([False, True])),
+            )
+        )
+        self.assertEqual(len(corner), 2)
+        np.testing.assert_allclose(corner[0].anchor, [0.2, 0.2])
+
+    def test_component_sampling(self) -> None:
+        regions = (BoundingBoxRegion(self.bounds, Box(np.array([0.0, 0.0]), np.array([0.5, 1.0]))),)
+        layout = ComponentLayout((np.array([0, 1]),), 2)
+        result = sample_all_feasible(regions, layout, 30, np.random.default_rng(1))
+        self.assertEqual(result.samples.shape, (30, 2))
+        self.assertTrue(np.all(regions[0].classify(result.samples).is_inside))
+        individual = sample_individual_feasible(regions, layout, 20, np.random.default_rng(2))
+        self.assertEqual(individual.samples.shape, (20, 2))
+        hit_and_run = sample_set_hit_and_run(regions, layout, 15, np.random.default_rng(4))
+        self.assertEqual(hit_and_run.samples.shape, (15, 2))
+        self.assertTrue(np.all(regions[0].classify(hit_and_run.samples).is_inside))
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_box_optimizer_reproducible_and_typed(self) -> None:
+        domain = Box(np.full(2, -1.0), np.ones(2))
+        options = BoxSsoOptions(
+            maximum_exploration_iterations=2,
+            maximum_consolidation_iterations=1,
+            number_samples=200,
+            save_samples=True,
+            save_spaces=True,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        first = optimize_box(
+            CircleEvaluator(),
+            np.zeros(2),
+            domain,
+            options=options,
+            rng=np.random.default_rng(3),
+        )
+        second = optimize_box(
+            CircleEvaluator(),
+            np.zeros(2),
+            domain,
+            options=options,
+            rng=np.random.default_rng(3),
+        )
+        np.testing.assert_allclose(first.candidate_box.as_array(), second.candidate_box.as_array())
+        self.assertEqual(len(first.iterations), 3)
+        self.assertIsNotNone(first.iterations[0].evaluated_samples)
+        metrics = postprocess_box(first)
+        self.assertEqual(metrics.evaluations.shape, (3,))
+
+    def test_component_optimizer_runs(self) -> None:
+        domain = Box(np.full(2, -1.0), np.ones(2))
+        layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+        options = ComponentSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=1,
+            number_samples=80,
+            maximum_padding=100,
+        )
+        result = optimize_components(
+            CircleEvaluator(),
+            np.zeros(2),
+            domain,
+            layout,
+            options=options,
+            rng=np.random.default_rng(5),
+        )
+        self.assertEqual(len(result.candidate_regions), 2)
+        self.assertEqual(len(result.iterations), 2)
+
+    def test_multifidelity_substitution(self) -> None:
+        low = CircleEvaluator()
+
+        class High:
+            def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+                return DesignEvaluation(
+                    np.full((samples.shape[0], 1), -2.0),
+                    np.empty((samples.shape[0], 0)),
+                )
+
+        evaluator = MultiFidelityEvaluator(
+            low, High(), lambda result: result.performance_deficit[:, 0] > 0
+        )
+        output = evaluator.evaluate(np.array([[0.0, 0.0], [1.0, 1.0]]))
+        np.testing.assert_allclose(output.performance_deficit[:, 0], [-0.5, -2.0])
+
+    def test_multifidelity_decision_receives_design_sample(self) -> None:
+        """The decision callable sees the design sample.
+
+        The second row is selected from the design coordinate alone, which the
+        single-argument contract cannot express.
+        """
+
+        class Fixed:
+            def __init__(self, offset: float) -> None:
+                self.offset = offset
+
+            def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+                return DesignEvaluation(
+                    samples[:, :1] + self.offset,
+                    -samples[:, :1] - self.offset,
+                )
+
+        seen: dict[str, np.ndarray] = {}
+
+        def decision(samples: np.ndarray, evaluation: DesignEvaluation) -> np.ndarray:
+            seen["samples"] = samples
+            return np.asarray(samples[:, 0] > 1.0, dtype=bool)
+
+        design_sample = np.array([[0.0], [2.0]])
+        output = MultiFidelityEvaluator(Fixed(0.0), Fixed(10.0), decision).evaluate(design_sample)
+        np.testing.assert_allclose(output.performance_deficit, [[0.0], [12.0]])
+        np.testing.assert_allclose(output.physical_feasibility_deficit, [[0.0], [-12.0]])
+        assert isinstance(output.metadata, MultiFidelityOutput)
+        np.testing.assert_array_equal(output.metadata.is_uncertain, [False, True])
+        np.testing.assert_allclose(seen["samples"], design_sample)
+
+        legacy = MultiFidelityEvaluator(
+            Fixed(0.0),
+            Fixed(10.0),
+            lambda evaluation: np.asarray(evaluation.performance_deficit[:, 0] > 1.0, dtype=bool),
+        ).evaluate(design_sample)
+        np.testing.assert_allclose(legacy.performance_deficit, [[0.0], [12.0]])
+
+        def configurable_legacy_decision(
+            evaluation: DesignEvaluation, threshold: float = 1.0
+        ) -> np.ndarray:
+            return np.asarray(evaluation.performance_deficit[:, 0] > threshold, dtype=bool)
+
+        configurable_legacy = MultiFidelityEvaluator(
+            Fixed(0.0),
+            Fixed(10.0),
+            configurable_legacy_decision,
+        ).evaluate(design_sample)
+        np.testing.assert_allclose(configurable_legacy.performance_deficit, [[0.0], [12.0]])
+
+        variadic = MultiFidelityEvaluator(
+            Fixed(0.0),
+            Fixed(10.0),
+            lambda *arguments: np.asarray(arguments[0][:, 0] > 1.0, dtype=bool),
+        ).evaluate(design_sample)
+        np.testing.assert_allclose(variadic.performance_deficit, [[0.0], [12.0]])
+
+    def test_multifidelity_threshold_weights_and_independent_bounds(self) -> None:
+        """Threshold decisions honor weights and one-sided bound overrides."""
+
+        evaluation = DesignEvaluation(
+            np.array([[0.1, 0.1], [-0.3, -0.3], [0.8, 0.8]]),
+            np.array([[-2.0], [0.0], [2.0]]),
+        )
+        unweighted = score_threshold_decision(evaluation, performance_threshold=0.2)
+        weighted = score_threshold_decision(
+            evaluation,
+            performance_threshold=0.2,
+            performance_deficit_weight=[10.0, 1.0],
+        )
+        one_sided = score_threshold_decision(
+            evaluation,
+            physical_lower_threshold=-0.1,
+            physical_upper_threshold=0.1,
+        )
+        np.testing.assert_array_equal(unweighted, [True, False, False])
+        np.testing.assert_array_equal(weighted, [False, False, False])
+        np.testing.assert_array_equal(one_sided, [False, True, False])
+
+    def test_multifidelity_threshold_rejects_invalid_contracts(self) -> None:
+        """Negative, reversed, missing-column, and mis-sized options fail early."""
+
+        evaluation = DesignEvaluation(np.zeros((2, 1)), np.empty((2, 0)))
+        with self.assertRaisesRegex(ValueError, "nonnegative"):
+            score_threshold_decision(evaluation, performance_threshold=-1.0)
+        with self.assertRaisesRegex(ValueError, "must not exceed"):
+            score_threshold_decision(evaluation, performance_threshold=(2.0, 1.0))
+        with self.assertRaisesRegex(ValueError, "at least one deficit"):
+            score_threshold_decision(evaluation, physical_threshold=0.1)
+        with self.assertRaisesRegex(ValueError, "weights"):
+            score_threshold_decision(
+                evaluation,
+                performance_threshold=0.1,
+                performance_deficit_weight=[1.0, 2.0],
+            )
+
+    def test_compensation_orders_and_optimizes_b_space(self) -> None:
+        class FullEvaluator:
+            def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+                target = samples[:, 0] + samples[:, 1] - 1.0
+                performance = np.abs(target)[:, None] - 1e-8
+                physical = (samples[:, 1] - 1.0)[:, None]
+                return DesignEvaluation(performance, physical, samples.copy())
+
+        calls: list[np.ndarray] = []
+
+        def optimizer(
+            evaluate_b_space: Callable[[NDArray[np.float64]], DesignEvaluation],
+            initial_design: NDArray[np.float64],
+            lower_bound: NDArray[np.float64],
+            upper_bound: NDArray[np.float64],
+        ) -> CompensationOptimizationStep:
+            del initial_design, lower_bound, upper_bound
+            calls.append(np.array([1.0]))
+            evaluation = evaluate_b_space(np.array([1.0]))
+            _, score = deficit_to_label_score(evaluation.performance_deficit)
+            return CompensationOptimizationStep(np.array([1.0]), evaluation, float(score[0]), "ok")
+
+        evaluator = CompensationEvaluator(
+            FullEvaluator(),
+            np.array([True, False]),
+            np.array([0.0, 0.0]),
+            np.array([1.0, 1.0]),
+            b_space_initial_design=np.array([0.0]),
+            optimizer=optimizer,
+            use_b_space_center=False,
+            skip_optimization_if_feasible=False,
+            maximum_optimizations=1,
+            append_new_closest=True,
+            save_a_space_path_order=True,
+            save_a_space_path_distance=True,
+            save_b_space_optimal=True,
+            save_performance_score_optimal=True,
+            save_optimization_method_output=True,
+            save_base_evaluator_output_optimization=True,
+            save_base_evaluator_output_optimal=True,
+            save_number_initial_evaluations=True,
+        )
+        result = evaluator.evaluate(np.array([[0.0], [0.5]]))
+        self.assertEqual(result.performance_deficit.shape, (2, 1))
+        self.assertEqual(len(calls), 2)
+        self.assertIsInstance(result.metadata, CompensationEvaluationOutput)
+        assert isinstance(result.metadata, CompensationEvaluationOutput)
+        self.assertEqual(result.metadata.samples[0].optimizer_outputs, ("ok",))
+        np.testing.assert_array_equal(result.metadata.a_space_path_order, [0, 1])
+        self.assertEqual(result.metadata.b_space_optimal.shape, (2, 1))
+        self.assertEqual(result.metadata.performance_score_optimal.shape, (2,))
+        self.assertEqual(result.metadata.number_initial_evaluations.shape, (2,))
+        self.assertEqual(len(result.metadata.base_evaluator_output_optimal), 2)
+        self.assertIsNotNone(evaluator.precomputed_optimal_sample)
+        assert evaluator.precomputed_optimal_sample is not None
+        self.assertEqual(evaluator.precomputed_optimal_sample.shape, (1, 2))
+
+    def test_compensation_full_space_requires_opt_in(self) -> None:
+        evaluator = CompensationEvaluator(
+            CircleEvaluator(),
+            np.array([True, False]),
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+        )
+        with self.assertRaises(ValueError):
+            evaluator.evaluate(np.zeros((1, 2)))
+
+    def test_compensation_binds_optimizer_options(self) -> None:
+        """Optimizer keyword options are explicit and preserved in the rich trace."""
+
+        class FullEvaluator:
+            def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+                return DesignEvaluation(
+                    (samples[:, 1] - 0.25)[:, None],
+                    np.empty((samples.shape[0], 0)),
+                    samples.copy(),
+                )
+
+        calls: list[int] = []
+
+        def optimizer(
+            evaluate_b_space: Callable[[NDArray[np.float64]], DesignEvaluation],
+            initial_design: NDArray[np.float64],
+            lower_bound: NDArray[np.float64],
+            upper_bound: NDArray[np.float64],
+            *,
+            marker: int,
+        ) -> CompensationOptimizationStep:
+            del initial_design, lower_bound, upper_bound
+            calls.append(marker)
+            design = np.array([0.25])
+            evaluated = evaluate_b_space(design)
+            return CompensationOptimizationStep(design, evaluated, -0.0, marker)
+
+        evaluator = CompensationEvaluator(
+            FullEvaluator(),
+            np.array([True, False]),
+            np.zeros(2),
+            np.ones(2),
+            b_space_initial_design=np.array([0.8]),
+            optimizer=optimizer,
+            optimizer_options={"marker": 31},
+            use_b_space_center=False,
+            skip_optimization_if_feasible=False,
+            maximum_optimizations=1,
+            save_optimization_method_output=True,
+        )
+        result = evaluator.evaluate(np.array([[0.5]]))
+        self.assertEqual(calls, [31])
+        assert isinstance(result.metadata, CompensationEvaluationOutput)
+        self.assertEqual(result.metadata.samples[0].optimizer_outputs, (31,))
+
+    def test_compensation_retention_controls_absent_and_empty_metadata(self) -> None:
+        """Disabled data is ``None`` and enabled empty-batch data keeps its shape."""
+
+        evaluator = CompensationEvaluator(
+            CircleEvaluator(),
+            np.array([True, False]),
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+        )
+        result = evaluator.evaluate(np.zeros((0, 1)))
+        assert isinstance(result.metadata, CompensationEvaluationOutput)
+        self.assertIsNone(result.metadata.a_space_path_order)
+        self.assertIsNone(result.metadata.b_space_optimal)
+        self.assertIsNone(result.metadata.number_initial_evaluations)
+        self.assertEqual(result.metadata.samples, ())
+
+        retained = CompensationEvaluator(
+            CircleEvaluator(),
+            np.array([True, False]),
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+            save_a_space_path_order=True,
+            save_b_space_optimal=True,
+            save_optimization_method_output=True,
+            save_number_initial_evaluations=True,
+        ).evaluate(np.zeros((0, 1)))
+        assert isinstance(retained.metadata, CompensationEvaluationOutput)
+        self.assertEqual(retained.metadata.a_space_path_order.shape, (0,))
+        self.assertEqual(retained.metadata.b_space_optimal.shape, (0, 1))
+        self.assertEqual(retained.metadata.optimization_method_output, ())
+        self.assertEqual(retained.metadata.number_initial_evaluations.shape, (0,))
+
+        one_field = CompensationEvaluator(
+            CircleEvaluator(),
+            np.array([True, False]),
+            np.array([-1.0, -1.0]),
+            np.array([1.0, 1.0]),
+            save_b_space_optimal=True,
+        ).evaluate(np.array([[0.0]]))
+        assert isinstance(one_field.metadata, CompensationEvaluationOutput)
+        np.testing.assert_allclose(one_field.metadata.b_space_optimal, [[0.0]])
+        self.assertIsNone(one_field.metadata.performance_score_optimal)
+        self.assertIsNone(one_field.metadata.optimization_method_output)
+        self.assertIsNone(one_field.metadata.base_evaluator_output_optimal)
+        self.assertIsNone(one_field.metadata.number_initial_evaluations)
+
+    def test_compensation_path_search_honors_passes_and_distance_options(self) -> None:
+        """Multiple starting-point passes reduce the worst path segment."""
+
+        from designopt.sso.evaluation import _minimum_distance_path
+
+        samples = np.array([[8.0, 7.0], [9.0, 1.0], [8.0, 0.0], [5.0, 2.0], [2.0, 6.0]])
+        one_order, one_distance = _minimum_distance_path(
+            samples,
+            number_initial_points=1,
+            normalize_dimensions=False,
+        )
+        all_order, all_distance = _minimum_distance_path(
+            samples,
+            number_initial_points=None,
+            normalize_dimensions=False,
+            metric="minkowski",
+            distance_options={"p": 2.0},
+        )
+        np.testing.assert_array_equal(one_order, [0, 3, 2, 1, 4])
+        np.testing.assert_array_equal(all_order, [1, 2, 3, 4, 0])
+        self.assertLess(np.max(all_distance), np.max(one_distance))
+
+
+class UtilityTests(unittest.TestCase):
+    def test_batch_csv_exact_id_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "batch.csv"
+            path.write_text("ID,ReferenceID,seed,grid\na,r,3,true\n", encoding="utf-8")
+            cases = read_batch_cases(path)
+        self.assertEqual(cases, (BatchCase("a", "r", {"seed": 3, "grid": True}),))
+
+    def test_headless_xray_and_plot(self) -> None:
+        domain = XRayDomain(
+            CircleEvaluator(),
+            (
+                DesignVariable("x", -1, 1, -0.2, 0.2),
+                DesignVariable("y", -1, 1, -0.2, 0.2),
+            ),
+            (QuantityOfInterest("radius", upper=0.5),),
+            desired_pairs=((0, 1),),
+        )
+        session = XRaySession(domain)
+        projections = session.evaluate_projections(number_samples=20, rng=np.random.default_rng(1))
+        self.assertEqual(projections[0].samples.shape, (20, 2))
+        figure, axes = plt.subplots()
+        artist = plot_box(axes, domain.solution_box)
+        self.assertIsNotNone(artist)
+        plt.close(figure)
+
+    def _xray_session(self) -> XRaySession:
+        domain = XRayDomain(
+            CircleEvaluator(),
+            (
+                DesignVariable("x", -1, 1, -0.2, 0.2),
+                DesignVariable("y", -1, 1, -0.2, 0.2),
+            ),
+            (QuantityOfInterest("radius", upper=0.5),),
+            desired_pairs=((0, 1),),
+        )
+        return XRaySession(domain)
+
+    def test_export_npz_contains_requirement_violated_and_evaluation_data(self) -> None:
+        session = self._xray_session()
+        session.evaluate_projections(number_samples=25, rng=np.random.default_rng(2))
+        with tempfile.TemporaryDirectory() as directory:
+            path = session.export_npz(Path(directory) / "data.npz")
+            with np.load(path) as archive:
+                keys = set(archive.files)
+                self.assertIn("projection_0_requirement_violated", keys)
+                self.assertIn("projection_0_performance_deficit", keys)
+                self.assertIn("design_variable_names", keys)
+                self.assertIn("qoi_names", keys)
+                np.testing.assert_array_equal(
+                    archive["design_variable_names"], np.array(["x", "y"])
+                )
+                self.assertEqual(archive["projection_0_requirement_violated"].shape, (25,))
+                self.assertEqual(archive["projection_0_performance_deficit"].shape, (25, 1))
+
+    def test_export_npz_contains_optimization_data_after_optimize(self) -> None:
+        session = self._xray_session()
+        options = BoxSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=1,
+            number_samples=40,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        session.optimize(options=options, rng=np.random.default_rng(4))
+        with tempfile.TemporaryDirectory() as directory:
+            path = session.export_npz(Path(directory) / "data.npz")
+            with np.load(path) as archive:
+                self.assertIn("optimization_candidate_box", archive.files)
+                self.assertGreater(int(archive["optimization_number_iterations"]), 0)
+                self.assertIn("optimization_phase", archive.files)
+                self.assertIn("optimization_purity", archive.files)
+
+    def test_export_results_table_writes_csv_with_classification(self) -> None:
+        session = self._xray_session()
+        projections = session.evaluate_projections(number_samples=15, rng=np.random.default_rng(5))
+        with tempfile.TemporaryDirectory() as directory:
+            path = session.export_results_table(Path(directory) / "results.csv")
+            with path.open(encoding="utf-8") as stream:
+                rows = list(csv.reader(stream))
+        header, body = rows[0], rows[1:]
+        self.assertEqual(header, ["x", "y", "deficit_radius", "classification"])
+        self.assertEqual(len(body), 15)
+        expected_classification = [
+            "Good" if is_good else "Bad" for is_good in projections[0].is_good
+        ]
+        self.assertEqual([row[-1] for row in body], expected_classification)
+        self.assertTrue(set(row[-1] for row in body) <= {"Good", "Bad"})
+
+    def test_export_results_table_requires_evaluated_projections(self) -> None:
+        session = self._xray_session()
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(RuntimeError):
+            session.export_results_table(Path(directory) / "results.csv")
+
+
+if __name__ == "__main__":
+    unittest.main()

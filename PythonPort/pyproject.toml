@@ -1,11 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
 [project]
-name = "designopt-workspace"
+name = "designopt"
 version = "0.1.0.dev0"
-description = "Development workspace for the DesignOpt engineering optimization package family"
+description = "Engineering optimization algorithms and applications"
+readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
-    "designopt",
+    "matplotlib>=3.8,<4",
+    "numpy>=1.26,<3",
+    "scikit-learn>=1.4,<2",
+    "scipy>=1.11,<2",
 ]
+
+[project.optional-dependencies]
+io = ["openpyxl>=3.1,<4"]
+colors = ["cmocean>=4,<5"]
+all = ["openpyxl>=3.1,<4", "cmocean>=4,<5"]
 
 [dependency-groups]
 dev = [
@@ -23,19 +39,14 @@ docs = [
     "mkdocstrings[python]>=0.27,<1",
 ]
 
-[tool.uv]
-package = false
+[tool.hatch.build.targets.wheel]
+packages = ["src/designopt"]
 
 [tool.uv.workspace]
-members = ["packages/*", "apps/*", "examples"]
+members = ["apps/*", "examples"]
 
 [tool.uv.sources]
 designopt = { workspace = true }
-designopt-core = { workspace = true }
-designopt-point = { workspace = true }
-designopt-surrogate = { workspace = true }
-designopt-sso = { workspace = true }
-designopt-truss = { workspace = true }
 designopt-xray = { workspace = true }
 
 [tool.pytest.ini_options]
@@ -72,20 +83,12 @@ strict = true
 warn_unreachable = true
 explicit_package_bases = true
 mypy_path = [
-    "packages/designopt-core/src",
-    "packages/designopt-point/src",
-    "packages/designopt-surrogate/src",
-    "packages/designopt-sso/src",
-    "packages/designopt-truss/src",
+    "src",
     "apps/designopt-xray/src",
     "examples",
 ]
 files = [
-    "packages/designopt-core/src",
-    "packages/designopt-point/src",
-    "packages/designopt-surrogate/src",
-    "packages/designopt-sso/src",
-    "packages/designopt-truss/src",
+    "src",
     "apps/designopt-xray/src",
     "examples/*.py",
     "examples/tutorials/*.py",
@@ -157,10 +160,10 @@ source_modules = ["designopt.surrogate"]
 forbidden_modules = ["designopt.point", "designopt.sso", "designopt.truss"]
 
 [[tool.importlinter.contracts]]
-name = "SSO does not depend on surrogate or truss implementations"
+name = "SSO depends only on core"
 type = "forbidden"
 source_modules = ["designopt.sso"]
-forbidden_modules = ["designopt.surrogate", "designopt.truss"]
+forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.truss"]
 
 [[tool.importlinter.contracts]]
 name = "Truss is independent of upper layers"

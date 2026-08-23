@@ -3,57 +3,65 @@
 This directory holds the idiomatic, sample-major Python implementation of
 DesignOpt: one design per row and one variable per column.
 
-The project is a `uv` monorepo of independently buildable distributions sharing
-the PEP 420 namespace `designopt`:
+The repository is a `uv` monorepo with two publishable distributions:
 
-| Distribution | Import namespace | Responsibility |
+| Distribution | Import namespaces | Responsibility |
 | --- | --- | --- |
-| `designopt` | *(none; metadata only)* | convenience installation of the complete package family and all supported optional dependencies |
-| `designopt-core` | `designopt.core` | protocols, evaluation, mappings, sampling, geometry, numerics, I/O, and common plotting |
-| `designopt-point` | `designopt.point` | inspectable point, population, constrained, and Bayesian optimization |
-| `designopt-surrogate` | `designopt.surrogate` | surrogate models, validation, and active learning |
-| `designopt-sso` | `designopt.sso` | box/component solution-space optimization, product families, batch analysis, and the X-Ray engine |
-| `designopt-truss` | `designopt.truss` | sparse truss analysis, plots, and reusable parametric models |
-| `designopt-xray` | `designopt.xray` | interactive Matplotlib X-Ray application and console command |
+| `designopt` | `designopt.core`, `designopt.point`, `designopt.surrogate`, `designopt.sso`, `designopt.truss` | the complete reusable optimization library |
+| `designopt-xray` | `designopt.xray` | the interactive Matplotlib X-Ray application and console command |
 
-The existing interactive X-Ray controller is isolated in the
-`designopt-xray` application under `apps/`; its reusable state, workbook
-parser, and computation engine stay in `designopt.sso.xray`. The application
-keeps the completed Matplotlib implementation while preserving the engine/UI
-boundary proposed for a later standalone app.
+The five library modules are deliberately strong internal boundaries, not
+separate PyPI projects. They are built, installed, and versioned together in
+one `designopt` wheel. Import-linter contracts keep their dependency graph
+acyclic and prevent accidental coupling.
 
-`examples/` is a workspace member, while `docs/` is
-development-only. Each library package has its own metadata, tests,
-license, notice, README, and changelog so it can be split without reorganizing
-its source.
+The X-Ray controller remains a separate application because it is a user-facing
+program with its own entry point and release cadence. Its reusable state,
+workbook parser, and computation engine live in `designopt.sso.xray`; only the
+interactive shell lives in `designopt.xray`.
+
+`examples/` is a development workspace member. `docs/` is
+development-only and is not published.
 
 ## Installation
 
-Python 3.12 or newer is required. From this directory, install the complete
-development workspace with:
+Python 3.12 or newer is required. A library user installs DesignOpt with:
+
+```shell
+pip install designopt
+```
+
+The standard install includes NumPy, SciPy, Matplotlib, and scikit-learn. Two
+optional feature groups are available:
+
+```shell
+pip install "designopt[io]"       # Excel workbook support via openpyxl
+pip install "designopt[colors]"   # cmocean palettes
+pip install "designopt[all]"      # every supported optional dependency
+```
+
+Install the interactive application separately:
+
+```shell
+pip install designopt-xray
+```
+
+`designopt-xray` depends on `designopt[io]`, so that command also installs the
+library and workbook support. From a repository checkout, install the complete
+locked development workspace with:
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
 ```
 
-Library users can install only what they need, for example:
+The name passed to `pip` is a distribution name; the name in an `import`
+statement is a Python package name. Distribution names conventionally use
+hyphens, while Python imports use identifiers and dots. Thus users install
+`designopt-xray` but run `import designopt.xray`.
 
-```shell
-pip install designopt
-pip install designopt-core
-pip install "designopt-sso[io]"
-pip install "designopt-truss[plot]"
-```
-
-The distribution name used by `pip` and the name imported by Python are
-separate metadata choices. Hyphens are conventional in distribution names but
-are not valid in an `import` statement. Every code-bearing distribution in
-this workspace contributes one dotted subtree to the shared PEP 420 namespace
-`designopt.*`, including the `designopt.xray` application. Installing the
-umbrella adds no import package of its own.
-
-During development, normal imports cross package boundaries through the
-installed distributions; source-tree-relative imports are not used.
+There is deliberately no `designopt/__init__.py`. The top level is a PEP 420
+namespace so the separately installed X-Ray wheel can add `designopt.xray`
+beside the modules supplied by the library wheel.
 
 ## Python API conventions
 
@@ -63,16 +71,12 @@ installed distributions; source-tree-relative imports are not used.
   argument is optional, omitting it draws a fresh unseeded generator; the only
   documented exception is
   `designopt.surrogate.validation.cross_validation`, whose fold partition falls
-  back to `CROSS_VALIDATION_PARTITION_SEED` so reported fold metrics stay
-  reproducible.
-- Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and the array
-  coercion helpers live in `designopt.core.arrays`; integer arrays are always
-  `numpy.int64`.
+  back to `CROSS_VALIDATION_PARTITION_SEED` so reported metrics are reproducible.
+- Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and coercion
+  helpers live in `designopt.core.arrays`; integer arrays use `numpy.int64`.
 - Public APIs use typed dataclasses and protocols.
-- Missing or unprocessed data remains `None`; it is not converted to numeric zero.
-- Module, class, and option names follow Python conventions. The one deliberate
-  exception is the solver dispatch of `designopt.point.solve`, which also accepts
-  the names of the `optimization_*_wrapper` functions; see
+- Missing or unprocessed data remains `None`; it is not converted to zero.
+- Names are Python-native. `designopt.point.solve` dispatches solvers by name; see
   [docs/point-optimization.md](docs/point-optimization.md).
 
 For example:
@@ -83,22 +87,35 @@ from designopt.point import Bounds, OptimizationProblem, solve
 from designopt.sso import BoxSsoOptions, optimize_box
 ```
 
-## Local verification without hosted CI
+## Internal boundaries
 
-The Python workspace is verified with scripts run
-from a local checkout. It does not use GitHub Actions or GitLab CI. Prepare the
-locked development environment once with:
+The library ships as one artifact, but its source remains divided by domain:
+
+- `designopt.core` owns shared protocols and foundations.
+- `designopt.point`, `designopt.surrogate`, `designopt.sso`, and
+  `designopt.truss` may depend on core but not on one another.
+- No library module imports the X-Ray application.
+- The application may use SSO and core, but not the unrelated point,
+  surrogate, or truss modules.
+
+These are executable rules in `pyproject.toml`, checked by import-linter and by
+the repository quality tests. This keeps later extraction possible without
+making ordinary users manage several packages today.
+
+## Local verification
+
+The Python workspace uses local verification scripts rather than hosted CI.
+Prepare the locked environment once:
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
 ```
 
-During development, run the complete test suite or pass one or more
-PythonPort-relative test paths:
+Run all tests or a focused internal-module suite:
 
 ```shell
 uv run python run_all_tests.py
-uv run python run_all_tests.py packages/designopt-core/tests
+uv run python run_all_tests.py tests/core
 ```
 
 Create the local equivalents of hosted test artifacts with:
@@ -107,57 +124,38 @@ Create the local equivalents of hosted test artifacts with:
 uv run python run_local_quality_checks.py
 ```
 
-This command enforces both the combined coverage threshold
-(`[tool.coverage.report] fail_under`) and the branch-only coverage floor
-(`[tool.designopt.coverage] branch_fail_under`) configured in
-`pyproject.toml`, and writes:
+This enforces the configured combined and branch-coverage floors and writes
+JUnit, XML coverage, and HTML coverage artifacts below `artifacts/`.
 
-- `artifacts/test-results.xml`
-- `artifacts/coverage.xml`
-- `artifacts/coverage/index.html`
-
-Before a release or important handoff, run the composed local gate:
+Before a release or important handoff, run:
 
 ```shell
 uv run python run_pre_release_checks.py
 ```
 
-It checks each distribution's independent release metadata, the lock file, Ruff (lint and
-format), strict mypy across production packages/apps and executable examples,
-package dependency contracts, strict documentation (via the isolated `docs`
-Nox session), each
-distribution in dependency isolation, built-wheel imports, the complete test
-suite, and branch coverage. Results and environment information are saved in
-`artifacts/pre-release/pre-release-report.json`; JUnit and coverage artifacts
-are written beside that report. The report is also updated after a failed
-stage, so a local failure remains diagnosable.
+The composed gate checks release metadata, the lockfile, Ruff, strict mypy,
+internal dependency contracts, documentation,
+isolated installs, built-wheel imports, tests, and coverage. Individual Nox
+sessions remain available, including `isolated`, `package`, `lint`, `types`,
+and `docs`.
 
-Pass `--test-paths` to restrict the final test stage, `--skip-stage NAME`
-(repeatably) to skip named stages during iteration, and `--fail-on-skips` to
-fail the gate if any collected test is skipped.
+## Versions and releases
 
-Individual isolated checks remain available as Nox sessions, for example
-`uv run nox -s isolated`, `uv run nox -s package`, and
-`uv run nox -s lint types docs`.
-
-Each distribution has its own version and changelog. Prepare one version bump
-without publishing it by previewing and then applying the release helper:
+All five reusable library modules share the `designopt` version because they
+ship in the same artifact. `designopt-xray` has an independent version because
+it is a separate distribution. Prepare metadata locally with:
 
 ```shell
-uv run python prepare_release.py designopt-core 0.2.0.dev0 --dry-run
-uv run python prepare_release.py designopt-core 0.2.0.dev0
+uv run python prepare_release.py designopt 0.2.0.dev0 --dry-run
+uv run python prepare_release.py designopt 0.2.0.dev0
 ```
 
-For a non-development version, the helper moves that distribution's pending
-changelog entries under a dated version heading. It also refreshes `uv.lock`,
-but it never builds, tags, or uploads a release. See
-[the distribution and release guide](docs/releasing.md) for the complete model.
-
-Deterministic behavior is checked with tolerances. Stochastic behavior is
-checked through invariants, reproducibility with explicit seeds, and
-statistical properties.
+Use `designopt-xray` instead when preparing the app. The helper updates only
+the selected distribution's version and release notes, refreshes `uv.lock`,
+and updates `CITATION.cff` for a `designopt` release. It never builds, tags,
+pushes, or publishes.
 
 See [the architecture guide](docs/architecture.md) and
 [the distribution and release guide](docs/releasing.md) for details.
 
-Library packages and examples are licensed under MIT OR Apache-2.0.
+The library, the application, and the examples are licensed under MIT OR Apache-2.0.

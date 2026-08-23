@@ -11,6 +11,8 @@ from collections.abc import Callable
 from typing import cast
 
 import numpy as np
+from numpy.testing import assert_allclose, assert_array_equal
+
 from designopt.core import (
     CallableMapping,
     CallableMappingOutput,
@@ -26,7 +28,6 @@ from designopt.sso import (
     MeasureDeficitOptions,
 )
 from designopt.surrogate import LinearSurrogate, Prediction
-from numpy.testing import assert_allclose, assert_array_equal
 
 
 class MappingEvaluatorBehaviorTests(unittest.TestCase):
@@ -181,7 +182,7 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         assert_array_equal(transformed.component_indices[1], [1])
         self.assertEqual(transformed.component_indices[2].size, 0)
 
-    def test_continuous_mapping_setup_expands_stencils_and_components(self) -> None:
+    def test_continuous_mapping_setup_expands_nodes_and_components(self) -> None:
         """Design-space construction returns transformed data and callable functions."""
 
         def response(functional_sample: object) -> np.ndarray:
@@ -196,7 +197,7 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
             [[0.0, 10.0], [1.0, 20.0]],
             [[-1.0, 2.0], [1.0, 4.0]],
             [0.0, 3.0],
-            number_of_stencils=[2, 1],
+            number_of_free_interpolation_nodes=[2, 1],
             component_indices=([0, 1], [1]),
         )
         assert_allclose(setup.functional_bounds, [[-1.0, -1.0, 2.0], [1.0, 1.0, 4.0]])
@@ -206,6 +207,24 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         result = setup.mapping.response(np.array([[0.0, 2.0, 3.0]]))
         assert result.performance is not None
         assert_allclose(result.performance, [[1.0, 3.0]])
+
+        legacy_setup = ContinuousVariableMapping.from_design_spaces(
+            response,
+            [[0.0, 10.0], [1.0, 20.0]],
+            [[-1.0, 2.0], [1.0, 4.0]],
+            [0.0, 3.0],
+            number_of_stencils=[2, 1],
+        )
+        assert_allclose(legacy_setup.mapping.parameter_points[0], [0.0, 1.0])
+        with self.assertRaisesRegex(ValueError, "specify either"):
+            ContinuousVariableMapping.from_design_spaces(
+                response,
+                [[0.0, 10.0], [1.0, 20.0]],
+                [[-1.0, 2.0], [1.0, 4.0]],
+                [0.0, 3.0],
+                number_of_free_interpolation_nodes=[2, 1],
+                number_of_stencils=[2, 1],
+            )
 
 
 if __name__ == "__main__":

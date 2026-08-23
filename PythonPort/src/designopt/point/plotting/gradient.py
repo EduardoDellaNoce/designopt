@@ -1,0 +1,508 @@
+"""Gradient-step and line-search progress animations.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.artist import Artist
+
+from designopt.point.results import (
+    OptimizationResult,
+)
+
+from .animation import plot_create_gif_video_slider
+from .base import (
+    AnimationController,
+    AnimationOptions,
+    PlotOptions,
+    PlotResult,
+    ProgressStyleOptions,
+    SliderOptions,
+    _artist_options,
+    _finalize_plot,
+    _finite_limits,
+    _gradient_iterations,
+    _label_spatial_axis,
+    _objective_grid,
+    _plot_spatial_line,
+    _set_grid,
+    _set_spatial_limits,
+    _set_spatial_line,
+    _spatial_quiver,
+    _variable_names,
+)
+
+
+def plot_point_gradient_progress(
+    result: OptimizationResult,
+    *,
+    optimization_method: str = "Conjugate gradient",
+    design_variable_names: tuple[str, ...] | None = None,
+    arrow_scale: float = 0.01,
+    show_contour: bool = True,
+    contour_levels: int | Sequence[float] = 10,
+    contour_resolution: int = 100,
+    contour_use_design_space_limits: bool = True,
+    use_design_space_as_axis_limits: bool = True,
+    style_options: ProgressStyleOptions | None = None,
+    animate: bool = False,
+    animation_options: AnimationOptions | None = None,
+    slider_options: SliderOptions | None = None,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult | AnimationController:
+    """Plot gradient/search vectors and the complete accepted spatial path.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Two- or three-variable local result containing ``GradientIteration``
+        gradients, search directions, and accepted points.
+    optimization_method : str
+        Solver method name forwarded to the backend.
+    design_variable_names : tuple[str, ...] | None
+        Labels for the plotted design coordinates.
+    arrow_scale : float
+        Multiplicative scale applied to plotted gradient arrows.
+    show_contour : bool
+        Whether to draw the objective contour background.
+    contour_levels : int | Sequence[float]
+        Number or locations of contour levels to draw.
+    contour_resolution : int
+        Number of grid samples per plotted design dimension.
+    contour_use_design_space_limits : bool
+        Evaluate contours over problem bounds instead of history limits.
+    use_design_space_as_axis_limits : bool
+        Use problem bounds instead of observed data to set axis limits.
+    style_options : ProgressStyleOptions | None
+        Overrides for contours, paths, points, gradient arrows, and search arrows.
+    animate : bool
+        Whether to return an animated rather than static rendering.
+    animation_options : AnimationOptions | None
+        Frame rate, repeat, initial-frame, export, and pause controls when animated.
+    slider_options : SliderOptions | None
+        Interactive slider visibility, placement, labeling, and initial frame.
+    plot_options : PlotOptions | None
+        Static grid, title, figure-size, save, and close controls.
+
+    Returns
+    -------
+    PlotResult | AnimationController
+        Static iteration/detail and accepted-path axes, or a controller stepping
+        through gradient and search-direction vectors.
+
+    """
+
+    gradient_steps = _gradient_iterations(result)
+    if not gradient_steps:
+        raise ValueError("result has no gradient iterations.")
+    dimension = result.problem.bounds.dimension
+    if dimension not in (2, 3):
+        raise ValueError("gradient progress requires two or three variables.")
+    if not np.isfinite(arrow_scale):
+        raise ValueError("arrow_scale must be finite.")
+    names = _variable_names(dimension, design_variable_names)
+    styles = style_options or ProgressStyleOptions()
+    figure = plt.figure(figsize=(11.0, 5.0))
+    iteration_axis = figure.add_subplot(121, projection="3d" if dimension == 3 else None)
+    progress_axis = figure.add_subplot(122, projection="3d" if dimension == 3 else None)
+    axes = (iteration_axis, progress_axis)
+    if show_contour and dimension == 2:
+        x_grid, y_grid, objective_grid = _objective_grid(
+            result,
+            0,
+            1,
+            resolution=contour_resolution,
+            use_design_space_limits=contour_use_design_space_limits,
+        )
+        for axis in axes:
+            axis.contour(
+                x_grid,
+                y_grid,
+                objective_grid,
+                levels=contour_levels,
+                **_artist_options({}, styles.contour),
+            )
+    for axis in axes:
+        _label_spatial_axis(axis, names)
+        if use_design_space_as_axis_limits:
+            _set_spatial_limits(axis, result)
+        _set_grid(axis, True)
+
+    empty = np.empty((0, dimension), dtype=np.float64)
+    previous_point = _plot_spatial_line(
+        iteration_axis,
+        empty,
+        _artist_options(
+            {
+                "marker": "o",
+                "markersize": 10.0,
+                "markerfacecolor": "0.5",
+                "markeredgecolor": "0.5",
+                "linestyle": "none",
+                "label": "Previous point",
+            },
+            styles.intermediate_point,
+        ),
+    )
+    current_point = _plot_spatial_line(
+        iteration_axis,
+        empty,
+        _artist_options(
+            {
+                "marker": "o",
+                "markersize": 10.0,
+                "markerfacecolor": "black",
+                "markeredgecolor": "black",
+                "linestyle": "none",
+                "label": "Current point",
+            },
+            styles.optimum_candidate,
+        ),
+    )
+    final_point = _plot_spatial_line(
+        iteration_axis,
+        empty,
+        _artist_options(
+            {
+                "marker": "o",
+                "markersize": 10.0,
+                "markerfacecolor": "yellow",
+                "markeredgecolor": "black",
+                "linestyle": "none",
+                "label": "Final point",
+            },
+            styles.final_point,
+        ),
+    )
+    step_line = _plot_spatial_line(
+        iteration_axis,
+        empty,
+        _artist_options(
+            {"color": "black", "linestyle": "--", "linewidth": 2.0, "label": "Step"},
+            styles.path,
+        ),
+    )
+    accepted_path = _plot_spatial_line(
+        progress_axis,
+        empty,
+        _artist_options(
+            {"color": "black", "linestyle": "--", "linewidth": 2.0, "label": "Path"},
+            styles.path,
+        ),
+    )
+    accepted_points = _plot_spatial_line(
+        progress_axis,
+        empty,
+        _artist_options(
+            {
+                "marker": "o",
+                "markersize": 10.0,
+                "markerfacecolor": "black",
+                "markeredgecolor": "black",
+                "linestyle": "none",
+                "label": "Accepted points",
+            },
+            styles.intermediate_point,
+        ),
+    )
+    path = result.point_history
+    initial_point = _plot_spatial_line(
+        progress_axis,
+        path[:1],
+        _artist_options(
+            {
+                "marker": "o",
+                "markersize": 10.0,
+                "markerfacecolor": "tab:green",
+                "markeredgecolor": "tab:green",
+                "linestyle": "none",
+                "label": "Initial point",
+            },
+            styles.initial_point,
+        ),
+    )
+    iteration_axis.legend()
+    progress_axis.legend()
+    vector_artists: list[Artist] = []
+
+    def update(frame: int) -> tuple[Artist, ...]:
+        """Update the artists for the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Point, step, and newly drawn gradient/search-direction artists.
+
+        """
+        for artist in vector_artists:
+            artist.remove()
+        vector_artists.clear()
+        step = gradient_steps[frame]
+        previous = path[frame]
+        current = np.asarray(step.best_x, dtype=np.float64).reshape(-1)
+        _set_spatial_line(previous_point, previous.reshape(1, -1))
+        _set_spatial_line(current_point, current.reshape(1, -1))
+        _set_spatial_line(
+            final_point,
+            current.reshape(1, -1) if frame == len(gradient_steps) - 1 else empty,
+        )
+        _set_spatial_line(step_line, np.vstack((previous, current)))
+        gradient_arrow = _spatial_quiver(
+            iteration_axis,
+            previous,
+            arrow_scale * np.asarray(step.gradient, dtype=np.float64),
+            _artist_options(
+                {"color": "tab:red", "linewidth": 1.5, "label": "Gradient"},
+                styles.gradient_arrow,
+            ),
+        )
+        search_arrow = _spatial_quiver(
+            iteration_axis,
+            previous,
+            arrow_scale * np.asarray(step.search_direction, dtype=np.float64),
+            _artist_options(
+                {"color": "navy", "linewidth": 1.5, "label": "Search direction"},
+                styles.search_direction_arrow,
+            ),
+        )
+        vector_artists.extend((gradient_arrow, search_arrow))
+        revealed = path[: frame + 2]
+        _set_spatial_line(accepted_path, revealed)
+        _set_spatial_line(accepted_points, revealed[1:])
+        iteration_axis.set_title(
+            f"{optimization_method} optimization process - k = {step.iteration}"
+        )
+        progress_axis.set_title(
+            f"{optimization_method} optimization progress - k = {step.iteration}"
+        )
+        return (
+            previous_point,
+            current_point,
+            final_point,
+            step_line,
+            accepted_path,
+            accepted_points,
+            initial_point,
+            *vector_artists,
+        )
+
+    if animate:
+        return plot_create_gif_video_slider(
+            figure,
+            len(gradient_steps),
+            update,
+            animation_options=animation_options,
+            slider_options=slider_options,
+        )
+    update(len(gradient_steps) - 1)
+    figure.tight_layout()
+    return _finalize_plot(PlotResult(figure, axes), plot_options, "gradient_progress.png")
+
+
+def plot_point_line_search_progress(
+    result: OptimizationResult,
+    iteration: int = -1,
+    *,
+    plot_objective_value_along_line: bool = True,
+    objective_value_along_line_discretization: int = 100,
+    pause_between_frames: bool = True,
+    style_options: ProgressStyleOptions | None = None,
+    animate: bool = False,
+    animation_options: AnimationOptions | None = None,
+    slider_options: SliderOptions | None = None,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult | AnimationController:
+    """Plot or animate one complete line-search evaluation trace.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Local result whose ``GradientIteration`` history contains line-search evaluations.
+    iteration : int
+        Zero-based algorithm iteration index.
+    plot_objective_value_along_line : bool
+        Draw a discretized objective curve along the selected search direction.
+    objective_value_along_line_discretization : int
+        Number of curve samples; must be at least two.
+    pause_between_frames : bool
+        Optional delay between interactively displayed frames.
+    style_options : ProgressStyleOptions | None
+        Overrides for objective curve, evaluation categories, and accepted point.
+    animate : bool
+        Whether to return an animated rather than static rendering.
+    animation_options : AnimationOptions | None
+        Frame rate, repeat, initial-frame, export, and pause controls when animated.
+    slider_options : SliderOptions | None
+        Interactive slider visibility, placement, labeling, and initial frame.
+    plot_options : PlotOptions | None
+        Static grid, title, figure-size, save, and close controls.
+
+    Returns
+    -------
+    PlotResult | AnimationController
+        Static trace for the selected line search, or a controller revealing one
+        evaluation and its category per frame.
+
+    """
+
+    gradient_steps = _gradient_iterations(result)
+    if not gradient_steps:
+        raise ValueError("result has no gradient line-search trace.")
+    try:
+        step = gradient_steps[iteration]
+    except IndexError as error:
+        raise IndexError("iteration is outside the gradient history.") from error
+    selected_index = iteration if iteration >= 0 else len(gradient_steps) + iteration
+    if step.line_search is None or not step.line_search.iterations:
+        raise ValueError("selected iteration has no line-search trace.")
+    if (
+        isinstance(objective_value_along_line_discretization, bool)
+        or not isinstance(objective_value_along_line_discretization, (int, np.integer))
+        or objective_value_along_line_discretization < 2
+    ):
+        raise ValueError("objective_value_along_line_discretization must be an integer >= 2.")
+    styles = style_options or ProgressStyleOptions()
+    trace = step.line_search.iterations
+    step_sizes = np.asarray([item.step_size for item in trace], dtype=np.float64)
+    objectives = np.asarray(
+        [np.nan if item.objective is None else item.objective for item in trace],
+        dtype=np.float64,
+    )
+    figure, axis = plt.subplots()
+    maximum_step = max(float(np.max(step_sizes)), float(step.line_search.step_size), 0.0)
+    if plot_objective_value_along_line:
+        current_design = (
+            result.initial_x if selected_index == 0 else gradient_steps[selected_index - 1].best_x
+        )
+        line_steps = np.linspace(0.0, maximum_step, objective_value_along_line_discretization)
+        line_designs = current_design + line_steps[:, None] * step.search_direction
+        line_objectives = np.asarray(
+            result.problem.objective(line_designs), dtype=np.float64
+        ).reshape(-1)
+        if line_objectives.size != line_steps.size or np.any(~np.isfinite(line_objectives)):
+            raise ValueError("objective must return one finite scalar per line sample.")
+        axis.plot(
+            line_steps,
+            line_objectives,
+            **_artist_options(
+                {"color": "tab:blue", "linewidth": 2.0, "label": "Objective along line"},
+                styles.line_search_curve,
+            ),
+        )
+    bracketing = np.asarray(
+        [item.search_type.casefold().startswith("bracket") for item in trace], dtype=bool
+    )
+    sectioning = ~bracketing
+    if sectioning.size:
+        sectioning[-1] = False
+    bracketing[-1] = False
+    accepted = np.zeros(len(trace), dtype=bool)
+    accepted[-1] = True
+    bracketing_artist = axis.scatter(
+        step_sizes[bracketing],
+        objectives[bracketing],
+        label="Bracketing",
+        **_artist_options(
+            {"marker": "o", "s": 36.0, "color": "0.5", "edgecolor": "black"},
+            styles.bracketing_point,
+        ),
+    )
+    sectioning_artist = axis.scatter(
+        step_sizes[sectioning],
+        objectives[sectioning],
+        label="Sectioning",
+        **_artist_options(
+            {"marker": "o", "s": 36.0, "color": "tab:red", "edgecolor": "black"},
+            styles.sectioning_point,
+        ),
+    )
+    accepted_artist = axis.scatter(
+        step_sizes[accepted],
+        objectives[accepted],
+        label="Accepted",
+        **_artist_options(
+            {"marker": "o", "s": 100.0, "color": "yellow", "edgecolor": "black"},
+            styles.accepted_point,
+        ),
+    )
+    evaluation_lines = [
+        axis.axvline(value, color="black", linestyle="--", linewidth=0.8) for value in step_sizes
+    ]
+    accepted_line = axis.axvline(
+        step.line_search.step_size,
+        color="tab:red",
+        linestyle="--",
+        linewidth=2.0,
+        label="Accepted step",
+    )
+    axis.set_xlim(*_finite_limits(0.0, maximum_step))
+    axis.set_xlabel("Step size")
+    axis.set_ylabel("Objective")
+    axis.set_title(f"Iteration {step.iteration} ({trace[-1].search_type})")
+    axis.grid(True)
+    axis.legend()
+    figure.tight_layout()
+    if not animate:
+        return _finalize_plot(PlotResult(figure, (axis,)), plot_options, "line_search_progress.png")
+
+    for artist in (bracketing_artist, sectioning_artist, accepted_artist, *evaluation_lines):
+        artist.set_visible(False)
+    accepted_line.set_visible(False)
+
+    def update(frame: int) -> tuple[Artist, ...]:
+        """Update the artists for the requested animation frame.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Evaluation-category scatters, accepted-step line, and evaluation markers.
+
+        """
+        visible = np.arange(len(trace)) <= frame
+        bracketing_artist.set_offsets(
+            np.column_stack((step_sizes[bracketing & visible], objectives[bracketing & visible]))
+        )
+        sectioning_artist.set_offsets(
+            np.column_stack((step_sizes[sectioning & visible], objectives[sectioning & visible]))
+        )
+        accepted_artist.set_offsets(
+            np.column_stack((step_sizes[accepted & visible], objectives[accepted & visible]))
+        )
+        for index, line in enumerate(evaluation_lines):
+            line.set_visible(index <= frame)
+        accepted_line.set_visible(frame == len(trace) - 1)
+        axis.set_title(f"Iteration {step.iteration} ({trace[frame].search_type})")
+        return (
+            bracketing_artist,
+            sectioning_artist,
+            accepted_artist,
+            accepted_line,
+            *evaluation_lines,
+        )
+
+    configuration = animation_options or AnimationOptions()
+    configuration = replace(configuration, pause_between_frames=pause_between_frames)
+    return plot_create_gif_video_slider(
+        figure,
+        len(trace),
+        update,
+        animation_options=configuration,
+        slider_options=slider_options,
+    )

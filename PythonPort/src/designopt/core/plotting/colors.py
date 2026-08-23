@@ -1,0 +1,975 @@
+"""Original neutral SSO visualization palette.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Final, Literal
+
+import numpy as np
+from matplotlib import colormaps
+from matplotlib.colors import Colormap, LinearSegmentedColormap, to_rgb
+from numpy.typing import NDArray
+from scipy.interpolate import Akima1DInterpolator, PchipInterpolator, interp1d
+
+type InterpolationMethod = Literal[
+    "linear",
+    "nearest",
+    "nearest-up",
+    "previous",
+    "next",
+    "zero",
+    "slinear",
+    "quadratic",
+    "cubic",
+    "pchip",
+    "makima",
+]
+type InterpolationOptions = InterpolationMethod | Sequence[object] | Mapping[str, object] | None
+
+SSO_COLORS: Final[dict[str, str]] = {
+    "feasible": "#168A75",
+    "infeasible": "#D6544D",
+    "candidate": "#2E6FBB",
+    "reference": "#6E7781",
+    "warning": "#D99B2B",
+    "accent": "#7457A6",
+}
+
+
+def sso_color(name: str) -> str:
+    """Return an SSO palette color by semantic name.
+
+    Parameters
+    ----------
+    name : str
+        Exact semantic palette key.
+
+    Returns
+    -------
+    str
+        Six-digit ``#RRGGBB`` color.
+
+    Valid names are the keys of :data:`SSO_COLORS`; the returned value is a
+    six-digit ``#RRGGBB`` string.
+    """
+    try:
+        return SSO_COLORS[name]
+    except KeyError as error:
+        raise ValueError(f"unknown SSO color {name!r}") from error
+
+
+_IBM = {
+    "blue": (100, 143, 255),
+    "purple": (120, 94, 240),
+    "pink": (220, 38, 127),
+    "orange": (254, 97, 0),
+    "yellow": (255, 176, 0),
+}
+_OKABE_ITO = {
+    "black": (0, 0, 0),
+    "orange": (230, 159, 0),
+    "sky-blue": (86, 180, 233),
+    "bluish-green": (0, 158, 115),
+    "yellow": (240, 228, 66),
+    "blue": (0, 114, 178),
+    "vermilion": (213, 94, 0),
+    "reddish-purple": (204, 121, 167),
+}
+_TUM_LPL = {
+    "tum-blue": (0, 101, 189),
+    "black": (0, 0, 0),
+    "white": (255, 255, 255),
+    "tum-light-blue": (0, 82, 147),
+    "tum-dark-blue": (0, 51, 89),
+    "blue": (100, 160, 200),
+    "light-blue": (152, 198, 234),
+    "green": (162, 173, 0),
+    "vermilion": (227, 114, 34),
+    "grey": (218, 215, 203),
+    "tum-light-blue-80": (51, 117, 169),
+    "tum-light-blue-50": (127, 168, 201),
+    "tum-light-blue-20": (204, 220, 233),
+    "tum-dark-blue-80": (51, 92, 122),
+    "tum-dark-blue-50": (127, 153, 172),
+    "tum-dark-blue-20": (204, 214, 222),
+    "grey-80": (64, 64, 64),
+    "grey-50": (127, 127, 127),
+    "grey-20": (217, 217, 217),
+}
+_TOL_HEX: Final[dict[str, tuple[str, ...]]] = {
+    "bright": ("4477AA", "EE6677", "228833", "CCBB44", "66CCEE", "AA3377", "BBBBBB"),
+    "high-contrast": ("FFFFFF", "004488", "DDAA33", "BB5566", "000000"),
+    "vibrant": ("EE7733", "0077BB", "33BBEE", "EE3377", "CC3311", "009988", "BBBBBB"),
+    "muted": (
+        "CC6677",
+        "332288",
+        "DDCC77",
+        "117733",
+        "88CCEE",
+        "882255",
+        "AA4499",
+        "999933",
+        "44AA99",
+        "DDDDDD",
+    ),
+    "medium-contrast": (
+        "FFFFFF",
+        "6699CC",
+        "004488",
+        "EECC66",
+        "994455",
+        "997700",
+        "EE99AA",
+        "000000",
+    ),
+    "pale": ("BBCCEE", "CCEEFF", "CCDDAA", "EEEEBB", "FFCCCC", "DDDDDD"),
+    "dark": ("222255", "225555", "225522", "666633", "663333", "555555"),
+    "light": (
+        "77AADD",
+        "EE8866",
+        "EEDD88",
+        "FFAABB",
+        "99DDFF",
+        "44BB99",
+        "BBCC33",
+        "AAAA00",
+        "DDDDDD",
+    ),
+    "sunset": (
+        "364B9A",
+        "4A7BB7",
+        "6EA6CD",
+        "98CAE1",
+        "C2E4EF",
+        "EAECCC",
+        "FEDA8B",
+        "FDB366",
+        "F67E4B",
+        "DD3D2D",
+        "A50026",
+        "FFFFFF",
+    ),
+    "nightfall": (
+        "125A56",
+        "00767B",
+        "238F9D",
+        "42A7C6",
+        "60BCE9",
+        "9DCCEF",
+        "C6DBED",
+        "DEE6E7",
+        "ECEADA",
+        "F0E6BD",
+        "F9D576",
+        "FFB954",
+        "FD9A56",
+        "F57634",
+        "E94C1F",
+        "D11807",
+        "A01813",
+        "FFFFFF",
+    ),
+    "burd": (
+        "2166AC",
+        "4393C3",
+        "92C5DE",
+        "D1E5F0",
+        "F7F7F7",
+        "FDDBC7",
+        "F4A582",
+        "D6604D",
+        "B2182B",
+        "FFEE99",
+    ),
+    "prgn": (
+        "762A83",
+        "9970AB",
+        "C2A5CF",
+        "E7D4E8",
+        "F7F7F7",
+        "D9F0D3",
+        "ACD39E",
+        "5AAE61",
+        "1B7837",
+        "FFEE99",
+    ),
+    "ylorbr": (
+        "FFFFE5",
+        "FFF7BC",
+        "FEE391",
+        "FEC44F",
+        "FB9A29",
+        "EC7014",
+        "CC4C02",
+        "993404",
+        "662506",
+        "888888",
+    ),
+    "iridescent": (
+        "FEFBE9",
+        "FCF7D5",
+        "F5F3C1",
+        "EAF0B5",
+        "DDECBF",
+        "D0E7CA",
+        "C2E3D2",
+        "B5DDD8",
+        "A8D8DC",
+        "9BD2FF",
+        "8DCBE4",
+        "81C4E7",
+        "7BBCE7",
+        "7EB2E4",
+        "889CDD",
+        "9398D2",
+        "9B8AC4",
+        "9D7DB2",
+        "9A709E",
+        "906388",
+        "805770",
+        "684957",
+        "46353A",
+        "999999",
+    ),
+    "incandescent": (
+        "CEFFFF",
+        "C6F7D6",
+        "A2F49B",
+        "BBE453",
+        "D5CE04",
+        "E7B503",
+        "F19903",
+        "F6790B",
+        "F94902",
+        "E40515",
+        "A80003",
+        "888888",
+    ),
+    "discrete-rainbow": (
+        "D1BBD7",
+        "AE76A3",
+        "882E72",
+        "1965B0",
+        "5289C7",
+        "7BAFDE",
+        "4EB265",
+        "90C987",
+        "CAE0AB",
+        "F7F056",
+        "F6C141",
+        "F1932D",
+        "E8601C",
+        "DC050C",
+        "777777",
+    ),
+    "discrete-rainbow-23": (
+        "E8ECFB",
+        "D9CCE3",
+        "CAACCB",
+        "BA8DB4",
+        "AA6F9E",
+        "994F88",
+        "882E72",
+        "1965B0",
+        "437DBF",
+        "6195CF",
+        "7BAFDE",
+        "4EB265",
+        "90C987",
+        "CAE0AB",
+        "F7F056",
+        "F7CB45",
+        "F4A736",
+        "EE8026",
+        "E65518",
+        "DC050C",
+        "A5170E",
+        "72190E",
+        "42150A",
+        "777777",
+    ),
+    "smooth-rainbow": (
+        "E8ECFB",
+        "DDD8EF",
+        "D1C1E1",
+        "C3A8D1",
+        "B58FC2",
+        "A778B4",
+        "9B62A7",
+        "8C4E99",
+        "6F4C9B",
+        "6059A9",
+        "5568B8",
+        "4E79C5",
+        "4D8AC6",
+        "4E96BC",
+        "549EB3",
+        "59A5A9",
+        "60AB9E",
+        "69B190",
+        "77B77D",
+        "8CBC68",
+        "A6BE54",
+        "BEBC48",
+        "D1B541",
+        "DDAA3C",
+        "E49C39",
+        "E78C35",
+        "E67932",
+        "E4632D",
+        "DF4828",
+        "DA2222",
+        "B8221E",
+        "95211B",
+        "721E17",
+        "521A13",
+        "666666",
+    ),
+}
+_TOL_NAMES: Final[dict[str, tuple[str, ...]]] = {
+    "bright": ("blue", "red", "green", "yellow", "cyan", "purple", "grey"),
+    "high-contrast": ("white", "blue", "yellow", "red", "black"),
+    "vibrant": ("orange", "blue", "cyan", "magenta", "red", "teal", "grey"),
+    "muted": (
+        "rose",
+        "indigo",
+        "sand",
+        "green",
+        "cyan",
+        "wine",
+        "purple",
+        "olive",
+        "teal",
+        "pale-grey",
+    ),
+    "medium-contrast": (
+        "white",
+        "light-blue",
+        "dark-blue",
+        "light-yellow",
+        "dark-red",
+        "dark-yellow",
+        "light-red",
+        "black",
+    ),
+    "pale": ("pale-blue", "pale-cyan", "pale-green", "pale-yellow", "pale-red", "pale-grey"),
+    "dark": ("dark-blue", "dark-cyan", "dark-green", "dark-yellow", "dark-red", "dark-grey"),
+    "light": (
+        "light-blue",
+        "orange",
+        "light-yellow",
+        "pink",
+        "light-cyan",
+        "mint",
+        "pear",
+        "olive",
+        "pale-grey",
+    ),
+}
+_EXTRA_VIRIDIS_ANCHORS: Final[dict[str, tuple[tuple[float, float, float], ...]]] = {
+    "rocket": (
+        (0.01060815, 0.01808215, 0.10018654),
+        (0.18065495, 0.09009031, 0.22303512),
+        (0.37459292, 0.12029443, 0.32294825),
+        (0.58422945, 0.10922707, 0.35848469),
+        (0.79085854, 0.10184672, 0.31339100),
+        (0.92456587, 0.29053388, 0.24242622),
+        (0.95879054, 0.52628305, 0.36890904),
+        (0.96575293, 0.73235058, 0.59242739),
+        (0.98137749, 0.92061729, 0.86536915),
+    ),
+    "mako": (
+        (0.04503935, 0.01482344, 0.02092227),
+        (0.16579435, 0.10520905, 0.19960847),
+        (0.24286214, 0.20345642, 0.41284840),
+        (0.23481130, 0.33173196, 0.59518282),
+        (0.20722876, 0.47763224, 0.63711608),
+        (0.20721003, 0.61772167, 0.66792838),
+        (0.28730160, 0.75717817, 0.67899164),
+        (0.58965410, 0.86525320, 0.71154204),
+        (0.87218969, 0.95960708, 0.89725384),
+    ),
+}
+
+
+def _palette(
+    colors: dict[str, tuple[int, int, int]],
+    index: int | str | Sequence[int | str] | None,
+) -> NDArray[np.float64]:
+    """Select named or zero-based palette entries as normalized RGB rows."""
+    names = tuple(colors)
+    if index is None:
+        choices: Sequence[int | str] = names
+    elif isinstance(index, (int, str)):
+        choices = (index,)
+    else:
+        choices = index
+    selected: list[tuple[int, int, int]] = []
+    for choice in choices:
+        if isinstance(choice, str):
+            name = choice.casefold()
+            if name not in colors:
+                raise ValueError(f"color {choice!r} is not present in the palette")
+            selected.append(colors[name])
+        elif isinstance(choice, int) and 0 <= choice < len(names):
+            selected.append(colors[names[choice]])
+        else:
+            raise ValueError("palette indices must be valid zero-based integers or names")
+    return np.asarray(selected, dtype=np.float64) / 255.0
+
+
+def color_palette_ibm(
+    index: int | str | Sequence[int | str] | None = None,
+) -> NDArray[np.float64]:
+    """Return colors from IBM's color-blind-accessible palette.
+
+    Parameters
+    ----------
+    index : int, str, sequence, or None
+        Requested zero-based indices or case-insensitive names.
+
+    Returns
+    -------
+    numpy.ndarray
+        Selected normalized RGB rows.
+
+    ``index`` may be a zero-based integer, case-insensitive color name, a
+    sequence mixing both, or ``None`` for the complete palette. The result has
+    shape ``(n_colors, 3)`` with channels in ``[0, 1]``.
+    """
+
+    return _palette(_IBM, index)
+
+
+def color_palette_okabe_ito(
+    index: int | str | Sequence[int | str] | None = None,
+) -> NDArray[np.float64]:
+    """Return selected Okabe--Ito colors as normalized RGB rows.
+
+    Parameters
+    ----------
+    index : int, str, sequence, or None
+        Requested indices or names.
+
+    Returns
+    -------
+    numpy.ndarray
+        Selected normalized RGB rows.
+
+    Selection follows :func:`color_palette_ibm`; ``None`` returns all colors.
+    """
+
+    return _palette(_OKABE_ITO, index)
+
+
+def color_palette_tum_lpl(
+    index: int | str | Sequence[int | str] | None = None,
+) -> NDArray[np.float64]:
+    """Return selected TUM LPL institutional colors as normalized RGB rows.
+
+    Parameters
+    ----------
+    index : int, str, sequence, or None
+        Requested indices or names.
+
+    Returns
+    -------
+    numpy.ndarray
+        Selected normalized RGB rows.
+
+    Selection follows :func:`color_palette_ibm`; ``None`` returns all colors.
+    """
+
+    return _palette(_TUM_LPL, index)
+
+
+def color_palette_tol(
+    index: int | str | Sequence[int | str] | None = None,
+    palette_type: str = "bright",
+) -> NDArray[np.float64]:
+    """Return any Paul Tol discrete or ordered color palette.
+
+    Parameters
+    ----------
+    index : int, str, sequence, or None
+        Zero-based indices or qualitative color names. ``None`` selects all.
+    palette_type : str, default="bright"
+        Case-insensitive Tol palette name.
+
+    Returns
+    -------
+    numpy.ndarray
+        Selected normalized RGB rows.
+
+    Notes
+    -----
+    Numerical indices are zero-based and wrap cyclically, matching the
+    original palette's repeat behavior after adapting the index base.
+    Named selection is available for the eight qualitative palettes.
+    """
+
+    palette_name = palette_type.casefold()
+    try:
+        hex_colors = _TOL_HEX[palette_name]
+    except KeyError as error:
+        raise ValueError(f"unknown Tol palette {palette_type!r}") from error
+    if index is None:
+        choices: Sequence[int | str] = tuple(range(len(hex_colors)))
+    elif isinstance(index, (int, str)):
+        choices = (index,)
+    else:
+        choices = index
+    selected: list[str] = []
+    names = _TOL_NAMES.get(palette_name)
+    for choice in choices:
+        if isinstance(choice, str):
+            if names is None:
+                raise ValueError(f"Tol palette {palette_type!r} does not define color names")
+            try:
+                normalized_names = tuple(name.casefold() for name in names)
+                selected.append(hex_colors[normalized_names.index(choice.casefold())])
+            except ValueError as error:
+                raise ValueError(
+                    f"color {choice!r} is not present in Tol palette {palette_type!r}"
+                ) from error
+        elif isinstance(choice, int) and not isinstance(choice, bool):
+            selected.append(hex_colors[choice % len(hex_colors)])
+        else:
+            raise ValueError("palette indices must be integers or color names")
+    return convert_hexcode_to_rgb(selected)
+
+
+def is_hex_color(value: object) -> bool:
+    """Return whether a value is an RGB hex string with equal channel widths.
+
+    Parameters
+    ----------
+    value : object
+        Candidate color value.
+
+    Returns
+    -------
+    bool
+        Whether ``value`` has a supported hexadecimal form.
+
+    A leading ``#`` is optional. Each channel may use any equal positive number
+    of hexadecimal digits, such as ``RGB``, ``RRGGBB``, or 12-bit channels.
+    """
+
+    if not isinstance(value, str):
+        return False
+    text = value[1:] if value.startswith("#") else value
+    return bool(text) and len(text) % 3 == 0 and bool(re.fullmatch(r"[0-9a-fA-F]+", text))
+
+
+def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
+    """Convert RGB hex codes to normalized rows.
+
+    Parameters
+    ----------
+    value : str or sequence of str
+        Colors accepted by :func:`is_hex_color`.
+
+    Returns
+    -------
+    numpy.ndarray
+        Array of shape ``(n_colors, 3)`` with values in ``[0, 1]``.
+    """
+
+    values = (value,) if isinstance(value, str) else value
+    result: list[tuple[float, float, float]] = []
+    for entry in values:
+        if not is_hex_color(entry):
+            raise ValueError(f"invalid RGB hexadecimal color {entry!r}")
+        text = entry.removeprefix("#")
+        width = len(text) // 3
+        scale = 16**width - 1
+        result.append(
+            tuple(int(text[index * width : (index + 1) * width], 16) / scale for index in range(3))
+        )
+    return np.asarray(result, dtype=np.float64)
+
+
+def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArray[np.float64]:
+    """Decode packed base-ten integers into normalized RGB channels.
+
+    Parameters
+    ----------
+    value : array_like
+        Nonnegative packed integers.
+    number_digits : int, default=2
+        Hexadecimal digit width per channel.
+
+    Returns
+    -------
+    numpy.ndarray
+        Normalized channels with a final RGB axis.
+
+    ``number_digits`` is the positive hexadecimal width of each channel. The
+    least-significant channel is red, followed by green and blue. The output
+    appends a final axis of length three to the input shape.
+    """
+
+    if number_digits < 1:
+        raise ValueError("number_digits must be positive")
+    packed = np.asarray(value, dtype=np.int64)
+    if np.any(packed < 0) or np.any(packed != np.floor(packed)):
+        raise ValueError("packed colors must be nonnegative integers")
+    base = 16**number_digits
+    red = packed % base
+    quotient = packed // base
+    green = quotient % base
+    blue = quotient // base
+    if np.any(blue >= base):
+        raise ValueError("packed color exceeds the requested channel width")
+    result = np.asarray(np.stack((red, green, blue), axis=-1), dtype=np.float64)
+    normalized: NDArray[np.float64] = result / np.float64(base - 1)
+    return normalized
+
+
+#: Hand-written color-name table with fixed channel values. Most entries agree
+#: with the CSS/Matplotlib named colors that :func:`convert_color_name_or_hexcode_to_rgb`
+#: otherwise falls back to, but a handful (``green``, ``brown``, ``salmon``)
+#: diverge visibly, so every table name is pinned here to keep its exact
+#: channel values regardless of Matplotlib's own color table.
+_COLOR_NAME_TABLE: Final[dict[str, tuple[float, float, float]]] = {
+    "red": (1.0, 0.0, 0.0),
+    "green": (0.0, 1.0, 0.0),
+    "blue": (0.0, 0.0, 1.0),
+    "yellow": (1.0, 1.0, 0.0),
+    "black": (0.0, 0.0, 0.0),
+    "white": (1.0, 1.0, 1.0),
+    "cyan": (0.0, 1.0, 1.0),
+    "magenta": (1.0, 0.0, 1.0),
+    "gray": (0.5, 0.5, 0.5),
+    "orange": (1.0, 0.65, 0.0),
+    "pink": (1.0, 0.75, 0.8),
+    "purple": (0.5, 0.0, 0.5),
+    "brown": (0.6, 0.4, 0.2),
+    "lime": (0.0, 1.0, 0.0),
+    "navy": (0.0, 0.0, 0.5),
+    "teal": (0.0, 0.5, 0.5),
+    "olive": (0.5, 0.5, 0.0),
+    "maroon": (0.5, 0.0, 0.0),
+    "aqua": (0.0, 1.0, 1.0),
+    "silver": (0.75, 0.75, 0.75),
+    "gold": (1.0, 0.84, 0.0),
+    "indigo": (0.29, 0.0, 0.51),
+    "violet": (0.93, 0.51, 0.93),
+    "coral": (1.0, 0.5, 0.31),
+    "salmon": (1.0, 0.55, 0.41),
+    "khaki": (0.94, 0.9, 0.55),
+    "tan": (0.82, 0.71, 0.55),
+    "turquoise": (0.25, 0.88, 0.82),
+    "chocolate": (0.82, 0.41, 0.12),
+    "crimson": (0.86, 0.08, 0.24),
+    "darkgreen": (0.0, 0.39, 0.0),
+    "darkblue": (0.0, 0.0, 0.55),
+    "darkred": (0.55, 0.0, 0.0),
+    "darkgray": (0.66, 0.66, 0.66),
+    "lightblue": (0.68, 0.85, 0.9),
+    "lightgreen": (0.56, 0.93, 0.56),
+    "lightcoral": (0.94, 0.5, 0.5),
+    "lightyellow": (1.0, 1.0, 0.88),
+    "lightgray": (0.83, 0.83, 0.83),
+    "lightpink": (1.0, 0.71, 0.76),
+}
+
+
+def convert_color_name_or_hexcode_to_rgb(
+    value: str | Sequence[str],
+) -> NDArray[np.float64]:
+    """Convert color names or hexadecimal codes to RGB rows.
+
+    Parameters
+    ----------
+    value : str or sequence of str
+        Color names or RGB hex strings.
+
+    Returns
+    -------
+    numpy.ndarray
+        Normalized array with shape ``(n_colors, 3)``.
+
+    A scalar string returns a ``(1, 3)`` array; a sequence returns one row per
+    entry. Names from the ~40-entry table
+    (:data:`_COLOR_NAME_TABLE`) resolve to its exact RGB values,
+    even where they diverge from Matplotlib's CSS-derived table (e.g.
+    ``'green'``, ``'brown'``, ``'salmon'``). Any other name falls back to
+    Matplotlib's :func:`matplotlib.colors.to_rgb`, which also accepts names
+    outside the table. Invalid
+    names propagate Matplotlib's color-conversion error.
+    """
+
+    values = (value,) if isinstance(value, str) else value
+    result = []
+    for entry in values:
+        if is_hex_color(entry):
+            result.append(convert_hexcode_to_rgb(entry)[0])
+            continue
+        table_rgb = _COLOR_NAME_TABLE.get(entry.lower())
+        if table_rgb is not None:
+            result.append(np.asarray(table_rgb))
+        else:
+            result.append(np.asarray(to_rgb(entry)))
+    return np.asarray(result, dtype=np.float64)
+
+
+def colormap_viridis(
+    map_name: str = "viridis",
+    number_levels: int | None = None,
+    *,
+    interpolation_options: InterpolationOptions = None,
+) -> NDArray[np.float64]:
+    """Sample any map from the viridis family.
+
+    Parameters
+    ----------
+    map_name : str, default="viridis"
+        Case-insensitive family name such as ``viridis``, ``plasma``, ``magma``,
+        ``inferno``, ``cividis``, ``turbo``, ``rocket``, or ``mako``.
+    number_levels : int, optional
+        Positive output row count. ``None`` preserves the base table.
+    interpolation_options : str, sequence, or mapping, optional
+        Interpolation method and SciPy options.
+
+    Returns
+    -------
+    numpy.ndarray
+        RGB table with shape ``(number_levels, 3)`` or the native base length.
+
+    Notes
+    -----
+    ``None`` returns the first-party base data without interpolation. A text
+    interpolation option or a positional ``(method, extrapolation)`` sequence selects
+    the interpolation method.  Mappings use SciPy's native ``interp1d``
+    keyword names and may additionally contain ``method`` or ``kind``.
+    """
+
+    normalized_name = map_name.casefold()
+    base = _load_first_party_colormap("viridis-rgb", f"{normalized_name}-rgb.csv")
+    if base is None:
+        base = _matplotlib_viridis_base(normalized_name, map_name)
+    return _resample_colormap(base, number_levels, interpolation_options)
+
+
+def colormap_cmocean(
+    map_name: str = "algae",
+    number_levels: int | None = None,
+    *,
+    invert: bool = False,
+    interpolation_options: InterpolationOptions = None,
+) -> NDArray[np.float64]:
+    """Return the original cmocean RGB data, optionally inverted and resampled.
+
+    Parameters
+    ----------
+    map_name : str, default="algae"
+        Case-insensitive cmocean palette name.
+    number_levels : int, optional
+        Positive output level count; ``None`` preserves source resolution.
+    invert : bool, default=False
+        Reverse the palette using its inverted source or colormap.
+    interpolation_options : str, sequence, or mapping, optional
+        Resampling method and options.
+
+    Returns
+    -------
+    numpy.ndarray
+        Normalized RGB table.
+
+    Notes
+    -----
+    Packaged first-party RGB data are used when present. Otherwise the
+    optional cmocean package and its bundled RGB files supply the data when
+    available.
+    """
+
+    if not isinstance(invert, bool):
+        raise TypeError("invert must be bool")
+    normalized_name = map_name.casefold()
+    suffix = "_i-rgb.txt" if invert else "-rgb.txt"
+    base = _load_first_party_colormap("cmocean-rgb", f"{normalized_name}{suffix}")
+    if base is None:
+        base = _load_cmocean_package_data(f"{normalized_name}{suffix}")
+    if base is not None:
+        return _resample_colormap(base, number_levels, interpolation_options)
+    try:
+        import cmocean.cm as cmocean_colormaps
+    except ImportError as error:
+        raise ImportError(
+            "cmocean palettes require the optional dependency: pip install 'designopt[colors]'"
+        ) from error
+    name = f"{normalized_name}_r" if invert else normalized_name
+    try:
+        colormap = getattr(cmocean_colormaps, name)
+    except AttributeError as error:
+        raise ValueError(f"unknown cmocean colormap {map_name!r}") from error
+    levels = 256 if number_levels is None else _positive_level_count(number_levels)
+    return np.asarray(colormap(np.linspace(0.0, 1.0, levels))[:, :3], dtype=np.float64)
+
+
+def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArray[np.float64]:
+    """Load a 256-level fallback when first-party CSV files are unavailable."""
+
+    colormap: Colormap
+    if normalized_name in _EXTRA_VIRIDIS_ANCHORS:
+        colormap = LinearSegmentedColormap.from_list(
+            normalized_name,
+            _EXTRA_VIRIDIS_ANCHORS[normalized_name],
+            N=256,
+        )
+    else:
+        try:
+            colormap = colormaps[normalized_name]
+        except KeyError as error:
+            raise ValueError(f"unknown viridis-family colormap {original_name!r}") from error
+    return np.asarray(colormap(np.linspace(0.0, 1.0, 256))[:, :3], dtype=np.float64)
+
+
+def _load_first_party_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
+    """Read packaged palette data, or return None when the file is absent."""
+
+    packaged = Path(__file__).resolve().parent / "_color_data" / folder / filename
+    if packaged.is_file():
+        return _read_colormap_file(packaged)
+    return None
+
+
+def _load_cmocean_package_data(filename: str) -> NDArray[np.float64] | None:
+    """Read upstream RGB data from the optional cmocean installation."""
+
+    try:
+        import cmocean
+    except ImportError:
+        return None
+    package_root = Path(cmocean.__file__).resolve().parent
+    candidates = (
+        package_root / "rgb" / filename,
+        package_root / "data" / "rgb" / filename,
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return _read_colormap_file(candidate)
+    located = next(package_root.rglob(filename), None)
+    return None if located is None else _read_colormap_file(located)
+
+
+def _read_colormap_file(path: Path) -> NDArray[np.float64]:
+    """Read either the CSV viridis data or whitespace cmocean data."""
+
+    is_csv = path.suffix.casefold() == ".csv"
+    data = np.loadtxt(path, delimiter="," if is_csv else None, skiprows=1 if is_csv else 0)
+    if data.ndim != 2 or data.shape[1] != 3 or np.any(~np.isfinite(data)):
+        raise ValueError(f"invalid colormap data in {path}")
+    return np.asarray(data, dtype=np.float64)
+
+
+def _positive_level_count(value: object) -> int:
+    """Validate a positive integer output level count without truncation."""
+
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise ValueError("number_levels must be a positive integer")
+    count = int(value)
+    if count < 1:
+        raise ValueError("number_levels must be a positive integer")
+    return count
+
+
+def _resample_colormap(
+    base: NDArray[np.float64],
+    number_levels: int | None,
+    interpolation_options: InterpolationOptions,
+) -> NDArray[np.float64]:
+    """Resample an RGB table with one-dimensional interpolation."""
+
+    if number_levels is None:
+        return base.copy()
+    levels = _positive_level_count(number_levels)
+    method, options = _parse_interpolation_options(interpolation_options)
+    source = np.arange(1, base.shape[0] + 1, dtype=np.float64)
+    desired = np.linspace(1.0, float(base.shape[0]), levels)
+    if method == "pchip":
+        if options:
+            raise ValueError("pchip interpolation does not accept interp1d options")
+        interpolated = PchipInterpolator(source, base, axis=0)(desired)
+    elif method == "makima":
+        if options:
+            raise ValueError("makima interpolation does not accept interp1d options")
+        interpolated = Akima1DInterpolator(source, base, axis=0, method="makima")(desired)
+    else:
+        interpolator = interp1d(source, base, axis=0, kind=method, **options)
+        interpolated = interpolator(desired)
+    return np.asarray(interpolated, dtype=np.float64)
+
+
+def _parse_interpolation_options(
+    value: InterpolationOptions,
+) -> tuple[InterpolationMethod, dict[str, object]]:
+    """Normalize positional and keyword interpolation controls.
+
+    Text selects a method, a sequence accepts ``(method, extrapolation)``, and
+    a mapping accepts ``method``/``kind`` plus supported ``interp1d`` options.
+    ``spline`` aliases cubic interpolation.
+    """
+
+    method: str = "linear"
+    options: dict[str, object] = {}
+    if value is None:
+        pass
+    elif isinstance(value, str):
+        method = value
+    elif isinstance(value, Mapping):
+        normalized = {
+            str(name).casefold().replace("_", "").replace("-", ""): item
+            for name, item in value.items()
+        }
+        method = str(normalized.pop("method", normalized.pop("kind", "linear")))
+        option_aliases = {
+            "boundserror": "bounds_error",
+            "fillvalue": "fill_value",
+            "assumesorted": "assume_sorted",
+            "copy": "copy",
+        }
+        unknown = sorted(set(normalized) - set(option_aliases))
+        if unknown:
+            raise ValueError(f"unsupported interpolation options: {unknown}")
+        options = {option_aliases[name]: item for name, item in normalized.items()}
+    elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        positional = tuple(value)
+        if positional:
+            if not isinstance(positional[0], str):
+                raise TypeError("the first positional interpolation option must be a method")
+            method = positional[0]
+        if len(positional) > 2:
+            raise ValueError("at most a method and extrapolation option are supported")
+        if len(positional) == 2:
+            options["fill_value"] = "extrapolate" if positional[1] == "extrap" else positional[1]
+            options["bounds_error"] = False
+    else:
+        raise TypeError("interpolation_options must be text, a sequence, a mapping, or None")
+    normalized_method = method.casefold().replace("_", "-")
+    aliases = {"spline": "cubic"}
+    normalized_method = aliases.get(normalized_method, normalized_method)
+    supported = {
+        "linear",
+        "nearest",
+        "nearest-up",
+        "previous",
+        "next",
+        "zero",
+        "slinear",
+        "quadratic",
+        "cubic",
+        "pchip",
+        "makima",
+    }
+    if normalized_method not in supported:
+        raise ValueError(f"unsupported interpolation method {method!r}")
+    return normalized_method, options  # type: ignore[return-value]

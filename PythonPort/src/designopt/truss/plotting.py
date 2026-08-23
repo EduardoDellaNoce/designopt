@@ -1,0 +1,495 @@
+"""Matplotlib visualization of truss geometry and element responses.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, cast
+
+import numpy as np
+from matplotlib.axes import Axes
+from matplotlib.collections import LineCollection
+from matplotlib.colors import Normalize
+from matplotlib.markers import MarkerStyle
+from mpl_toolkits.mplot3d.art3d import Line3DCollection
+from mpl_toolkits.mplot3d.axes3d import Axes3D
+
+from designopt.core.arrays import FloatArray, IntArray, as_samples
+
+type ArtistOptions = Mapping[str, object]
+type TrussLineCollection = LineCollection | Line3DCollection
+
+_TOL_BLUE = (68.0 / 255.0, 119.0 / 255.0, 170.0 / 255.0)
+_MARKER_OPTION_NAMES = frozenset(
+    {
+        "marker",
+        "markersize",
+        "markerfacecolor",
+        "markeredgecolor",
+        "markeredgewidth",
+        "markevery",
+    }
+)
+
+
+def _geometry(
+    node_positions: object,
+    connectivity: object,
+) -> tuple[FloatArray, IntArray, FloatArray]:
+    """Validate 2-D/3-D nodes and connectivity and return element segments."""
+    positions = as_samples(node_positions, name="node_positions")
+    if positions.shape[1] not in (2, 3):
+        raise ValueError("node_positions must have two or three columns")
+
+    raw_indices = np.asarray(connectivity)
+    if np.iscomplexobj(raw_indices):
+        raise ValueError("connectivity must contain valid zero-based node pairs")
+    try:
+        numeric_indices = np.asarray(raw_indices, dtype=np.float64)
+    except (TypeError, ValueError) as error:
+        raise ValueError("connectivity must contain valid zero-based node pairs") from error
+    if (
+        numeric_indices.ndim != 2
+        or numeric_indices.shape[1] != 2
+        or numeric_indices.shape[0] == 0
+        or np.any(~np.isfinite(numeric_indices))
+        or np.any(numeric_indices != np.floor(numeric_indices))
+    ):
+        raise ValueError("connectivity must contain valid zero-based node pairs")
+    indices = np.asarray(numeric_indices, dtype=np.int64)
+    if np.any(indices < 0) or np.any(indices >= positions.shape[0]):
+        raise ValueError("connectivity must contain valid zero-based node pairs")
+    return positions, indices, np.asarray(positions[indices], dtype=np.float64)
+
+
+def _segments(node_positions: object, connectivity: object) -> FloatArray:
+    """Return validated element endpoint coordinates.
+
+    This private compatibility helper is retained because downstream tests and
+    integrations may import it even though the public plotters use
+    :func:`_geometry` to avoid validating the same input twice.
+    """
+
+    return _geometry(node_positions, connectivity)[2]
+
+
+def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
+    """Require ordinary axes for 2-D geometry and ``Axes3D`` for 3-D geometry."""
+    if dimension == 3 and not isinstance(axes, Axes3D):
+        raise ValueError("three-dimensional node_positions require three-dimensional axes")
+    if dimension == 2 and isinstance(axes, Axes3D):
+        raise ValueError("two-dimensional node_positions require two-dimensional axes")
+
+
+def _line_widths(
+    cross_section_areas: object,
+    number_elements: int,
+    *,
+    minimum_linewidth: float | None,
+    maximum_linewidth: float,
+) -> FloatArray:
+    """Map scalar or per-element areas linearly to display widths.
+
+    ``None`` or NaN minimum width anchors scaling at zero area and zero width;
+    an explicit minimum maps the smallest observed area to that width. Equal
+    areas always use ``maximum_linewidth``.
+    """
+    raw_areas = np.asarray(cross_section_areas)
+    if np.iscomplexobj(raw_areas):
+        raise ValueError("cross_section_areas must contain finite nonnegative values")
+    try:
+        area_array = np.asarray(raw_areas, dtype=np.float64)
+    except (TypeError, ValueError) as error:
+        message = "cross_section_areas must be scalar or have one value per element"
+        raise ValueError(message) from error
+    if area_array.ndim == 0 or area_array.size == 1:
+        areas = np.full(number_elements, float(area_array.reshape(-1)[0]), dtype=np.float64)
+    elif area_array.ndim <= 2 and area_array.size == number_elements:
+        areas = np.asarray(area_array.reshape(-1), dtype=np.float64)
+    else:
+        raise ValueError("cross_section_areas must be scalar or have one value per element")
+    if np.any(~np.isfinite(areas)) or np.any(areas < 0.0):
+        raise ValueError("cross_section_areas must contain finite nonnegative values")
+
+    maximum = float(maximum_linewidth)
+    if not np.isfinite(maximum) or maximum < 0.0:
+        raise ValueError("maximum_linewidth must be finite and nonnegative")
+    if minimum_linewidth is None or np.isnan(minimum_linewidth):
+        minimum_area = 0.0
+        minimum = 0.0
+    else:
+        minimum = float(minimum_linewidth)
+        if not np.isfinite(minimum) or minimum < 0.0:
+            raise ValueError("minimum_linewidth must be finite and nonnegative, None, or NaN")
+        minimum_area = float(np.min(areas))
+
+    maximum_area = float(np.max(areas))
+    area_range = maximum_area - minimum_area
+    if area_range == 0.0:
+        return np.full(number_elements, maximum, dtype=np.float64)
+    return minimum + (maximum - minimum) * (areas - minimum_area) / area_range
+
+
+def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
+    """Merge artist mappings while canonicalizing common line-option aliases."""
+    merged: dict[str, object] = {}
+    for options in option_groups:
+        if options is not None:
+            for name, value in options.items():
+                canonical_name = {
+                    "color": "colors",
+                    "linewidth": "linewidths",
+                    "lw": "linewidths",
+                    "linestyle": "linestyles",
+                    "ls": "linestyles",
+                    "ms": "markersize",
+                    "mfc": "markerfacecolor",
+                    "mec": "markeredgecolor",
+                    "mew": "markeredgewidth",
+                }.get(name, name)
+                merged[canonical_name] = value
+    return merged
+
+
+def _split_marker_options(options: dict[str, object]) -> tuple[dict[str, Any], dict[str, object]]:
+    """Separate scatter-marker properties from collection properties."""
+    collection_options = {
+        key: value for key, value in options.items() if key not in _MARKER_OPTION_NAMES
+    }
+    marker_options = {key: value for key, value in options.items() if key in _MARKER_OPTION_NAMES}
+    return cast(dict[str, Any], collection_options), marker_options
+
+
+def _make_collection(
+    axes: Axes,
+    segments: FloatArray,
+    options: dict[str, object],
+) -> tuple[TrussLineCollection, dict[str, object]]:
+    """Create and add a 2-D or 3-D line collection for element segments."""
+    collection_options, marker_options = _split_marker_options(options)
+    if segments.shape[2] == 2:
+        collection: TrussLineCollection = LineCollection(list(segments), **collection_options)
+        axes.add_collection(collection)
+    else:
+        assert isinstance(axes, Axes3D)
+        collection = Line3DCollection(list(segments), **collection_options)
+        axes.add_collection3d(collection)
+    return collection, marker_options
+
+
+def _marker_indices(number_endpoints: int, markevery: object) -> np.ndarray:
+    """Resolve Matplotlib-style marker selection to endpoint indices."""
+    if markevery is None:
+        return np.arange(number_endpoints, dtype=np.int64)
+    if isinstance(markevery, (int, np.integer)) and not isinstance(markevery, (bool, np.bool_)):
+        step = int(markevery)
+        if step <= 0:
+            raise ValueError("markevery must be a positive integer or an index sequence")
+        return np.arange(0, number_endpoints, step, dtype=np.int64)
+    raw_indices = np.asarray(markevery)
+    if raw_indices.dtype == np.bool_:
+        flattened = raw_indices.reshape(-1)
+        if flattened.size != number_endpoints:
+            raise ValueError("a boolean markevery mask must have one value per endpoint")
+        return np.flatnonzero(flattened).astype(np.int64, copy=False)
+    try:
+        numeric = np.asarray(raw_indices, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError) as error:
+        raise ValueError("markevery must be a positive integer or an index sequence") from error
+    if np.any(~np.isfinite(numeric)) or np.any(numeric != np.floor(numeric)):
+        raise ValueError("markevery must be a positive integer or an index sequence")
+    indices = np.asarray(numeric, dtype=np.int64)
+    if np.any(indices < 0) or np.any(indices >= number_endpoints):
+        raise ValueError("markevery indices must reference element endpoints")
+    return indices
+
+
+def _add_markers(
+    axes: Axes,
+    segments: FloatArray,
+    marker_options: Mapping[str, object],
+    collection_options: Mapping[str, object],
+    *,
+    scalar_values: FloatArray | None = None,
+    norm: Normalize | None = None,
+) -> None:
+    """Render optional endpoint markers matching collection colors or values."""
+    marker = marker_options.get("marker")
+    if marker is None:
+        return
+    marker_style = MarkerStyle(cast(Any, marker))
+    if np.asarray(marker_style.get_path().vertices).size == 0:
+        return
+
+    endpoints = segments.reshape(-1, segments.shape[2])
+    endpoint_indices = _marker_indices(endpoints.shape[0], marker_options.get("markevery"))
+    endpoints = endpoints[endpoint_indices]
+    scatter_options: dict[str, Any] = {
+        "marker": marker,
+        "label": "_nolegend_",
+    }
+    marker_size = marker_options.get("markersize")
+    if marker_size is not None:
+        size = float(cast(float, marker_size))
+        if not np.isfinite(size) or size < 0.0:
+            raise ValueError("markersize must be finite and nonnegative")
+        scatter_options["s"] = size**2
+    face_color = marker_options.get("markerfacecolor")
+    edge_color = marker_options.get("markeredgecolor")
+    edge_width = marker_options.get("markeredgewidth")
+    if face_color is not None:
+        scatter_options["facecolors"] = face_color
+    if edge_color is not None:
+        scatter_options["edgecolors"] = edge_color
+    if edge_width is not None:
+        scatter_options["linewidths"] = edge_width
+    for name in ("alpha", "zorder"):
+        if name in collection_options:
+            scatter_options[name] = collection_options[name]
+
+    if scalar_values is not None and face_color is None:
+        repeated_values = np.repeat(scalar_values, 2)[endpoint_indices]
+        scatter_options["c"] = repeated_values
+        scatter_options["norm"] = norm
+        if "cmap" in collection_options:
+            scatter_options["cmap"] = collection_options["cmap"]
+    elif face_color is None:
+        color = collection_options.get("colors", collection_options.get("color"))
+        if color is not None:
+            scatter_options["color"] = color
+
+    if segments.shape[2] == 2:
+        axes.scatter(endpoints[:, 0], endpoints[:, 1], **scatter_options)
+    else:
+        assert isinstance(axes, Axes3D)
+        axes.scatter(endpoints[:, 0], endpoints[:, 1], endpoints[:, 2], **scatter_options)
+
+
+def _autoscale(axes: Axes, positions: FloatArray) -> None:
+    """Autoscale 2-D or 3-D axes to include all supplied positions."""
+    if positions.shape[1] == 2:
+        axes.update_datalim(positions)
+        axes.autoscale_view()
+    else:
+        assert isinstance(axes, Axes3D)
+        axes.auto_scale_xyz(positions[:, 0], positions[:, 1], positions[:, 2])
+
+
+def _add_bar_numbers(
+    axes: Axes,
+    segments: FloatArray,
+    options: ArtistOptions | None,
+) -> None:
+    """Label one-based element numbers at segment midpoints."""
+    text_options = cast(dict[str, Any], {"horizontalalignment": "center", **(options or {})})
+    midpoints = np.mean(segments, axis=1)
+    for element_index, midpoint in enumerate(midpoints, start=1):
+        if midpoint.size == 2:
+            axes.text(midpoint[0], midpoint[1], str(element_index), **text_options)
+        else:
+            assert isinstance(axes, Axes3D)
+            axes.text(midpoint[0], midpoint[1], midpoint[2], str(element_index), **text_options)
+
+
+def plot_truss_deformation(
+    axes: Axes,
+    node_positions: object,
+    connectivity: object,
+    *,
+    node_displacements: object | None = None,
+    cross_section_areas: object = 1.0,
+    deformation_scale: float = 1.0,
+    minimum_linewidth: float | None = None,
+    maximum_linewidth: float = 1.0,
+    truss_options: ArtistOptions | None = None,
+    undeformed_options: ArtistOptions | None = None,
+    deformed_options: ArtistOptions | None = None,
+    show_bar_numbers: bool = False,
+    bar_number_options: ArtistOptions | None = None,
+) -> tuple[TrussLineCollection, TrussLineCollection | None]:
+    """Plot an undeformed truss and its optionally scaled deformed geometry.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two- or three-dimensional destination matching the node coordinates.
+    node_positions : array_like of shape (n_nodes, 2 or 3)
+        Undeformed finite node coordinates.
+    connectivity : array_like of shape (n_elements, 2)
+        Zero-based node pairs.
+    node_displacements : array_like, optional
+        Displacements matching ``node_positions``. Omission plots no deformed copy.
+    cross_section_areas : array_like, default=1.0
+        Nonnegative scalar or one value per element used for linewidth scaling.
+    deformation_scale : float, default=1.0
+        Finite multiplier applied to displacements.
+    minimum_linewidth, maximum_linewidth : float, optional
+        Nonnegative linewidth mapping bounds.
+    truss_options, undeformed_options, deformed_options : mapping, optional
+        Shared and geometry-specific collection/marker options.
+    show_bar_numbers : bool, default=False
+        Label one-based element indices at undeformed midpoints.
+    bar_number_options : mapping, optional
+        Keyword arguments forwarded to ``axes.text``.
+
+    Returns
+    -------
+    undeformed : LineCollection or Line3DCollection
+        Undeformed element collection.
+    deformed : LineCollection, Line3DCollection, or None
+        Deformed collection when displacements were supplied.
+
+    Notes
+    -----
+    ``cross_section_areas`` may be scalar or contain one value per element.
+    With no ``minimum_linewidth``, widths are scaled from an area/width origin
+    of zero to the largest area and ``maximum_linewidth``.  Supplying a minimum
+    instead maps the smallest element area to that width.  Equal areas always
+    use ``maximum_linewidth``.
+
+    ``truss_options`` contains shared Matplotlib collection properties;
+    undeformed and deformed options override them independently.  Common line
+    marker properties are accepted and rendered as companion scatter artists.
+    The returned objects remain line collections for backward compatibility.
+    """
+
+    scale = float(deformation_scale)
+    if not np.isfinite(scale):
+        raise ValueError("deformation_scale must be finite")
+    positions, indices, segments = _geometry(node_positions, connectivity)
+    _validate_axes_dimension(axes, positions.shape[1])
+    linewidths = _line_widths(
+        cross_section_areas,
+        segments.shape[0],
+        minimum_linewidth=minimum_linewidth,
+        maximum_linewidth=maximum_linewidth,
+    )
+
+    shared = _merge_options({"colors": _TOL_BLUE, "marker": "o"}, truss_options)
+    undeformed_plot_options = _merge_options(
+        shared,
+        {"linestyles": "-"},
+        undeformed_options,
+    )
+    undeformed_plot_options.setdefault("linewidths", linewidths)
+    undeformed, marker_options = _make_collection(axes, segments, undeformed_plot_options)
+    _add_markers(axes, segments, marker_options, undeformed_plot_options)
+
+    deformed: TrussLineCollection | None = None
+    all_positions = positions
+    if node_displacements is not None:
+        displacement = as_samples(node_displacements, name="node_displacements")
+        if displacement.shape != positions.shape:
+            raise ValueError("node_displacements must match node_positions")
+        displaced = positions + scale * displacement
+        displaced_segments = np.asarray(displaced[indices], dtype=np.float64)
+        deformed_plot_options = _merge_options(
+            shared,
+            {"linestyles": ":"},
+            deformed_options,
+        )
+        deformed_plot_options.setdefault("linewidths", linewidths)
+        deformed, marker_options = _make_collection(axes, displaced_segments, deformed_plot_options)
+        _add_markers(axes, displaced_segments, marker_options, deformed_plot_options)
+        all_positions = np.vstack((positions, displaced))
+
+    if show_bar_numbers:
+        _add_bar_numbers(axes, segments, bar_number_options)
+    _autoscale(axes, all_positions)
+    return undeformed, deformed
+
+
+def plot_truss_element_response(
+    axes: Axes,
+    node_positions: object,
+    connectivity: object,
+    element_response: object,
+    *,
+    cross_section_areas: object = 1.0,
+    minimum_linewidth: float | None = None,
+    maximum_linewidth: float = 1.0,
+    plot_options: ArtistOptions | None = None,
+    show_colorbar: bool = True,
+    **collection_options: object,
+) -> TrussLineCollection:
+    """Color two- or three-dimensional truss elements by scalar response.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Two- or three-dimensional destination.
+    node_positions, connectivity : array_like
+        Finite node coordinates and zero-based element node pairs.
+    element_response : array_like
+        One finite scalar per element used for colormapping.
+    cross_section_areas : array_like, default=1.0
+        Scalar or per-element values used for linewidths.
+    minimum_linewidth, maximum_linewidth : float, optional
+        Nonnegative linewidth scaling bounds.
+    plot_options : mapping, optional
+        Typed Matplotlib collection and marker properties.
+    show_colorbar : bool, default=True
+        Add a colorbar for the response scale.
+    **collection_options : object
+        Direct options taking precedence over ``plot_options``.
+
+    Returns
+    -------
+    LineCollection or Line3DCollection
+        Response-colored collection added to ``axes``.
+
+    Notes
+    -----
+    ``plot_options`` is the typed mapping form of the Matplotlib collection
+    options.  Direct keyword options from the original Python API remain
+    supported and take precedence.  Linewidth options supplied in either map
+    override area scaling, mirroring the underlying plotting API.
+    """
+
+    positions, _, segments = _geometry(node_positions, connectivity)
+    _validate_axes_dimension(axes, positions.shape[1])
+    response_array = np.asarray(element_response)
+    if np.iscomplexobj(response_array):
+        raise ValueError("element_response must be finite with one value per element")
+    try:
+        response = np.asarray(response_array, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError) as error:
+        raise ValueError("element_response must be finite with one value per element") from error
+    if response.size != segments.shape[0] or np.any(~np.isfinite(response)):
+        raise ValueError("element_response must be finite with one value per element")
+    linewidths = _line_widths(
+        cross_section_areas,
+        segments.shape[0],
+        minimum_linewidth=minimum_linewidth,
+        maximum_linewidth=maximum_linewidth,
+    )
+
+    options = _merge_options({"marker": "o"}, plot_options, collection_options)
+    options.setdefault("linewidths", linewidths)
+    minimum_response = float(np.min(response))
+    maximum_response = float(np.max(response))
+    if minimum_response == maximum_response:
+        color_scale = max(1.0, abs(minimum_response))
+        color_delta = np.finfo(np.float64).eps * color_scale
+        norm = Normalize(minimum_response - color_delta, maximum_response + color_delta)
+    else:
+        norm = Normalize(minimum_response, maximum_response)
+    options.setdefault("norm", norm)
+
+    collection, marker_options = _make_collection(axes, segments, options)
+    collection.set_array(response)
+    _add_markers(
+        axes,
+        segments,
+        marker_options,
+        options,
+        scalar_values=response,
+        norm=cast(Normalize, collection.norm),
+    )
+    _autoscale(axes, positions)
+    if show_colorbar:
+        axes.figure.colorbar(collection, ax=axes)
+    return collection

@@ -23,15 +23,7 @@ from pathlib import Path
 from packaging.version import InvalidVersion, Version
 
 PYTHON_ROOT = Path(__file__).resolve().parent
-UMBRELLA_NAME = "designopt"
-UMBRELLA_REQUIREMENTS: tuple[str, ...] = (
-    "designopt-core",
-    "designopt-point",
-    "designopt-surrogate",
-    "designopt-sso",
-    "designopt-truss",
-    "designopt-xray",
-)
+FAMILY_DISTRIBUTION = "designopt"
 
 
 @dataclass(frozen=True)
@@ -62,9 +54,10 @@ def discover_projects(python_root: Path) -> dict[str, Project]:
         If project metadata is unreadable, incomplete, or names are duplicated.
     """
 
-    pyprojects = sorted(python_root.glob("packages/*/pyproject.toml")) + sorted(
-        python_root.glob("apps/*/pyproject.toml")
-    )
+    pyprojects = [
+        python_root / "pyproject.toml",
+        *sorted(python_root.glob("apps/*/pyproject.toml")),
+    ]
     projects: dict[str, Project] = {}
     for pyproject in pyprojects:
         try:
@@ -188,49 +181,15 @@ def update_changelog(
     return text[: heading.end()] + release_block + "\n" + text[section_end:].lstrip("\n")
 
 
-def update_umbrella_bounds(text: str, projects: dict[str, Project]) -> str:
-    """Refresh umbrella lower bounds to the versions currently in the workspace.
-
-    Parameters
-    ----------
-    text : str
-        Complete ``designopt`` umbrella ``pyproject.toml`` text.
-    projects : dict of str to Project
-        Publishable projects keyed by distribution name.
-
-    Returns
-    -------
-    str
-        Umbrella metadata containing current component lower bounds.
-
-    Raises
-    ------
-    ValueError
-        If a component project or umbrella requirement is missing.
-    """
-
-    updated = text
-    for name in UMBRELLA_REQUIREMENTS:
-        project = projects.get(name)
-        if project is None:
-            raise ValueError(f"Required umbrella component {name!r} is missing.")
-        version = canonical_version(project.version)
-        pattern = re.compile(rf'(?m)^(\s*"{re.escape(name)}(?:\[[^]]+\])?>=)[^",]+(.*)$')
-        updated, count = pattern.subn(rf"\g<1>{version}\2", updated, count=1)
-        if count != 1:
-            raise ValueError(f"Could not find the {name!r} umbrella requirement.")
-    return updated
-
-
 def update_citation(text: str, version: str) -> str:
-    """Replace the cited whole-family version with the umbrella version.
+    """Replace the cited whole-family version with the library version.
 
     Parameters
     ----------
     text : str
         Complete ``CITATION.cff`` text.
     version : str
-        New ``designopt`` umbrella version.
+        New ``designopt`` library version.
 
     Returns
     -------
@@ -312,9 +271,7 @@ def prepare_changes(
             allow_empty_changelog,
         ),
     }
-    if distribution == UMBRELLA_NAME:
-        projects[distribution] = Project(distribution, target_version, project.root)
-        updates[pyproject] = update_umbrella_bounds(updates[pyproject], projects)
+    if distribution == FAMILY_DISTRIBUTION:
         citation = python_root / "CITATION.cff"
         if not citation.is_file():
             raise ValueError(f"Whole-family citation metadata is missing: {citation}")
@@ -401,7 +358,7 @@ def parser() -> argparse.ArgumentParser:
     argument_parser = argparse.ArgumentParser(
         description="Prepare one DesignOpt distribution; never upload it.",
     )
-    argument_parser.add_argument("distribution", help="PyPI name, for example designopt-core")
+    argument_parser.add_argument("distribution", help="PyPI name: designopt or designopt-xray")
     argument_parser.add_argument("version", help="Canonical target PEP 440 version")
     argument_parser.add_argument(
         "--date",

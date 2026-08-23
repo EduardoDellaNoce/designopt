@@ -101,8 +101,8 @@ def _release_metadata_errors(python_root: Path) -> list[str]:
     list of str
         Human-readable descriptions of invalid versions, inconsistent
         distribution-local metadata, or missing files. Distribution versions
-        are intentionally independent. ``CITATION.cff`` follows only the
-        metadata-only ``designopt`` umbrella version.
+        are intentionally independent. ``CITATION.cff`` follows the
+        code-bearing ``designopt`` library version.
     """
 
     errors: list[str] = []
@@ -140,9 +140,10 @@ def _release_metadata_errors(python_root: Path) -> list[str]:
     _root_name, root_version = root_project
     _validate_version("root pyproject.toml", root_version)
 
-    package_pyprojects = sorted(python_root.glob("packages/*/pyproject.toml")) + sorted(
-        python_root.glob("apps/*/pyproject.toml")
-    )
+    package_pyprojects = [
+        python_root / "pyproject.toml",
+        *sorted(python_root.glob("apps/*/pyproject.toml")),
+    ]
     project_versions: dict[str, str] = {}
     for pyproject in package_pyprojects:
         relative = pyproject.relative_to(python_root)
@@ -177,13 +178,13 @@ def _release_metadata_errors(python_root: Path) -> list[str]:
         citation_match = re.search(r'(?m)^version:\s*"([^"]+)"', citation_text)
         if citation_match is None:
             errors.append(f"{citation_file.name} has no 'version: \"...\"' entry.")
-        umbrella_version = project_versions.get("designopt")
-        if umbrella_version is None:
-            errors.append("The publishable designopt umbrella distribution is missing.")
-        elif citation_match is not None and citation_match.group(1) != umbrella_version:
+        library_version = project_versions.get("designopt")
+        if library_version is None:
+            errors.append("The publishable designopt library distribution is missing.")
+        elif citation_match is not None and citation_match.group(1) != library_version:
             errors.append(
                 f"CITATION.cff version {citation_match.group(1)!r} does not match "
-                f"the designopt umbrella version {umbrella_version!r}."
+                f"the designopt library version {library_version!r}."
             )
 
     changelog_file = python_root / "CHANGELOG.md"

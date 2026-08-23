@@ -1,0 +1,1416 @@
+"""Typed contracts and immutable records shared by SSO algorithms.
+
+The models in this module define the data exchanged by box and component
+optimization, including strategy callback protocols, option objects, retained
+iteration state, and postprocessed metric series.  Unless stated otherwise,
+design arrays are sample major with shape ``(n_samples, n_variables)`` and
+per-sample arrays have shape ``(n_samples,)``.  Frozen records copy NumPy array
+payloads and mark them read-only so a saved trace is a reproducible snapshot.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, fields
+from enum import StrEnum
+from typing import TYPE_CHECKING, Any, Protocol, cast
+
+import numpy as np
+
+from designopt.core import DesignEvaluation as DesignEvaluation
+from designopt.core import RequirementSpace as RequirementSpace
+from designopt.core.arrays import BoolArray as BoolArray
+from designopt.core.arrays import FloatArray as FloatArray
+from designopt.core.arrays import IntArray as IntArray
+from designopt.core.arrays import read_only_array
+from designopt.core.geometry import Box as Box
+
+if TYPE_CHECKING:
+    from .component import (
+        ComponentChoiceStrategy,
+        ComponentTrimResult,
+        CutCostStrategy,
+        CutDiagnostics,
+        OptimalComponentChoiceStrategy,
+        TrimmingMethodStrategy,
+    )
+    from .regions import CandidateRegion, ComponentLayout, SamplingResult
+
+type Schedule = int | tuple[int, ...]
+_LOGGING_LEVELS = ("all", "trace", "debug", "info", "warn", "error", "off")
+
+
+def _immutable_array_value(value: object) -> object:
+    """Copy array payloads recursively while preserving typed tuple structure."""
+
+    if isinstance(value, np.ndarray):
+        return read_only_array(value)
+    if isinstance(value, tuple):
+        return tuple(_immutable_array_value(item) for item in value)
+    return value
+
+
+class _ImmutableArrayRecord:
+    """Provide true array immutability to frozen solution-space result records."""
+
+    __slots__ = ()
+
+    def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
+        for record_field in fields(cast(Any, self)):
+            value = getattr(self, record_field.name)
+            immutable = _immutable_array_value(value)
+            if immutable is not value:
+                object.__setattr__(self, record_field.name, immutable)
+
+
+def _coerce_enum[EnumT: StrEnum](
+    value: object,
+    enum_type: type[EnumT],
+    *,
+    aliases: Mapping[str, EnumT] | None = None,
+) -> EnumT:
+    """Coerce enum instances and case-insensitive string spellings.
+
+    Hyphens and underscores are treated equivalently.  ``aliases`` supports
+    legacy names whose semantics are verified by their caller.
+    """
+    if isinstance(value, enum_type):
+        return value
+    if isinstance(value, str):
+        normalized = value.casefold().replace("-", "_")
+        if aliases is not None and normalized in aliases:
+            return aliases[normalized]
+        for member in enum_type:
+            if normalized in (
+                member.name.casefold().replace("-", "_"),
+                member.value.casefold().replace("-", "_"),
+            ):
+                return member
+    raise TypeError(f"value must be a {enum_type.__name__}")
+
+
+class GrowthAdaptationStrategy(Protocol):
+    """Protocol for computing a multiplicative exploration-growth factor."""
+
+    def __call__(
+        self,
+        purity: float,
+        target_purity: float,
+        dimension: int,
+        acceptable_fraction_of_increase: float,
+    ) -> float:
+        """Return a multiplicative growth-rate factor from purity and volume-growth data."""
+        ...
+
+
+class TrimmingOrderStrategy(Protocol):
+    """Return full-sample trimming indices, with one order per column."""
+
+    def __call__(
+        self,
+        is_exclude: object,
+        score: object,
+        *,
+        mode: TrimmingOrderMode,
+        rng: np.random.Generator,
+    ) -> IntArray:
+        """Return zero-based removal orders for the excluded sample rows."""
+        ...
+
+
+class BoxTrimmingStrategy(Protocol):
+    """Trim a box using evaluated sample labels."""
+
+    def __call__(
+        self,
+        samples: object,
+        is_viable: object,
+        order: object,
+        candidate_box: Box,
+        *,
+        measure: Callable[[Box, float], float],
+        slack: float,
+        passes: TrimmingPasses,
+    ) -> tuple[Box, float]:
+        """Trim a candidate box and return the box and its resulting measure."""
+        ...
+
+
+class ComponentSamplingStrategy(Protocol):
+    """Generate evaluated designs and optional padding designs."""
+
+    def __call__(
+        self,
+        regions: Sequence[CandidateRegion],
+        layout: ComponentLayout,
+        number_samples: int,
+        rng: np.random.Generator,
+    ) -> SamplingResult:
+        """Generate full-design candidate samples and padding diagnostics."""
+        ...
+
+
+class ComponentTrimmingStrategy(Protocol):
+    """Trim a sequence of component candidate regions."""
+
+    def __call__(
+        self,
+        samples: object,
+        is_viable: object,
+        order: object,
+        regions: Sequence[CandidateRegion],
+        layout: ComponentLayout,
+        **kwargs: object,
+    ) -> ComponentTrimResult:
+        """Trim component regions using aligned sample labels and removal orders."""
+        ...
+
+
+class ComponentShapeStrategy(Protocol):
+    """Generate full-design samples that define component boundaries."""
+
+    def __call__(
+        self,
+        regions: Sequence[CandidateRegion],
+        layout: ComponentLayout,
+        sampling_box: Box,
+        shape_type: ShapeType,
+        rng: np.random.Generator,
+    ) -> FloatArray:
+        """Generate full-design points that define component-region boundaries."""
+        ...
+
+
+class CandidateRegionConstructor(Protocol):
+    """Construct one component region from global and initial local bounds."""
+
+    def __call__(self, bounds: Box, initial_bounds: Box) -> CandidateRegion:
+        """Construct a component region within its global and initial local bounds."""
+        ...
+
+
+def coerce_box(value: object) -> Box:
+    """Convert a point or a two-row bound array to a box.
+
+    Parameters
+    ----------
+    value : Box or array-like
+        Existing box, a point of shape ``(n_variables,)``, or lower/upper rows
+        of shape ``(2, n_variables)``.  A point becomes a zero-length box.
+
+    Returns
+    -------
+    Box
+        Coerced box.  Existing ``Box`` objects are returned unchanged.
+
+    Raises
+    ------
+    ValueError
+        If an array is neither one-dimensional nor two-row.
+    """
+
+    if isinstance(value, Box):
+        return value
+    array = np.asarray(value, dtype=float)
+    if array.ndim == 1:
+        return Box(array, array)
+    if array.ndim != 2 or array.shape[0] != 2:
+        raise ValueError("a box must be a point or a 2-by-dimension array")
+    return Box(array[0], array[1])
+
+
+class OptimizationPhase(StrEnum):
+    """Exploration or consolidation phase of stochastic SSO."""
+
+    EXPLORATION = "exploration"
+    CONSOLIDATION = "consolidation"
+
+
+class LeannessPolicy(StrEnum):
+    """Policy controlling when redundant candidate-space geometry is removed."""
+
+    ALWAYS = "always"
+    END_ONLY = "end_only"
+    NEVER = "never"
+
+
+class ShapeType(StrEnum):
+    """Advanced or simple component shape-sampling policy."""
+
+    ADVANCED = "advanced"
+    SIMPLE = "simple"
+
+
+class TrimmingPasses(StrEnum):
+    """Number of candidate trimming passes performed in one iteration."""
+
+    SINGLE = "single"
+    REDUCED = "reduced"
+    FULL = "full"
+
+
+class TrimmingOrderMode(StrEnum):
+    """Ordering strategy used when testing candidate cuts.
+
+    ``BOTH`` proposes the ascending-score order and its reversal, and the trimming
+    operation keeps whichever removal order yields the better candidate.
+    """
+
+    LOW_TO_HIGH = "low_to_high"
+    HIGH_TO_LOW = "high_to_low"
+    BOTH = "both"
+    RANDOM = "random"
+
+
+@dataclass(frozen=True, slots=True)
+class DesignLabels(_ImmutableArrayRecord):
+    """Aligned labels derived from a design evaluation.
+
+    Attributes
+    ----------
+    score : numpy.ndarray, shape (n_samples,)
+        Scalar ranking score; lower/higher interpretation is delegated to the
+        selected trimming order.
+    is_good_performance, is_physically_feasible : numpy.ndarray of bool
+        Primitive response labels.
+    is_acceptable, is_useful : numpy.ndarray of bool
+        Requirement-space labels used respectively for trimming and leanness.
+    """
+
+    score: FloatArray
+    is_good_performance: BoolArray
+    is_physically_feasible: BoolArray
+    is_acceptable: BoolArray
+    is_useful: BoolArray
+
+    @property
+    def is_acceptable_and_useful(self) -> BoolArray:
+        """Return the elementwise intersection of acceptable and useful masks.
+
+        Returns
+        -------
+        BoolArray
+            Elementwise conjunction of ``is_acceptable`` and ``is_useful``,
+            with shape ``(n_samples,)``.
+        """
+        return self.is_acceptable & self.is_useful
+
+
+@dataclass(frozen=True, slots=True)
+class IterationTimings:
+    """Wall-clock contributions recorded for one SSO iteration, in seconds.
+
+    Attributes
+    ----------
+    adapt_growth_rate : float
+        Seconds spent adapting the growth rate.
+    grow : float
+        Seconds spent growing the candidate region.
+    generate : float
+        Seconds spent generating candidate points.
+    evaluate : float
+        Seconds spent evaluating candidate points.
+    label : float
+        Seconds spent labeling evaluated points.
+    count : float
+        Seconds spent counting label occurrences.
+    shape : float
+        Seconds spent generating boundary-shape samples.  Component runs only.
+    prepare : float
+        Seconds spent assembling the trimming sample set.  Component runs only.
+    trimming_order : float
+        Seconds spent computing the removal order.  Component runs only; the
+        box workflow includes its ordering in ``trim``.
+    trim : float
+        Seconds spent trimming the candidate region.
+    leanness : float
+        Seconds spent applying the leanness pass.  Component runs only; the
+        box workflow includes its leanness pass in ``trim``.
+    measure : float
+        Seconds spent measuring the candidate region.
+    convergence : float
+        Seconds spent checking convergence.
+    total : float
+        Total iteration wall-clock time in seconds.
+    """
+
+    adapt_growth_rate: float = 0.0
+    grow: float = 0.0
+    generate: float = 0.0
+    evaluate: float = 0.0
+    label: float = 0.0
+    count: float = 0.0
+    shape: float = 0.0
+    prepare: float = 0.0
+    trimming_order: float = 0.0
+    trim: float = 0.0
+    leanness: float = 0.0
+    measure: float = 0.0
+    convergence: float = 0.0
+    total: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class SsoIterationRecord(_ImmutableArrayRecord):
+    """Common retained state and metrics for one stochastic SSO iteration.
+
+    Count and measure fields are always populated.  Optional arrays and
+    evaluation objects are ``None`` when their corresponding save option was
+    disabled; ``None`` means *not retained*, not an empty evaluation.  All
+    retained sample and label arrays are aligned along their first dimension.
+
+    Attributes
+    ----------
+    phase : OptimizationPhase
+        Exploration or consolidation phase for the record.
+    growth_rate : float
+        Region growth rate used for this iteration.
+    number_evaluated_samples : int
+        Number of sample rows evaluated during this iteration.
+    number_good_designs : int
+        Number of evaluated rows labeled good.
+    number_physically_feasible_designs : int
+        Number of rows satisfying physical-feasibility requirements.
+    number_acceptable_and_useful_designs : int
+        Number of rows that are both acceptable and useful.
+    number_acceptable_designs : int
+        Number of rows satisfying performance requirements.
+    number_useful_designs : int
+        Number of rows satisfying usefulness requirements.
+    measure_before_trim : float
+        Candidate-space measure immediately before trimming.
+    measure_after_trim : float
+        Candidate-space measure immediately after trimming.
+    purity : float
+        Fraction of evaluated points carrying the target label.
+    evaluated_samples : FloatArray | None
+        Evaluated designs with shape ``(n_samples, n_variables)``, or ``None``
+        when sample retention is disabled.
+    evaluation : DesignEvaluation | None
+        Aligned performance and physical-feasibility deficits.
+    labels : DesignLabels | None
+        Display labels aligned with the corresponding labels entries.
+    evaluation_output : object | None
+        Raw evaluator output retained for this iteration, or ``None`` when disabled.
+    design_score : FloatArray | None
+        Finite scalar or row-aligned score used for ranking candidates.
+    is_good_performance : BoolArray | None
+        Boolean state or row-aligned classification mask.
+    is_physically_feasible : BoolArray | None
+        Boolean state or row-aligned classification mask.
+    is_acceptable : BoolArray | None
+        Boolean state or row-aligned classification mask.
+    is_useful : BoolArray | None
+        Boolean state or row-aligned classification mask.
+    timings : IterationTimings
+        Wall-clock contributions in seconds.
+    """
+
+    phase: OptimizationPhase
+    growth_rate: float
+    number_evaluated_samples: int
+    number_good_designs: int
+    number_physically_feasible_designs: int
+    number_acceptable_and_useful_designs: int
+    number_acceptable_designs: int
+    number_useful_designs: int
+    measure_before_trim: float
+    measure_after_trim: float
+    purity: float
+    evaluated_samples: FloatArray | None = None
+    evaluation: DesignEvaluation | None = None
+    labels: DesignLabels | None = None
+    evaluation_output: object | None = None
+    design_score: FloatArray | None = None
+    is_good_performance: BoolArray | None = None
+    is_physically_feasible: BoolArray | None = None
+    is_acceptable: BoolArray | None = None
+    is_useful: BoolArray | None = None
+    timings: IterationTimings = field(default_factory=IterationTimings)
+
+
+@dataclass(frozen=True, slots=True)
+class BoxIterationRecord(SsoIterationRecord):
+    """One box-SSO iteration with candidate geometry before and after trimming.
+
+    Attributes
+    ----------
+    box_before_trim : Box | None
+        Axis-aligned lower and upper limits in design-variable order.
+    box_after_trim : Box | None
+        Axis-aligned lower and upper limits in design-variable order.
+    interval_size_before_trim : FloatArray
+        Per-design-variable candidate-box side lengths before trimming, with
+        shape ``(n_variables,)``.  Always recorded, unlike ``box_before_trim``.
+    interval_size_after_trim : FloatArray
+        Per-design-variable candidate-box side lengths after trimming, with
+        shape ``(n_variables,)``.  Always recorded, unlike ``box_after_trim``.
+    """
+
+    box_before_trim: Box | None = None
+    box_after_trim: Box | None = None
+    interval_size_before_trim: FloatArray = field(default_factory=lambda: np.empty(0, dtype=float))
+    interval_size_after_trim: FloatArray = field(default_factory=lambda: np.empty(0, dtype=float))
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentIterationRecord(SsoIterationRecord):
+    """One component-SSO iteration with per-component and padding diagnostics.
+
+    Attributes
+    ----------
+    component_measure_before_trim : FloatArray
+        Pre-trim measure for each component, in layout order.
+    component_measure_after_trim : FloatArray
+        Post-trim measure for each component, in layout order.
+    padding_samples : FloatArray | None
+        Sample-major rejected or auxiliary padding designs.
+    sampling_box_before_trim : Box | None
+        Axis-aligned lower and upper limits in design-variable order.
+    sampling_box_after_trim : Box | None
+        Axis-aligned lower and upper limits in design-variable order.
+    candidate_regions_before_trim : tuple[object, ...] | None
+        Row-aligned collection of candidate regions before trim.
+    candidate_regions_after_trim : tuple[object, ...] | None
+        Row-aligned collection of candidate regions after trim.
+    trimming_diagnostics : tuple[CutDiagnostics, ...]
+        Structured trimming diagnostics consumed by ``ComponentIterationRecord``.
+    number_padding_samples_generated : int
+        Number of padding samples generated during this iteration.
+    number_padding_samples_used : int
+        Number of generated padding samples retained for trimming.
+    number_shape_samples_used : int
+        Number of boundary-shape samples used during trimming.
+    """
+
+    component_measure_before_trim: FloatArray = field(
+        default_factory=lambda: np.empty(0, dtype=float)
+    )
+    component_measure_after_trim: FloatArray = field(
+        default_factory=lambda: np.empty(0, dtype=float)
+    )
+    padding_samples: FloatArray | None = None
+    sampling_box_before_trim: Box | None = None
+    sampling_box_after_trim: Box | None = None
+    candidate_regions_before_trim: tuple[object, ...] | None = None
+    candidate_regions_after_trim: tuple[object, ...] | None = None
+    trimming_diagnostics: tuple[CutDiagnostics, ...] = ()
+    number_padding_samples_generated: int = 0
+    number_padding_samples_used: int = 0
+    number_shape_samples_used: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class SsoOptimizationResult(_ImmutableArrayRecord):
+    """Common reproducible inputs, random state, options, and iteration trace.
+
+    ``initial_rng_state`` is captured before the first draw, and ``iterations``
+    is ordered chronologically across exploration then consolidation.
+
+    Attributes
+    ----------
+    initial_design : object
+        Design-variable values in the package's sample-major convention for initial design.
+    design_space : Box
+        Axis-aligned lower/upper design bounds.
+    options : CommonSsoOptions
+        Validated or pending scoped workflow options.
+    initial_rng_state : Mapping[str, Any]
+        Random-state input used to make stochastic operations reproducible.
+    iterations : tuple[SsoIterationRecord, ...]
+        Chronological immutable optimization iteration records.
+    """
+
+    initial_design: object
+    design_space: Box
+    options: CommonSsoOptions
+    initial_rng_state: Mapping[str, Any]
+    iterations: tuple[SsoIterationRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BoxOptimizationResult(SsoOptimizationResult):
+    """Final box candidate and its complete typed optimization trace.
+
+    Attributes
+    ----------
+    candidate_box : Box
+        Axis-aligned lower and upper limits in design-variable order.
+    iterations : tuple[BoxIterationRecord, ...]
+        Chronological immutable optimization iteration records.
+    """
+
+    candidate_box: Box
+    iterations: tuple[BoxIterationRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentOptimizationResult(SsoOptimizationResult):
+    """Final component regions, layout, and complete typed optimization trace.
+
+    Attributes
+    ----------
+    candidate_regions : tuple[object, ...]
+        Row-aligned collection of candidate regions.
+    component_indices : tuple[IntArray, ...]
+        Zero-based design-variable indices for each candidate region, in the
+        same component order as ``candidate_regions``.
+    iterations : tuple[ComponentIterationRecord, ...]
+        Chronological immutable optimization iteration records.
+    """
+
+    candidate_regions: tuple[object, ...]
+    component_indices: tuple[IntArray, ...]
+    iterations: tuple[ComponentIterationRecord, ...]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class CommonSsoOptions:
+    """Options common to box and component stochastic optimization.
+
+    Parameters
+    ----------
+    requirement_space : RequirementSpace
+        Rule mapping evaluation measures to acceptable/useful labels.
+    apply_leanness : LeannessPolicy
+        Whether unsupported candidate geometry is removed every iteration,
+        only at the end, or never.
+    number_samples : int or tuple of int
+        Default per-iteration sample schedule.  A tuple is indexed by the
+        zero-based phase iteration and repeats its last value thereafter.
+    exploration_samples, consolidation_samples : int or tuple of int, optional
+        Phase-specific schedules overriding ``number_samples``.
+    growth_rate : float
+        Initial fraction of full design-domain widths used for exploration.
+    adaptive_growth : bool
+        Adapt the growth rate after the first exploration iteration.
+    maximum_iterations : int
+        Combined fallback iteration limit.  Explicit phase limits override the
+        corresponding allocation.
+    maximum_function_evaluations : int, optional
+        Hard sample-evaluation budget.  An iteration is not partially sampled.
+    trimming_order : TrimmingOrderMode
+        Ordering used to propose exclusions.  The default evaluates both the
+        ascending score order and its reversal and keeps the better outcome.
+    random_state : int, numpy.random.Generator, or None
+        Seed or reusable generator.  An explicit method argument takes
+        precedence.
+    logging_level : str or int
+        Logging threshold from ``all`` through ``off``, or 1--7.
+
+    Notes
+    -----
+    Purities and accepted fractions are dimensionless values in ``[0, 1]``.
+    Retention flags deliberately default to false to keep traces compact.
+    Grouped ``save_samples``, ``save_evaluation``, ``save_labels``, and
+    ``save_spaces`` flags are Python conveniences that enable their related
+    independent fields.
+    """
+
+    requirement_space: RequirementSpace = RequirementSpace.OMEGA_2
+    apply_leanness: LeannessPolicy = LeannessPolicy.ALWAYS
+    number_samples: Schedule = 100
+    exploration_samples: Schedule | None = None
+    consolidation_samples: Schedule | None = None
+    growth_rate: float = 0.1
+    adaptive_growth: bool = True
+    do_not_adapt_on_full_purity: bool = True
+    minimum_growth_rate: float = 0.0
+    maximum_growth_rate: float = 0.2
+    minimum_purity_for_adaptation: float = 0.001
+    maximum_purity_for_adaptation: float = 0.999
+    minimum_growth_factor: float = 0.2
+    maximum_growth_factor: float = 1.5
+    target_accepted_fraction: float = 0.7
+    minimum_purity_reset: float = 0.15
+    exploration_measure_tolerance: float = 1e-2
+    consolidation_purity: float = 1.0
+    maximum_iterations: int = 40
+    maximum_function_evaluations: int | None = None
+    maximum_exploration_iterations: int | None = None
+    maximum_consolidation_iterations: int | None = None
+    fixed_exploration_iterations: bool = True
+    fixed_consolidation_iterations: bool = True
+    trimming_order: TrimmingOrderMode = TrimmingOrderMode.BOTH
+    growth_adaptation: GrowthAdaptationStrategy | None = None
+    trimming_orderer: TrimmingOrderStrategy | None = None
+    # Independent retention controls.  The four grouped
+    # fields below remain as backwards-compatible Python conveniences; a
+    # grouped field enables its corresponding independent controls.
+    save_evaluated_samples: bool = False
+    save_evaluation_output: bool = False
+    save_design_score: bool = False
+    save_is_good_performance: bool = False
+    save_is_physically_feasible: bool = False
+    save_is_acceptable: bool = False
+    save_is_useful: bool = False
+    save_samples: bool = False
+    save_evaluation: bool = False
+    save_labels: bool = False
+    save_spaces: bool = False
+    random_state: int | np.random.Generator | None = None
+    logging_level: str | int = "info"
+
+    def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
+        object.__setattr__(
+            self,
+            "requirement_space",
+            _coerce_enum(self.requirement_space, RequirementSpace),
+        )
+        object.__setattr__(
+            self,
+            "apply_leanness",
+            _coerce_enum(self.apply_leanness, LeannessPolicy),
+        )
+        object.__setattr__(
+            self,
+            "trimming_order",
+            _coerce_enum(
+                self.trimming_order,
+                TrimmingOrderMode,
+                aliases={
+                    "score_low_to_high": TrimmingOrderMode.LOW_TO_HIGH,
+                    "score_high_to_low": TrimmingOrderMode.HIGH_TO_LOW,
+                    "score_both": TrimmingOrderMode.BOTH,
+                    "score": TrimmingOrderMode.BOTH,
+                },
+            ),
+        )
+        for name in ("growth_rate", "minimum_growth_rate", "maximum_growth_rate"):
+            if not np.isfinite(getattr(self, name)) or getattr(self, name) < 0:
+                raise ValueError(f"{name} must be finite and nonnegative")
+        if self.minimum_growth_rate > self.maximum_growth_rate:
+            raise ValueError("minimum_growth_rate must not exceed maximum_growth_rate")
+        for name in (
+            "minimum_purity_for_adaptation",
+            "maximum_purity_for_adaptation",
+            "target_accepted_fraction",
+            "minimum_purity_reset",
+            "consolidation_purity",
+        ):
+            value = getattr(self, name)
+            if not 0 <= value <= 1:
+                raise ValueError(f"{name} must lie in [0, 1]")
+        if self.minimum_purity_for_adaptation > self.maximum_purity_for_adaptation:
+            raise ValueError(
+                "minimum_purity_for_adaptation must not exceed maximum_purity_for_adaptation"
+            )
+        if self.minimum_growth_factor > self.maximum_growth_factor:
+            raise ValueError("minimum_growth_factor must not exceed maximum_growth_factor")
+        for name in ("minimum_growth_factor", "maximum_growth_factor"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative")
+        if not np.isfinite(self.exploration_measure_tolerance) or (
+            self.exploration_measure_tolerance < 0
+        ):
+            raise ValueError("exploration_measure_tolerance must be finite and nonnegative")
+        for name in (
+            "maximum_iterations",
+            "maximum_function_evaluations",
+            "maximum_exploration_iterations",
+            "maximum_consolidation_iterations",
+        ):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer or None")
+        for name in (
+            "adaptive_growth",
+            "do_not_adapt_on_full_purity",
+            "fixed_exploration_iterations",
+            "fixed_consolidation_iterations",
+            "save_evaluated_samples",
+            "save_evaluation_output",
+            "save_design_score",
+            "save_is_good_performance",
+            "save_is_physically_feasible",
+            "save_is_acceptable",
+            "save_is_useful",
+            "save_samples",
+            "save_evaluation",
+            "save_labels",
+            "save_spaces",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
+        if self.random_state is not None and not isinstance(
+            self.random_state,
+            (int, np.random.Generator),
+        ):
+            raise TypeError("random_state must be an integer seed, Generator, or None")
+        if isinstance(self.random_state, bool):
+            raise TypeError("random_state integer seeds cannot be boolean")
+        if not isinstance(self.logging_level, (str, int)) or isinstance(
+            self.logging_level,
+            bool,
+        ):
+            raise TypeError("logging_level must be a logging level name or integer")
+        if isinstance(self.logging_level, str):
+            if self.logging_level.casefold() not in _LOGGING_LEVELS:
+                raise ValueError(f"logging_level must be one of {_LOGGING_LEVELS}")
+        elif not 1 <= self.logging_level <= len(_LOGGING_LEVELS):
+            raise ValueError("numeric logging_level must lie between 1 and 7")
+        _validate_schedule(self.number_samples, "number_samples", positive=True)
+        if self.exploration_samples is not None:
+            _validate_schedule(self.exploration_samples, "exploration_samples", positive=True)
+        if self.consolidation_samples is not None:
+            _validate_schedule(self.consolidation_samples, "consolidation_samples", positive=True)
+
+    def sample_count(self, phase: OptimizationPhase, iteration: int) -> int:
+        """Resolve the sample count for a zero-based phase iteration.
+
+        Tuple schedules repeat their final value once ``iteration`` exceeds
+        the explicitly supplied entries.
+
+        Parameters
+        ----------
+        phase : OptimizationPhase
+            Strategy identifier selecting the phase behavior.
+        iteration : int
+            Zero-based iteration index.
+
+        Returns
+        -------
+        int
+            Positive sample count selected for this phase and iteration.
+        """
+        schedule = (
+            self.exploration_samples
+            if phase is OptimizationPhase.EXPLORATION
+            else self.consolidation_samples
+        )
+        return _schedule_value(self.number_samples if schedule is None else schedule, iteration)
+
+    def random_generator(
+        self,
+        rng: np.random.Generator | None = None,
+    ) -> np.random.Generator:
+        """Resolve the explicit generator before the configured random state.
+
+        Parameters
+        ----------
+        rng : numpy.random.Generator, optional
+            Generator supplied by the current optimization call.
+
+        Returns
+        -------
+        numpy.random.Generator
+            ``rng`` if supplied, the configured generator if present, or a new
+            generator constructed from the configured integer seed/``None``.
+        """
+
+        if rng is not None:
+            return rng
+        if isinstance(self.random_state, np.random.Generator):
+            return self.random_state
+        return np.random.default_rng(self.random_state)
+
+    def allows_logging(self, event_level: str) -> bool:
+        """Return whether the configured threshold admits an event.
+
+        Parameters
+        ----------
+        event_level : {"trace", "debug", "info", "warn", "error"}
+            Severity to test, case insensitive.
+
+        Returns
+        -------
+        bool
+            Whether the event should be emitted.
+
+        Raises
+        ------
+        ValueError
+            If ``event_level`` is not a supported event severity.
+        """
+
+        normalized = event_level.casefold()
+        if normalized not in _LOGGING_LEVELS[1:-1]:
+            raise ValueError("event_level must be trace, debug, info, warn, or error")
+        threshold = (
+            _LOGGING_LEVELS.index(self.logging_level.casefold())
+            if isinstance(self.logging_level, str)
+            else self.logging_level - 1
+        )
+        return (
+            threshold < len(_LOGGING_LEVELS) - 1 and _LOGGING_LEVELS.index(normalized) >= threshold
+        )
+
+    def phase_iterations(self) -> tuple[int, int]:
+        """Resolve exploration and consolidation iteration limits.
+
+        Returns
+        -------
+        exploration, consolidation : tuple of int
+            Nonnegative limits after reconciling total, phase-specific, and
+            function-evaluation budgets.  Evaluation budgets are split evenly
+            when neither phase limit is explicit.
+        """
+        exploration = self.maximum_exploration_iterations
+        consolidation = self.maximum_consolidation_iterations
+        if self.maximum_function_evaluations is not None:
+            budget = self.maximum_function_evaluations
+            if exploration is None and consolidation is None:
+                exploration_budget = budget // 2
+                consolidation_budget = budget - exploration_budget
+                exploration = _iterations_within_budget(
+                    self._phase_schedule(OptimizationPhase.EXPLORATION), exploration_budget
+                )
+                consolidation = _iterations_within_budget(
+                    self._phase_schedule(OptimizationPhase.CONSOLIDATION),
+                    consolidation_budget,
+                )
+            elif consolidation is None:
+                assert exploration is not None
+                remaining = max(
+                    0,
+                    budget
+                    - _evaluations_for_iterations(
+                        self._phase_schedule(OptimizationPhase.EXPLORATION), exploration
+                    ),
+                )
+                consolidation = _iterations_within_budget(
+                    self._phase_schedule(OptimizationPhase.CONSOLIDATION), remaining
+                )
+            elif exploration is None:
+                remaining = max(
+                    0,
+                    budget
+                    - _evaluations_for_iterations(
+                        self._phase_schedule(OptimizationPhase.CONSOLIDATION), consolidation
+                    ),
+                )
+                exploration = _iterations_within_budget(
+                    self._phase_schedule(OptimizationPhase.EXPLORATION), remaining
+                )
+        if exploration is None and consolidation is None:
+            exploration = self.maximum_iterations // 2
+            consolidation = self.maximum_iterations - exploration
+        elif exploration is None:
+            assert consolidation is not None
+            exploration = max(0, self.maximum_iterations - consolidation)
+        elif consolidation is None:
+            consolidation = max(0, self.maximum_iterations - exploration)
+        return exploration, consolidation
+
+    def _phase_schedule(self, phase: OptimizationPhase) -> Schedule:
+        """Return the effective sample schedule for ``phase``."""
+        schedule = (
+            self.exploration_samples
+            if phase is OptimizationPhase.EXPLORATION
+            else self.consolidation_samples
+        )
+        return self.number_samples if schedule is None else schedule
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class BoxSsoOptions(CommonSsoOptions):
+    """Box-specific trimming, measurement, sampling, and strategy controls.
+
+    ``measure`` receives ``(box, fraction_useful)``; ``sampler`` must return a
+    finite array of shape ``(n_samples, box.dimension)``.  ``trimming_slack``
+    lies in ``[0, 1]`` and interpolates new boundaries between a removed point
+    and the nearest viable point.  ``None`` strategies select the built-ins.
+
+    Attributes
+    ----------
+    trimming_slack : float
+        Fractional cut interpolation between rejected and retained evidence.
+    trimming_passes : TrimmingPasses
+        Nonnegative count controlling trimming passes.
+    measure : Callable[[Box, float], float] | None
+        Geometric or estimated candidate-space measure.
+    sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
+        Optional box sampler returning ``(n_samples, n_variables)`` designs;
+        ``None`` selects uniform sampling.
+    trimmer : BoxTrimmingStrategy | None
+        Callable used by ``BoxSsoOptions`` for trimmer operations.
+    save_candidate_box_before_trim : bool
+        Whether each iteration retains the candidate box before trimming.
+    save_candidate_box_after_trim : bool
+        Whether each iteration retains the candidate box after trimming.
+    """
+
+    trimming_slack: float = 0.5
+    trimming_passes: TrimmingPasses = TrimmingPasses.FULL
+    measure: Callable[[Box, float], float] | None = None
+    sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
+    trimmer: BoxTrimmingStrategy | None = None
+    save_candidate_box_before_trim: bool = False
+    save_candidate_box_after_trim: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
+        super(BoxSsoOptions, self).__post_init__()
+        object.__setattr__(
+            self,
+            "trimming_passes",
+            _coerce_enum(self.trimming_passes, TrimmingPasses),
+        )
+        if not 0 <= self.trimming_slack <= 1:
+            raise ValueError("trimming_slack must lie in [0, 1]")
+        for name in (
+            "save_candidate_box_before_trim",
+            "save_candidate_box_after_trim",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ComponentSsoOptions(CommonSsoOptions):
+    """Component-specific padding, shape, construction, and trimming controls.
+
+    Padding schedules use the same repeat-last convention as sample schedules.
+    ``None`` for ``maximum_padding`` means no explicit cap; ``None`` for a
+    strategy selects the package default.  Shape samples can be enabled and
+    labelled useful independently in exploration and consolidation.  Region
+    snapshots are ``None`` unless their retention flags (or ``save_spaces``)
+    are enabled.
+
+    Attributes
+    ----------
+    minimum_padding : Schedule | None
+        Optional schedule for the minimum number of padding samples.
+    maximum_padding : Schedule | None
+        Optional schedule for the maximum number of padding samples.
+    use_padding : bool
+        If true, include generated padding rows as acceptable, non-useful
+        evidence during component trimming.
+    use_shape_samples_exploration : bool
+        Whether exploration trimming includes boundary-shape samples.
+    use_shape_samples_consolidation : bool
+        Whether consolidation trimming includes boundary-shape samples.
+    shape_samples_useful_exploration : bool
+        Whether exploration shape samples are labeled useful.
+    shape_samples_useful_consolidation : bool
+        Whether consolidation shape samples are labeled useful.
+    shape_type : ShapeType | None
+        Strategy identifier selecting the shape type behavior.
+    shape_type_exploration : ShapeType
+        Strategy identifier selecting the shape type exploration behavior.
+    shape_type_consolidation : ShapeType
+        Strategy identifier selecting the shape type consolidation behavior.
+    reuse_previous_samples : bool
+        Whether retained samples from the prior iteration are reused.
+    save_padding_samples : bool
+        Whether generated padding samples are retained in iteration records.
+    save_sampling_box_before_trim : bool
+        Whether per-component sampling boxes are retained before trimming.
+    save_sampling_box_after_trim : bool
+        Whether per-component sampling boxes are retained after trimming.
+    save_candidate_regions_before_trim : bool
+        Whether component candidate regions are retained before trimming.
+    save_candidate_regions_after_trim : bool
+        Whether component candidate regions are retained after trimming.
+    trimming_slack : float
+        Fractional cut interpolation between rejected and retained evidence.
+    trimming_passes : TrimmingPasses
+        Nonnegative count controlling trimming passes.
+    candidate_sampler : ComponentSamplingStrategy | None
+        Optional strategy returning candidate full designs and diagnostics.
+    padding_sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
+        Optional sampler for padding designs inside component proposal boxes.
+    shape_sampler : ComponentShapeStrategy | None
+        Optional strategy for generating component boundary-shape samples.
+    candidate_constructor : CandidateRegionConstructor | None
+        Callable used by ``ComponentSsoOptions`` for candidate constructor operations.
+    trimmer : ComponentTrimmingStrategy | None
+        Callable used by ``ComponentSsoOptions`` for trimmer operations.
+    trimming_method : TrimmingMethodStrategy | None
+        Strategy identifier selecting the trimming method behavior.
+    optimal_choice : OptimalComponentChoiceStrategy | None
+        Optional strategy for choosing among eligible trimming candidates.
+    cut_cost : CutCostStrategy | None
+        Optional callable assigning a cost to each proposed component cut.
+    component_choice : ComponentChoiceStrategy | None
+        Optional callable that ranks the best cut proposed for each component;
+        ``None`` selects balanced component choice.
+    prune_redundant_cuts : bool
+        If true, discard a proposed planar or corner cut when it does not
+        further restrict its component region.
+    detailed_planar_redundancy : bool
+        If true, use the detailed planar-region redundancy test when pruning
+        proposed cuts; false uses the inexpensive classification check only.
+    """
+
+    minimum_padding: Schedule | None = None
+    maximum_padding: Schedule | None = None
+    use_padding: bool = True
+    use_shape_samples_exploration: bool = True
+    use_shape_samples_consolidation: bool = True
+    shape_samples_useful_exploration: bool = False
+    shape_samples_useful_consolidation: bool = False
+    shape_type: ShapeType | None = None
+    shape_type_exploration: ShapeType = ShapeType.ADVANCED
+    shape_type_consolidation: ShapeType = ShapeType.SIMPLE
+    reuse_previous_samples: bool = False
+    save_padding_samples: bool = False
+    save_sampling_box_before_trim: bool = False
+    save_sampling_box_after_trim: bool = False
+    save_candidate_regions_before_trim: bool = False
+    save_candidate_regions_after_trim: bool = False
+    trimming_slack: float = 0.5
+    trimming_passes: TrimmingPasses = TrimmingPasses.REDUCED
+    candidate_sampler: ComponentSamplingStrategy | None = None
+    padding_sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
+    shape_sampler: ComponentShapeStrategy | None = None
+    candidate_constructor: CandidateRegionConstructor | None = None
+    trimmer: ComponentTrimmingStrategy | None = None
+    trimming_method: TrimmingMethodStrategy | None = None
+    optimal_choice: OptimalComponentChoiceStrategy | None = None
+    cut_cost: CutCostStrategy | None = None
+    component_choice: ComponentChoiceStrategy | None = None
+    prune_redundant_cuts: bool = True
+    detailed_planar_redundancy: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate, normalize, and defensively copy constructor fields."""
+        super(ComponentSsoOptions, self).__post_init__()
+        object.__setattr__(
+            self,
+            "trimming_passes",
+            _coerce_enum(self.trimming_passes, TrimmingPasses),
+        )
+        if self.minimum_padding is not None:
+            _validate_schedule(self.minimum_padding, "minimum_padding")
+        if self.maximum_padding is not None:
+            _validate_schedule(self.maximum_padding, "maximum_padding")
+        if not 0 <= self.trimming_slack <= 1:
+            raise ValueError("trimming_slack must lie in [0, 1]")
+        for name in (
+            "use_padding",
+            "use_shape_samples_exploration",
+            "use_shape_samples_consolidation",
+            "shape_samples_useful_exploration",
+            "shape_samples_useful_consolidation",
+            "reuse_previous_samples",
+            "save_padding_samples",
+            "save_sampling_box_before_trim",
+            "save_sampling_box_after_trim",
+            "save_candidate_regions_before_trim",
+            "save_candidate_regions_after_trim",
+            "prune_redundant_cuts",
+            "detailed_planar_redundancy",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
+        shape_override = (
+            None if self.shape_type is None else _coerce_enum(self.shape_type, ShapeType)
+        )
+        object.__setattr__(self, "shape_type", shape_override)
+        for name in ("shape_type_exploration", "shape_type_consolidation"):
+            object.__setattr__(
+                self,
+                name,
+                shape_override
+                if shape_override is not None
+                else _coerce_enum(getattr(self, name), ShapeType),
+            )
+
+    def padding_limits(self, iteration: int) -> tuple[int, int | None]:
+        """Resolve minimum and maximum padding counts for an iteration.
+
+        Returns ``(0, None)`` for unspecified schedules.  Tuple schedules
+        repeat their last element.
+
+        Parameters
+        ----------
+        iteration : int
+            Zero-based iteration index.
+
+        Returns
+        -------
+        tuple[int, int | None]
+            Per-dimension lower and upper padding limits.
+        """
+        minimum = (
+            0 if self.minimum_padding is None else _schedule_value(self.minimum_padding, iteration)
+        )
+        maximum = (
+            None
+            if self.maximum_padding is None
+            else _schedule_value(self.maximum_padding, iteration)
+        )
+        return minimum, maximum
+
+
+def _validate_schedule(schedule: Schedule, name: str, *, positive: bool = False) -> None:
+    """Validate a nonempty scalar or repeat-last integer schedule."""
+    values: Sequence[int] = (schedule,) if isinstance(schedule, int) else schedule
+    minimum = 1 if positive else 0
+    if len(values) == 0 or any(
+        isinstance(value, bool) or not isinstance(value, int) or value < minimum for value in values
+    ):
+        qualifier = "positive" if positive else "nonnegative"
+        raise ValueError(f"{name} must contain {qualifier} integers")
+
+
+def _schedule_value(schedule: Schedule, iteration: int) -> int:
+    """Return a schedule entry, repeating the final entry when necessary."""
+    if iteration < 0:
+        raise ValueError("iteration must be nonnegative")
+    if isinstance(schedule, int):
+        return schedule
+    return schedule[min(iteration, len(schedule) - 1)]
+
+
+def _evaluations_for_iterations(schedule: Schedule, iterations: int) -> int:
+    """Return total evaluations consumed by ``iterations`` schedule entries."""
+    if isinstance(schedule, int):
+        return schedule * iterations
+    specified = min(iterations, len(schedule))
+    total = sum(schedule[:specified])
+    return total + max(0, iterations - len(schedule)) * schedule[-1]
+
+
+def _iterations_within_budget(schedule: Schedule, budget: int) -> int:
+    """Return the largest whole-iteration count fitting an evaluation budget."""
+    if isinstance(schedule, int):
+        return budget // schedule
+    cumulative = np.cumsum(schedule, dtype=np.int64)
+    specified = int(np.count_nonzero(cumulative <= budget))
+    if specified < len(schedule):
+        return specified
+    return specified + (budget - int(cumulative[-1])) // schedule[-1]
+
+
+def _empty_int_series() -> IntArray:
+    """Return an empty per-iteration integer series."""
+    return np.empty(0, dtype=int)
+
+
+def _empty_float_series() -> FloatArray:
+    """Return an empty per-iteration floating-point series."""
+    return np.empty(0, dtype=float)
+
+
+def _empty_float_matrix() -> FloatArray:
+    """Return an empty per-iteration, per-variable floating-point matrix."""
+    return np.empty((0, 0), dtype=float)
+
+
+@dataclass(frozen=True, slots=True)
+class BoxRunMetrics(_ImmutableArrayRecord):
+    """Aligned one-dimensional time series derived from a box result.
+
+    Every array has ``n_iterations`` rows.  Measures use the measure
+    callback's units, normalized measures and change ratios are
+    dimensionless, and all time series are in seconds.  Per-design-variable
+    series have shape ``(n_iterations, n_variables)``.
+
+    Change ratios divide each iteration by its predecessor, with a zero
+    predecessor for the first iteration; the first entry is therefore
+    ``inf`` (or ``nan`` for a zero measure).
+
+    Attributes
+    ----------
+    phase : tuple[OptimizationPhase, ...]
+        Exploration or consolidation phase for the record.
+    evaluations : IntArray
+        Ordered evaluations retained for downstream processing.
+    cumulative_evaluations : IntArray
+        Cumulative evaluation count at each recorded iteration.
+    purity : FloatArray
+        Candidate-box purity at each recorded iteration.
+    measure_before_trim : FloatArray
+        Candidate-box measure before trimming at each recorded iteration.
+    measure_after_trim : FloatArray
+        Candidate-box measure after trimming at each recorded iteration.
+    normalized_measure : FloatArray
+        Post-trim candidate-box measure normalized by the design-space
+        measure, both evaluated with the configured measure callback.
+    growth_rate : FloatArray
+        Growth rate applied at each recorded iteration.
+    cumulative_time : FloatArray
+        Wall-clock duration or cumulative time in seconds.
+    index_exploration_start : int | None
+        Zero-based index of the first exploration iteration, or ``None``
+        when the phase is absent.
+    index_exploration_end : int | None
+        Zero-based index of the last exploration iteration, or ``None``.
+    index_consolidation_start : int | None
+        Zero-based index of the first consolidation iteration, or ``None``.
+    index_consolidation_end : int | None
+        Zero-based index of the last consolidation iteration, or ``None``.
+    is_using_requirement_spaces : bool
+        Whether any iteration produced a useless design, meaning requirement
+        spaces are relevant for the run.
+    phase_iteration_number : IntArray
+        One-based iteration ordinal restarting at each algorithm phase.
+    number_good_designs : IntArray
+        Number of rows labeled good at each recorded iteration.
+    number_physically_feasible_designs : IntArray
+        Number of physically feasible rows at each recorded iteration.
+    number_acceptable_designs : IntArray
+        Number of acceptable rows at each recorded iteration.
+    number_useful_designs : IntArray
+        Number of useful rows at each recorded iteration.
+    number_acceptable_and_useful_designs : IntArray
+        Number of jointly acceptable and useful rows at each iteration.
+    normalized_measure_before_trim : FloatArray
+        Pre-trim candidate-box measure normalized by the design-space measure.
+    interval_size_before_trim : FloatArray
+        Per-design-variable candidate-box side lengths before trimming.
+    normalized_interval_size_before_trim : FloatArray
+        ``interval_size_before_trim`` divided by the design-space side lengths.
+    interval_size_after_trim : FloatArray
+        Per-design-variable candidate-box side lengths after trimming.
+    normalized_interval_size_after_trim : FloatArray
+        ``interval_size_after_trim`` divided by the design-space side lengths.
+    ratio_measure_change_before_trim : FloatArray
+        Iteration-over-iteration ratio of the pre-trim measure.
+    ratio_measure_change_after_trim : FloatArray
+        Iteration-over-iteration ratio of the post-trim measure.
+    ratio_interval_size_change_before_trim : FloatArray
+        Iteration-over-iteration ratio of the pre-trim interval sizes.
+    ratio_interval_size_change_after_trim : FloatArray
+        Iteration-over-iteration ratio of the post-trim interval sizes.
+    time_elapsed_adapt_growth_rate : FloatArray
+        Per-iteration seconds spent adapting the growth rate.
+    time_elapsed_grow : FloatArray
+        Per-iteration seconds spent growing the candidate region.
+    time_elapsed_generate : FloatArray
+        Per-iteration seconds spent generating candidate points.
+    time_elapsed_evaluate : FloatArray
+        Per-iteration seconds spent evaluating candidate points.
+    time_elapsed_label : FloatArray
+        Per-iteration seconds spent labeling evaluated points.
+    time_elapsed_count : FloatArray
+        Per-iteration seconds spent counting label occurrences.
+    time_elapsed_measure : FloatArray
+        Per-iteration seconds spent measuring the candidate region.
+    time_elapsed_trim : FloatArray
+        Per-iteration seconds spent trimming the candidate region.
+    time_elapsed_convergence : FloatArray
+        Per-iteration seconds spent checking convergence.
+    time_elapsed_iteration : FloatArray
+        Total per-iteration wall-clock seconds; ``cumulative_time`` is its
+        cumulative sum.
+    """
+
+    phase: tuple[OptimizationPhase, ...]
+    evaluations: IntArray
+    cumulative_evaluations: IntArray
+    purity: FloatArray
+    measure_before_trim: FloatArray
+    measure_after_trim: FloatArray
+    normalized_measure: FloatArray
+    growth_rate: FloatArray
+    cumulative_time: FloatArray
+    index_exploration_start: int | None = None
+    index_exploration_end: int | None = None
+    index_consolidation_start: int | None = None
+    index_consolidation_end: int | None = None
+    is_using_requirement_spaces: bool = False
+    phase_iteration_number: IntArray = field(default_factory=_empty_int_series)
+    number_good_designs: IntArray = field(default_factory=_empty_int_series)
+    number_physically_feasible_designs: IntArray = field(default_factory=_empty_int_series)
+    number_acceptable_designs: IntArray = field(default_factory=_empty_int_series)
+    number_useful_designs: IntArray = field(default_factory=_empty_int_series)
+    number_acceptable_and_useful_designs: IntArray = field(default_factory=_empty_int_series)
+    normalized_measure_before_trim: FloatArray = field(default_factory=_empty_float_series)
+    interval_size_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    normalized_interval_size_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    interval_size_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    normalized_interval_size_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    ratio_measure_change_before_trim: FloatArray = field(default_factory=_empty_float_series)
+    ratio_measure_change_after_trim: FloatArray = field(default_factory=_empty_float_series)
+    ratio_interval_size_change_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    ratio_interval_size_change_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    time_elapsed_adapt_growth_rate: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_grow: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_generate: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_evaluate: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_label: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_count: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_measure: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_trim: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_convergence: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_iteration: FloatArray = field(default_factory=_empty_float_series)
+
+    @property
+    def normalized_measure_after_trim(self) -> FloatArray:
+        """Return ``normalized_measure`` under an explicit after-trim name.
+
+        Returns
+        -------
+        FloatArray
+            Post-trim measure normalized by the design-space measure, with
+            shape ``(n_iterations,)``.
+        """
+        return self.normalized_measure
+
+
+@dataclass(frozen=True, slots=True)
+class ComponentRunMetrics(BoxRunMetrics):
+    """Box-style metrics augmented with component and padding time series.
+
+    Attributes
+    ----------
+    generated_padding : IntArray
+        Number of padding points generated at each iteration.
+    used_padding : IntArray
+        Number of generated padding points retained at each iteration.
+    padding_ratio : FloatArray
+        Fraction of generated padding samples retained at each iteration.
+    shape_samples : IntArray
+        Number of boundary-shape samples used at each iteration.
+    component_measure_before_trim : FloatArray
+        Pre-trim component measures indexed by iteration and component.
+    component_measure_after_trim : FloatArray
+        Post-trim component measures indexed by iteration and component.
+    normalized_component_measure_before_trim : FloatArray
+        ``component_measure_before_trim`` divided by the design-space volume
+        of the corresponding component.
+    normalized_component_measure_after_trim : FloatArray
+        ``component_measure_after_trim`` divided by the design-space volume
+        of the corresponding component.
+    ratio_component_measure_change_before_trim : FloatArray
+        Iteration-over-iteration ratio of the pre-trim component measures.
+    ratio_component_measure_change_after_trim : FloatArray
+        Iteration-over-iteration ratio of the post-trim component measures.
+    time_elapsed_shape : FloatArray
+        Per-iteration seconds spent generating boundary-shape samples.
+    time_elapsed_prepare : FloatArray
+        Per-iteration seconds spent assembling the trimming sample set.
+    time_elapsed_trimming_order : FloatArray
+        Per-iteration seconds spent computing the removal order.
+    time_elapsed_leanness : FloatArray
+        Per-iteration seconds spent applying the leanness pass.
+
+    Notes
+    -----
+    ``measure_before_trim``/``measure_after_trim`` and their normalized and
+    ratio counterparts inherited from :class:`BoxRunMetrics` are the total
+    (all-component) series; the total measures are normalized by the volume
+    design space.
+    """
+
+    generated_padding: IntArray = field(default_factory=_empty_int_series)
+    used_padding: IntArray = field(default_factory=_empty_int_series)
+    padding_ratio: FloatArray = field(default_factory=_empty_float_series)
+    shape_samples: IntArray = field(default_factory=_empty_int_series)
+    component_measure_before_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    component_measure_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    normalized_component_measure_before_trim: FloatArray = field(
+        default_factory=_empty_float_matrix
+    )
+    normalized_component_measure_after_trim: FloatArray = field(default_factory=_empty_float_matrix)
+    ratio_component_measure_change_before_trim: FloatArray = field(
+        default_factory=_empty_float_matrix
+    )
+    ratio_component_measure_change_after_trim: FloatArray = field(
+        default_factory=_empty_float_matrix
+    )
+    time_elapsed_shape: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_prepare: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_trimming_order: FloatArray = field(default_factory=_empty_float_series)
+    time_elapsed_leanness: FloatArray = field(default_factory=_empty_float_series)

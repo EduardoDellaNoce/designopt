@@ -21,7 +21,7 @@ import run_pre_release_checks
 
 
 def test_wheel_import_smoke_statement_is_valid_python() -> None:
-    """The package session emits independently valid imports for all six wheels."""
+    """The package session emits valid imports for all six built namespaces."""
 
     statement = noxfile._wheel_import_statement()
     compile(statement, "<wheel-import-check>", "exec")
@@ -51,7 +51,7 @@ def test_run_all_tests_translates_artifact_options_to_pytest(
     monkeypatch.setattr("run_all_tests.subprocess.run", fake_run)
     result = run_all_tests.main(
         (
-            "packages/designopt-core/tests",
+            "tests/core",
             "--junit-file",
             str(tmp_path / "junit.xml"),
             "--coverage",
@@ -73,7 +73,7 @@ def test_run_all_tests_translates_artifact_options_to_pytest(
     assert f"--junitxml={tmp_path / 'junit.xml'}" in command
     assert f"--cov-report=html:{tmp_path / 'html'}" in command
     assert f"--cov-report=xml:{tmp_path / 'coverage.xml'}" in command
-    assert command[-1] == "packages/designopt-core/tests"
+    assert command[-1] == "tests/core"
 
 
 def test_local_quality_checks_propagate_test_outcome(

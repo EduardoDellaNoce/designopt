@@ -10,57 +10,32 @@ import nox
 nox.options.default_venv_backend = "uv"
 
 PACKAGE_INSTALLS: dict[str, tuple[str, ...]] = {
-    "meta": (
-        "packages/designopt-core[all]",
-        "packages/designopt-point",
-        "packages/designopt-surrogate",
-        "packages/designopt-sso[io]",
-        "packages/designopt-truss[plot]",
-        "apps/designopt-xray",
-        "packages/designopt",
-    ),
-    "core": ("packages/designopt-core[all]",),
-    "point": ("packages/designopt-core", "packages/designopt-point"),
-    "surrogate": ("packages/designopt-core", "packages/designopt-surrogate"),
-    "sso": (
-        "packages/designopt-core",
-        "packages/designopt-sso[io]",
-    ),
-    "truss": ("packages/designopt-core", "packages/designopt-truss[plot]"),
+    "designopt": (".[all]",),
     "xray": (
-        "packages/designopt-core",
-        "packages/designopt-sso[io]",
+        ".[all]",
         "apps/designopt-xray",
     ),
 }
 
-TEST_PATHS = {
-    "meta": "packages/designopt/tests",
-    "core": "packages/designopt-core/tests",
-    "point": "packages/designopt-point/tests",
-    "surrogate": "packages/designopt-surrogate/tests",
-    "sso": "packages/designopt-sso/tests",
-    "truss": "packages/designopt-truss/tests",
-    "xray": "apps/designopt-xray/tests",
+TEST_PATHS: dict[str, tuple[str, ...]] = {
+    "designopt": (
+        "tests/core",
+        "tests/point",
+        "tests/surrogate",
+        "tests/sso",
+        "tests/truss",
+        "tests/test_metadata.py",
+    ),
+    "xray": ("apps/designopt-xray/tests",),
 }
 
 WORKSPACE_INSTALLS = (
-    "packages/designopt-core[all]",
-    "packages/designopt-point",
-    "packages/designopt-surrogate",
-    "packages/designopt-sso[io]",
-    "packages/designopt-truss[plot]",
+    ".[all]",
     "apps/designopt-xray",
-    "packages/designopt",
 )
 
 PUBLISHABLE_DISTRIBUTIONS = (
     "designopt",
-    "designopt-core",
-    "designopt-point",
-    "designopt-surrogate",
-    "designopt-sso",
-    "designopt-truss",
     "designopt-xray",
 )
 
@@ -83,7 +58,7 @@ def _install_editable(session: nox.Session, packages: Sequence[str]) -> None:
         Active isolated environment receiving the installations.
     packages : sequence of str
         Workspace-relative distribution paths, optionally with dependency
-        extras such as ``"packages/designopt-core[all]"``.
+        extras such as ``".[all]"``.
     """
 
     for package in packages:
@@ -91,7 +66,7 @@ def _install_editable(session: nox.Session, packages: Sequence[str]) -> None:
 
 
 def _wheel_import_statement() -> str:
-    """Return a Python smoke statement importing every built distribution."""
+    """Return a smoke statement importing every namespace from the built wheels."""
 
     return "; ".join(f"import {module}" for module in WHEEL_IMPORTS)
 
@@ -116,7 +91,13 @@ def tests(session: nox.Session) -> None:
     """
 
     _install_editable(session, WORKSPACE_INSTALLS)
-    session.install("pytest>=8,<9", "pytest-cov>=5,<7")
+    session.install(
+        "pytest>=8,<9",
+        "pytest-cov>=5,<7",
+        "nox>=2025.2.9",
+        "mkdocs-material>=9.5,<10",
+        "mkdocstrings[python]>=0.27,<1",
+    )
     session.run(
         "pytest",
         "-q",
@@ -136,13 +117,13 @@ def isolated(session: nox.Session, target: str) -> None:
     ----------
     session : nox.Session
         Nox-managed isolated environment.
-    target : {"meta", "core", "point", "surrogate", "sso", "truss", "xray"}
+    target : {"designopt", "xray"}
         Distribution selected by the Nox parameterization.
 
     Notes
     -----
-    These sessions catch undeclared or upward dependencies that a fully
-    populated workspace environment could otherwise hide.
+    These sessions verify that each publishable distribution is independently
+    installable using only its declared runtime dependencies.
     """
 
     _install_editable(session, PACKAGE_INSTALLS[target])
@@ -151,7 +132,7 @@ def isolated(session: nox.Session, target: str) -> None:
         "pytest",
         "-q",
         f"--basetemp=.nox/pytest-{target}",
-        TEST_PATHS[target],
+        *TEST_PATHS[target],
     )
 
 
@@ -198,7 +179,7 @@ def types(session: nox.Session) -> None:
     """
 
     _install_editable(session, WORKSPACE_INSTALLS)
-    session.install("mypy>=1.11,<2")
+    session.install("mypy>=1.11,<2", "nox>=2025.2.9")
     session.run("mypy")
 
 

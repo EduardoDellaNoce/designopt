@@ -2,79 +2,85 @@
 
 ## Workspace layout
 
-The workspace root is development-only and is never published. Each directory
-under `packages/` is an independently versioned Hatchling distribution with
-its own tests, package metadata, license, notice, README, and changelog.
+The workspace root is both the reusable `designopt` distribution root and the
+shared development workspace. The interactive X-Ray shell is a second,
+independently versioned application distribution under `apps/`.
 
 ```text
 PythonPort/
-├── pyproject.toml             uv workspace and shared quality configuration
-├── uv.lock
-├── packages/
-│   ├── designopt-core/        src/designopt/core
-│   ├── designopt/             metadata-only umbrella distribution
-│   ├── designopt-point/       src/designopt/point
-│   ├── designopt-surrogate/   src/designopt/surrogate
-│   ├── designopt-sso/         src/designopt/sso
-│   └── designopt-truss/       src/designopt/truss
-├── apps/designopt-xray/       interactive shell; engine remains in SSO
-├── examples/                  separately packaged workspace member
-└── docs/                      whole-family documentation
+├── pyproject.toml                 designopt metadata, workspace, and quality configuration
+├── uv.lock                        generated development lockfile
+├── src/designopt/
+│   ├── core/
+│   ├── point/
+│   ├── surrogate/
+│   ├── sso/
+│   └── truss/
+├── tests/                         tests grouped by the same five boundaries
+├── apps/designopt-xray/           designopt.xray and its console command
+├── examples/                      development member
+└── docs/                          whole-project documentation
 ```
 
-There is deliberately no `designopt/__init__.py`. That makes `designopt` a
-PEP 420 namespace which can be assembled from separately installed wheels.
-The `designopt` umbrella wheel is also deliberately code-free: its dependency
-metadata installs every component without taking ownership of the namespace.
+The library wheel contains all five reusable modules. There is deliberately no
+`designopt/__init__.py`: `designopt` is a PEP 420 namespace, allowing the
+separate app wheel to contribute `designopt.xray` without replacing or
+modifying the library installation.
 
-## Dependency direction
+## Strong internal boundaries
 
-`designopt-core` owns shared protocols and foundations. Point optimization,
-surrogates, SSO, and truss analysis all depend only on core. The application
-depends on the reusable SSO X-Ray engine.
+Combining modules into one wheel changes deployment, not architecture. Core
+owns shared protocols and foundations. Point optimization, surrogates, SSO,
+and truss analysis may use core but must not import one another. The app uses
+the reusable X-Ray engine from SSO.
 
 ```text
-core ──► point
-  ├────► surrogate
-  ├────► sso ──► xray app
-  └────► truss
+                 ┌─ point
+                 ├─ surrogate
+core ────────────├─ sso ── xray app
+                 └─ truss
 ```
 
-Arrows mean “is required by.” Import-linter contracts enforce the inverse
-import rules. Cross-package integration tests live with the examples;
-package tests remain independently runnable with only declared dependencies.
+Arrows point from a dependency toward its consumer. Import-linter contracts
+and repository quality tests enforce the corresponding forbidden imports.
+The result is one simple installation for users while maintainers retain
+clear ownership, cycle prevention, focused tests, and a plausible extraction
+path if a real need for separate distributions appears later.
 
 ## Ownership rules
 
 - Shared evaluation and mapping contracts belong in `designopt.core`.
 - Benchmark objective functions belong in `designopt.point.benchmarks`;
   benchmark studies belong in `examples/`.
-- Product-family design remains the `designopt.sso.family` subpackage.
-- Parametric truss models are library functionality in `designopt.truss.models`.
-- The X-Ray state model, parser, and computation engine live in
-  `designopt.sso.xray`; interactive controls live in `designopt.xray`.
-- No library imports examples, policy tooling, documentation, or an app.
+- Product-family design remains in `designopt.sso.family`.
+- Parametric truss models belong in `designopt.truss.models`.
+- X-Ray state, parsing, and computation belong in `designopt.sso.xray`;
+  interactive controls belong in `designopt.xray`.
+- No library module imports examples, policy tooling, documentation, or an app.
 
-The current Matplotlib X-Ray frontend is retained because it was already
-implemented. Its isolation allows a later frontend replacement without moving
-or duplicating computation.
+Code should cross boundaries through public `designopt.*` imports. Tests are
+stored under matching `tests/core`, `tests/point`, `tests/surrogate`,
+`tests/sso`, and `tests/truss` directories so ownership remains visible even
+though one test command can run the entire library.
 
-## Split readiness
+## Why X-Ray remains an app
 
-Package boundaries are distribution boundaries today. A future repository
-split therefore consists of history filtering plus replacing a workspace
-dependency with a released or Git dependency. It does not require moving
-source, tests, metadata, or licenses.
+The X-Ray frontend is an executable user interface rather than a reusable
+optimization domain. Keeping it under `apps/` lets it have an entry point,
+application-specific dependencies, and an independent release cadence. The
+engine/UI split also permits another frontend later without moving or
+duplicating the underlying computation.
 
 ## Version ownership
 
-The seven publishable distributions are independently versioned. A change to
-`designopt-core` therefore increments only `designopt-core`; it does not force
-new versions of `designopt-point`, `designopt-sso`, or the other projects. A
-dependent project needs a new release only when its own code or declared
-compatibility range changes.
+There are two version owners:
 
-The umbrella is versioned independently too. Its dependency lower bounds are
-a tested snapshot of the component versions making up that whole-family
-release. `CITATION.cff` follows the umbrella version, while the development-only
-workspace version has no publication meaning.
+- `designopt` versions the complete reusable library. Any release may include
+  changes in one or several of its five internal modules; they never have
+  separate installed versions.
+- `designopt-xray` versions the interactive application independently. It is
+  released only when its code or declared compatibility needs to change.
+
+This intentionally trades component-level releases for a much simpler user
+model: one library constraint, one library compatibility surface, and no
+coordination among five tightly related PyPI projects.
