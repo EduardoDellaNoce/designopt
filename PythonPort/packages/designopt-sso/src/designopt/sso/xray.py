@@ -41,7 +41,7 @@ from .models import (
 )
 from .plotting import ProjectionEvaluation
 
-type Evaluator = DesignEvaluator | Callable[[FloatArray], object]
+type Evaluator = DesignEvaluator | Callable[..., object]
 type PlotOptions = Mapping[str, object]
 type Sampler = Callable[..., object]
 
@@ -1076,7 +1076,7 @@ class XRayDomain:
         else:
             parameters = self.get_design_parameters()
             mapping = CallableMapping(
-                cast(Callable[..., object], self.evaluator),
+                self.evaluator,
                 parameters=parameters,
                 parameter_mode="single" if parameters.size else "omit",
             )

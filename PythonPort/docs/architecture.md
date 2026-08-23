@@ -12,6 +12,7 @@ PythonPort/
 ├── uv.lock
 ├── packages/
 │   ├── designopt-core/        src/designopt/core
+│   ├── designopt/             metadata-only umbrella distribution
 │   ├── designopt-point/       src/designopt/point
 │   ├── designopt-surrogate/   src/designopt/surrogate
 │   ├── designopt-sso/         src/designopt/sso
@@ -23,6 +24,8 @@ PythonPort/
 
 There is deliberately no `designopt/__init__.py`. That makes `designopt` a
 PEP 420 namespace which can be assembled from separately installed wheels.
+The `designopt` umbrella wheel is also deliberately code-free: its dependency
+metadata installs every component without taking ownership of the namespace.
 
 ## Dependency direction
 
@@ -49,7 +52,7 @@ package tests remain independently runnable with only declared dependencies.
 - Product-family design remains the `designopt.sso.family` subpackage.
 - Parametric truss models are library functionality in `designopt.truss.models`.
 - The X-Ray state model, parser, and computation engine live in
-  `designopt.sso.xray`; interactive controls live in `designopt_xray`.
+  `designopt.sso.xray`; interactive controls live in `designopt.xray`.
 - No library imports examples, policy tooling, documentation, or an app.
 
 The current Matplotlib X-Ray frontend is retained because it was already
@@ -62,3 +65,16 @@ Package boundaries are distribution boundaries today. A future repository
 split therefore consists of history filtering plus replacing a workspace
 dependency with a released or Git dependency. It does not require moving
 source, tests, metadata, or licenses.
+
+## Version ownership
+
+The seven publishable distributions are independently versioned. A change to
+`designopt-core` therefore increments only `designopt-core`; it does not force
+new versions of `designopt-point`, `designopt-sso`, or the other projects. A
+dependent project needs a new release only when its own code or declared
+compatibility range changes.
+
+The umbrella is versioned independently too. Its dependency lower bounds are
+a tested snapshot of the component versions making up that whole-family
+release. `CITATION.cff` follows the umbrella version, while the development-only
+workspace version has no publication meaning.

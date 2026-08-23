@@ -15,13 +15,19 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core.arrays import BoolArray, FloatArray, IntArray, as_samples
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_samples,
+)
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.linalg import MatrixRankWarning, spsolve
 
 
 @dataclass(frozen=True, slots=True)
-class TrussModel:
+class TrussModel(ImmutableArrayRecord):
     """Validated geometry, material, load, and support data for a truss.
 
     Parameters
@@ -76,10 +82,11 @@ class TrussModel:
         object.__setattr__(self, "young_moduli", moduli)
         object.__setattr__(self, "node_forces", forces.copy())
         object.__setattr__(self, "prescribed_displacements", prescribed)
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class TrussResult:
+class TrussResult(ImmutableArrayRecord):
     """Equilibrium response of :func:`analyze_truss`.
 
     Attributes

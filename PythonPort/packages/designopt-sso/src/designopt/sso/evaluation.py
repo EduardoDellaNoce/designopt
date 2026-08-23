@@ -26,6 +26,7 @@ from designopt.core import BottomUpMapping, CallableMapping, MappingResult, Surr
 from designopt.core import deficit_to_label_score as deficit_to_label_score
 from designopt.core import measure_to_deficit as measure_to_deficit
 from designopt.core import requirement_space_labels as requirement_space_labels
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.mapping import Predictor
 from scipy.optimize import Bounds, minimize
 from scipy.spatial.distance import cdist
@@ -211,7 +212,7 @@ class MeasureDeficitOptions:
 
 
 @dataclass(frozen=True, slots=True)
-class MappingEvaluationOutput:
+class MappingEvaluationOutput(ImmutableArrayRecord):
     """Measures, normalization factors, and mapping-specific metadata.
 
     Measure and normalization arrays are sample major.  A missing requirement
@@ -548,7 +549,7 @@ def _outside_prediction_range(
 
 
 @dataclass(frozen=True, slots=True)
-class MultiFidelityOutput:
+class MultiFidelityOutput(ImmutableArrayRecord):
     """Decision mask and retained low- and high-fidelity metadata.
 
     ``high_output`` is ``None`` when no sample was selected for high fidelity.
@@ -798,7 +799,7 @@ def _validate_deficit_weight(weight: object, width: int, name: str) -> None:
 
 
 @dataclass(frozen=True, slots=True)
-class CompensationOptimizationStep:
+class CompensationOptimizationStep(ImmutableArrayRecord):
     """Result returned by an injected B-space optimizer.
 
     Attributes
@@ -835,7 +836,7 @@ class CompensationOptimizer(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class CompensationSampleResult:
+class CompensationSampleResult(ImmutableArrayRecord):
     """Independently retained compensation data for one A-space row.
 
     Attributes
@@ -863,7 +864,7 @@ class CompensationSampleResult:
 
 
 @dataclass(frozen=True, slots=True)
-class CompensationEvaluationOutput:
+class CompensationEvaluationOutput(ImmutableArrayRecord):
     """Independently retained compensation evaluation metadata.
 
     ``None`` means that a field was not requested.  Requested fields keep a

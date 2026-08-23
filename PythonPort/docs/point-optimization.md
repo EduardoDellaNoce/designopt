@@ -18,6 +18,12 @@ Linear and nonlinear residuals are combined automatically. Native GA, DE,
 PSO, sampling, and SciPy differential evolution project integer variables on
 every evaluation. Continuous-only solvers reject integer metadata explicitly.
 
+Affine, quadratic, and standard-form program coefficient extraction retains
+its structured probe points, normalized callback outputs, and adapter metadata
+on the returned coefficient records. Program extraction accepts independent
+objective and constraint evaluation adapters while preserving the historical
+shared `evaluation_adapter` shortcut.
+
 ## Normalized dispatch
 
 Use `solve(problem, solver, options=...)`. Supported names are:

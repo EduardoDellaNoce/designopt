@@ -7,12 +7,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import product
-from typing import Any, Literal, Protocol, Self, runtime_checkable
+from typing import Any, Literal, Protocol, Self, cast, runtime_checkable
 
 import numpy as np
-from designopt.core.arrays import FloatArray, IntArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import least_squares, minimize
 
@@ -58,7 +58,7 @@ def _training_matrices(
 
 
 @dataclass(frozen=True, slots=True)
-class Prediction:
+class Prediction(ImmutableArrayRecord):
     """Mean predictions and optional marginal standard deviations."""
 
     mean: FloatArray
@@ -72,6 +72,7 @@ class Prediction:
             if deviation.shape != mean.shape or np.any(deviation < 0):
                 raise ValueError("standard_deviation must be nonnegative and match mean")
             object.__setattr__(self, "standard_deviation", deviation)
+        ImmutableArrayRecord.__post_init__(self)
 
 
 def select_prediction(
@@ -1079,9 +1080,7 @@ class GaussianProcessSurrogate:
     basis/mean choice, kernel choice, scalar or
     automatic-relevance length scales, noise, hyperparameter optimization,
     optimizer options, an observable fit-failure policy, and optional
-    A nested search over discrete basis and kernel families is not built in; this backend
-    intentionally requires those families to be selected explicitly rather
-    than pretending SciPy performs such a search.
+    cross-validated search over discrete kernel and basis families.
     """
 
     kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
@@ -1096,6 +1095,9 @@ class GaussianProcessSurrogate:
     noise_bounds: tuple[float, float] = (np.exp(-25.0), 1.0)
     rational_quadratic_alpha: float = 1.0
     fit_failure_action: Literal["fallback", "error"] = "fallback"
+    kernel_candidates: Sequence[GaussianKernelName] | None = None
+    basis_candidates: Sequence[GaussianBasisName] | None = None
+    model_selection_folds: int = 5
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
     used_fallback: tuple[bool, ...] = field(default=(), init=False)
@@ -1112,12 +1114,34 @@ class GaussianProcessSurrogate:
     _fitted_kernel: str | GaussianKernelFunction | None = field(
         default=None, init=False, repr=False
     )
+    selected_kernel: GaussianKernelName | GaussianKernelFunction | None = field(
+        default=None,
+        init=False,
+    )
+    selected_basis: GaussianBasisName | GaussianBasisFunction | None = field(
+        default=None,
+        init=False,
+    )
+    model_selection_scores: tuple[tuple[object, object, float], ...] = field(
+        default=(),
+        init=False,
+    )
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.noise) or self.noise < 0:
             raise ValueError("noise must be a nonnegative finite scalar")
         if self.fit_failure_action not in {"fallback", "error"}:
             raise ValueError("fit_failure_action must be 'fallback' or 'error'")
+        if (
+            isinstance(self.model_selection_folds, bool)
+            or not isinstance(self.model_selection_folds, int)
+            or self.model_selection_folds < 2
+        ):
+            raise ValueError("model_selection_folds must be an integer of at least two")
+        if self.kernel_candidates is not None and not self.kernel_candidates:
+            raise ValueError("kernel_candidates must be nonempty when supplied")
+        if self.basis_candidates is not None and not self.basis_candidates:
+            raise ValueError("basis_candidates must be nonempty when supplied")
         for name, bounds in (
             ("length_scale_bounds", self.length_scale_bounds),
             ("noise_bounds", self.noise_bounds),
@@ -1162,6 +1186,60 @@ class GaussianProcessSurrogate:
             if basis_name not in basis_aliases:
                 raise ValueError("basis must be zero, constant, linear, quadratic, or callable")
             self.basis = basis_aliases[basis_name]
+
+    def _select_discrete_configuration(self, x: FloatArray, y: FloatArray) -> None:
+        """Choose kernel/basis families by deterministic out-of-fold mean-square error."""
+
+        if self.kernel_candidates is None and self.basis_candidates is None:
+            self.selected_kernel = self.kernel
+            self.selected_basis = self.basis
+            self.model_selection_scores = ()
+            return
+        kernel_choices: Sequence[GaussianKernelName | GaussianKernelFunction] = (
+            (self.kernel,) if self.kernel_candidates is None else self.kernel_candidates
+        )
+        basis_choices: Sequence[GaussianBasisName | GaussianBasisFunction] = (
+            (self.basis,) if self.basis_candidates is None else self.basis_candidates
+        )
+        folds = min(self.model_selection_folds, x.shape[0])
+        if folds < 2:
+            self.kernel = kernel_choices[0]
+            self.basis = basis_choices[0]
+            self.selected_kernel = self.kernel
+            self.selected_basis = self.basis
+            self.model_selection_scores = ((self.kernel, self.basis, np.nan),)
+            return
+        fold_index = np.arange(x.shape[0]) % folds
+        scores: list[tuple[object, object, float]] = []
+        for kernel_name, basis_name in product(kernel_choices, basis_choices):
+            squared_error = 0.0
+            value_count = 0
+            try:
+                for fold in range(folds):
+                    validation = fold_index == fold
+                    candidate = replace(
+                        self,
+                        kernel=kernel_name,
+                        basis=basis_name,
+                        kernel_candidates=None,
+                        basis_candidates=None,
+                    ).fit(x[~validation], y[~validation])
+                    difference = candidate.predict(x[validation]).mean - y[validation]
+                    squared_error += float(np.sum(difference**2))
+                    value_count += difference.size
+                score = squared_error / value_count
+            except (ArithmeticError, RuntimeError, TypeError, ValueError):
+                score = np.inf
+            scores.append((kernel_name, basis_name, score))
+        finite = [entry for entry in scores if np.isfinite(entry[2])]
+        if not finite:
+            raise RuntimeError("no Gaussian-process kernel/basis candidate could be fitted")
+        selected_kernel, selected_basis, _ = min(finite, key=lambda entry: entry[2])
+        self.kernel = cast(GaussianKernelName | GaussianKernelFunction, selected_kernel)
+        self.basis = cast(GaussianBasisName | GaussianBasisFunction, selected_basis)
+        self.selected_kernel = self.kernel
+        self.selected_basis = self.basis
+        self.model_selection_scores = tuple(scores)
 
     @property
     def fitted_length_scale(self) -> FloatArray | None:
@@ -1400,6 +1478,7 @@ class GaussianProcessSurrogate:
             If fitting fails and ``fit_failure_action`` is ``"error"``.
         """
         x, y = _training_matrices(design_samples, measures)
+        self._select_discrete_configuration(x, y)
         self._x_mean = np.mean(x, axis=0) if self.standardize else np.zeros(x.shape[1])
         self._x_scale = np.std(x, axis=0) if self.standardize else np.ones(x.shape[1])
         self._x_scale[self._x_scale <= np.finfo(float).eps] = 1.0
@@ -1525,3 +1604,52 @@ class GaussianProcessSurrogate:
         mean = normalized_mean * self._y_scale + self._y_mean
         deviation = np.sqrt(variance)[:, None] * self._y_scale[None, :]
         return Prediction(mean, deviation)
+
+
+def gaussian_process_search_surrogate(
+    *,
+    kernel_candidates: Sequence[GaussianKernelName] = (
+        "squared_exponential",
+        "exponential",
+        "matern32",
+        "matern52",
+        "rational_quadratic",
+    ),
+    basis_candidates: Sequence[GaussianBasisName] = (
+        "zero",
+        "constant",
+        "linear",
+        "quadratic",
+    ),
+    model_selection_folds: int = 5,
+    **model_options: object,
+) -> GaussianProcessSurrogate:
+    """Create a native GP with cross-validated kernel/basis family search.
+
+    Continuous length-scale and noise optimization remains controlled by
+    :class:`GaussianProcessSurrogate`; this factory adds the discrete family
+    selection by cross-validated search.
+
+    Parameters
+    ----------
+    kernel_candidates : sequence of str
+        Kernel families compared by deterministic cross-validation.
+    basis_candidates : sequence of str
+        Mean-basis families compared by deterministic cross-validation.
+    model_selection_folds : int, default=5
+        Maximum number of folds used to score each discrete configuration.
+    **model_options : object
+        Remaining options forwarded to ``GaussianProcessSurrogate``.
+
+    Returns
+    -------
+    GaussianProcessSurrogate
+        Unfitted native surrogate configured to select its kernel and basis.
+    """
+
+    return GaussianProcessSurrogate(
+        kernel_candidates=kernel_candidates,
+        basis_candidates=basis_candidates,
+        model_selection_folds=model_selection_folds,
+        **cast(dict[str, Any], model_options),
+    )

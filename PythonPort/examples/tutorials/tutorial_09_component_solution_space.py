@@ -6,9 +6,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
 from designopt.sso import (
     Box,
+    CandidateRegion,
     ComponentLayout,
     ComponentOptimizationResult,
     ComponentSsoOptions,
@@ -54,4 +57,4 @@ def run() -> ComponentOptimizationResult:
 
 if __name__ == "__main__":
     result = run()
-    print([region.measure for region in result.candidate_regions])
+    print([cast(CandidateRegion, region).measure for region in result.candidate_regions])

@@ -14,7 +14,7 @@ from typing import Any, Protocol, cast
 
 import numpy as np
 from designopt.core import BottomUpMapping
-from designopt.core.arrays import BoolArray, FloatArray
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.surrogate.active_learning import (
     BottomUpEvaluation,
@@ -30,7 +30,7 @@ from designopt.surrogate.active_learning import (
 
 
 @dataclass(frozen=True, slots=True)
-class ClassificationPrediction:
+class ClassificationPrediction(ImmutableArrayRecord):
     """Predicted Boolean labels and signed decision-boundary distances.
 
     Attributes
@@ -54,6 +54,7 @@ class ClassificationPrediction:
             raise ValueError("classification labels and distances must be finite and aligned")
         object.__setattr__(self, "labels", labels.copy())
         object.__setattr__(self, "boundary_distance", distance.copy())
+        ImmutableArrayRecord.__post_init__(self)
 
 
 class ClassificationModel(Protocol):
@@ -307,7 +308,7 @@ class SvmActiveLearningOptions:
 
 
 @dataclass(frozen=True, slots=True)
-class SvmActiveLearningIteration:
+class SvmActiveLearningIteration(ImmutableArrayRecord):
     """One uncertainty-ranked candidate batch and its optional model update.
 
     Candidate uncertainty is absolute signed distance, so smaller values are
@@ -328,7 +329,7 @@ class SvmActiveLearningIteration:
 
 
 @dataclass(frozen=True, slots=True)
-class SvmActiveLearningResult:
+class SvmActiveLearningResult(ImmutableArrayRecord):
     """Final SVM classifier, accumulated data, reproducibility state, and trace."""
 
     model: ClassificationModel

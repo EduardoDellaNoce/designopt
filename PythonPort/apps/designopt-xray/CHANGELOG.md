@@ -1,6 +1,7 @@
 # Changelog
 
-## 0.1.0.dev0
+## Unreleased
 
 - Separated the completed Matplotlib X-Ray application from the reusable `designopt.sso` engine.
-- Added the `designopt-xray` console script and `python -m designopt_xray` entry point.
+- Added the `designopt-xray` console script and `python -m designopt.xray` entry point.
+- Moved the application import package into the shared `designopt.xray` namespace.

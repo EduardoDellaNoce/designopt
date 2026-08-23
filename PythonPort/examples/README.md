@@ -35,7 +35,7 @@ problem can be imported by tests or run directly.
   projections headlessly through `designopt.sso.xray.XRaySession`; pass
   `save_directory=` to also exercise the restored per-sample results table,
   per-axis images, and `data.npz` archive, or `show=True` to open the
-  interactive `designopt_xray` GUI.
+  interactive `designopt.xray` GUI.
 
 Long parameter studies should write outputs below a user-selected directory;
 the library does not create result folders as an import side effect.

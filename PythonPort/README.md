@@ -8,11 +8,13 @@ the PEP 420 namespace `designopt`:
 
 | Distribution | Import namespace | Responsibility |
 | --- | --- | --- |
+| `designopt` | *(none; metadata only)* | convenience installation of the complete package family and all supported optional dependencies |
 | `designopt-core` | `designopt.core` | protocols, evaluation, mappings, sampling, geometry, numerics, I/O, and common plotting |
 | `designopt-point` | `designopt.point` | inspectable point, population, constrained, and Bayesian optimization |
 | `designopt-surrogate` | `designopt.surrogate` | surrogate models, validation, and active learning |
 | `designopt-sso` | `designopt.sso` | box/component solution-space optimization, product families, batch analysis, and the X-Ray engine |
 | `designopt-truss` | `designopt.truss` | sparse truss analysis, plots, and reusable parametric models |
+| `designopt-xray` | `designopt.xray` | interactive Matplotlib X-Ray application and console command |
 
 The existing interactive X-Ray controller is isolated in the
 `designopt-xray` application under `apps/`; its reusable state, workbook
@@ -37,10 +39,18 @@ uv sync --locked --all-packages --group dev --group docs
 Library users can install only what they need, for example:
 
 ```shell
+pip install designopt
 pip install designopt-core
 pip install "designopt-sso[io]"
 pip install "designopt-truss[plot]"
 ```
+
+The distribution name used by `pip` and the name imported by Python are
+separate metadata choices. Hyphens are conventional in distribution names but
+are not valid in an `import` statement. Every code-bearing distribution in
+this workspace contributes one dotted subtree to the shared PEP 420 namespace
+`designopt.*`, including the `designopt.xray` application. Installing the
+umbrella adds no import package of its own.
 
 During development, normal imports cross package boundaries through the
 installed distributions; source-tree-relative imports are not used.
@@ -112,9 +122,10 @@ Before a release or important handoff, run the composed local gate:
 uv run python run_pre_release_checks.py
 ```
 
-It checks release-metadata version consistency, the lock file, Ruff (lint and
-format), strict mypy, package dependency contracts, strict documentation (via
-the isolated `docs` Nox session), each
+It checks each distribution's independent release metadata, the lock file, Ruff (lint and
+format), strict mypy across production packages/apps and executable examples,
+package dependency contracts, strict documentation (via the isolated `docs`
+Nox session), each
 distribution in dependency isolation, built-wheel imports, the complete test
 suite, and branch coverage. Results and environment information are saved in
 `artifacts/pre-release/pre-release-report.json`; JUnit and coverage artifacts
@@ -129,10 +140,24 @@ Individual isolated checks remain available as Nox sessions, for example
 `uv run nox -s isolated`, `uv run nox -s package`, and
 `uv run nox -s lint types docs`.
 
+Each distribution has its own version and changelog. Prepare one version bump
+without publishing it by previewing and then applying the release helper:
+
+```shell
+uv run python prepare_release.py designopt-core 0.2.0.dev0 --dry-run
+uv run python prepare_release.py designopt-core 0.2.0.dev0
+```
+
+For a non-development version, the helper moves that distribution's pending
+changelog entries under a dated version heading. It also refreshes `uv.lock`,
+but it never builds, tags, or uploads a release. See
+[the distribution and release guide](docs/releasing.md) for the complete model.
+
 Deterministic behavior is checked with tolerances. Stochastic behavior is
 checked through invariants, reproducibility with explicit seeds, and
 statistical properties.
 
-See [the architecture guide](docs/architecture.md) for details.
+See [the architecture guide](docs/architecture.md) and
+[the distribution and release guide](docs/releasing.md) for details.
 
 Library packages and examples are licensed under MIT OR Apache-2.0.

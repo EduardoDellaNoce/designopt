@@ -16,7 +16,7 @@ from designopt.core import (
     deficit_to_label_score,
     measure_to_deficit,
 )
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box, bounding_boxes
 from designopt.surrogate.active_learning import (
     BoxSamplingFunction,
@@ -42,7 +42,7 @@ generator through calling code.
 
 
 @dataclass(frozen=True, slots=True)
-class CrossValidationFold:
+class CrossValidationFold(ImmutableArrayRecord):
     """Training, validation, model, prediction, and metrics for one fold."""
 
     fold: int
@@ -56,7 +56,7 @@ class CrossValidationFold:
 
 
 @dataclass(frozen=True, slots=True)
-class CrossValidationResult:
+class CrossValidationResult(ImmutableArrayRecord):
     """Out-of-fold predictions, fold details, and the fitted all-data model.
 
     ``folds`` is empty when ``save_only_performance_metrics`` is true.  Fold
@@ -75,7 +75,7 @@ class CrossValidationResult:
 
 
 @dataclass(frozen=True, slots=True)
-class UncertaintyThresholdResult:
+class UncertaintyThresholdResult(ImmutableArrayRecord):
     """Observed surrogate classification reliability on a validation sample."""
 
     threshold: float
@@ -90,7 +90,7 @@ class UncertaintyThresholdResult:
 
 
 @dataclass(frozen=True, slots=True)
-class UncertaintyValidationIteration:
+class UncertaintyValidationIteration(ImmutableArrayRecord):
     """New bottom-up evaluations made during one binary-search step."""
 
     iteration: int
@@ -107,7 +107,7 @@ class UncertaintyValidationIteration:
 
 
 @dataclass(frozen=True, slots=True)
-class UncertaintyScoreSearchResult:
+class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     """Uncertainty-score search result with a complete evaluation trace."""
 
     threshold: float

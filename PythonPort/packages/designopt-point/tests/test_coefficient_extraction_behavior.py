@@ -7,9 +7,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
+from collections.abc import Callable
 
 import numpy as np
 from designopt.point.coefficients import (
+    FunctionEvaluation,
     extract_affine_coefficients,
     extract_program_coefficients,
     extract_quadratic_coefficients,
@@ -78,6 +80,49 @@ class CoefficientTests(unittest.TestCase):
                 1,
                 programming="quadratic",
             )
+
+    def test_evaluation_trace_and_route_specific_adapters_are_retained(self) -> None:
+        """Objective and constraint routes keep independent evaluator provenance."""
+
+        calls: list[str] = []
+
+        def objective_adapter(
+            function: Callable[[np.ndarray], object],
+            points: np.ndarray,
+        ) -> FunctionEvaluation:
+            calls.append("objective")
+            return FunctionEvaluation(function(points), {"route": "objective"})
+
+        def constraint_adapter(
+            function: Callable[[np.ndarray], object],
+            points: np.ndarray,
+        ) -> FunctionEvaluation:
+            calls.append("constraint")
+            return FunctionEvaluation(function(points), {"route": "constraint"})
+
+        coefficients = extract_program_coefficients(
+            lambda points: points[:, 0] + 2.0,
+            lambda points: points[:, 0] - 3.0,
+            None,
+            1,
+            objective_evaluation_adapter=objective_adapter,
+            constraint_evaluation_adapter=constraint_adapter,
+        )
+
+        assert coefficients.objective_evaluation is not None
+        assert coefficients.inequality_evaluation is not None
+        self.assertEqual(
+            coefficients.objective_evaluation.metadata,
+            {"route": "objective"},
+        )
+        self.assertEqual(
+            coefficients.inequality_evaluation.metadata,
+            {"route": "constraint"},
+        )
+        self.assertIn("objective", calls)
+        self.assertIn("constraint", calls)
+        self.assertFalse(coefficients.linear.flags.writeable)
+        self.assertFalse(coefficients.objective_evaluation.points.flags.writeable)
 
 
 if __name__ == "__main__":

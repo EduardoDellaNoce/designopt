@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core.arrays import BoolArray, FloatArray, IntArray, as_samples
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_samples
 from designopt.core.evaluation import measure_normalization_factor
 from designopt.core.geometry.box import Box
 from scipy.spatial.distance import cdist
@@ -19,7 +19,7 @@ RegionCriterion = Callable[[FloatArray], object]
 
 
 @dataclass(frozen=True, slots=True)
-class DesignSpaceGridData:
+class DesignSpaceGridData(ImmutableArrayRecord):
     """Evaluation points, outputs, and metadata for a design-space grid.
 
     Parameters

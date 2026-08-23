@@ -1197,7 +1197,7 @@ def _empty_float_matrix() -> FloatArray:
 
 
 @dataclass(frozen=True, slots=True)
-class BoxRunMetrics:
+class BoxRunMetrics(_ImmutableArrayRecord):
     """Aligned one-dimensional time series derived from a box result.
 
     Every array has ``n_iterations`` rows.  Measures use the measure

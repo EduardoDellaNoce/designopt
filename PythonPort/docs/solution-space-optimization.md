@@ -112,8 +112,17 @@ render solution spaces and their optimization histories. `plot_projection`
 and `evaluate_selective_projection`/`plot_selective_projection` evaluate and
 plot two-variable slices through a higher-dimensional design space; the
 latter pair is also what `designopt.sso.xray` builds its interactive
-projections on top of. All plotting functions accept Python keyword options
-and return Matplotlib artists rather than mutating global figure state.
+projections on top of. Projection records retain raw measures, deficits,
+active masks, evaluator metadata, and labels. `plot_selective_projection`
+accepts an explicit grid or caller-owned figure/axes; `return_result=True`
+adds axes, option provenance, and the generator's initial state. All plotting
+functions accept Python keyword options and return Matplotlib artists rather
+than mutating global figure state.
+
+`trimming_order(order_preference=...)` accepts a native callback returning one
+or more validated zero-based permutation columns. Latin-hypercube sampling in
+`designopt.core` accepts an independent-design `iterations` budget and ranks
+the candidates by maximin or correlation quality.
 
 ## Extension points
 

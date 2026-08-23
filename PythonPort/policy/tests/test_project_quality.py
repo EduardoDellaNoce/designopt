@@ -14,6 +14,7 @@ from pathlib import Path
 PYTHON_ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_ROOT = PYTHON_ROOT / "packages"
 APP_ROOT = PYTHON_ROOT / "apps" / "designopt-xray"
+UMBRELLA_ROOT = PACKAGE_ROOT / "designopt"
 PACKAGE_SPECS = {
     "designopt-core": ("designopt.core", set()),
     "designopt-point": ("designopt.point", {"designopt.core"}),
@@ -101,6 +102,7 @@ def _documented_source_files() -> tuple[Path, ...]:
         PYTHON_ROOT / "run_all_tests.py",
         PYTHON_ROOT / "run_local_quality_checks.py",
         PYTHON_ROOT / "run_pre_release_checks.py",
+        PYTHON_ROOT / "prepare_release.py",
     )
     return (
         *_library_source_files(),
@@ -286,6 +288,11 @@ def test_workspace_uses_split_ready_namespace_packages() -> None:
         assert (package / "__init__.py").is_file()
         assert not (source / "designopt" / "__init__.py").exists()
         assert (PACKAGE_ROOT / distribution / "tests").is_dir()
+    app_source = APP_ROOT / "src"
+    assert (app_source / "designopt" / "xray" / "__init__.py").is_file()
+    assert not (app_source / "designopt" / "__init__.py").exists()
+    assert not (app_source / "designopt_xray").exists()
+    assert (APP_ROOT / "tests").is_dir()
     assert not tuple((PYTHON_ROOT / "src").rglob("*.py"))
 
 
@@ -314,8 +321,8 @@ def test_declared_dependency_direction_matches_runtime_imports() -> None:
 def test_distributions_have_independent_metadata_and_split_assets() -> None:
     """Every future repository is buildable and documented from its own directory."""
 
-    expected_names = set(PACKAGE_SPECS) | {"designopt-xray"}
-    roots = [*(PACKAGE_ROOT / name for name in PACKAGE_SPECS), APP_ROOT]
+    expected_names = set(PACKAGE_SPECS) | {"designopt", "designopt-xray"}
+    roots = [UMBRELLA_ROOT, *(PACKAGE_ROOT / name for name in PACKAGE_SPECS), APP_ROOT]
     found: set[str] = set()
     for root in roots:
         with (root / "pyproject.toml").open("rb") as stream:
@@ -329,12 +336,14 @@ def test_distributions_have_independent_metadata_and_split_assets() -> None:
         assert (root / "README.md").is_file()
         assert (root / "CHANGELOG.md").is_file()
     assert found == expected_names
+    assert not (UMBRELLA_ROOT / "src").exists()
 
 
 def test_legacy_package_and_compatibility_aliases_are_absent() -> None:
     """The workspace exposes only DesignOpt package paths and idiomatic SSO entry names."""
 
     forbidden_text = (
+        "designopt_xray",
         "designopt.solution_spaces",
         "designopt.surrogates",
         "designopt.product_family",
@@ -509,5 +518,6 @@ def test_python_verification_remains_local() -> None:
         "run_all_tests.py",
         "run_local_quality_checks.py",
         "run_pre_release_checks.py",
+        "prepare_release.py",
     ):
         assert (PYTHON_ROOT / script).is_file()

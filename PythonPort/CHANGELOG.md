@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0.dev0
+## Unreleased
 
 - Reorganized the project as a `uv` workspace of five independently versioned,
   MIT OR Apache-2.0 distributions sharing the PEP 420 `designopt` namespace.
@@ -70,5 +70,7 @@
   their owning submodules and documented there.
 - Unified the optional-generator policy on fresh unseeded fallbacks, with the
   reproducible cross-validation partition seed as the one documented exception.
-- Added the `designopt-xray` console script and `python -m designopt_xray`
+- Added the `designopt-xray` console script and `python -m designopt.xray`
   entry point for the X-Ray application.
+- Standardized the application import package as `designopt.xray`, matching the
+  namespace layout of every other code-bearing distribution.

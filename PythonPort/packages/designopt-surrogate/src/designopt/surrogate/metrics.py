@@ -10,7 +10,7 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 
 
 def _weighted_median(values: FloatArray, weights: FloatArray) -> float:
@@ -30,7 +30,7 @@ def _weighted_median(values: FloatArray, weights: FloatArray) -> float:
 
 
 @dataclass(frozen=True, slots=True)
-class RegressionMetrics:
+class RegressionMetrics(ImmutableArrayRecord):
     """One value per output measure for common regression diagnostics."""
 
     mae: FloatArray

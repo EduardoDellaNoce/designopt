@@ -10,6 +10,15 @@ import nox
 nox.options.default_venv_backend = "uv"
 
 PACKAGE_INSTALLS: dict[str, tuple[str, ...]] = {
+    "meta": (
+        "packages/designopt-core[all]",
+        "packages/designopt-point",
+        "packages/designopt-surrogate",
+        "packages/designopt-sso[io]",
+        "packages/designopt-truss[plot]",
+        "apps/designopt-xray",
+        "packages/designopt",
+    ),
     "core": ("packages/designopt-core[all]",),
     "point": ("packages/designopt-core", "packages/designopt-point"),
     "surrogate": ("packages/designopt-core", "packages/designopt-surrogate"),
@@ -26,6 +35,7 @@ PACKAGE_INSTALLS: dict[str, tuple[str, ...]] = {
 }
 
 TEST_PATHS = {
+    "meta": "packages/designopt/tests",
     "core": "packages/designopt-core/tests",
     "point": "packages/designopt-point/tests",
     "surrogate": "packages/designopt-surrogate/tests",
@@ -41,6 +51,17 @@ WORKSPACE_INSTALLS = (
     "packages/designopt-sso[io]",
     "packages/designopt-truss[plot]",
     "apps/designopt-xray",
+    "packages/designopt",
+)
+
+PUBLISHABLE_DISTRIBUTIONS = (
+    "designopt",
+    "designopt-core",
+    "designopt-point",
+    "designopt-surrogate",
+    "designopt-sso",
+    "designopt-truss",
+    "designopt-xray",
 )
 
 WHEEL_IMPORTS = (
@@ -49,7 +70,7 @@ WHEEL_IMPORTS = (
     "designopt.surrogate",
     "designopt.sso",
     "designopt.truss",
-    "designopt_xray",
+    "designopt.xray",
 )
 
 
@@ -101,7 +122,6 @@ def tests(session: nox.Session) -> None:
         "-q",
         "--basetemp=.nox/pytest-workspace",
         "--cov=designopt",
-        "--cov=designopt_xray",
         "--cov-branch",
         "--cov-report=term-missing",
     )
@@ -116,7 +136,7 @@ def isolated(session: nox.Session, target: str) -> None:
     ----------
     session : nox.Session
         Nox-managed isolated environment.
-    target : {"core", "point", "surrogate", "sso", "truss", "xray"}
+    target : {"meta", "core", "point", "surrogate", "sso", "truss", "xray"}
         Distribution selected by the Nox parameterization.
 
     Notes
@@ -225,9 +245,10 @@ def package(session: nox.Session) -> None:
         external=True,
     )
     wheels = tuple(sorted(distribution_root.glob("*.whl")))
-    if len(wheels) != len(WHEEL_IMPORTS):
+    if len(wheels) != len(PUBLISHABLE_DISTRIBUTIONS):
         session.error(
-            f"Expected {len(WHEEL_IMPORTS)} wheels but found {len(wheels)} in {distribution_root}."
+            f"Expected {len(PUBLISHABLE_DISTRIBUTIONS)} wheels but found {len(wheels)} "
+            f"in {distribution_root}."
         )
     session.install(*(str(wheel.resolve()) for wheel in wheels))
     session.run("python", "-c", _wheel_import_statement())

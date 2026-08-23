@@ -7,11 +7,11 @@ Install with `pip install designopt-xray`. This app deliberately owns no X-Ray
 computation, which keeps the frontend replaceable independently of the engine.
 
 ```python
-from designopt_xray import create_xray_gui
+from designopt.xray import create_xray_gui
 ```
 
 Installing the distribution also provides the `designopt-xray` console script,
-equivalent to `python -m designopt_xray`. It parses a Box X-Ray workbook, binds
+equivalent to `python -m designopt.xray`. It parses a Box X-Ray workbook, binds
 the evaluator named by `--evaluator` (a `MODULE:ATTRIBUTE` import reference that
 must be importable from the running environment), and opens the interactive
 window:

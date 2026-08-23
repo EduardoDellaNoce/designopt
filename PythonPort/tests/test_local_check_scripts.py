@@ -67,8 +67,7 @@ def test_run_all_tests_translates_artifact_options_to_pytest(
     assert observed["cwd"] == run_all_tests.PYTHON_ROOT
     assert observed["check"] is False
     assert observed["env"]["COVERAGE_FILE"] == str(tmp_path / ".coverage")
-    assert "--cov=designopt" in command
-    assert "--cov=designopt_xray" in command
+    assert command.count("--cov=designopt") == 1
     assert "--cov-branch" in command
     assert any(argument.startswith("--basetemp=") for argument in command)
     assert f"--junitxml={tmp_path / 'junit.xml'}" in command

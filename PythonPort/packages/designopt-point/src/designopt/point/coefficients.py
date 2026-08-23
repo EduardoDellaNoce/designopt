@@ -7,17 +7,34 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
-from designopt.core.arrays import FloatArray, as_samples
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_samples
 
 BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 
 @dataclass(frozen=True, slots=True)
-class AffineCoefficients:
+class FunctionEvaluation:
+    """Adapter return carrying numerical values and evaluator-specific metadata."""
+
+    values: object
+    metadata: object | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CoefficientEvaluation(ImmutableArrayRecord):
+    """Structured probe points, normalized callback outputs, and metadata."""
+
+    points: FloatArray
+    outputs: tuple[FloatArray, ...]
+    metadata: object | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AffineCoefficients(ImmutableArrayRecord):
     """Coefficients for ``f(x) = linear @ x + constant``.
 
     Attributes
@@ -30,6 +47,12 @@ class AffineCoefficients:
 
     linear: FloatArray
     constant: FloatArray
+    evaluation: CoefficientEvaluation | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +69,7 @@ class QuadraticCoefficients(AffineCoefficients):
 
 
 @dataclass(frozen=True, slots=True)
-class ProgramCoefficients:
+class ProgramCoefficients(ImmutableArrayRecord):
     """Standard-form LP/QP coefficients.
 
     The objective is ``0.5 * x.T @ quadratic @ x + linear @ x + constant``;
@@ -78,6 +101,24 @@ class ProgramCoefficients:
     equality_bound: FloatArray
     inequality: FloatArray
     inequality_bound: FloatArray
+    objective_evaluation: CoefficientEvaluation | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
+    inequality_evaluation: CoefficientEvaluation | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
+    equality_evaluation: CoefficientEvaluation | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
 
 
 def extract_affine_coefficients(
@@ -108,9 +149,14 @@ def extract_affine_coefficients(
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
         return AffineCoefficients(np.empty((0, n_dimension)), np.empty(0))
     points = np.vstack((np.zeros((1, n_dimension)), np.eye(n_dimension)))
-    outputs = _evaluate_outputs(function, points, evaluation_adapter)
+    outputs, evaluation = _evaluate_outputs_with_trace(function, points, evaluation_adapter)
     result = tuple(
-        AffineCoefficients((values[1:] - values[0]).T, values[0].copy()) for values in outputs
+        AffineCoefficients(
+            (values[1:] - values[0]).T,
+            values[0].copy(),
+            evaluation=evaluation,
+        )
+        for values in outputs
     )
     return result[0] if len(result) == 1 else result
 
@@ -159,9 +205,14 @@ def extract_quadratic_coefficients(
             points.append(point)
             pairs.append((first, second))
     evaluation_points = np.asarray(points)
-    outputs = _evaluate_outputs(function, evaluation_points, evaluation_adapter)
+    outputs, evaluation = _evaluate_outputs_with_trace(
+        function,
+        evaluation_points,
+        evaluation_adapter,
+    )
     result = tuple(
-        _quadratic_coefficients_from_values(values, n_dimension, pairs) for values in outputs
+        _quadratic_coefficients_from_values(values, n_dimension, pairs, evaluation)
+        for values in outputs
     )
     return result[0] if len(result) == 1 else result
 
@@ -170,6 +221,7 @@ def _quadratic_coefficients_from_values(
     values: FloatArray,
     n_dimension: int,
     pairs: Sequence[tuple[int, int]],
+    evaluation: CoefficientEvaluation | None = None,
 ) -> QuadraticCoefficients:
     """Recover a symmetric quadratic model from structured probe values."""
     n_output = values.shape[1]
@@ -189,7 +241,7 @@ def _quadratic_coefficients_from_values(
         cursor += 1
         quadratic[:, first, second] = cross_total / 2.0
         quadratic[:, second, first] = cross_total / 2.0
-    return QuadraticCoefficients(linear, constant, quadratic)
+    return QuadraticCoefficients(linear, constant, quadratic, evaluation=evaluation)
 
 
 def extract_program_coefficients(
@@ -200,6 +252,8 @@ def extract_program_coefficients(
     *,
     programming: str = "linear",
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
+    objective_evaluation_adapter: FunctionEvaluationAdapter | None = None,
+    constraint_evaluation_adapter: FunctionEvaluationAdapter | None = None,
     validate: bool = True,
     tolerance: float = 1e-8,
 ) -> ProgramCoefficients:
@@ -228,7 +282,12 @@ def extract_program_coefficients(
         ``"linear"`` to extract an affine objective or ``"quadratic"`` to
         recover a quadratic objective; constraints remain affine in both modes.
     evaluation_adapter : FunctionEvaluationAdapter | None
-        Optional adapter used to evaluate callbacks at structured samples.
+        Backward-compatible adapter used for every callback unless a
+        route-specific adapter is supplied.
+    objective_evaluation_adapter : FunctionEvaluationAdapter | None
+        Adapter used only for objective probes and validation.
+    constraint_evaluation_adapter : FunctionEvaluationAdapter | None
+        Adapter used only for inequality/equality probes and validation.
     validate : bool
         Whether to compare the recovered model with the callbacks at three
         independent validation points.
@@ -249,11 +308,19 @@ def extract_program_coefficients(
         raise ValueError("programming must be 'linear' or 'quadratic'")
     if not np.isfinite(tolerance) or tolerance < 0.0:
         raise ValueError("tolerance must be nonnegative and finite")
+    objective_adapter = (
+        evaluation_adapter if objective_evaluation_adapter is None else objective_evaluation_adapter
+    )
+    constraint_adapter = (
+        evaluation_adapter
+        if constraint_evaluation_adapter is None
+        else constraint_evaluation_adapter
+    )
     if mode == "linear":
         objective_coefficients = extract_affine_coefficients(
             objective,
             n_dimension,
-            evaluation_adapter=evaluation_adapter,
+            evaluation_adapter=objective_adapter,
         )
         if isinstance(objective_coefficients, tuple):
             raise ValueError("objective must provide exactly one output group")
@@ -262,11 +329,12 @@ def extract_program_coefficients(
         quadratic: FloatArray | None = None
         linear = objective_coefficients.linear[0]
         constant = float(objective_coefficients.constant[0])
+        objective_evaluation = objective_coefficients.evaluation
     else:
         objective_quadratic = extract_quadratic_coefficients(
             objective,
             n_dimension,
-            evaluation_adapter=evaluation_adapter,
+            evaluation_adapter=objective_adapter,
         )
         if isinstance(objective_quadratic, tuple):
             raise ValueError("objective must provide exactly one output group")
@@ -275,15 +343,16 @@ def extract_program_coefficients(
         quadratic = 2.0 * objective_quadratic.quadratic[0]
         linear = objective_quadratic.linear[0]
         constant = float(objective_quadratic.constant[0])
-    inequality, inequality_constant = _constraint_coefficients(
+        objective_evaluation = objective_quadratic.evaluation
+    inequality, inequality_constant, inequality_evaluation = _constraint_coefficients(
         inequality_constraints,
         n_dimension,
-        evaluation_adapter,
+        constraint_adapter,
     )
-    equality, equality_constant = _constraint_coefficients(
+    equality, equality_constant, equality_evaluation = _constraint_coefficients(
         equality_constraints,
         n_dimension,
-        evaluation_adapter,
+        constraint_adapter,
     )
     result = ProgramCoefficients(
         quadratic,
@@ -293,6 +362,9 @@ def extract_program_coefficients(
         -equality_constant,
         inequality,
         -inequality_constant,
+        objective_evaluation=objective_evaluation,
+        inequality_evaluation=inequality_evaluation,
+        equality_evaluation=equality_evaluation,
     )
     if validate:
         _validate_program_model(
@@ -300,7 +372,8 @@ def extract_program_coefficients(
             objective,
             inequality_constraints,
             equality_constraints,
-            evaluation_adapter,
+            objective_adapter,
+            constraint_adapter,
             tolerance,
         )
     return result
@@ -310,10 +383,10 @@ def _constraint_coefficients(
     function: BatchedFunction | Sequence[BatchedFunction] | None,
     n_dimension: int,
     adapter: FunctionEvaluationAdapter | None,
-) -> tuple[FloatArray, FloatArray]:
+) -> tuple[FloatArray, FloatArray, CoefficientEvaluation | None]:
     """Extract and vertically stack coefficients from constraint callbacks."""
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
-        return np.empty((0, n_dimension)), np.empty(0)
+        return np.empty((0, n_dimension)), np.empty(0), None
     coefficients = extract_affine_coefficients(
         function,
         n_dimension,
@@ -322,8 +395,8 @@ def _constraint_coefficients(
     if isinstance(coefficients, tuple):
         linear = np.vstack([entry.linear for entry in coefficients])
         constant = np.concatenate([entry.constant for entry in coefficients])
-        return linear, constant
-    return coefficients.linear, coefficients.constant
+        return linear, constant, coefficients[0].evaluation
+    return coefficients.linear, coefficients.constant, coefficients.evaluation
 
 
 def _validate_program_model(
@@ -331,14 +404,15 @@ def _validate_program_model(
     objective: BatchedFunction,
     inequality_constraints: BatchedFunction | Sequence[BatchedFunction] | None,
     equality_constraints: BatchedFunction | Sequence[BatchedFunction] | None,
-    adapter: FunctionEvaluationAdapter | None,
+    objective_adapter: FunctionEvaluationAdapter | None,
+    constraint_adapter: FunctionEvaluationAdapter | None,
     tolerance: float,
 ) -> None:
     """Check extracted coefficients against callback values at validation points."""
     n_dimension = coefficients.linear.size
     base = np.linspace(-0.73, 0.91, n_dimension)
     points = np.vstack((base, -0.41 * base + 0.19, 1.37 * base - 0.23))
-    objective_values = _evaluate_outputs(objective, points, adapter)
+    objective_values = _evaluate_outputs(objective, points, objective_adapter)
     if len(objective_values) != 1 or objective_values[0].shape[1] != 1:
         raise ValueError("objective must contain one scalar output")
     predicted = points @ coefficients.linear + coefficients.constant
@@ -367,7 +441,7 @@ def _validate_program_model(
     ):
         if function is None or (isinstance(function, Sequence) and len(function) == 0):
             continue
-        actual = np.column_stack(_evaluate_outputs(function, points, adapter))
+        actual = np.column_stack(_evaluate_outputs(function, points, constraint_adapter))
         expected = points @ matrix.T - bound
         if actual.shape != expected.shape or not np.allclose(
             actual,
@@ -395,23 +469,54 @@ def _evaluate_outputs(
     adapter: FunctionEvaluationAdapter | None,
 ) -> tuple[FloatArray, ...]:
     """Coerce callback output to one row per sampled design point."""
+
+    outputs, _ = _evaluate_outputs_with_trace(function, points, adapter)
+    return outputs
+
+
+def _evaluate_outputs_with_trace(
+    function: BatchedFunction | Sequence[BatchedFunction],
+    points: FloatArray,
+    adapter: FunctionEvaluationAdapter | None,
+) -> tuple[tuple[FloatArray, ...], CoefficientEvaluation]:
+    """Evaluate callbacks while retaining structured probes and adapter metadata."""
+
     if isinstance(function, Sequence):
         if not function:
             raise ValueError("function sequence must be nonempty")
-        values = np.column_stack([_evaluate_functions(item, points) for item in function])
-        return (np.asarray(values, dtype=np.float64),)
+        values: list[FloatArray] = []
+        metadata: list[object | None] = []
+        for item in function:
+            raw_item = item(points) if adapter is None else adapter(item, points)
+            if isinstance(raw_item, FunctionEvaluation):
+                metadata.append(raw_item.metadata)
+                raw_item = raw_item.values
+            else:
+                metadata.append(None)
+            values.append(_normalize_output(raw_item, points.shape[0]))
+        outputs = (np.asarray(np.column_stack(values), dtype=np.float64),)
+        evaluation = CoefficientEvaluation(points, outputs, tuple(metadata))
+        return outputs, evaluation
     raw = function(points) if adapter is None else adapter(function, points)
+    metadata_value: object | None = None
+    if isinstance(raw, FunctionEvaluation):
+        metadata_value = raw.metadata
+        raw = raw.values
     raw_outputs = raw if isinstance(raw, tuple) else (raw,)
-    results: list[FloatArray] = []
-    for value in raw_outputs:
-        values = np.asarray(value, dtype=np.float64)
-        if values.ndim == 1:
-            values = values[:, None]
-        result = as_samples(values, name="function values")
-        if result.shape[0] != points.shape[0]:
-            raise ValueError("function must return one row per evaluation point")
-        results.append(result)
-    return tuple(results)
+    results = tuple(_normalize_output(value, points.shape[0]) for value in raw_outputs)
+    return results, CoefficientEvaluation(points, results, metadata_value)
+
+
+def _normalize_output(value: object, number_points: int) -> FloatArray:
+    """Normalize one callback output to an aligned sample-major matrix."""
+
+    values = np.asarray(value, dtype=np.float64)
+    if values.ndim == 1:
+        values = values[:, None]
+    result = as_samples(values, name="function values")
+    if result.shape[0] != number_points:
+        raise ValueError("function must return one row per evaluation point")
+    return result
 
 
 def _validate_dimension(value: int) -> None:

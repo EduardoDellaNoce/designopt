@@ -10,11 +10,11 @@ workbook and evaluates the configured 2D projections directly through
 display required. Pass ``save_directory`` to also exercise the restored
 session export surface (:meth:`~designopt.sso.xray.XRaySession.export_npz`
 and :meth:`~designopt.sso.xray.XRaySession.export_results_table`), or
-``show=True`` to additionally build the interactive ``designopt_xray``
+``show=True`` to additionally build the interactive ``designopt.xray``
 Matplotlib GUI, matching ``solution_space_box_xray_create_gui``. When
 ``show`` or ``save_directory`` is requested, export goes through
-:class:`~designopt_xray.gui.XRayController` instead, whose
-:meth:`~designopt_xray.gui.XRayController.save` additionally writes one
+:class:`~designopt.xray.gui.XRayController` instead, whose
+:meth:`~designopt.xray.gui.XRayController.save` additionally writes one
 300 dpi PNG per projection axes and the combined figure.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -83,7 +83,7 @@ def run(
     save_directory : str | Path | None
         When given, writes a timestamped export folder below this directory.
     show : bool, default=False
-        Also build the interactive ``designopt_xray`` Matplotlib GUI. With a
+        Also build the interactive ``designopt.xray`` Matplotlib GUI. With a
         display available and ``__main__`` execution this opens a blocking
         window; tests and headless runs should leave this ``False``.
     rng : numpy.random.Generator | None
@@ -105,7 +105,7 @@ def run(
             session.optimize(rng=generator)
         return XRaySessionResult(domain, session)
 
-    from designopt_xray import create_xray_gui
+    from designopt.xray import create_xray_gui
 
     controller = create_xray_gui(domain, session, show=False, rng=generator)
     try:

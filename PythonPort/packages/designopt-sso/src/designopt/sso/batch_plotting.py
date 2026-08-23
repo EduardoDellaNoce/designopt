@@ -210,7 +210,8 @@ def _sensitivity_figures(
                     ),
                 )
                 for metric_name, ylabel, values in series:
-                    figure, axes = plt.subplots()
+                    figure = Figure()
+                    axes = figure.subplots()
                     axes.plot(x, values, **style)
                     axes.set(xlabel=option_name, ylabel=ylabel, title=reference.id)
                     axes.grid(visible=True, which="both", alpha=0.25)
@@ -246,7 +247,8 @@ def _comparison_figures(
         *((f"solution {case.id}", item) for case, item in zip(cases, metrics, strict=True)),
     ]
 
-    figure, axes = plt.subplots()
+    figure = Figure()
+    axes = figure.subplots()
     for label, item in labelled:
         axes.plot(item.purity, measure(item), label=label, **collated_options)
     axes.set(xlabel="purity", ylabel=measure_label)
@@ -261,7 +263,8 @@ def _comparison_figures(
         save_options,
     )
 
-    figure, axes = plt.subplots()
+    figure = Figure()
+    axes = figure.subplots()
     for label, item in labelled:
         axes.plot(item.cumulative_evaluations, measure(item), label=label, **collated_options)
     axes.set(xlabel="total function evaluations", ylabel=measure_label)
@@ -276,7 +279,8 @@ def _comparison_figures(
         save_options,
     )
 
-    figure, axes = plt.subplots()
+    figure = Figure()
+    axes = figure.subplots()
     for label, item in labelled:
         axes.plot(
             _last(item.purity, "purity"),
@@ -296,7 +300,7 @@ def _comparison_figures(
         save_options,
     )
 
-    figure = plt.figure()
+    figure = Figure()
     axes_3d = figure.add_subplot(projection="3d")
     for label, item in labelled:
         axes_3d.plot(
@@ -731,13 +735,15 @@ def plot_sso_comparison_box_component_metrics(
         ("TotalTime", "total elapsed time", lambda item: item.cumulative_time),
     )
     for name, ylabel, values in iteration_views:
-        figure, axes = plt.subplots()
+        figure = Figure()
+        axes = figure.subplots()
         for item, style in series:
             axes.plot(np.arange(1, values(item).size + 1), values(item), **style)
         axes.set(xlabel="iteration", ylabel=ylabel)
         finish(figure, axes, name)
 
-    figure, left = plt.subplots()
+    figure = Figure()
+    left = figure.subplots()
     right = left.twinx()
     for item, style in series:
         ratio = np.divide(
@@ -763,13 +769,14 @@ def plot_sso_comparison_box_component_metrics(
         save_style,
     )
 
-    figure, axes = plt.subplots()
+    figure = Figure()
+    axes = figure.subplots()
     for item, style in series:
         axes.plot(item.purity, item.normalized_measure, **style)
     axes.set(xlabel="purity", ylabel="normalized measure")
     finish(figure, axes, "PurityNormalizedMeasure")
 
-    figure = plt.figure()
+    figure = Figure()
     axes_3d = figure.add_subplot(projection="3d")
     for item, style in series:
         axes_3d.plot(

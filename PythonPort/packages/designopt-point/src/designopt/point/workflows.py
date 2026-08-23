@@ -12,6 +12,7 @@ from inspect import Parameter, signature
 from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.evaluation import ScoreFunction, ScoreOptions, deficit_to_label_score
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
 from designopt.point.bayesian import bayesian_optimization
@@ -144,7 +145,7 @@ class _MeasureResponse(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class ObjectiveLog:
+class ObjectiveLog(ImmutableArrayRecord):
     """Exact and flattened objective-call history.
 
     Attributes
@@ -240,7 +241,7 @@ class ObjectiveLogger:
 
 
 @dataclass(frozen=True, slots=True)
-class ConstraintLog:
+class ConstraintLog(ImmutableArrayRecord):
     """Exact constraint-call history.
 
     Attributes
@@ -334,7 +335,7 @@ class ConstraintLogger:
 
 
 @dataclass(frozen=True, slots=True)
-class ResponseRecord:
+class ResponseRecord(ImmutableArrayRecord):
     """One mapped design evaluation retained by a high-level workflow.
 
     Attributes
@@ -356,7 +357,7 @@ class ResponseRecord:
 
 
 @dataclass(frozen=True, slots=True)
-class MappedOptimizationResult:
+class MappedOptimizationResult(ImmutableArrayRecord):
     """Optimization result plus reconstructed design and mapping history.
 
     Attributes

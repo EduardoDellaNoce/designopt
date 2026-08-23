@@ -11,7 +11,13 @@ from dataclasses import dataclass, field
 from typing import Protocol, cast
 
 import numpy as np
-from designopt.core.arrays import FloatArray, IntArray, as_samples, as_vector
+from designopt.core.arrays import (
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_samples,
+    as_vector,
+)
 from scipy.interpolate import PchipInterpolator
 
 type MappingMetadata = object
@@ -58,7 +64,7 @@ def _default_interpolator_factory(
 
 
 @dataclass(frozen=True, slots=True)
-class MappingResult:
+class MappingResult(ImmutableArrayRecord):
     """Measures and optional metadata returned by a bottom-up mapping.
 
     Parameters
@@ -88,6 +94,7 @@ class MappingResult:
                 raise ValueError("mapping result arrays must have equal row counts")
             row_count = array.shape[0]
             object.__setattr__(self, name, array)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def performance_measure(self) -> FloatArray | None:
@@ -484,7 +491,7 @@ class SurrogateMapping:
 
 
 @dataclass(frozen=True, slots=True)
-class FixedVariableDesignData:
+class FixedVariableDesignData(ImmutableArrayRecord):
     """Full-design data transformed to the free-variable representation.
 
     Parameters are optional reduced lower/upper bounds, an optional reduced
@@ -725,7 +732,7 @@ def _index_vector(value: object, name: str) -> IntArray:
 
 
 @dataclass(frozen=True, slots=True)
-class ContinuousMappingSetup:
+class ContinuousMappingSetup(ImmutableArrayRecord):
     """Continuous mapping and design data expanded over free stencils.
 
     Parameters

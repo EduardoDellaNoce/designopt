@@ -76,6 +76,33 @@ class TrimmingOrderDefaultTests(unittest.TestCase):
             TrimmingOrderMode.BOTH,
         )
 
+    def test_low_level_custom_order_preference_maps_excluded_rows(self) -> None:
+        """A Python callback can provide multiple validated removal permutations."""
+
+        is_exclude = np.array([False, True, True, False, True])
+        score = np.array([0.9, 0.3, 0.1, 0.5, 0.7])
+        order = trimming_order(
+            is_exclude,
+            score,
+            order_preference=lambda excluded_score: np.column_stack(
+                (
+                    np.argsort(excluded_score),
+                    np.argsort(excluded_score)[::-1],
+                )
+            ),
+        )
+
+        np.testing.assert_array_equal(order, np.array([[2, 4], [1, 1], [4, 2]]))
+        with self.assertRaisesRegex(ValueError, "complete permutation"):
+            trimming_order(
+                is_exclude,
+                score,
+                order_preference=lambda excluded_score: np.zeros(
+                    excluded_score.size,
+                    dtype=int,
+                ),
+            )
+
     def test_default_box_optimization_orders_both_directions(self) -> None:
         """Pass the two-direction mode through the default box trimming loop."""
 

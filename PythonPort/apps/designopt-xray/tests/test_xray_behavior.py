@@ -23,8 +23,8 @@ from designopt.sso import (
     XRaySession,
     parse_xray_workbook,
 )
-from designopt_xray import create_xray_gui
-from designopt_xray.gui import main, wrap_text_to_limit
+from designopt.xray import create_xray_gui
+from designopt.xray.gui import main, wrap_text_to_limit
 from numpy.testing import assert_allclose
 
 
@@ -515,7 +515,7 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
     workbook = _Workbook()
     openpyxl_module = ModuleType("openpyxl")
     openpyxl_module.load_workbook = lambda *_args, **_kwargs: workbook  # type: ignore[attr-defined]
-    model_module = ModuleType("designopt_xray_command_line_model")
+    model_module = ModuleType("xray_command_line_model")
     model_module.model = _DeficitEvaluator()  # type: ignore[attr-defined]
     filename = tmp_path / "box.xlsx"
     filename.write_bytes(b"fixture")
@@ -534,14 +534,14 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
 
     modules = {
         "openpyxl": openpyxl_module,
-        "designopt_xray_command_line_model": model_module,
+        "xray_command_line_model": model_module,
     }
-    with patch.dict(sys.modules, modules), patch("designopt_xray.gui.create_xray_gui", _record):
+    with patch.dict(sys.modules, modules), patch("designopt.xray.gui.create_xray_gui", _record):
         status = main(
             [
                 str(filename),
                 "--evaluator",
-                "designopt_xray_command_line_model:model",
+                "xray_command_line_model:model",
                 "--seed",
                 "7",
             ]
@@ -557,6 +557,6 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
     assert captured["rng"].bit_generator.state == seeded.bit_generator.state  # type: ignore[union-attr]
 
     with pytest.raises(ValueError, match="MODULE:ATTRIBUTE"):
-        main([str(filename), "--evaluator", "designopt_xray_command_line_model"])
+        main([str(filename), "--evaluator", "xray_command_line_model"])
     with patch.dict(sys.modules, modules), pytest.raises(ValueError, match="does not define"):
-        main([str(filename), "--evaluator", "designopt_xray_command_line_model:missing"])
+        main([str(filename), "--evaluator", "xray_command_line_model:missing"])

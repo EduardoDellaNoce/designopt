@@ -12,6 +12,8 @@ from designopt.core import DesignEvaluation
 from designopt.core.geometry import Box
 from designopt.point.results import IterationRecord, LineSearchIteration
 from designopt.sso.models import DesignLabels
+from designopt.surrogate import ActiveLearningResult, LinearSurrogate
+from designopt.truss import TrussResult
 
 
 def test_iteration_record_copies_and_freezes_array_payloads() -> None:
@@ -69,5 +71,27 @@ def test_solution_space_value_objects_copy_and_freeze_arrays() -> None:
         evaluation.physical_feasibility_deficit,
         labels.score,
         labels.is_good_performance,
+    ):
+        assert not array.flags.writeable
+
+
+def test_cross_package_results_do_not_alias_caller_arrays() -> None:
+    """Surrogate and truss result records enforce the same public array contract."""
+
+    source = np.array([[1.0, 2.0]])
+    active = ActiveLearningResult(LinearSurrogate(), source, source, ())
+    truss = TrussResult(source, source, source, source[0], source[0])
+    source[:] = 9.0
+
+    np.testing.assert_array_equal(active.design_samples, [[1.0, 2.0]])
+    np.testing.assert_array_equal(truss.displacements, [[1.0, 2.0]])
+    for array in (
+        active.design_samples,
+        active.measures,
+        truss.displacements,
+        truss.reactions,
+        truss.axial_forces,
+        truss.strain,
+        truss.stress,
     ):
         assert not array.flags.writeable

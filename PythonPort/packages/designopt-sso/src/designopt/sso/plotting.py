@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations
@@ -20,6 +21,7 @@ from typing import Any, Literal, cast
 import matplotlib.pyplot as plt
 import numpy as np
 from designopt.core import BottomUpMapping
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.sso.box_plotting import plot_box as plot_box
 from designopt.sso.box_plotting import plot_intervals as plot_intervals
 from matplotlib.axes import Axes
@@ -29,7 +31,13 @@ from matplotlib.figure import Figure
 from .batch_plotting import _retain_figure
 from .box import postprocess_box
 from .component import postprocess_components
-from .evaluation import DesignEvaluator, MappingEvaluator, evaluate, label_evaluation
+from .evaluation import (
+    DesignEvaluator,
+    MappingEvaluationOutput,
+    MappingEvaluator,
+    evaluate,
+    label_evaluation,
+)
 from .models import (
     Box,
     BoxOptimizationResult,
@@ -332,7 +340,7 @@ def plot_region(
 
 
 @dataclass(frozen=True, slots=True)
-class ProjectionEvaluation:
+class ProjectionEvaluation(ImmutableArrayRecord):
     """Evaluated samples, deficits, and labels for one two-variable projection.
 
     ``samples`` is sample major; deficit matrices share its row count and label
@@ -367,6 +375,30 @@ class ProjectionEvaluation:
     requirement_violated: np.ndarray
     design_space: Box
     solution_box: Box
+    performance_measure: FloatArray | None = None
+    physical_feasibility_measure: FloatArray | None = None
+    performance_deficit: FloatArray | None = None
+    physical_feasibility_deficit: FloatArray | None = None
+    evaluator_output: object | None = None
+    performance_active: np.ndarray | None = None
+    physical_feasibility_active: np.ndarray | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SelectiveProjectionPlotResult:
+    """Composed projection figure plus reproducibility and layout metadata.
+
+    The regular plotting return remains the backward-compatible
+    ``(figure, projections)`` pair.  Callers requesting ``return_result=True``
+    receive this richer Python-native record instead.
+    """
+
+    figure: Figure
+    axes: tuple[Axes, ...]
+    projections: tuple[ProjectionEvaluation, ...]
+    initial_rng_state: Mapping[str, object]
+    evaluation_options: Mapping[str, object]
+    plot_options: Mapping[str, object]
 
 
 def evaluate_selective_projection(
@@ -529,6 +561,21 @@ def evaluate_selective_projection(
                 requirement_violated,
                 design_space,
                 solution_box,
+                (
+                    evaluation.metadata.performance_measure
+                    if isinstance(evaluation.metadata, MappingEvaluationOutput)
+                    else None
+                ),
+                (
+                    evaluation.metadata.physical_feasibility_measure
+                    if isinstance(evaluation.metadata, MappingEvaluationOutput)
+                    else None
+                ),
+                performance,
+                physical,
+                evaluation.metadata,
+                performance_mask,
+                physical_mask,
             )
         )
     return tuple(output)
@@ -687,6 +734,9 @@ def plot_selective_projection(
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
     columns: int = 2,
+    plot_grid: tuple[int, int] | None = None,
+    figure: Figure | None = None,
+    axes: Axes | Sequence[Axes] | np.ndarray | None = None,
     axes_labels: Sequence[str] | None = None,
     figure_options: Mapping[str, Any] | None = None,
     projection_options: Mapping[str, Any] | None = None,
@@ -694,7 +744,8 @@ def plot_selective_projection(
     close_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
     figure_formatter: Callable[[Figure], object] | None = None,
-) -> tuple[Figure, tuple[ProjectionEvaluation, ...]]:
+    return_result: bool = False,
+) -> tuple[Figure, tuple[ProjectionEvaluation, ...]] | SelectiveProjectionPlotResult:
     """Evaluate and plot every requested two-variable design-space projection.
 
     Parameters
@@ -735,7 +786,16 @@ def plot_selective_projection(
     physical_feasibility_upper_limit : float | FloatArray
         Upper limit, scalar or broadcast-compatible array.
     columns : int
-        Display labels aligned with the corresponding columns entries.
+        Number of subplot columns when ``plot_grid`` is omitted.
+    plot_grid : tuple[int, int] | None
+        Explicit positive ``(rows, columns)`` subplot layout.  Its capacity
+        must accommodate every selected projection.
+    figure : Figure | None
+        Existing caller-owned figure in which subplots are created.  It is
+        mutually exclusive with ``axes`` and ``figure_options``.
+    axes : Axes or sequence of Axes or ndarray, optional
+        Existing caller-owned axes.  At least one axes per projection is
+        required; surplus axes are left untouched.
     axes_labels : Sequence[str] | None
         Display labels for every design variable, one per variable. For each selected pair, the
         two entries at the pair's variable indices are sliced and used as
@@ -761,13 +821,20 @@ def plot_selective_projection(
         not forwarded to :meth:`Figure.savefig`.
     figure_formatter : Callable[[Figure], object] | None
         Callable applied to the figure before it is saved.
+    return_result : bool, default=False
+        Return :class:`SelectiveProjectionPlotResult`, including axes, the
+        generator's initial state, and effective option provenance.  The
+        default preserves the historical ``(figure, projections)`` pair.
 
     Returns
     -------
-    tuple[Figure, tuple[ProjectionEvaluation, ...]]
-        Created figure and projection evaluations in variable-pair order.
+    tuple or SelectiveProjectionPlotResult
+        Figure and projection evaluations, optionally with layout and
+        reproducibility metadata.
     """
 
+    generator = np.random.default_rng() if rng is None else rng
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     projections = evaluate_selective_projection(
         evaluator,
         solution_box,
@@ -775,7 +842,7 @@ def plot_selective_projection(
         desired_pairs=desired_pairs,
         number_samples=number_samples,
         requirement_space=requirement_space,
-        rng=rng,
+        rng=generator,
         sampling_method=sampling_method,
         sampling_options=sampling_options,
         marker_colors_criterion=marker_colors_criterion,
@@ -788,18 +855,58 @@ def plot_selective_projection(
     )
     if not projections:
         raise ValueError("at least one projection pair is required")
-    if not isinstance(columns, int) or isinstance(columns, bool) or columns <= 0:
-        raise ValueError("columns must be a positive integer")
-    rows = int(np.ceil(len(projections) / columns))
-    figure, axes_array = plt.subplots(
-        rows,
-        columns,
-        squeeze=False,
-        **({} if figure_options is None else figure_options),
-    )
+    if figure is not None and axes is not None:
+        raise ValueError("figure and axes are mutually exclusive")
+    if figure is not None and figure_options is not None:
+        raise ValueError("figure_options cannot be used with an existing figure")
+    if axes is not None and figure_options is not None:
+        raise ValueError("figure_options cannot be used with existing axes")
+    if plot_grid is None:
+        if not isinstance(columns, int) or isinstance(columns, bool) or columns <= 0:
+            raise ValueError("columns must be a positive integer")
+        rows = int(np.ceil(len(projections) / columns))
+        grid_columns = columns
+    else:
+        if len(plot_grid) != 2 or any(
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0
+            for value in plot_grid
+        ):
+            raise ValueError("plot_grid must contain positive integer rows and columns")
+        rows, grid_columns = plot_grid
+        if rows * grid_columns < len(projections):
+            raise ValueError("plot_grid does not have room for every projection")
+
+    remove_unused_axes = axes is None
+    if axes is not None:
+        if isinstance(axes, Axes):
+            axes_flat = (axes,)
+        else:
+            axes_flat = tuple(np.asarray(axes, dtype=object).reshape(-1))
+        if len(axes_flat) < len(projections) or not all(
+            isinstance(item, Axes) for item in axes_flat
+        ):
+            raise ValueError("axes must provide one Matplotlib Axes per projection")
+        target_figure = cast(Figure, axes_flat[0].figure)
+        if any(item.figure is not target_figure for item in axes_flat):
+            raise ValueError("all supplied axes must belong to the same figure")
+    else:
+        if figure is None:
+            target_figure, axes_array = plt.subplots(
+                rows,
+                grid_columns,
+                squeeze=False,
+                **({} if figure_options is None else figure_options),
+            )
+        else:
+            target_figure = figure
+            axes_array = np.asarray(
+                target_figure.subplots(rows, grid_columns, squeeze=False),
+                dtype=object,
+            )
+        axes_flat = tuple(axes_array.flat)
     projection_kwargs = dict({} if projection_options is None else projection_options)
     shared_axes_labels = projection_kwargs.pop("axes_labels", None)
-    for axes, projection in zip(axes_array.flat, projections, strict=False):
+    for subplot, projection in zip(axes_flat, projections, strict=False):
         first, second = projection.dimensions
         if axes_labels is not None:
             pair_labels: tuple[str, str] | None = (axes_labels[first], axes_labels[second])
@@ -808,28 +915,53 @@ def plot_selective_projection(
         else:
             pair_labels = None
         plot_projection(
-            axes,
+            subplot,
             projection,
             axes_labels=pair_labels,
             **projection_kwargs,
         )
         if pair_labels is None:
-            axes.set(xlabel=f"x{first}", ylabel=f"x{second}")
-        axes.set(
+            subplot.set(xlabel=f"x{first}", ylabel=f"x{second}")
+        subplot.set(
             xlim=(design_space.lower[first], design_space.upper[first]),
             ylim=(design_space.lower[second], design_space.upper[second]),
         )
-        axes.grid(visible=True, which="both", alpha=0.25)
-    for axes in axes_array.flat[len(projections) :]:
-        axes.remove()
+        subplot.grid(visible=True, which="both", alpha=0.25)
+    if remove_unused_axes:
+        for unused_axes in axes_flat[len(projections) :]:
+            unused_axes.remove()
     _emit_metric_views(
-        (("SelectiveDesignSpaceProjection", figure),),
+        (("SelectiveDesignSpaceProjection", target_figure),),
         save_folder=save_folder,
         close_after_saving=close_after_saving,
         save_options=save_options,
         figure_formatter=figure_formatter,
     )
-    return figure, projections
+    if not return_result:
+        return target_figure, projections
+    evaluation_options: dict[str, object] = {
+        "desired_pairs": desired_pairs,
+        "number_samples": number_samples,
+        "requirement_space": requirement_space,
+        "sampling_method": sampling_method,
+        "sampling_options": {} if sampling_options is None else dict(sampling_options),
+        "marker_colors_criterion": marker_colors_criterion,
+        "performance_active": performance_active,
+        "physical_feasibility_active": physical_feasibility_active,
+    }
+    plot_provenance: dict[str, object] = {
+        "plot_grid": (rows, grid_columns),
+        "axes_labels": axes_labels,
+        "projection_options": {} if projection_options is None else dict(projection_options),
+    }
+    return SelectiveProjectionPlotResult(
+        target_figure,
+        axes_flat[: len(projections)],
+        projections,
+        initial_rng_state,
+        evaluation_options,
+        plot_provenance,
+    )
 
 
 def _plot_box_dimension(

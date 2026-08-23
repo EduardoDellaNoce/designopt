@@ -40,6 +40,13 @@ the source, typing, dependency, documentation, isolation, wheel, test,
 and coverage gates that protect the whole workspace. Nox sessions remain
 available for focused isolation checks.
 
+Record user-visible changes under `## Unreleased` in the owning distribution's
+`CHANGELOG.md`. Versions are independent; do not synchronize unrelated
+projects. Use `prepare_release.py <distribution> <version> --dry-run` to inspect
+a proposed metadata update, then run it without `--dry-run` when ready. The
+helper updates metadata and `uv.lock` only—it does not publish, tag, or push.
+The full policy and commands are documented in `docs/releasing.md`.
+
 Plot tests must use a noninteractive backend and close figures. Optional
 dependencies belong behind actionable import errors. New library source files
 and example code are MIT OR Apache-2.0.

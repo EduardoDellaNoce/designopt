@@ -12,7 +12,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import fields
+from typing import Any, cast
 
 import numpy as np
 from numpy.typing import DTypeLike, NDArray
@@ -20,6 +21,7 @@ from numpy.typing import DTypeLike, NDArray
 __all__ = [
     "BoolArray",
     "FloatArray",
+    "ImmutableArrayRecord",
     "IntArray",
     "as_float_array",
     "as_samples",
@@ -31,6 +33,39 @@ __all__ = [
 type FloatArray = NDArray[np.float64]
 type BoolArray = NDArray[np.bool_]
 type IntArray = NDArray[np.int64]
+
+
+def _immutable_array_value(value: object) -> object:
+    """Snapshot array fields without changing opaque metadata identity."""
+
+    if isinstance(value, np.ndarray):
+        return read_only_array(value)
+    if isinstance(value, tuple):
+        return tuple(_immutable_array_value(item) for item in value)
+    return value
+
+
+class ImmutableArrayRecord:
+    """Mixin that makes array fields in a frozen dataclass true snapshots.
+
+    Frozen dataclasses otherwise prevent attribute reassignment while leaving
+    their NumPy arrays writeable and aliased to caller-owned storage.  Public
+    computational records inherit this mixin so construction defensively
+    copies every direct array (including arrays in tuple-valued fields) and
+    marks it read-only. Opaque callback metadata is retained by identity.
+    """
+
+    __slots__ = ()
+
+    def __post_init__(self) -> None:
+        """Snapshot every array-bearing dataclass field after validation."""
+
+        for record_field in fields(cast(Any, self)):
+            object.__setattr__(
+                self,
+                record_field.name,
+                _immutable_array_value(getattr(self, record_field.name)),
+            )
 
 
 def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray[Any]:

@@ -64,9 +64,10 @@ def himmelblau(points: FloatArray) -> FloatArray:
     if samples.ndim != 2 or samples.shape[1] != 2:
         raise ValueError("points must be a sample-major matrix with two columns")
     x_coordinate, y_coordinate = samples.T
-    return (x_coordinate**2 + y_coordinate - 11.0) ** 2 + (
-        x_coordinate + y_coordinate**2 - 7.0
-    ) ** 2
+    return np.asarray(
+        (x_coordinate**2 + y_coordinate - 11.0) ** 2 + (x_coordinate + y_coordinate**2 - 7.0) ** 2,
+        dtype=np.float64,
+    )
 
 
 def weighted_paraboloid(points: FloatArray) -> FloatArray:

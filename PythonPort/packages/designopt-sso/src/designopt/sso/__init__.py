@@ -87,6 +87,7 @@ from designopt.sso.models import (
 )
 from designopt.sso.plotting import (
     ProjectionEvaluation,
+    SelectiveProjectionPlotResult,
     evaluate_selective_projection,
     plot_box,
     plot_box_metrics,
@@ -174,6 +175,7 @@ __all__ = [
     "RegionDefinition",
     "RequirementSpace",
     "SamplingResult",
+    "SelectiveProjectionPlotResult",
     "ShapeType",
     "SsoOptimizationResult",
     "TrimmingOrderMode",

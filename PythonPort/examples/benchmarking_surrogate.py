@@ -142,7 +142,7 @@ def _active_learning_curve(
     initial_design = rng.uniform(lower_bounds, upper_bounds, size=(n_initial, lower_bounds.size))
     max_budget = max(budgets)
     result = train_active(
-        GaussianProcessSurrogate,
+        lambda **_options: GaussianProcessSurrogate(),
         function,
         initial_design,
         lower_bounds=lower_bounds,

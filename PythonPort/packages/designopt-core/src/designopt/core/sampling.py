@@ -14,6 +14,7 @@ import numpy as np
 from designopt.core.arrays import BoolArray, FloatArray, as_vector
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
 from numpy.typing import DTypeLike
+from scipy.spatial.distance import pdist
 from scipy.stats import qmc
 
 RegionCriterion = Callable[[FloatArray], object]
@@ -60,6 +61,8 @@ class LatinHypercubeBackendOptions:
         Native SciPy post-optimization method.
     criterion : {"none", "maximin", "correlation"}, optional
         Post-optimization criterion name.
+    iterations : int, default=1
+        Number of independently randomized Latin designs considered per batch.
 
     Notes
     -----
@@ -72,6 +75,7 @@ class LatinHypercubeBackendOptions:
     strength: Literal[1, 2] = 1
     optimization: Literal["random-cd", "lloyd"] | None = None
     criterion: Literal["none", "maximin", "correlation"] | None = None
+    iterations: int = 1
 
     def __post_init__(self) -> None:
         """Validate native and compatibility Latin-hypercube controls."""
@@ -83,6 +87,12 @@ class LatinHypercubeBackendOptions:
             raise ValueError("optimization must be None, 'random-cd', or 'lloyd'")
         if self.criterion not in {None, "none", "maximin", "correlation"}:
             raise ValueError("criterion must be None, 'none', 'maximin', or 'correlation'")
+        if (
+            isinstance(self.iterations, bool)
+            or not isinstance(self.iterations, int)
+            or self.iterations < 1
+        ):
+            raise ValueError("iterations must be a positive integer")
 
     @property
     def resolved_optimization(self) -> Literal["random-cd", "lloyd"] | None:
@@ -178,6 +188,7 @@ def latin_hypercube_sample(
     strength: int | None = None,
     optimization: str | None = None,
     criterion: str | None = None,
+    iterations: int | None = None,
     backend_options: LatinHypercubeBackendOptions | Mapping[str, object] | None = None,
 ) -> FloatArray:
     """Generate Latin-hypercube batches and retain feasible rows.
@@ -203,6 +214,8 @@ def latin_hypercube_sample(
         Override native SciPy post-optimization.
     criterion : {"none", "maximin", "correlation"}, optional
         Override the quality criterion.
+    iterations : int, optional
+        Override the number of independent Latin designs ranked per batch.
     backend_options : LatinHypercubeBackendOptions or mapping, optional
         Typed defaults for native and compatibility controls.
 
@@ -231,26 +244,25 @@ def latin_hypercube_sample(
     strength_value = backend.strength if strength is None else strength
     criterion_value = backend.criterion if criterion is None else criterion
     optimization_value = backend.optimization if optimization is None else optimization
+    iterations_value = backend.iterations if iterations is None else iterations
     resolved = LatinHypercubeBackendOptions(
         scramble=scramble_value,
         strength=strength_value,  # type: ignore[arg-type]
         optimization=optimization_value,  # type: ignore[arg-type]
         criterion=criterion_value,  # type: ignore[arg-type]
+        iterations=iterations_value,
     )
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
     if n_sample == 0:
         return result
     generated = 0
-    # SciPy accepts an explicit Generator and advances it without global state.
-    sampler = qmc.LatinHypercube(
-        d=design_box.dimension,
-        scramble=resolved.scramble,
-        strength=resolved.strength,
-        optimization=resolved.resolved_optimization,
-        seed=rng,
-    )
     for _ in range(max_iterations):
-        normalized = sampler.random(n=n_sample)
+        normalized = _best_latin_hypercube(
+            design_box.dimension,
+            n_sample,
+            rng,
+            resolved,
+        )
         candidates = qmc.scale(normalized, design_box.lower, design_box.upper)
         accepted = candidates[_is_feasible(candidates, design_box, region_criterion)]
         use = min(accepted.shape[0], n_sample - generated)
@@ -259,6 +271,51 @@ def latin_hypercube_sample(
         if generated == n_sample:
             return result
     raise RuntimeError(f"maximum iterations reached; generated {generated} of {n_sample} samples")
+
+
+def _best_latin_hypercube(
+    dimension: int,
+    number_samples: int,
+    rng: np.random.Generator,
+    options: LatinHypercubeBackendOptions,
+) -> FloatArray:
+    """Generate and rank independent Latin designs using the requested criterion."""
+
+    best: FloatArray | None = None
+    best_quality = -np.inf
+    for _ in range(options.iterations):
+        sampler = qmc.LatinHypercube(
+            d=dimension,
+            scramble=options.scramble,
+            strength=options.strength,
+            optimization=options.resolved_optimization,
+            seed=rng,
+        )
+        candidate = np.asarray(sampler.random(n=number_samples), dtype=np.float64)
+        quality = _latin_hypercube_quality(candidate, options.criterion)
+        if best is None or quality > best_quality:
+            best = candidate
+            best_quality = quality
+    if best is None:  # pragma: no cover - validated options make this unreachable
+        raise RuntimeError("Latin-hypercube iteration budget produced no design")
+    return best
+
+
+def _latin_hypercube_quality(
+    samples: FloatArray,
+    criterion: Literal["none", "maximin", "correlation"] | None,
+) -> float:
+    """Return a maximized quality score for a normalized Latin design."""
+
+    if criterion == "maximin" and samples.shape[0] > 1:
+        return float(np.min(pdist(samples)))
+    if criterion == "correlation" and samples.shape[0] > 1 and samples.shape[1] > 1:
+        correlation = np.atleast_2d(
+            np.asarray(np.corrcoef(samples, rowvar=False), dtype=np.float64)
+        )
+        off_diagonal = correlation[~np.eye(correlation.shape[0], dtype=bool)]
+        return -float(np.max(np.abs(off_diagonal)))
+    return 0.0
 
 
 def full_factorial_sample(design_box: Box, n_sample: int, *, condensed: bool = False) -> FloatArray:
@@ -707,6 +764,7 @@ def _latin_hypercube_backend_options(
         "strength": "strength",
         "optimization": "optimization",
         "criterion": "criterion",
+        "iterations": "iterations",
     }
     unknown = sorted(set(normalized) - set(aliases) - {"smooth"})
     if unknown:

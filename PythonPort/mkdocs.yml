@@ -5,6 +5,7 @@ theme:
 nav:
   - Home: index.md
   - Architecture: architecture.md
+  - Distribution and releases: releasing.md
   - Examples: examples.md
   - Point optimization: point-optimization.md
   - Solution-space optimization: solution-space-optimization.md

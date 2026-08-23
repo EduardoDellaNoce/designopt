@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, cast
 
 import numpy as np
 from designopt.core.arrays import FloatArray
@@ -149,6 +150,19 @@ class SklearnRegressorSurrogate:
     measures: FloatArray | None = field(default=None, init=False)
     _models: list[Any] = field(default_factory=list, init=False, repr=False)
 
+    @property
+    def fitted_models(self) -> tuple[Any, ...]:
+        """Return fitted per-output estimators, including search diagnostics.
+
+        Returns
+        -------
+        tuple
+            Fitted estimator for each output measure. Search wrappers expose
+            their ``cv_results_`` and ``best_params_`` attributes here.
+        """
+
+        return tuple(self._models)
+
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Clone and fit one regressor per output measure.
 
@@ -244,11 +258,106 @@ class SklearnRegressorSurrogate:
         return Prediction(mean, standard_deviation)
 
 
-def regression_tree_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
+def hyperparameter_search_surrogate(
+    estimator: object,
+    parameter_space: Mapping[str, Sequence[object]],
+    *,
+    method: Literal["grid", "random"] = "random",
+    search_options: Mapping[str, object] | None = None,
+) -> SklearnRegressorSurrogate:
+    """Wrap an estimator in cross-validated grid or randomized model search.
+
+    Bare parameter names are accepted when they identify one unique nested
+    pipeline parameter, so ``{"alpha": [...]}`` works for the standardized
+    kernel-ridge factory without exposing scikit-learn's generated step name.
+    Search diagnostics remain available on each entry of
+    :attr:`SklearnRegressorSurrogate.fitted_models` through ``cv_results_``
+    and ``best_params_``.
+
+    Parameters
+    ----------
+    estimator : object
+        Scikit-learn-compatible estimator or pipeline to tune.
+    parameter_space : mapping of str to sequence
+        Candidate values keyed by estimator parameter name. Unambiguous bare
+        names are resolved through nested pipeline parameters.
+    method : {"grid", "random"}, default="random"
+        Exhaustive grid search or randomized search strategy.
+    search_options : mapping, optional
+        Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
+
+    Returns
+    -------
+    SklearnRegressorSurrogate
+        Unfitted multi-output adapter whose cloned estimators perform search.
+    """
+
+    try:
+        from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+    except ImportError as error:  # pragma: no cover - optional dependency
+        raise ImportError("install scikit-learn to use hyperparameter search") from error
+    if not parameter_space:
+        raise ValueError("parameter_space must contain at least one parameter")
+    available = cast(Any, estimator).get_params(deep=True)
+    normalized: dict[str, Sequence[object]] = {}
+    for name, values in parameter_space.items():
+        if name in available:
+            resolved_name = name
+        else:
+            matches = [candidate for candidate in available if candidate.endswith(f"__{name}")]
+            if len(matches) != 1:
+                raise ValueError(
+                    f"search parameter {name!r} does not identify one estimator parameter"
+                )
+            resolved_name = matches[0]
+        normalized[resolved_name] = values
+    options = {} if search_options is None else dict(search_options)
+    if method == "grid":
+        search = GridSearchCV(estimator, normalized, **options)
+    elif method == "random":
+        options.setdefault("n_iter", 20)
+        options.setdefault("random_state", 0)
+        search = RandomizedSearchCV(estimator, normalized, **options)
+    else:
+        raise ValueError("method must be 'grid' or 'random'")
+    return SklearnRegressorSurrogate(search)
+
+
+def _surrogate_with_optional_search(
+    estimator: object,
+    parameter_space: Mapping[str, Sequence[object]] | None,
+    search_method: Literal["grid", "random"],
+    search_options: Mapping[str, object] | None,
+) -> SklearnRegressorSurrogate:
+    """Return a direct estimator adapter or its cross-validated search wrapper."""
+
+    if parameter_space is None:
+        return SklearnRegressorSurrogate(estimator)
+    return hyperparameter_search_surrogate(
+        estimator,
+        parameter_space,
+        method=search_method,
+        search_options=search_options,
+    )
+
+
+def regression_tree_surrogate(
+    *,
+    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    search_method: Literal["grid", "random"] = "random",
+    search_options: Mapping[str, object] | None = None,
+    **estimator_options: object,
+) -> SklearnRegressorSurrogate:
     """Create a scikit-learn decision-tree regression surrogate.
 
     Parameters
     ----------
+    parameter_space : mapping of str to sequence, optional
+        Candidate estimator parameters; omit to disable model search.
+    search_method : {"grid", "random"}, default="random"
+        Cross-validation search strategy used with ``parameter_space``.
+    search_options : mapping, optional
+        Options forwarded to the selected scikit-learn search object.
     **estimator_options : object
         Options forwarded to ``DecisionTreeRegressor``.
 
@@ -262,14 +371,31 @@ def regression_tree_surrogate(**estimator_options: object) -> SklearnRegressorSu
         from sklearn.tree import DecisionTreeRegressor
     except ImportError as error:  # pragma: no cover - optional dependency
         raise ImportError("install scikit-learn to use regression trees") from error
-    return SklearnRegressorSurrogate(DecisionTreeRegressor(**estimator_options))
+    return _surrogate_with_optional_search(
+        DecisionTreeRegressor(**estimator_options),
+        parameter_space,
+        search_method,
+        search_options,
+    )
 
 
-def ensemble_tree_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
+def ensemble_tree_surrogate(
+    *,
+    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    search_method: Literal["grid", "random"] = "random",
+    search_options: Mapping[str, object] | None = None,
+    **estimator_options: object,
+) -> SklearnRegressorSurrogate:
     """Create a random-forest ensemble regression surrogate.
 
     Parameters
     ----------
+    parameter_space : mapping of str to sequence, optional
+        Candidate estimator parameters; omit to disable model search.
+    search_method : {"grid", "random"}, default="random"
+        Cross-validation search strategy used with ``parameter_space``.
+    search_options : mapping, optional
+        Options forwarded to the selected scikit-learn search object.
     **estimator_options : object
         Options forwarded to ``RandomForestRegressor``; overrides the default
         100 estimators and deterministic random state when supplied.
@@ -285,14 +411,31 @@ def ensemble_tree_surrogate(**estimator_options: object) -> SklearnRegressorSurr
     except ImportError as error:  # pragma: no cover - optional dependency
         raise ImportError("install scikit-learn to use tree ensembles") from error
     options = {"n_estimators": 100, "random_state": 0, **estimator_options}
-    return SklearnRegressorSurrogate(RandomForestRegressor(**options))
+    return _surrogate_with_optional_search(
+        RandomForestRegressor(**options),
+        parameter_space,
+        search_method,
+        search_options,
+    )
 
 
-def kernel_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
+def kernel_surrogate(
+    *,
+    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    search_method: Literal["grid", "random"] = "random",
+    search_options: Mapping[str, object] | None = None,
+    **estimator_options: object,
+) -> SklearnRegressorSurrogate:
     """Create a standardized kernel-ridge regression surrogate.
 
     Parameters
     ----------
+    parameter_space : mapping of str to sequence, optional
+        Candidate estimator parameters; omit to disable model search.
+    search_method : {"grid", "random"}, default="random"
+        Cross-validation search strategy used with ``parameter_space``.
+    search_options : mapping, optional
+        Options forwarded to the selected scikit-learn search object.
     **estimator_options : object
         Options forwarded to ``KernelRidge``; ``kernel="rbf"`` is the default.
 
@@ -309,14 +452,31 @@ def kernel_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
     except ImportError as error:  # pragma: no cover - optional dependency
         raise ImportError("install scikit-learn to use kernel models") from error
     options = {"kernel": "rbf", **estimator_options}
-    return SklearnRegressorSurrogate(make_pipeline(StandardScaler(), KernelRidge(**options)))
+    return _surrogate_with_optional_search(
+        make_pipeline(StandardScaler(), KernelRidge(**options)),
+        parameter_space,
+        search_method,
+        search_options,
+    )
 
 
-def svm_regression_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
+def svm_regression_surrogate(
+    *,
+    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    search_method: Literal["grid", "random"] = "random",
+    search_options: Mapping[str, object] | None = None,
+    **estimator_options: object,
+) -> SklearnRegressorSurrogate:
     """Create a standardized support-vector regression surrogate.
 
     Parameters
     ----------
+    parameter_space : mapping of str to sequence, optional
+        Candidate estimator parameters; omit to disable model search.
+    search_method : {"grid", "random"}, default="random"
+        Cross-validation search strategy used with ``parameter_space``.
+    search_options : mapping, optional
+        Options forwarded to the selected scikit-learn search object.
     **estimator_options : object
         Options forwarded to ``SVR``; ``kernel="rbf"`` is the default.
 
@@ -333,14 +493,31 @@ def svm_regression_surrogate(**estimator_options: object) -> SklearnRegressorSur
     except ImportError as error:  # pragma: no cover - optional dependency
         raise ImportError("install scikit-learn to use SVM regression") from error
     options = {"kernel": "rbf", **estimator_options}
-    return SklearnRegressorSurrogate(make_pipeline(StandardScaler(), SVR(**options)))
+    return _surrogate_with_optional_search(
+        make_pipeline(StandardScaler(), SVR(**options)),
+        parameter_space,
+        search_method,
+        search_options,
+    )
 
 
-def neural_network_surrogate(**estimator_options: object) -> SklearnRegressorSurrogate:
+def neural_network_surrogate(
+    *,
+    parameter_space: Mapping[str, Sequence[object]] | None = None,
+    search_method: Literal["grid", "random"] = "random",
+    search_options: Mapping[str, object] | None = None,
+    **estimator_options: object,
+) -> SklearnRegressorSurrogate:
     """Create a standardized multilayer-perceptron regression surrogate.
 
     Parameters
     ----------
+    parameter_space : mapping of str to sequence, optional
+        Candidate estimator parameters; omit to disable model search.
+    search_method : {"grid", "random"}, default="random"
+        Cross-validation search strategy used with ``parameter_space``.
+    search_options : mapping, optional
+        Options forwarded to the selected scikit-learn search object.
     **estimator_options : object
         Options forwarded to ``MLPRegressor`` after applying documented defaults.
 
@@ -358,7 +535,12 @@ def neural_network_surrogate(**estimator_options: object) -> SklearnRegressorSur
         raise ImportError("install scikit-learn to use neural networks") from error
     options = {"hidden_layer_sizes": (100,), "max_iter": 1_000, "random_state": 0}
     options.update(estimator_options)
-    return SklearnRegressorSurrogate(make_pipeline(StandardScaler(), MLPRegressor(**options)))
+    return _surrogate_with_optional_search(
+        make_pipeline(StandardScaler(), MLPRegressor(**options)),
+        parameter_space,
+        search_method,
+        search_options,
+    )
 
 
 def stepwise_linear_surrogate(

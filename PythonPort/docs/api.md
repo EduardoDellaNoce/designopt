@@ -147,7 +147,7 @@ product family; not re-exported from the `designopt.sso` package root.
 
 ## Box X-Ray application
 
-::: designopt_xray
+::: designopt.xray
     options:
       show_root_heading: true
       members_order: source

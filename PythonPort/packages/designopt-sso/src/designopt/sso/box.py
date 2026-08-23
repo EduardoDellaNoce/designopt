@@ -145,6 +145,7 @@ def trimming_order(
     *,
     mode: TrimmingOrderMode = TrimmingOrderMode.BOTH,
     rng: np.random.Generator | None = None,
+    order_preference: Callable[[FloatArray], object] | None = None,
 ) -> np.ndarray:
     """Order excluded samples for greedy trimming.
 
@@ -158,6 +159,11 @@ def trimming_order(
         Ascending, descending, both, or random ordering policy.
     rng : numpy.random.Generator, optional
         Generator used only for random ordering.
+    order_preference : callable, optional
+        Custom low-level ordering callback receiving scores for excluded rows.
+        It returns a zero-based permutation vector, or a matrix whose columns
+        are independent permutations.  When supplied it takes precedence over
+        ``mode``.
 
     Returns
     -------
@@ -179,6 +185,21 @@ def trimming_order(
     indices = np.flatnonzero(exclude)
     if indices.size == 0:
         return np.empty((0, 0), dtype=int)
+    if order_preference is not None:
+        preferred = np.asarray(order_preference(scores[indices]))
+        if preferred.ndim == 1:
+            preferred = preferred[:, None]
+        if preferred.ndim != 2 or preferred.shape[0] != indices.size:
+            raise ValueError("order_preference must return one permutation row per excluded sample")
+        if not np.issubdtype(preferred.dtype, np.integer):
+            raise ValueError("order_preference must return zero-based integer permutations")
+        expected = np.arange(indices.size)
+        if any(
+            not np.array_equal(np.sort(preferred[:, column]), expected)
+            for column in range(preferred.shape[1])
+        ):
+            raise ValueError("every order_preference column must be a complete permutation")
+        return np.asarray(indices[preferred], dtype=np.int64)
     ranked = indices[np.argsort(scores[indices], kind="stable")]
     if mode is TrimmingOrderMode.LOW_TO_HIGH:
         return ranked[:, None]
@@ -627,6 +648,112 @@ def _record(
     )
 
 
+def _trim_box_candidate(
+    samples: FloatArray,
+    labels: DesignLabels,
+    before: Box,
+    current: Box,
+    current_measure: float,
+    rollback: bool,
+    options: BoxSsoOptions,
+    rng: np.random.Generator,
+    measure: BoxMeasure,
+    orderer: Callable[..., np.ndarray],
+    trimmer: Callable[..., tuple[Box, float]],
+) -> tuple[Box, float]:
+    """Apply configured trimming and optional per-iteration leanness."""
+
+    if rollback:
+        return current, current_measure
+    order = orderer(
+        ~labels.is_acceptable,
+        labels.score,
+        mode=options.trimming_order,
+        rng=rng,
+    )
+    after, measure_after = trimmer(
+        samples,
+        labels.is_acceptable,
+        order,
+        before,
+        measure=measure,
+        slack=options.trimming_slack,
+        passes=options.trimming_passes,
+    )
+    if options.apply_leanness is not LeannessPolicy.ALWAYS:
+        return after, float(measure_after)
+    lean_order = orderer(
+        ~labels.is_useful,
+        labels.score,
+        mode=TrimmingOrderMode.LOW_TO_HIGH,
+        rng=rng,
+    )
+    after = make_box_lean(
+        samples,
+        labels.is_useful,
+        lean_order,
+        after,
+        slack=options.trimming_slack,
+    )
+    inside = after.classify(samples)[0]
+    inside_count = int(np.count_nonzero(inside))
+    useful_fraction = (
+        np.count_nonzero(inside & labels.is_useful) / inside_count if inside_count else 0.0
+    )
+    return after, float(measure(after, useful_fraction))
+
+
+def _box_iteration_converged(
+    phase: OptimizationPhase,
+    current_measure: float,
+    measure_after: float,
+    purity: float,
+    options: BoxSsoOptions,
+) -> bool:
+    """Evaluate the configured phase-specific convergence policy."""
+
+    if phase is OptimizationPhase.EXPLORATION:
+        if options.fixed_exploration_iterations:
+            return False
+        denominator = max(abs(measure_after), np.finfo(float).eps)
+        return abs(measure_after - current_measure) / denominator < (
+            options.exploration_measure_tolerance
+        )
+    return not options.fixed_consolidation_iterations and (purity >= options.consolidation_purity)
+
+
+def _end_box_leanness(
+    current: Box,
+    last_data: tuple[FloatArray, DesignLabels] | None,
+    invalid_consolidation_sample: bool,
+    options: BoxSsoOptions,
+    rng: np.random.Generator,
+    orderer: Callable[..., np.ndarray],
+) -> Box:
+    """Apply the optional final leanness pass when the last sample is valid."""
+
+    if (
+        options.apply_leanness not in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
+        or invalid_consolidation_sample
+        or last_data is None
+    ):
+        return current
+    samples, labels = last_data
+    lean_order = orderer(
+        ~labels.is_useful,
+        labels.score,
+        mode=TrimmingOrderMode.LOW_TO_HIGH,
+        rng=rng,
+    )
+    return make_box_lean(
+        samples,
+        labels.is_useful,
+        lean_order,
+        current,
+        slack=options.trimming_slack,
+    )
+
+
 def optimize_box(
     evaluator: DesignEvaluator | Callable[[FloatArray], object],
     initial_box: Box | object,
@@ -782,57 +909,28 @@ def optimize_box(
                     iteration + 1,
                 )
             start = perf_counter()
-            after, measure_after = current, current_measure
-            if not rollback:
-                order = orderer(
-                    ~labels.is_acceptable,
-                    labels.score,
-                    mode=config.trimming_order,
-                    rng=generator,
-                )
-                after, measure_after = trimmer(
-                    samples,
-                    labels.is_acceptable,
-                    order,
-                    before,
-                    measure=measure_fn,
-                    slack=config.trimming_slack,
-                    passes=config.trimming_passes,
-                )
-                apply_lean = config.apply_leanness is LeannessPolicy.ALWAYS
-                if apply_lean:
-                    lean_order = orderer(
-                        ~labels.is_useful,
-                        labels.score,
-                        mode=TrimmingOrderMode.LOW_TO_HIGH,
-                        rng=generator,
-                    )
-                    after = make_box_lean(
-                        samples,
-                        labels.is_useful,
-                        lean_order,
-                        after,
-                        slack=config.trimming_slack,
-                    )
-                    inside = after.classify(samples)[0]
-                    fraction = (
-                        np.count_nonzero(inside & labels.is_useful) / np.count_nonzero(inside)
-                        if np.count_nonzero(inside)
-                        else 0.0
-                    )
-                    measure_after = float(measure_fn(after, fraction))
+            after, measure_after = _trim_box_candidate(
+                samples,
+                labels,
+                before,
+                current,
+                current_measure,
+                rollback,
+                config,
+                generator,
+                measure_fn,
+                orderer,
+                trimmer,
+            )
             trim_time = perf_counter() - start
             start = perf_counter()
-            converged = False
-            if phase is OptimizationPhase.EXPLORATION and not config.fixed_exploration_iterations:
-                denominator = max(abs(measure_after), np.finfo(float).eps)
-                relative = abs(measure_after - current_measure) / denominator
-                converged = relative < config.exploration_measure_tolerance
-            if (
-                phase is OptimizationPhase.CONSOLIDATION
-                and not config.fixed_consolidation_iterations
-            ):
-                converged = purity >= config.consolidation_purity
+            converged = _box_iteration_converged(
+                phase,
+                current_measure,
+                measure_after,
+                purity,
+                config,
+            )
             convergence_time = perf_counter() - start
             timings = IterationTimings(
                 adapt_growth_rate=adapt_time,
@@ -879,25 +977,14 @@ def optimize_box(
                 break
             if invalid_consolidation_sample:
                 break
-    if (
-        config.apply_leanness in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
-        and not invalid_consolidation_sample
-        and last_leanness_data is not None
-    ):
-        samples, labels = last_leanness_data
-        lean_order = orderer(
-            ~labels.is_useful,
-            labels.score,
-            mode=TrimmingOrderMode.LOW_TO_HIGH,
-            rng=generator,
-        )
-        current = make_box_lean(
-            samples,
-            labels.is_useful,
-            lean_order,
-            current,
-            slack=config.trimming_slack,
-        )
+    current = _end_box_leanness(
+        current,
+        last_leanness_data,
+        invalid_consolidation_sample,
+        config,
+        generator,
+        orderer,
+    )
     return BoxOptimizationResult(
         initial_design=initial,
         design_space=design_space,

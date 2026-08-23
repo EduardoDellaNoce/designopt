@@ -236,6 +236,38 @@ def test_latin_hypercube_backend_options_accept_typed_controls_and_name_aliases(
         )
 
 
+def test_latin_hypercube_iterations_rank_independent_maximin_designs() -> None:
+    """The ``Iterations`` option selects the best design without losing strata."""
+
+    box = Box(np.zeros(3), np.ones(3))
+    single = latin_hypercube_sample(
+        box,
+        12,
+        rng=np.random.default_rng(47),
+        backend_options={"Criterion": "maximin", "Iterations": 1},
+    )
+    repeated = latin_hypercube_sample(
+        box,
+        12,
+        rng=np.random.default_rng(47),
+        backend_options={"Criterion": "maximin", "Iterations": 8},
+    )
+
+    single_distances = np.linalg.norm(single[:, None, :] - single[None, :, :], axis=2)
+    repeated_distances = np.linalg.norm(
+        repeated[:, None, :] - repeated[None, :, :],
+        axis=2,
+    )
+    np.fill_diagonal(single_distances, np.inf)
+    np.fill_diagonal(repeated_distances, np.inf)
+    single_distance = np.min(single_distances)
+    repeated_distance = np.min(repeated_distances)
+    assert repeated_distance >= single_distance
+    for dimension in range(3):
+        strata = np.floor(12 * repeated[:, dimension]).astype(int)
+        assert_array_equal(np.sort(strata), np.arange(12))
+
+
 def test_deficit_score_callbacks_receive_positional_and_keyword_options() -> None:
     """Good and bad scorers receive their keyword and positional options in order."""
 

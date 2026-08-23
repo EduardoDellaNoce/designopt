@@ -20,6 +20,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
+from packaging.version import InvalidVersion, Version
+
 PYTHON_ROOT = Path(__file__).resolve().parent
 DEFAULT_ARTIFACT_ROOT = PYTHON_ROOT / "artifacts" / "pre-release"
 
@@ -97,38 +99,76 @@ def _release_metadata_errors(python_root: Path) -> list[str]:
     Returns
     -------
     list of str
-        Human-readable descriptions of every version mismatch or missing
-        file. The rules are:
-        the workspace version (root ``pyproject.toml``) must match every
-        package ``pyproject.toml``, ``CITATION.cff``'s ``version:`` field, and
-        the top ``CHANGELOG.md`` heading; the tracked release files must exist.
+        Human-readable descriptions of invalid versions, inconsistent
+        distribution-local metadata, or missing files. Distribution versions
+        are intentionally independent. ``CITATION.cff`` follows only the
+        metadata-only ``designopt`` umbrella version.
     """
 
     errors: list[str] = []
 
-    def _toml_version(path: Path) -> str | None:
-        """Return the ``[project] version`` string of ``path``, or ``None`` if unreadable."""
+    def _toml_project(path: Path) -> tuple[str, str] | None:
+        """Return the project name and version, or ``None`` if either is unreadable."""
 
         try:
-            version = tomllib.loads(path.read_text(encoding="utf-8"))["project"]["version"]
+            project = tomllib.loads(path.read_text(encoding="utf-8"))["project"]
+            name = project["name"]
+            version = project["version"]
         except (OSError, KeyError, tomllib.TOMLDecodeError):
             return None
-        return version if isinstance(version, str) else None
+        if not isinstance(name, str) or not isinstance(version, str):
+            return None
+        return name, version
+
+    def _validate_version(label: str, version: str) -> None:
+        """Append an error when one metadata version is invalid or noncanonical."""
+
+        try:
+            canonical = str(Version(version))
+        except InvalidVersion:
+            errors.append(f"{label} version {version!r} is not valid PEP 440.")
+            return
+        if canonical != version:
+            errors.append(
+                f"{label} version {version!r} is not canonical PEP 440; use {canonical!r}."
+            )
 
     root_pyproject = python_root / "pyproject.toml"
-    expected = _toml_version(root_pyproject)
-    if expected is None:
-        return [f"Could not read a [project] version from {root_pyproject}."]
+    root_project = _toml_project(root_pyproject)
+    if root_project is None:
+        return [f"Could not read a [project] name and version from {root_pyproject}."]
+    _root_name, root_version = root_project
+    _validate_version("root pyproject.toml", root_version)
 
     package_pyprojects = sorted(python_root.glob("packages/*/pyproject.toml")) + sorted(
         python_root.glob("apps/*/pyproject.toml")
     )
+    project_versions: dict[str, str] = {}
     for pyproject in package_pyprojects:
-        version = _toml_version(pyproject)
-        if version != expected:
+        relative = pyproject.relative_to(python_root)
+        project = _toml_project(pyproject)
+        if project is None:
+            errors.append(f"Could not read a [project] name and version from {relative}.")
+            continue
+        name, version = project
+        if name in project_versions:
+            errors.append(f"Publishable distribution name {name!r} is duplicated.")
+        project_versions[name] = version
+        _validate_version(str(relative), version)
+
+        changelog_file = pyproject.parent / "CHANGELOG.md"
+        if not changelog_file.is_file():
             errors.append(
-                f"{pyproject.relative_to(python_root)} version {version!r} does not match "
-                f"root pyproject.toml version {expected!r}."
+                f"Distribution changelog is missing: {changelog_file.relative_to(python_root)}"
+            )
+            continue
+        changelog_text = changelog_file.read_text(encoding="utf-8")
+        changelog_match = re.search(r"(?m)^##\s+(\S+)", changelog_text)
+        if changelog_match is None:
+            errors.append(f"{changelog_file.relative_to(python_root)} has no '##' heading.")
+        elif changelog_match.group(1) != "Unreleased":
+            errors.append(
+                f"{changelog_file.relative_to(python_root)} must begin with '## Unreleased'."
             )
 
     citation_file = python_root / "CITATION.cff"
@@ -137,10 +177,13 @@ def _release_metadata_errors(python_root: Path) -> list[str]:
         citation_match = re.search(r'(?m)^version:\s*"([^"]+)"', citation_text)
         if citation_match is None:
             errors.append(f"{citation_file.name} has no 'version: \"...\"' entry.")
-        elif citation_match.group(1) != expected:
+        umbrella_version = project_versions.get("designopt")
+        if umbrella_version is None:
+            errors.append("The publishable designopt umbrella distribution is missing.")
+        elif citation_match is not None and citation_match.group(1) != umbrella_version:
             errors.append(
                 f"CITATION.cff version {citation_match.group(1)!r} does not match "
-                f"root pyproject.toml version {expected!r}."
+                f"the designopt umbrella version {umbrella_version!r}."
             )
 
     changelog_file = python_root / "CHANGELOG.md"
@@ -148,12 +191,9 @@ def _release_metadata_errors(python_root: Path) -> list[str]:
         changelog_text = changelog_file.read_text(encoding="utf-8")
         changelog_match = re.search(r"(?m)^##\s+(\S+)", changelog_text)
         if changelog_match is None:
-            errors.append(f"{changelog_file.name} has no '## <version>' heading.")
-        elif changelog_match.group(1) != expected:
-            errors.append(
-                f"CHANGELOG.md heading {changelog_match.group(1)!r} does not match "
-                f"root pyproject.toml version {expected!r}."
-            )
+            errors.append(f"{changelog_file.name} has no '##' heading.")
+        elif changelog_match.group(1) != "Unreleased":
+            errors.append("The workspace CHANGELOG.md must begin with '## Unreleased'.")
 
     for name in REQUIRED_METADATA_FILES:
         if not (python_root / name).is_file():

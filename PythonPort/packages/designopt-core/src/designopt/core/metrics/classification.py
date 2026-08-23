@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core.arrays import BoolArray, FloatArray
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 
 
 def _is_binary_array(array: np.ndarray) -> bool:
@@ -34,7 +34,7 @@ def _labels(value: object, name: str) -> BoolArray:
 
 
 @dataclass(frozen=True, slots=True)
-class ConfusionMatrix:
+class ConfusionMatrix(ImmutableArrayRecord):
     """Binary classification membership masks and derived counts.
 
     Each field is a Boolean array with the original label shape. The masks are

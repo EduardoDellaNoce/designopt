@@ -45,7 +45,7 @@ results table headlessly, without going through the GUI.
 ## Interactive application
 
 ```python
-from designopt_xray import create_xray_gui
+from designopt.xray import create_xray_gui
 
 controller = create_xray_gui(domain, session, rng=rng)
 controller.show()

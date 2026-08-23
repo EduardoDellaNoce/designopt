@@ -16,11 +16,18 @@ wraps an arbitrary parametric `NonlinearModelFunction` with least-squares
 fitting; `quadratic_response` is a ready-made one.
 
 `designopt.surrogate.sklearn_models` adds scikit-learn-backed surrogates
-behind the same protocol: `kernel_surrogate` (Gaussian process),
+behind the same protocol: `kernel_surrogate` (kernel ridge),
 `ensemble_tree_surrogate`, `regression_tree_surrogate`,
 `neural_network_surrogate`, `cascade_forward_network_surrogate`,
 `stepwise_linear_surrogate`, and `svm_regression_surrogate`, all returning a
 `SklearnRegressorSurrogate`.
+
+`gaussian_process_search_surrogate` performs deterministic cross-validated
+selection across native GP kernel and basis families, then retains the chosen
+families and candidate scores. Each scikit-learn factory accepts
+`parameter_space`, `search_method`, and `search_options` for grid or randomized
+cross-validation; fitted search objects and their `best_params_`/`cv_results_`
+are available through `SklearnRegressorSurrogate.fitted_models`.
 
 ## Classification
 

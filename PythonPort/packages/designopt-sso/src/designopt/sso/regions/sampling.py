@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.regions import select_max_distance
 
 from ..models import Box, FloatArray, IntArray
@@ -18,7 +19,7 @@ from .combined import ComponentLayout
 
 
 @dataclass(frozen=True, slots=True)
-class SamplingResult:
+class SamplingResult(ImmutableArrayRecord):
     """Generated feasible samples and padding-generation diagnostics.
 
     ``samples`` and ``padding_samples`` both have ``layout.dimension`` columns.

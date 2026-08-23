@@ -155,7 +155,6 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         command.extend(
             (
                 "--cov=designopt",
-                "--cov=designopt_xray",
                 "--cov-branch",
                 "--cov-report=term-missing",
                 f"--cov-report=json:{_coverage_json_file(base_temp)}",

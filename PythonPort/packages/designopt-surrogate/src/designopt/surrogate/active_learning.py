@@ -14,7 +14,7 @@ from typing import Any, Protocol, cast
 
 import numpy as np
 from designopt.core import BottomUpMapping, MappingResult
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.surrogate.models import (
     GaussianProcessSurrogate,
@@ -327,7 +327,7 @@ def gaussian_misclassification_probability(
 
 
 @dataclass(frozen=True, slots=True)
-class ActiveLearningIteration:
+class ActiveLearningIteration(ImmutableArrayRecord):
     """One selected design and the candidate-pool acquisition values."""
 
     iteration: int
@@ -338,7 +338,7 @@ class ActiveLearningIteration:
 
 
 @dataclass(frozen=True, slots=True)
-class ActiveLearningResult:
+class ActiveLearningResult(ImmutableArrayRecord):
     """Final model, accumulated training data, and complete selection trace."""
 
     model: SurrogateModel
@@ -466,7 +466,7 @@ def train_active(
 
 
 @dataclass(frozen=True, slots=True)
-class BottomUpEvaluation:
+class BottomUpEvaluation(ImmutableArrayRecord):
     """Validated outputs from one bottom-up mapping evaluation."""
 
     performance: FloatArray | None
@@ -499,7 +499,7 @@ class BayesianUncertaintyOptions:
 
 
 @dataclass(frozen=True, slots=True)
-class BayesianMeasureSelection:
+class BayesianMeasureSelection(ImmutableArrayRecord):
     """Optimization starts and final selection for one output measure."""
 
     measure_index: int
@@ -510,7 +510,7 @@ class BayesianMeasureSelection:
 
 
 @dataclass(frozen=True, slots=True)
-class BayesianUncertaintyIteration:
+class BayesianUncertaintyIteration(ImmutableArrayRecord):
     """One multi-output Bayesian uncertainty-training iteration."""
 
     iteration: int
@@ -523,7 +523,7 @@ class BayesianUncertaintyIteration:
 
 
 @dataclass(frozen=True, slots=True)
-class BayesianUncertaintyResult:
+class BayesianUncertaintyResult(ImmutableArrayRecord):
     """Final Gaussian-process model and a reproducible training trace."""
 
     model: SurrogateModel

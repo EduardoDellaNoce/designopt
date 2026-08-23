@@ -52,6 +52,9 @@ if __name__ == "__main__":
     if not isinstance(output, CompensationEvaluationOutput):
         raise TypeError("compensation evaluator returned unexpected metadata")
     print("B-space optima:")
-    print(np.vstack([sample.b_space_optimal for sample in output.samples]))
+    optima = [
+        optimal for sample in output.samples if (optimal := sample.b_space_optimal) is not None
+    ]
+    print(np.vstack(optima))
     print("Performance deficits:")
     print(evaluation.performance_deficit)

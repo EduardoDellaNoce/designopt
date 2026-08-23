@@ -12,14 +12,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core.arrays import FloatArray, as_samples, as_vector
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_samples, as_vector
 
 BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 
 @dataclass(frozen=True, slots=True)
-class DerivativeResult:
+class DerivativeResult(ImmutableArrayRecord):
     """A derivative tensor and the evaluations used to compute it.
 
     Parameters

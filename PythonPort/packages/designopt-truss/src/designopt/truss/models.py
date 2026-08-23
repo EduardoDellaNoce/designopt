@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core.arrays import FloatArray, IntArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designopt.truss.analysis import TrussModel, analyze_truss
 from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
@@ -24,7 +24,7 @@ type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArra
 
 
 @dataclass(frozen=True, slots=True)
-class TrussApplicationDefinition:
+class TrussApplicationDefinition(ImmutableArrayRecord):
     """Geometry, supports, and loads shared by application-level truss models.
 
     Attributes
@@ -47,7 +47,7 @@ class TrussApplicationDefinition:
 
 
 @dataclass(frozen=True, slots=True)
-class TrussBarEvaluation:
+class TrussBarEvaluation(ImmutableArrayRecord):
     """Performance and physical-feasibility measures for truss-bar designs.
 
     Attributes

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 import numpy as np
-from designopt.core.arrays import FloatArray, as_vector
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_vector
 
 OdeFunction = Callable[..., object]
 
@@ -61,7 +61,7 @@ class RungeKuttaMethod(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class OdeResult:
+class OdeResult(ImmutableArrayRecord):
     """Integrated state and optional auxiliary-output trajectories.
 
     Parameters

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "designopt"
+version = "0.1.0.dev0"
+description = "Complete DesignOpt engineering optimization package family"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+authors = [{ name = "Eduardo Rodrigues Della Noce" }]
+dependencies = [
+    "designopt-core[all]>=0.1.0.dev0",
+    "designopt-point>=0.1.0.dev0",
+    "designopt-surrogate>=0.1.0.dev0",
+    "designopt-sso[io]>=0.1.0.dev0",
+    "designopt-truss[plot]>=0.1.0.dev0",
+    "designopt-xray>=0.1.0.dev0",
+]
+
+[tool.hatch.build.targets.wheel]
+# The umbrella installs the family through dependencies. Shipping no Python
+# files avoids creating designopt/__init__.py in the shared PEP 420 namespace.
+bypass-selection = true

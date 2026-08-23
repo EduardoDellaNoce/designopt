@@ -12,6 +12,7 @@ from designopt.core import MappingResult
 from designopt.sso.evaluation import DesignEvaluation
 from designopt.sso.models import Box
 from designopt.sso.plotting import (
+    SelectiveProjectionPlotResult,
     evaluate_selective_projection,
     plot_projection,
     plot_selective_projection,
@@ -189,3 +190,43 @@ def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
     )
     np.testing.assert_array_equal(projection.is_good, True)
     np.testing.assert_array_equal(projection.is_feasible, True)
+    np.testing.assert_array_equal(projection.performance_measure, 0.0)
+    np.testing.assert_array_equal(projection.physical_feasibility_measure, 0.0)
+    assert projection.performance_deficit is not None
+    assert projection.physical_feasibility_deficit is not None
+    assert projection.performance_active is not None
+    assert projection.physical_feasibility_active is not None
+    for array in (
+        projection.samples,
+        projection.performance_measure,
+        projection.performance_deficit,
+        projection.performance_active,
+    ):
+        assert array is not None
+        assert not array.flags.writeable
+
+
+def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
+    """Caller-owned layouts and initial RNG state remain available for composition."""
+
+    figure, axes = plt.subplots(1, 2)
+    generator = np.random.default_rng(23)
+    initial_state = generator.bit_generator.state
+    result = plot_selective_projection(
+        ProjectionEvaluator(),
+        Box(np.full(3, -0.25), np.full(3, 0.25)),
+        Box(-np.ones(3), np.ones(3)),
+        desired_pairs=((0, 1), (0, 2)),
+        number_samples=5,
+        rng=generator,
+        axes=axes,
+        plot_grid=(1, 2),
+        return_result=True,
+    )
+
+    assert isinstance(result, SelectiveProjectionPlotResult)
+    assert result.figure is figure
+    assert result.axes == tuple(axes)
+    assert result.initial_rng_state == initial_state
+    assert result.plot_options["plot_grid"] == (1, 2)
+    plt.close(figure)

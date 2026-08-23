@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Protocol, Self, runtime_checkable
 
 import numpy as np
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.geometry import bounding_boxes
 
 from ..models import BoolArray, Box, FloatArray
@@ -154,7 +155,7 @@ def _bounding_box_shape_definition(
 
 
 @dataclass(frozen=True, slots=True)
-class RegionClassification:
+class RegionClassification(ImmutableArrayRecord):
     """Inclusive region-membership mask and signed or ranked score.
 
     Both arrays have shape ``(n_samples,)``.  ``is_inside`` is authoritative;
@@ -273,7 +274,7 @@ class CandidateRegion(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class RegionDefinition:
+class RegionDefinition(ImmutableArrayRecord):
     """Samples and membership/shape labels retained as region evidence.
 
     Parameters
@@ -302,3 +303,4 @@ class RegionDefinition:
         object.__setattr__(self, "samples", samples.copy())
         object.__setattr__(self, "is_inside", inside.copy())
         object.__setattr__(self, "is_shape", shape.copy())
+        ImmutableArrayRecord.__post_init__(self)

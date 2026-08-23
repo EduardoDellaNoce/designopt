@@ -15,7 +15,7 @@ from typing import Any, Protocol
 
 import numpy as np
 from designopt.core import BottomUpMapping
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.surrogate.active_learning import (
     BottomUpEvaluation,
@@ -86,7 +86,7 @@ type DirectionSampler = Callable[
 
 
 @dataclass(frozen=True, slots=True)
-class CandidateRequest:
+class CandidateRequest(ImmutableArrayRecord):
     """Complete context passed to an injectable candidate strategy."""
 
     model: SurrogateModel
@@ -103,7 +103,7 @@ class CandidateRequest:
 
 
 @dataclass(frozen=True, slots=True)
-class CandidateSelection:
+class CandidateSelection(ImmutableArrayRecord):
     """Selected designs and their acquisition values."""
 
     designs: FloatArray
@@ -129,6 +129,7 @@ class CandidateSelection:
                 raise ValueError("candidate designs and scores have incompatible shapes")
             object.__setattr__(self, "candidates", candidates.copy())
             object.__setattr__(self, "candidate_acquisition", candidate_scores.copy())
+        ImmutableArrayRecord.__post_init__(self)
 
 
 class CandidateStrategy(Protocol):
@@ -551,7 +552,7 @@ class ExplorationCandidateStrategy:
 
 
 @dataclass(frozen=True, slots=True)
-class TopDownIteration:
+class TopDownIteration(ImmutableArrayRecord):
     """One limit/exploration iteration and its bottom-up evaluation trace."""
 
     iteration: int
@@ -568,7 +569,7 @@ class TopDownIteration:
 
 
 @dataclass(frozen=True, slots=True)
-class TopDownActiveLearningResult:
+class TopDownActiveLearningResult(ImmutableArrayRecord):
     """Trained model, full data, initialization data, options, and iterations."""
 
     model: SurrogateModel

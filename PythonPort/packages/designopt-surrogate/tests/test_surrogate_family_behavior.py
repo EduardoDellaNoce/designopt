@@ -22,6 +22,7 @@ from designopt.surrogate import (
     ensemble_tree_surrogate,
     gaussian_misclassification_acquisition,
     gaussian_misclassification_probability,
+    gaussian_process_search_surrogate,
     kernel_surrogate,
     neural_network_surrogate,
     plot_cross_validation_predictions,
@@ -349,6 +350,23 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
                 fit_failure_action="error",
             ).fit(x, y)
 
+    def test_native_gaussian_process_searches_discrete_families(self) -> None:
+        """Native GP search reports cross-validated kernel and basis selection."""
+
+        x = np.linspace(-1.0, 1.0, 12)[:, None]
+        y = np.sin(2.0 * x)
+        model = gaussian_process_search_surrogate(
+            kernel_candidates=("squared_exponential", "matern32"),
+            basis_candidates=("constant", "linear"),
+            model_selection_folds=3,
+            optimize_hyperparameters=False,
+        ).fit(x, y)
+
+        self.assertIn(model.selected_kernel, {"squared_exponential", "matern32"})
+        self.assertIn(model.selected_basis, {"constant", "linear"})
+        self.assertEqual(len(model.model_selection_scores), 4)
+        self.assertTrue(np.all(np.isfinite(model.predict(x[:2]).mean)))
+
     def test_sklearn_regression_factories_are_first_class(self) -> None:
         """Every sklearn-backed model family can be created and fitted."""
 
@@ -374,6 +392,27 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             prediction = factory().fit(x, y).predict(x[:3]).mean
             self.assertEqual(prediction.shape, (3, 1))
             self.assertTrue(np.all(np.isfinite(prediction)))
+
+    def test_sklearn_factory_can_search_hyperparameters(self) -> None:
+        """Factory-level cross-validation search tunes the hyperparameters."""
+
+        try:
+            import sklearn  # noqa: F401
+        except ImportError:
+            self.skipTest("scikit-learn is not installed")
+        x = np.linspace(-1.0, 1.0, 18)[:, None]
+        y = (x[:, 0] ** 2)[:, None]
+        model = regression_tree_surrogate(
+            random_state=0,
+            parameter_space={"max_depth": [1, 2, 3]},
+            search_method="grid",
+            search_options={"cv": 3},
+        ).fit(x, y)
+
+        self.assertEqual(len(model.fitted_models), 1)
+        search = model.fitted_models[0]
+        self.assertIn(search.best_params_["max_depth"], {1, 2, 3})
+        self.assertEqual(model.predict(x[:2]).mean.shape, (2, 1))
 
     def test_native_cascade_forward_topology_fit_predict_and_update(self) -> None:
         """Every layer receives original and preceding hidden features."""
