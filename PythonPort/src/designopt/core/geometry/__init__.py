@@ -4,6 +4,11 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+from __future__ import annotations
+
+from importlib import import_module
+from typing import TYPE_CHECKING
+
 from designopt.core.geometry.box import Box, bounding_boxes, grow_box, points_in_box
 from designopt.core.geometry.convex_hull import (
     ConvexPolytope,
@@ -22,16 +27,48 @@ from designopt.core.geometry.ellipsoid import (
     ellipsoid_3d,
     sphere_3d,
 )
-from designopt.core.regions import (
-    DesignSpaceGridData,
-    boundary_samples,
-    closest_points_with_different_labels,
-    compute_design_space_grid_value,
-    grow_positive_label_region,
-    region_limit_line_search,
-    select_max_distance,
-    sort_min_distance,
+
+if TYPE_CHECKING:
+    from designopt.core.regions import (
+        DesignSpaceGridData,
+        boundary_samples,
+        closest_points_with_different_labels,
+        compute_design_space_grid_value,
+        grow_positive_label_region,
+        region_limit_line_search,
+        select_max_distance,
+        sort_min_distance,
+    )
+
+_REGION_EXPORTS = frozenset(
+    {
+        "DesignSpaceGridData",
+        "boundary_samples",
+        "closest_points_with_different_labels",
+        "compute_design_space_grid_value",
+        "grow_positive_label_region",
+        "region_limit_line_search",
+        "select_max_distance",
+        "sort_min_distance",
+    }
 )
+
+
+def __getattr__(name: str) -> object:
+    """Load region exports only when a caller requests one."""
+
+    if name not in _REGION_EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module("designopt.core.regions"), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    """Include lazy region exports in interactive module discovery."""
+
+    return sorted(set(globals()) | _REGION_EXPORTS)
+
 
 __all__: list[str] = [
     "Box",

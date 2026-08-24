@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
@@ -21,12 +22,17 @@ from designopt.core import (
     measure_to_deficit,
     requirement_space_labels,
 )
+from designopt.core import regions as region_algorithms
 from designopt.core.geometry import (
     Box,
+    boundary_samples,
     bounding_boxes,
+    closest_points_with_different_labels,
     convex_hull,
     ellipse_2d,
+    find_convex_hull_facet_normal_inside,
     grow_positive_label_region,
+    is_in_convex_hull_with_facet_normal,
     region_limit_line_search,
     select_max_distance,
 )
@@ -65,6 +71,32 @@ class EvaluationTests(unittest.TestCase):
         # The upper-limit weight governs the second row because -0.1 is the
         # less-satisfied (maximum) of its two negative weighted deficits.
         assert_allclose(deficit, [[2.0, 2.5], [4.0, -0.1]])
+
+    def test_empty_measure_batches_preserve_width_and_validate_metadata(self) -> None:
+        """Empty batches return column metadata only after full validation."""
+
+        measure = np.empty((0, 3))
+        deficit, factor = measure_to_deficit(
+            measure,
+            [-np.inf, -2.0, 0.0],
+            [2.0, np.inf, 0.0],
+            normalize_with_measure=True,
+        )
+        self.assertEqual(deficit.shape, (0, 3))
+        assert_allclose(factor, [2.0, 2.0, 1.0])
+        assert_allclose(
+            measure_normalization_factor(
+                measure,
+                [-np.inf, -np.inf, -np.inf],
+                [np.inf, np.inf, np.inf],
+                normalize_with_measure=True,
+            ),
+            np.ones(3),
+        )
+        with self.assertRaisesRegex(ValueError, "must not exceed"):
+            measure_to_deficit(measure, [0.0, 2.0, 0.0], [1.0, 1.0, 1.0])
+        with self.assertRaisesRegex(ValueError, "weights"):
+            measure_to_deficit(measure, weight=[1.0, 0.0, 1.0])
 
     def test_deficit_scores_and_unbounded_entries(self) -> None:
         label, score = deficit_to_label_score(
@@ -124,6 +156,44 @@ class GeometryTests(unittest.TestCase):
         self.assertLessEqual(score[0], 0.0)
         self.assertGreater(score[1], 0.0)
 
+    def test_convex_hull_classification_is_translation_scale_and_rotation_invariant(self) -> None:
+        """Local facet projections preserve labels under affine representations."""
+
+        vertices = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        queries = np.array([[0.5, 0.5], [1.5, 0.5], [1.0, 1.0], [-0.25, 0.5]])
+        expected = np.array([True, False, True, False])
+        angle = 0.37
+        rotation = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+        transformations = (
+            (1.0, np.eye(2), np.zeros(2)),
+            (3.0, rotation, np.array([1e12, -1e12])),
+            (8.0, np.eye(2), np.array([1e15, -1e15])),
+        )
+
+        for scale, transform, translation in transformations:
+            transformed_vertices = scale * (vertices @ transform.T) + translation
+            transformed_queries = scale * (queries @ transform.T) + translation
+            for ordered_vertices in (transformed_vertices, transformed_vertices[::-1]):
+                inside, score = convex_hull(ordered_vertices).classify(transformed_queries)
+                assert_array_equal(inside, expected)
+                self.assertLess(score[0], 0.0)
+                self.assertGreater(score[1], 0.0)
+
+        facet_points, inward_normals, _, _ = find_convex_hull_facet_normal_inside(vertices)
+        inside, score = is_in_convex_hull_with_facet_normal(
+            facet_points + np.array([1e15, -1e15]),
+            inward_normals,
+            queries + np.array([1e15, -1e15]),
+        )
+        assert_array_equal(inside, expected)
+        self.assertGreater(score[1], 0.0)
+        scaled_inside, _ = is_in_convex_hull_with_facet_normal(
+            facet_points,
+            inward_normals * 1e-9,
+            queries,
+        )
+        assert_array_equal(scaled_inside, expected)
+
     def test_rotated_ellipse(self) -> None:
         ellipse = ellipse_2d([1.0, 2.0], [2.0, 1.0], np.pi / 2)
         assert_allclose(ellipse.normalized_radius_squared([[1.0, 4.0], [2.0, 2.0]]), [1.0, 1.0])
@@ -155,6 +225,80 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(expanded.shape[1], 2)
         self.assertTrue(np.any(labels))
         self.assertTrue(np.all(expanded >= 0.0) and np.all(expanded <= 1.0))
+
+    def test_boundary_discovery_chunking_is_exact_for_every_default_metric(self) -> None:
+        """Chunked running minima reproduce dense opposite-class nearest neighbors."""
+
+        samples = np.random.default_rng(20260823).normal(size=(23, 4))
+        labels = np.array([False, True] * 11 + [False])
+        metrics = ("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis")
+        for metric in metrics:
+            dense = closest_points_with_different_labels(
+                samples,
+                labels,
+                metric=metric,
+                maximum_pairwise_distances=None,
+            )
+            for maximum in (1, 7, 31):
+                chunked = closest_points_with_different_labels(
+                    samples,
+                    labels,
+                    metric=metric,
+                    maximum_pairwise_distances=maximum,
+                )
+                assert_array_equal(chunked, dense)
+        assert_array_equal(
+            boundary_samples(
+                samples,
+                labels,
+                metrics,
+                maximum_pairwise_distances=7,
+            ),
+            boundary_samples(
+                samples,
+                labels,
+                metrics,
+                maximum_pairwise_distances=None,
+            ),
+        )
+
+    def test_boundary_discovery_bounds_peak_distance_block_shape(self) -> None:
+        """No distance call exceeds the configured pairwise-element budget."""
+
+        samples = np.random.default_rng(17).normal(size=(41, 3))
+        labels = np.array([False] * 19 + [True] * 22)
+        block_shapes: list[tuple[int, int]] = []
+        original = region_algorithms._distances
+
+        def recording_distances(
+            first: np.ndarray,
+            second: np.ndarray,
+            metric: str,
+            options: object = None,
+        ) -> np.ndarray:
+            block_shapes.append((first.shape[0], second.shape[0]))
+            return original(first, second, metric, options)  # type: ignore[arg-type]
+
+        with patch.object(region_algorithms, "_distances", side_effect=recording_distances):
+            chunked = closest_points_with_different_labels(
+                samples,
+                labels,
+                maximum_pairwise_distances=37,
+            )
+        dense = closest_points_with_different_labels(
+            samples,
+            labels,
+            maximum_pairwise_distances=None,
+        )
+        assert_array_equal(chunked, dense)
+        self.assertGreater(len(block_shapes), 1)
+        self.assertLessEqual(max(rows * columns for rows, columns in block_shapes), 37)
+        with self.assertRaisesRegex(ValueError, "maximum_pairwise_distances"):
+            closest_points_with_different_labels(
+                samples,
+                labels,
+                maximum_pairwise_distances=0,
+            )
 
 
 class SamplingTests(unittest.TestCase):
@@ -198,6 +342,67 @@ class SamplingTests(unittest.TestCase):
             normalize_dimensions=False,
         )
         assert_array_equal(selection, [1, 2])
+
+    def test_scaled_max_distance_uses_one_fixed_reference_population(self) -> None:
+        """Greedy scaled metrics retain their initial standardization parameters."""
+
+        reference = np.array(
+            [
+                [-0.5762584752544087, 0.42468119523264947, 0.795246905827343],
+                [-1.1405324759339759, -1.5294776768231393, 0.6461033359002301],
+            ]
+        )
+        query = np.array(
+            [
+                [0.5568911881106291, 4.083468421018759, -0.20243025563915135],
+                [-0.08665673205129665, -2.1799982425591726, -0.30142982329985796],
+                [-0.2801391698090735, 2.7315074794437892, 0.1018648994039858],
+                [0.6730641584696171, 3.835862687872905, 0.3225982931084506],
+                [-0.8257144332105302, 4.2666124462232595, 0.02366272371876829],
+                [1.0316388475594127, -0.6931483493818547, 0.040590897346737306],
+            ]
+        )
+
+        mahalanobis = select_max_distance(
+            reference,
+            query,
+            3,
+            normalize_dimensions=False,
+            metric="mahalanobis",
+        )
+        assert_array_equal(mahalanobis, [0, 1, 5])
+        assert_array_equal(
+            select_max_distance(
+                reference + 1e9,
+                query + 1e9,
+                3,
+                normalize_dimensions=False,
+                metric="mahalanobis",
+            ),
+            mahalanobis,
+        )
+        assert_array_equal(
+            select_max_distance(
+                reference,
+                query,
+                3,
+                normalize_dimensions=False,
+                metric="seuclidean",
+            ),
+            [0, 1, 4],
+        )
+
+    def test_max_distance_handles_singular_fixed_covariance(self) -> None:
+        """A singular pooled covariance has a deterministic pseudoinverse path."""
+
+        selection = select_max_distance(
+            [[0.0, 0.0]],
+            [[1.0, 1.0], [2.0, 2.0], [3.0, 3.0], [4.0, 4.0]],
+            4,
+            normalize_dimensions=False,
+            metric="mahalanobis",
+        )
+        assert_array_equal(selection, [3, 1, 0, 2])
 
     def test_hit_and_run_is_reproducible_and_feasible(self) -> None:
         box = Box(np.zeros(2), np.ones(2))

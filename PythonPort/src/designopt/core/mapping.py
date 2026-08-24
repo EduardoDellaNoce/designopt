@@ -81,7 +81,10 @@ class MappingResult(ImmutableArrayRecord):
 
     performance: FloatArray | None
     physical_feasibility: FloatArray | None = None
-    metadata: MappingMetadata | None = None
+    metadata: MappingMetadata | None = field(
+        default=None,
+        metadata={"immutable": "opaque"},
+    )
 
     def __post_init__(self) -> None:
         """Validate the measure matrices and their common sample count."""

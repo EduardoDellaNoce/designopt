@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.spatial.distance import cdist
@@ -39,7 +39,10 @@ class DesignSpaceGridData(ImmutableArrayRecord):
     points_evaluated: FloatArray
     function_values: FloatArray
     secondary_function_values: FloatArray | None = None
-    evaluation_data: object | None = None
+    evaluation_data: object | None = field(
+        default=None,
+        metadata={"immutable": "opaque"},
+    )
 
 
 def compute_design_space_grid_value(
@@ -188,6 +191,7 @@ def closest_points_with_different_labels(
     *,
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
+    maximum_pairwise_distances: int | None = 1_000_000,
 ) -> BoolArray:
     """Mark samples nearest to at least one opposite-labeled sample.
 
@@ -201,6 +205,9 @@ def closest_points_with_different_labels(
         Distance metric understood by :func:`scipy.spatial.distance.cdist`.
     distance_options : mapping, optional
         Additional metric-specific keyword arguments.
+    maximum_pairwise_distances : int | None, default=1000000
+        Maximum distances materialized in one block. ``None`` explicitly
+        requests the historical dense matrix.
 
     Returns
     -------
@@ -215,13 +222,64 @@ def closest_points_with_different_labels(
     positive_indices = np.flatnonzero(label_array)
     negative_indices = np.flatnonzero(~label_array)
     selected = np.zeros(points.shape[0], dtype=np.bool_)
+    if maximum_pairwise_distances is not None and (
+        isinstance(maximum_pairwise_distances, bool)
+        or not isinstance(maximum_pairwise_distances, int)
+        or maximum_pairwise_distances <= 0
+    ):
+        raise ValueError("maximum_pairwise_distances must be a positive integer or None")
     if positive_indices.size == 0 or negative_indices.size == 0:
         return selected
-    distances = _distances(
-        points[negative_indices], points[positive_indices], metric, distance_options
+    negative = points[negative_indices]
+    positive = points[positive_indices]
+    fixed_options = _fixed_metric_options(
+        np.vstack((negative, positive)),
+        metric,
+        distance_options,
     )
-    selected[positive_indices[np.argmin(distances, axis=1)]] = True
-    selected[negative_indices[np.argmin(distances, axis=0)]] = True
+    maximum = (
+        negative.shape[0] * positive.shape[0]
+        if maximum_pairwise_distances is None
+        else maximum_pairwise_distances
+    )
+    negative_block_size = min(negative.shape[0], maximum)
+    positive_block_size = min(positive.shape[0], max(1, maximum // negative_block_size))
+    nearest_positive = np.zeros(negative.shape[0], dtype=np.int64)
+    nearest_positive_distance = np.full(negative.shape[0], np.inf)
+    nearest_negative = np.zeros(positive.shape[0], dtype=np.int64)
+    nearest_negative_distance = np.full(positive.shape[0], np.inf)
+    for negative_start in range(0, negative.shape[0], negative_block_size):
+        negative_stop = min(negative_start + negative_block_size, negative.shape[0])
+        for positive_start in range(0, positive.shape[0], positive_block_size):
+            positive_stop = min(positive_start + positive_block_size, positive.shape[0])
+            distances = _distances(
+                negative[negative_start:negative_stop],
+                positive[positive_start:positive_stop],
+                metric,
+                fixed_options,
+            )
+            local_positive = np.argmin(distances, axis=1)
+            local_positive_distance = distances[np.arange(distances.shape[0]), local_positive]
+            negative_rows = np.arange(negative_start, negative_stop)
+            improve_negative = local_positive_distance < nearest_positive_distance[negative_rows]
+            nearest_positive_distance[negative_rows[improve_negative]] = local_positive_distance[
+                improve_negative
+            ]
+            nearest_positive[negative_rows[improve_negative]] = (
+                positive_start + local_positive[improve_negative]
+            )
+            local_negative = np.argmin(distances, axis=0)
+            local_negative_distance = distances[local_negative, np.arange(distances.shape[1])]
+            positive_rows = np.arange(positive_start, positive_stop)
+            improve_positive = local_negative_distance < nearest_negative_distance[positive_rows]
+            nearest_negative_distance[positive_rows[improve_positive]] = local_negative_distance[
+                improve_positive
+            ]
+            nearest_negative[positive_rows[improve_positive]] = (
+                negative_start + local_negative[improve_positive]
+            )
+    selected[positive_indices[nearest_positive]] = True
+    selected[negative_indices[nearest_negative]] = True
     return selected
 
 
@@ -229,6 +287,8 @@ def boundary_samples(
     samples: object,
     labels: object,
     metrics: Sequence[str] = ("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis"),
+    *,
+    maximum_pairwise_distances: int | None = 1_000_000,
 ) -> BoolArray:
     """Estimate a class boundary by combining several distance metrics.
 
@@ -240,6 +300,9 @@ def boundary_samples(
         One class label per row.
     metrics : sequence of str
         Distance metrics combined into the estimate.
+    maximum_pairwise_distances : int | None, default=1000000
+        Maximum distances materialized in one metric block. ``None``
+        explicitly requests the historical dense matrices.
 
     Returns
     -------
@@ -256,7 +319,12 @@ def boundary_samples(
     label_array = _labels(labels, points.shape[0])
     result = np.zeros(points.shape[0], dtype=np.bool_)
     for metric in metrics:
-        result |= closest_points_with_different_labels(points, label_array, metric=metric)
+        result |= closest_points_with_different_labels(
+            points,
+            label_array,
+            metric=metric,
+            maximum_pairwise_distances=maximum_pairwise_distances,
+        )
     return result
 
 
@@ -275,16 +343,24 @@ def _distances(
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
     supplied = dict(options or {})
     if normalized_metric == "seuclidean":
-        variance = np.asarray(supplied.pop("V", np.var(np.vstack((first, second)), axis=0, ddof=1)))
+        raw_variance = (
+            supplied.pop("V")
+            if "V" in supplied
+            else np.var(np.vstack((first, second)), axis=0, ddof=1)
+        )
+        variance = np.asarray(raw_variance, dtype=np.float64).copy()
         variance[~np.isfinite(variance) | (variance <= 0.0)] = 1.0
         return np.asarray(
             cdist(first, second, metric="seuclidean", V=variance, **supplied),
             dtype=np.float64,
         )
     if normalized_metric == "mahalanobis":
-        covariance = np.cov(np.vstack((first, second)), rowvar=False)
-        covariance = np.atleast_2d(covariance)
-        inverse = np.asarray(supplied.pop("VI", np.linalg.pinv(covariance)))
+        if "VI" in supplied:
+            inverse = np.asarray(supplied.pop("VI"))
+        else:
+            covariance = np.cov(np.vstack((first, second)), rowvar=False)
+            covariance = np.atleast_2d(covariance)
+            inverse = np.asarray(np.linalg.pinv(covariance))
         return np.asarray(
             cdist(first, second, metric="mahalanobis", VI=inverse, **supplied),
             dtype=np.float64,
@@ -293,6 +369,42 @@ def _distances(
         cdist(first, second, metric=normalized_metric, **supplied),
         dtype=np.float64,
     )
+
+
+def _fixed_metric_options(
+    reference_population: FloatArray,
+    metric: str,
+    options: Mapping[str, object] | None,
+) -> dict[str, object]:
+    """Prepare scaled-distance parameters from one fixed population.
+
+    User-supplied ``V`` and ``VI`` values remain authoritative. Otherwise the
+    standardized variance or covariance pseudoinverse is derived exactly once
+    from all reference and query rows participating in a selection operation.
+    """
+
+    normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
+    supplied = dict(options or {})
+    dimension = reference_population.shape[1]
+    if normalized_metric == "seuclidean" and "V" not in supplied:
+        if reference_population.shape[0] > 1:
+            variance = np.var(reference_population, axis=0, ddof=1)
+        else:
+            variance = np.ones(dimension, dtype=np.float64)
+        variance = np.asarray(variance, dtype=np.float64)
+        variance[~np.isfinite(variance) | (variance <= 0.0)] = 1.0
+        supplied["V"] = variance
+    elif normalized_metric == "mahalanobis" and "VI" not in supplied:
+        if reference_population.shape[0] > 1:
+            covariance = np.atleast_2d(np.cov(reference_population, rowvar=False))
+        else:
+            covariance = np.eye(dimension, dtype=np.float64)
+        covariance = np.asarray(covariance, dtype=np.float64)
+        if covariance.shape != (dimension, dimension):
+            covariance = covariance.reshape(dimension, dimension)
+        covariance[~np.isfinite(covariance)] = 0.0
+        supplied["VI"] = np.linalg.pinv(covariance, hermitian=True)
+    return supplied
 
 
 def select_max_distance(
@@ -316,7 +428,10 @@ def select_max_distance(
     normalize_dimensions : bool, default=True
         Translate and scale pooled points before measuring distances.
     metric, distance_options : optional
-        SciPy distance name and keyword arguments.
+        SciPy distance name and keyword arguments. When standardized Euclidean
+        or Mahalanobis parameters are omitted, they are computed once from the
+        pooled reference rows and all query rows, then held fixed throughout
+        greedy selection.
 
     Returns
     -------
@@ -340,19 +455,27 @@ def select_max_distance(
         origin = np.min(combined, axis=0)
         query_points = (query_points - origin) / factor
         reference_points = (reference_points - origin) / factor
+    fixed_distance_options = _fixed_metric_options(
+        np.vstack((reference_points, query_points)),
+        metric,
+        distance_options,
+    )
     if reference_points.shape[0] == 0:
         distance = np.full(query_points.shape[0], np.inf)
     else:
         distance = np.min(
-            _distances(query_points, reference_points, metric, distance_options), axis=1
+            _distances(query_points, reference_points, metric, fixed_distance_options), axis=1
         )
     selected = np.empty(count, dtype=np.int64)
     for index in range(count):
         chosen = int(np.argmax(distance))
         selected[index] = chosen
-        new_distance = _distances(query_points, query_points[[chosen]], metric, distance_options)[
-            :, 0
-        ]
+        new_distance = _distances(
+            query_points,
+            query_points[[chosen]],
+            metric,
+            fixed_distance_options,
+        )[:, 0]
         distance = np.minimum(distance, new_distance)
         distance[selected[: index + 1]] = -np.inf
     return selected

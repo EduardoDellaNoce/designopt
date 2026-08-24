@@ -10,11 +10,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, as_samples, as_vector
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_samples, as_vector
 
 
 @dataclass(frozen=True, slots=True)
-class Ellipsoid:
+class Ellipsoid(ImmutableArrayRecord):
     """An arbitrarily rotated ellipsoid in any finite dimension.
 
     Parameters
@@ -43,9 +43,10 @@ class Ellipsoid:
             raise ValueError("semi_axes must be positive")
         if not np.allclose(rotation.T @ rotation, np.eye(center.size), atol=1e-12):
             raise ValueError("rotation must be orthonormal")
-        object.__setattr__(self, "center", center.copy())
-        object.__setattr__(self, "semi_axes", axes.copy())
-        object.__setattr__(self, "rotation", rotation.copy())
+        object.__setattr__(self, "center", center)
+        object.__setattr__(self, "semi_axes", axes)
+        object.__setattr__(self, "rotation", rotation)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def dimension(self) -> int:

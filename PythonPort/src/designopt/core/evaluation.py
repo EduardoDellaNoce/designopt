@@ -207,7 +207,8 @@ def measure_normalization_factor(
     -----
     The fallback order is: finite limit span,
     absolute upper limit, absolute lower limit, optionally observed range and
-    absolute mean, then one.
+    absolute mean, then one. Empty batches retain their declared measure width;
+    observed-statistic fallbacks are skipped because no observations exist.
     """
 
     values = as_samples(measure, name="measure", finite=False)
@@ -241,7 +242,7 @@ def measure_normalization_factor(
     factor[mask] = np.abs(upper[mask])
     mask = unsuitable(factor)
     factor[mask] = np.abs(lower[mask])
-    if normalize_with_measure:
+    if normalize_with_measure and values.shape[0]:
         with np.errstate(all="ignore"):
             observed_range = np.nanmax(values, axis=0) - np.nanmin(values, axis=0)
             observed_mean = np.abs(np.nanmean(values, axis=0))
@@ -296,11 +297,12 @@ def measure_to_deficit(
     ValueError
         If measures are non-finite, shapes are incompatible, limits are
         reversed, factors are invalid, or weights are not positive and finite.
+
+    Empty batches are valid and return an empty deficit matrix with the same
+    column count plus one validated normalization factor per measure.
     """
 
     values = as_samples(measure, name="measure")
-    if values.size == 0:
-        return np.empty(values.shape, dtype=np.float64), np.empty(0, dtype=np.float64)
     n_measure = values.shape[1]
     lower = expand_row(lower_limit, n_measure, name="lower_limit")
     upper = expand_row(upper_limit, n_measure, name="upper_limit")

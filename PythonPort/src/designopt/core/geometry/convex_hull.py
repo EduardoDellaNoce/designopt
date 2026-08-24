@@ -15,12 +15,34 @@ from scipy.optimize import linprog
 from scipy.spatial import ConvexHull as ScipyConvexHull
 from scipy.spatial import QhullError
 
-from designopt.core.arrays import BoolArray, FloatArray, IntArray, as_samples
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_samples
 from designopt.core.evaluation import deficit_to_label_score
 
 
+def _local_facet_projections(
+    queries: FloatArray,
+    references: FloatArray,
+    normals: FloatArray,
+    hull_extent: FloatArray,
+) -> tuple[FloatArray, FloatArray]:
+    """Project queries from facet references and estimate local roundoff."""
+
+    projections = np.empty((queries.shape[0], references.shape[0]), dtype=np.float64)
+    tolerances = np.empty_like(projections)
+    for facet, (reference, normal) in enumerate(zip(references, normals, strict=True)):
+        differences = queries - reference
+        projections[:, facet] = differences @ normal
+        projected_magnitude = np.sum(np.abs(differences) * np.abs(normal), axis=1)
+        facet_magnitude = float(np.sum(np.abs(normal) * hull_extent))
+        local_scale = np.maximum(projected_magnitude, facet_magnitude)
+        tolerances[:, facet] = 10.0 * np.abs(
+            np.spacing(np.maximum(local_scale, np.finfo(np.float64).tiny))
+        )
+    return projections, tolerances
+
+
 @dataclass(frozen=True, slots=True)
-class ConvexPolytope:
+class ConvexPolytope(ImmutableArrayRecord):
     """A full-dimensional convex hull with outward facet equations.
 
     Parameters
@@ -52,9 +74,10 @@ class ConvexPolytope:
             raise ValueError("facet arrays are inconsistent with hull dimension")
         if not np.isfinite(self.measure) or self.measure < 0.0:
             raise ValueError("measure must be nonnegative and finite")
-        object.__setattr__(self, "points", points.copy())
-        object.__setattr__(self, "facets", facets.copy())
-        object.__setattr__(self, "equations", equations.copy())
+        object.__setattr__(self, "points", points)
+        object.__setattr__(self, "facets", facets)
+        object.__setattr__(self, "equations", equations)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def dimension(self) -> int:
@@ -94,8 +117,9 @@ class ConvexPolytope:
         samples : array_like
             Sample-major query points.
         tolerance : float, optional
-            Nonnegative absolute facet tolerance. If omitted, a row-wise
-            floating-point tolerance is derived from projected magnitudes.
+            Nonnegative absolute facet tolerance. If omitted, a facet-wise
+            floating-point tolerance is derived from local hull extent and
+            query-to-facet differences, independent of the coordinate origin.
 
         Returns
         -------
@@ -108,16 +132,22 @@ class ConvexPolytope:
         points = as_samples(samples)
         if points.shape[1] != self.dimension:
             raise ValueError("sample width must match hull dimension")
-        projection = points @ self.equations[:, :-1].T + self.equations[:, -1]
+        normals = self.equations[:, :-1]
+        references = self.points[self.facets[:, 0]]
+        projection, inferred_tolerance = _local_facet_projections(
+            points,
+            references,
+            normals,
+            np.ptp(self.points, axis=0),
+        )
         score = np.max(projection, axis=1)
         if tolerance is None:
-            scale = np.max(np.abs(projection), axis=1)
-            row_tolerance = 10.0 * np.spacing(np.maximum(scale, 1.0))
+            facet_tolerance = inferred_tolerance
         else:
             if not np.isfinite(tolerance) or tolerance < 0.0:
                 raise ValueError("tolerance must be nonnegative and finite")
-            row_tolerance = np.full(points.shape[0], tolerance)
-        return np.asarray(score <= row_tolerance, dtype=np.bool_), score
+            facet_tolerance = np.full(projection.shape, tolerance)
+        return np.asarray(np.all(projection <= facet_tolerance, axis=1), dtype=np.bool_), score
 
     def classify_linear_programming(
         self,
@@ -214,14 +244,18 @@ def convex_hull(points: object) -> ConvexPolytope:
         facets = np.asarray([[lower_index], [upper_index]], dtype=np.int64)
         equations = np.asarray([[-1.0, lower], [1.0, -upper]], dtype=np.float64)
         return ConvexPolytope(samples, facets, equations, float(upper - lower))
+    local_origin = samples[0]
+    local_samples = samples - local_origin
     try:
-        hull = ScipyConvexHull(samples)
+        hull = ScipyConvexHull(local_samples)
     except QhullError as error:
         raise ValueError("unable to construct a nondegenerate convex hull") from error
+    equations = np.asarray(hull.equations, dtype=np.float64).copy()
+    equations[:, -1] -= equations[:, :-1] @ local_origin
     return ConvexPolytope(
         samples,
         np.asarray(hull.simplices, dtype=np.int64),
-        np.asarray(hull.equations, dtype=np.float64),
+        equations,
         float(hull.volume),
     )
 
@@ -392,7 +426,8 @@ def is_in_convex_hull_with_facet_normal(
     query_points : array_like
         Sample-major query matrix.
     tolerance : float, optional
-        Nonnegative projection tolerance; inferred from magnitudes when omitted.
+        Nonnegative projection tolerance; inferred from local hull geometry
+        and query-to-facet differences when omitted.
     compute_variant_score : bool, default=False
         Use :func:`~designopt.core.evaluation.deficit_to_label_score` instead of
         the maximum facet deficit.
@@ -410,20 +445,20 @@ def is_in_convex_hull_with_facet_normal(
     queries = as_samples(query_points)
     if references.shape != normals.shape or queries.shape[1] != references.shape[1]:
         raise ValueError("facet and query dimensions are incompatible")
-    facet_projection = np.einsum("ij,ij->i", references, normals)
-    query_projection = queries @ normals.T
+    outward_projection, inferred_tolerance = _local_facet_projections(
+        queries,
+        references,
+        normals,
+        np.ptp(references, axis=0),
+    )
+    raw_deficits = -outward_projection
     if tolerance is None:
-        scale = (
-            float(np.max(np.abs(np.concatenate((facet_projection, query_projection.reshape(-1))))))
-            if references.size or queries.size
-            else 0.0
-        )
-        tolerance_value = 10 * np.spacing(scale)
+        tolerance_value: FloatArray | float = inferred_tolerance
     else:
         if tolerance < 0 or not np.isfinite(tolerance):
             raise ValueError("tolerance must be finite and nonnegative")
         tolerance_value = tolerance
-    deficits = facet_projection[None, :] - query_projection - tolerance_value
+    deficits = raw_deficits - tolerance_value
     if compute_variant_score:
         return deficit_to_label_score(deficits)
     return np.all(deficits <= 0, axis=1), np.max(deficits, axis=1)

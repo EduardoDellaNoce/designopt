@@ -12,8 +12,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields
-from typing import Any, cast
+from typing import Any, SupportsIndex, cast
 
 import numpy as np
 from numpy.typing import DTypeLike, NDArray
@@ -35,24 +36,98 @@ type BoolArray = NDArray[np.bool_]
 type IntArray = NDArray[np.int64]
 
 
+class _FrozenMapping(Mapping[object, object]):
+    """Pickle-safe read-only mapping used inside immutable records."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, value: Mapping[object, object]) -> None:
+        self._data = {key: _immutable_array_value(item) for key, item in value.items()}
+
+    def __getitem__(self, key: object) -> object:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[object]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        return repr(self._data)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Mapping) or self.keys() != other.keys():
+            return False
+        return all(_immutable_values_equal(self[key], other[key]) for key in self)
+
+    def __reduce__(self) -> tuple[object, tuple[dict[object, object]]]:
+        return type(self), (dict(self._data),)
+
+
+def _immutable_values_equal(left: object, right: object) -> bool:
+    """Compare recursively frozen values without ambiguous array truth values."""
+
+    if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
+        return bool(np.array_equal(cast(Any, left), cast(Any, right)))
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        return _FrozenMapping(left) == right
+    if (
+        isinstance(left, Sequence)
+        and isinstance(right, Sequence)
+        and not isinstance(left, (str, bytes, bytearray))
+        and not isinstance(right, (str, bytes, bytearray))
+    ):
+        return len(left) == len(right) and all(
+            _immutable_values_equal(left_item, right_item)
+            for left_item, right_item in zip(left, right, strict=True)
+        )
+    try:
+        return bool(left == right)
+    except (TypeError, ValueError):
+        return False
+
+
 def _immutable_array_value(value: object) -> object:
-    """Snapshot array fields without changing opaque metadata identity."""
+    """Recursively snapshot mutable array-bearing container values."""
 
     if isinstance(value, np.ndarray):
         return read_only_array(value)
-    if isinstance(value, tuple):
+    if isinstance(value, Mapping):
+        return _FrozenMapping(value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_immutable_array_value(item) for item in value)
+    if isinstance(value, bytearray):
+        return bytes(value)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return tuple(_immutable_array_value(item) for item in value)
     return value
 
 
+def _restore_immutable_array_record(
+    record_type: type[object],
+    values: tuple[tuple[str, object], ...],
+) -> object:
+    """Restore a frozen slotted record and reapply recursive snapshots."""
+
+    instance = record_type.__new__(record_type)
+    for name, value in values:
+        object.__setattr__(instance, name, value)
+    ImmutableArrayRecord.__post_init__(cast(Any, instance))
+    return instance
+
+
 class ImmutableArrayRecord:
-    """Mixin that makes array fields in a frozen dataclass true snapshots.
+    """Mixin that makes mutable fields in a frozen dataclass true snapshots.
 
     Frozen dataclasses otherwise prevent attribute reassignment while leaving
     their NumPy arrays writeable and aliased to caller-owned storage.  Public
-    computational records inherit this mixin so construction defensively
-    copies every direct array (including arrays in tuple-valued fields) and
-    marks it read-only. Opaque callback metadata is retained by identity.
+    computational records inherit this mixin so construction recursively
+    snapshots arrays, mappings, sequences, and sets. Arrays become owning
+    read-only copies, mappings expose only the :class:`~collections.abc.Mapping`
+    interface, and mutable sequences become tuples. A field may explicitly
+    retain opaque callback metadata by declaring dataclass field metadata
+    ``{"immutable": "opaque"}``.
     """
 
     __slots__ = ()
@@ -61,11 +136,26 @@ class ImmutableArrayRecord:
         """Snapshot every array-bearing dataclass field after validation."""
 
         for record_field in fields(cast(Any, self)):
+            if record_field.metadata.get("immutable") == "opaque":
+                continue
             object.__setattr__(
                 self,
                 record_field.name,
                 _immutable_array_value(getattr(self, record_field.name)),
             )
+
+    def __reduce_ex__(
+        self,
+        protocol: SupportsIndex,
+    ) -> tuple[object, tuple[type[object], tuple[tuple[str, object], ...]]]:
+        """Serialize all fields so restored arrays remain read-only snapshots."""
+
+        del protocol
+        values = tuple(
+            (record_field.name, getattr(self, record_field.name))
+            for record_field in fields(cast(Any, self))
+        )
+        return _restore_immutable_array_record, (type(self), values)
 
 
 def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray[Any]:

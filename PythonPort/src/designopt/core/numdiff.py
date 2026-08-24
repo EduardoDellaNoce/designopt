@@ -156,11 +156,16 @@ def signal_derivative(
         raise ValueError("signal_step must be positive and finite")
     result = np.empty_like(signal)
     half = n_point // 2
+    coefficient_cache: dict[tuple[int, ...], FloatArray] = {}
     for index in range(signal.size):
         start = min(max(index - half, 0), signal.size - n_point)
         sample_indices = np.arange(start, start + n_point)
         relative = sample_indices - index
-        coefficients = finite_difference_coefficients(relative, derivative_order)
+        stencil = tuple(int(item) for item in relative)
+        coefficients = coefficient_cache.get(stencil)
+        if coefficients is None:
+            coefficients = finite_difference_coefficients(relative, derivative_order)
+            coefficient_cache[stencil] = coefficients
         result[index] = signal[sample_indices] @ coefficients / step**derivative_order
     return result
 

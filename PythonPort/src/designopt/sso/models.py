@@ -14,9 +14,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
@@ -24,8 +24,8 @@ from designopt.core import DesignEvaluation as DesignEvaluation
 from designopt.core import RequirementSpace as RequirementSpace
 from designopt.core.arrays import BoolArray as BoolArray
 from designopt.core.arrays import FloatArray as FloatArray
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.arrays import IntArray as IntArray
-from designopt.core.arrays import read_only_array
 from designopt.core.geometry import Box as Box
 
 if TYPE_CHECKING:
@@ -41,30 +41,6 @@ if TYPE_CHECKING:
 
 type Schedule = int | tuple[int, ...]
 _LOGGING_LEVELS = ("all", "trace", "debug", "info", "warn", "error", "off")
-
-
-def _immutable_array_value(value: object) -> object:
-    """Copy array payloads recursively while preserving typed tuple structure."""
-
-    if isinstance(value, np.ndarray):
-        return read_only_array(value)
-    if isinstance(value, tuple):
-        return tuple(_immutable_array_value(item) for item in value)
-    return value
-
-
-class _ImmutableArrayRecord:
-    """Provide true array immutability to frozen solution-space result records."""
-
-    __slots__ = ()
-
-    def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
-        for record_field in fields(cast(Any, self)):
-            value = getattr(self, record_field.name)
-            immutable = _immutable_array_value(value)
-            if immutable is not value:
-                object.__setattr__(self, record_field.name, immutable)
 
 
 def _coerce_enum[EnumT: StrEnum](
@@ -267,7 +243,7 @@ class TrimmingOrderMode(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class DesignLabels(_ImmutableArrayRecord):
+class DesignLabels(ImmutableArrayRecord):
     """Aligned labels derived from a design evaluation.
 
     Attributes
@@ -355,7 +331,7 @@ class IterationTimings:
 
 
 @dataclass(frozen=True, slots=True)
-class SsoIterationRecord(_ImmutableArrayRecord):
+class SsoIterationRecord(ImmutableArrayRecord):
     """Common retained state and metrics for one stochastic SSO iteration.
 
     Count and measure fields are always populated.  Optional arrays and
@@ -505,7 +481,7 @@ class ComponentIterationRecord(SsoIterationRecord):
 
 
 @dataclass(frozen=True, slots=True)
-class SsoOptimizationResult(_ImmutableArrayRecord):
+class SsoOptimizationResult(ImmutableArrayRecord):
     """Common reproducible inputs, random state, options, and iteration trace.
 
     ``initial_rng_state`` is captured before the first draw, and ``iterations``
@@ -1198,7 +1174,7 @@ def _empty_float_matrix() -> FloatArray:
 
 
 @dataclass(frozen=True, slots=True)
-class BoxRunMetrics(_ImmutableArrayRecord):
+class BoxRunMetrics(ImmutableArrayRecord):
     """Aligned one-dimensional time series derived from a box result.
 
     Every array has ``n_iterations`` rows.  Measures use the measure
