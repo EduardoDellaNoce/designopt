@@ -12,8 +12,9 @@ from typing import Any, cast
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-from designopt.surrogate.boundary_plotting import plot_surrogate_boundary
+from designopt.surrogate.classifier_plotting import _marching_tetrahedra
 from designopt.surrogate.models import SurrogateModel
 from designopt.surrogate.top_down import TopDownActiveLearningResult
 from designopt.surrogate.validation import CrossValidationResult
@@ -294,6 +295,11 @@ def plot_top_down_iteration_progress(
             raise ValueError(f"{name} must be an integer of at least two")
     if result.design_space is None:
         raise ValueError("result does not contain its design space")
+    if not any(record.model_before_update is not None for record in result.iterations):
+        raise ValueError(
+            "result does not contain model snapshots; use a checkpoint/full-model "
+            "snapshot_policy or train with save_models=True to plot iteration progress"
+        )
     dimension = result.design_space.dimension
     if dimension not in (2, 3):
         raise ValueError("top-down progress plots require two or three design variables")
@@ -328,11 +334,13 @@ def plot_top_down_iteration_progress(
         ]
         mesh = np.meshgrid(*coordinates, indexing="xy")
         query = np.column_stack([coordinate.reshape(-1) for coordinate in mesh])
+    prediction_cache: dict[int, np.ndarray] = {}
+    volume_cache: dict[int, tuple[tuple[np.ndarray, ...], np.ndarray]] = {}
     figures: list[Figure] = []
     for measure_index in range(result.measures.shape[1]):
         lower_limit = result.lower_limits[measure_index]
         upper_limit = result.upper_limits[measure_index]
-        for record in result.iterations:
+        for record_index, record in enumerate(result.iterations):
             model = record.model_before_update
             if model is None or model.design_samples is None:
                 continue
@@ -340,7 +348,9 @@ def plot_top_down_iteration_progress(
             if dimension == 2:
                 axis = figure.add_subplot(111)
                 plot_axis = cast(Any, axis)
-                surface = model.predict(query).mean[:, measure_index].reshape(mesh[0].shape)
+                if record_index not in prediction_cache:
+                    prediction_cache[record_index] = model.predict(query).mean
+                surface = prediction_cache[record_index][:, measure_index].reshape(mesh[0].shape)
                 if np.isfinite(lower_limit) and np.min(surface) <= lower_limit <= np.max(surface):
                     plot_axis.contour(
                         mesh[0], mesh[1], surface, levels=[lower_limit], **lower_style
@@ -364,17 +374,34 @@ def plot_top_down_iteration_progress(
             else:
                 axis = figure.add_subplot(111, projection="3d")
                 plot_axis = cast(Any, axis)
+                if record_index not in volume_cache:
+                    train = model.design_samples
+                    intervals = tuple(
+                        np.linspace(
+                            float(np.min(train[:, index])),
+                            float(np.max(train[:, index])),
+                            isosurface_points,
+                        )
+                        for index in range(3)
+                    )
+                    grids = tuple(np.meshgrid(*intervals, indexing="ij"))
+                    volume_query = np.column_stack([grid.ravel() for grid in grids])
+                    prediction = model.predict(volume_query).mean.reshape((*grids[0].shape, -1))
+                    volume_cache[record_index] = grids, prediction
+                grids, prediction = volume_cache[record_index]
+                volume = prediction[..., measure_index]
                 for limit, style in ((lower_limit, lower_style), (upper_limit, upper_style)):
                     if not np.isfinite(limit):
                         continue
-                    plot_surrogate_boundary(
-                        axis,
-                        model,
+                    triangles = _marching_tetrahedra(
+                        grids[0],
+                        grids[1],
+                        grids[2],
+                        volume,
                         float(limit),
-                        measure_index=measure_index,
-                        interpolation_points=isosurface_points,
-                        **cast(dict[str, Any], style),
                     )
+                    collection = Poly3DCollection(triangles, **cast(dict[str, Any], style))
+                    plot_axis.add_collection3d(collection)
                 plot_axis.scatter(
                     model.design_samples[:, 0],
                     model.design_samples[:, 1],

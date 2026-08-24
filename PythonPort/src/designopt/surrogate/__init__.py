@@ -6,10 +6,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from designopt.surrogate.active_learning import (
     ActiveLearningResult,
+    ActiveLearningSnapshotPolicy,
     BayesianMeasureSelection,
     BayesianUncertaintyOptions,
     BayesianUncertaintyResult,
     BottomUpEvaluation,
+    ModelParameterSnapshotter,
+    SnapshotMode,
     gaussian_misclassification_acquisition,
     gaussian_misclassification_probability,
     scipy_uncertainty_optimizer,
@@ -102,6 +105,7 @@ from designopt.surrogate.validation import (
 
 __all__: list[str] = [
     "ActiveLearningResult",
+    "ActiveLearningSnapshotPolicy",
     "BayesianMeasureSelection",
     "BayesianUncertaintyOptions",
     "BayesianUncertaintyResult",
@@ -118,6 +122,7 @@ __all__: list[str] = [
     "GaussianProcessSurrogate",
     "LimitCandidateStrategy",
     "LinearSurrogate",
+    "ModelParameterSnapshotter",
     "NonlinearSurrogate",
     "PolynomialSurrogate",
     "Prediction",
@@ -125,6 +130,7 @@ __all__: list[str] = [
     "RegressionMetrics",
     "SklearnRegressorSurrogate",
     "SklearnSvmClassifier",
+    "SnapshotMode",
     "SurrogateModel",
     "SvmActiveLearningOptions",
     "SvmActiveLearningResult",

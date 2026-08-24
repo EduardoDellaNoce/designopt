@@ -18,7 +18,11 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designopt.core.arrays import FloatArray
 from designopt.core.geometry import Box
-from designopt.surrogate import plot_surrogate_boundary, plot_top_down_iteration_progress
+from designopt.surrogate import (
+    plot_surrogate_boundary,
+    plot_surrogate_sections,
+    plot_top_down_iteration_progress,
+)
 from designopt.surrogate.models import Prediction
 from designopt.surrogate.top_down import (
     CandidateMode,
@@ -67,6 +71,25 @@ class LinearSurrogate:
         """
         samples = np.asarray(design_samples, dtype=float)
         return Prediction(np.sum(samples, axis=1, keepdims=True))
+
+
+@dataclass(slots=True)
+class CountingMultiOutputSurrogate:
+    """Two-output model retaining the number of full-grid prediction calls."""
+
+    design_samples: FloatArray
+    measures: FloatArray | None = None
+    prediction_calls: int = 0
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Return scaled coordinate sums for every output and record the call."""
+
+        self.prediction_calls += 1
+        total = np.sum(np.asarray(design_samples, dtype=float), axis=1)
+        columns = 2 if self.measures is None else self.measures.shape[1]
+        return Prediction(
+            np.column_stack(tuple(float(index + 1) * total for index in range(columns)))
+        )
 
 
 class SurrogateBoundaryPlotTest(unittest.TestCase):
@@ -175,6 +198,41 @@ class TopDownProgressPlotTest(unittest.TestCase):
             design_space=Box(np.zeros(dimension), np.ones(dimension)),
         )
 
+    @staticmethod
+    def _multi_output_result(
+        dimension: int,
+    ) -> tuple[TopDownActiveLearningResult, tuple[CountingMultiOutputSurrogate, ...]]:
+        """Build a three-record, two-measure result with prediction counters."""
+
+        train = np.vstack((np.zeros(dimension), np.ones(dimension)))
+        selected = np.full((1, dimension), 0.5)
+        selected_total = np.sum(selected, axis=1)
+        models = tuple(CountingMultiOutputSurrogate(train) for _ in range(3))
+        iterations = tuple(
+            TopDownIteration(
+                iteration=index,
+                mode=CandidateMode.LIMIT,
+                selected_designs=selected,
+                selected_measures=np.column_stack((selected_total, 2.0 * selected_total)),
+                acquisition=np.array([1.0]),
+                candidate_selections=(),
+                model_before_update=model,
+            )
+            for index, model in enumerate(models, start=1)
+        )
+        train_total = np.sum(train, axis=1)
+        result = TopDownActiveLearningResult(
+            model=models[-1],
+            design_samples=train,
+            measures=np.column_stack((train_total, 2.0 * train_total)),
+            lower_limits=np.array([0.5, 1.0]),
+            upper_limits=np.array([1.5, 3.0]),
+            initial_rng_state={},
+            iterations=iterations,
+            design_space=Box(np.zeros(dimension), np.ones(dimension)),
+        )
+        return result, models
+
     def test_three_dimensional_progress_draws_both_limit_boundaries(self) -> None:
         """Finite lower and upper limits become two isosurface collections."""
 
@@ -203,6 +261,31 @@ class TopDownProgressPlotTest(unittest.TestCase):
         self.assertEqual(len(figures), 1)
         self.assertEqual(len(figures[0].axes), 1)
         self.assertTrue(len(figures[0].axes[0].collections) > 0)
+
+    def test_progress_plot_predicts_once_per_history_record_and_grid(self) -> None:
+        """All output plots slice one cached multi-output prediction per record."""
+
+        for dimension in (2, 3):
+            with self.subTest(dimension=dimension):
+                result, models = self._multi_output_result(dimension)
+                figures = plot_top_down_iteration_progress(
+                    result,
+                    interpolation_points=6,
+                    isosurface_points=5,
+                )
+                self.assertEqual(len(figures), 6)
+                self.assertEqual([model.prediction_calls for model in models], [1, 1, 1])
+
+    def test_section_plot_predicts_once_per_design_variable_not_output(self) -> None:
+        """Multi-output section axes reuse one prediction for each query grid."""
+
+        train = np.array([[0.0, 0.0], [1.0, 1.0]])
+        total = np.sum(train, axis=1)
+        measures = np.column_stack((total, 2.0 * total, 3.0 * total))
+        model = CountingMultiOutputSurrogate(train, measures)
+        figure = plot_surrogate_sections(model, interpolation_points=5)
+        self.assertEqual(len(figure.axes), 6)
+        self.assertEqual(model.prediction_calls, 2)
 
     def test_isosurface_points_are_validated(self) -> None:
         """A degenerate isosurface grid is rejected before any prediction."""

@@ -9,19 +9,24 @@ from __future__ import annotations
 import unittest
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
+from scipy.spatial.distance import cdist as scipy_cdist
 
 from designopt.core import MappingResult
 from designopt.core.geometry import Box
 from designopt.surrogate import (
+    ActiveLearningSnapshotPolicy,
     BayesianUncertaintyOptions,
     CandidateMode,
     CandidateRequest,
     CandidateSelection,
     ClassificationPrediction,
+    ExplorationCandidateStrategy,
+    SnapshotMode,
     SvmActiveLearningOptions,
     find_uncertainty_score,
     plot_top_down_iteration_progress,
@@ -189,6 +194,62 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
                 minimum_tolerance_cutoff=0.1,
                 maximum_tolerance_cutoff=0.01,
             )
+
+    def test_point_model_exploration_bounds_pairwise_distance_blocks(self) -> None:
+        """Maximin fallback preserves exact scores without a full pairwise tensor."""
+
+        class PointSurrogate(StubSurrogate):
+            def predict(self, design_samples: FloatArray) -> Prediction:
+                prediction = super().predict(design_samples)
+                return Prediction(prediction.mean, None)
+
+        candidate_count = 1_100
+        training_count = 1_200
+        candidates = np.column_stack(
+            (
+                np.linspace(0.0, 1.0, candidate_count),
+                np.linspace(1.0, 0.0, candidate_count) ** 2,
+            )
+        )
+        training = np.column_stack(
+            (
+                np.linspace(0.0, 1.0, training_count),
+                np.linspace(1.0, 0.0, training_count),
+            )
+        )
+        model = PointSurrogate().fit(training, training[:, :1])
+        design_space = Box(np.zeros(2), np.ones(2))
+        strategy = ExplorationCandidateStrategy(
+            sampler=lambda box, count, rng: candidates.copy(),
+            number_candidates=candidate_count,
+        )
+        request = CandidateRequest(
+            model,
+            design_space,
+            np.array([-np.inf]),
+            np.array([np.inf]),
+            1,
+            CandidateMode.EXPLORATION,
+            np.random.default_rng(1),
+        )
+
+        with patch("designopt.surrogate.top_down.cdist", wraps=scipy_cdist) as distance_function:
+            selection = strategy(request)
+
+        calls = [call.args for call in distance_function.call_args_list]
+        self.assertGreater(len(calls), 1)
+        self.assertTrue(all(left.shape[0] * right.shape[0] <= 1_000_000 for left, right in calls))
+        reference = np.min(
+            np.linalg.norm(candidates[:, None, :] - training[None, :, :], axis=2),
+            axis=1,
+        )
+        expected_index = int(np.argmax(reference))
+        np.testing.assert_array_equal(
+            selection.designs, candidates[expected_index : expected_index + 1]
+        )
+        np.testing.assert_allclose(
+            selection.acquisition, reference[expected_index : expected_index + 1]
+        )
 
     def test_random_sampling_with_private_generators_is_reproducible_and_isolated(self) -> None:
         """Explicit generators reproduce samples without touching NumPy's legacy RNG."""
@@ -453,11 +514,75 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(len(result.iterations), 1)
         self.assertEqual(len(result.iterations[0].selections), 2)
+        self.assertIsNone(result.iterations[0].model_before_update)
+        self.assertIsNone(result.iterations[0].model_parameters_before_update)
+        self.assertIs(result.options.snapshot_policy.mode, SnapshotMode.METRICS_ONLY)
         np.testing.assert_array_equal(result.iterations[0].evaluated_designs, [[1.0], [0.0]])
         self.assertEqual(result.design_samples.shape, (4, 1))
         self.assertEqual(len(mapping.calls), 2)
         with self.assertRaisesRegex(ValueError, "batch_size"):
             BayesianUncertaintyOptions(batch_size=0)
+
+    def test_bayesian_uncertainty_can_opt_into_model_snapshots(self) -> None:
+        """Model snapshots are retained only when the caller explicitly opts in."""
+
+        initial = StubSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+
+        def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+            del rng
+            return np.linspace(box.lower[0], box.upper[0], count)[:, None]
+
+        result = train_bayesian_uncertainty(
+            RecordingMapping(),
+            self.box,
+            iterations=1,
+            initial_model=initial,
+            batch_size=2,
+            sampling_function=sampler,
+            optimizer=lambda acquisition, box, starts, rng: starts.copy(),
+            save_models=True,
+            logging_level="off",
+        )
+        snapshot = result.iterations[0].model_before_update
+        self.assertIsNotNone(snapshot)
+        self.assertIsNot(snapshot, result.model)
+        assert snapshot is not None
+        np.testing.assert_array_equal(snapshot.design_samples, [[0.0], [1.0]])
+        self.assertTrue(result.options.save_models)
+        self.assertIs(result.options.snapshot_policy.mode, SnapshotMode.FULL_MODELS)
+
+    def test_bayesian_snapshot_cadence_retains_checkpoints_and_final_iteration(self) -> None:
+        """Bayesian checkpoints follow cadence and retain the off-cadence final model."""
+
+        initial = StubSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+
+        def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+            del rng
+            return np.linspace(box.lower[0], box.upper[0], count)[:, None]
+
+        result = train_bayesian_uncertainty(
+            RecordingMapping(),
+            self.box,
+            iterations=3,
+            initial_model=initial,
+            batch_size=2,
+            sampling_function=sampler,
+            optimizer=lambda acquisition, box, starts, rng: starts.copy(),
+            snapshot_policy=ActiveLearningSnapshotPolicy(
+                SnapshotMode.CHECKPOINTS,
+                cadence=2,
+            ),
+            logging_level="off",
+        )
+        self.assertEqual(
+            [record.model_before_update is not None for record in result.iterations],
+            [False, True, True],
+        )
+        self.assertTrue(
+            all(record.model_parameters_before_update is None for record in result.iterations)
+        )
+        self.assertFalse(result.options.save_models)
+        self.assertIs(result.options.snapshot_policy.mode, SnapshotMode.CHECKPOINTS)
 
     def test_bayesian_uncertainty_resumes_initial_model_without_mapping_initialization(
         self,
@@ -886,6 +1011,109 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         )
         self.assertEqual([record.acquisition_parameters for record in result.iterations], [2, 22])
 
+    def test_snapshot_policy_retention_is_exact_bounded_and_bool_compatible(self) -> None:
+        """Parameter, checkpoint, final, and legacy full-model retention are exact."""
+
+        with self.assertRaisesRegex(ValueError, "parameter_snapshotter"):
+            ActiveLearningSnapshotPolicy(SnapshotMode.PARAMETERS)
+        with self.assertRaisesRegex(ValueError, "cadence"):
+            ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=0)
+        no_final = ActiveLearningSnapshotPolicy(
+            SnapshotMode.CHECKPOINTS,
+            cadence=2,
+            retain_final=False,
+        )
+        self.assertEqual(
+            [index for index in range(1, 6) if no_final.retains_iteration(index, 5)],
+            [2, 4],
+        )
+
+        def strategy(request: CandidateRequest) -> CandidateSelection:
+            value = float(request.iteration) / 10.0
+            return CandidateSelection(np.array([[value]]), np.array([1.0]))
+
+        snapshot_calls: list[int] = []
+
+        def training_rows(model: object) -> object:
+            assert isinstance(model, StubSurrogate)
+            assert model.design_samples is not None
+            rows = model.design_samples.shape[0]
+            snapshot_calls.append(rows)
+            return {"training_rows": rows}
+
+        parameter_result = train_top_down(
+            StubSurrogate,
+            lambda designs: designs.copy(),
+            np.array([[0.0]]),
+            self.box,
+            lower_limits=0.0,
+            upper_limits=1.0,
+            iterations=5,
+            limit_strategy=strategy,
+            individual_limit_cadence=1,
+            snapshot_policy=ActiveLearningSnapshotPolicy(
+                SnapshotMode.PARAMETERS,
+                cadence=2,
+                parameter_snapshotter=training_rows,
+            ),
+        )
+        self.assertTrue(
+            all(record.model_before_update is None for record in parameter_result.iterations)
+        )
+        self.assertEqual(
+            [
+                None
+                if record.model_parameters_before_update is None
+                else record.model_parameters_before_update["training_rows"]
+                for record in parameter_result.iterations
+            ],
+            [None, 2, None, 4, 5],
+        )
+        self.assertEqual(snapshot_calls, [2, 4, 5])
+
+        checkpoint_result = train_top_down(
+            StubSurrogate,
+            lambda designs: designs.copy(),
+            np.array([[0.0]]),
+            self.box,
+            lower_limits=0.0,
+            upper_limits=1.0,
+            iterations=5,
+            limit_strategy=strategy,
+            individual_limit_cadence=1,
+            snapshot_policy=ActiveLearningSnapshotPolicy(
+                SnapshotMode.CHECKPOINTS,
+                cadence=2,
+            ),
+        )
+        snapshots = [record.model_before_update for record in checkpoint_result.iterations]
+        self.assertEqual(
+            [snapshot is not None for snapshot in snapshots], [False, True, False, True, True]
+        )
+        self.assertEqual(
+            [
+                None
+                if snapshot is None or snapshot.design_samples is None
+                else snapshot.design_samples.shape[0]
+                for snapshot in snapshots
+            ],
+            [None, 2, None, 4, 5],
+        )
+        self.assertFalse(checkpoint_result.save_models)
+
+        legacy = train_top_down(
+            StubSurrogate,
+            lambda designs: designs.copy(),
+            np.array([[0.0]]),
+            self.box,
+            iterations=3,
+            individual_limit_cadence=None,
+            save_models=True,
+        )
+        self.assertTrue(all(record.model_before_update is not None for record in legacy.iterations))
+        self.assertTrue(legacy.save_models)
+        self.assertIs(legacy.snapshot_policy.mode, SnapshotMode.FULL_MODELS)
+
     def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping(
         self,
     ) -> None:
@@ -1132,10 +1360,37 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             iterations=1,
             limit_strategy=strategy,
             individual_limit_cadence=2,
+            save_models=True,
         )
         figures = plot_top_down_iteration_progress(result, interpolation_points=8)
         self.assertEqual(len(figures), 1)
         self.assertEqual(len(figures[0].axes), 1)
+
+    def test_top_down_progress_plot_requires_explicit_model_snapshots(self) -> None:
+        """Progress plotting explains how to opt into its memory-heavy history."""
+
+        design_space = Box(np.zeros(2), np.ones(2))
+
+        def strategy(request: CandidateRequest) -> CandidateSelection:
+            del request
+            return CandidateSelection(np.array([[0.5, 0.5]]), np.array([1.0]))
+
+        result = train_top_down(
+            StubSurrogate,
+            lambda designs: np.sum(designs, axis=1, keepdims=True),
+            np.array([[0.0, 0.0], [1.0, 1.0]]),
+            design_space,
+            lower_limits=0.5,
+            upper_limits=1.5,
+            iterations=1,
+            limit_strategy=strategy,
+            individual_limit_cadence=2,
+        )
+        self.assertIsNone(result.iterations[0].model_before_update)
+        self.assertIsNone(result.iterations[0].model_parameters_before_update)
+        self.assertIs(result.snapshot_policy.mode, SnapshotMode.METRICS_ONLY)
+        with self.assertRaisesRegex(ValueError, "save_models=True"):
+            plot_top_down_iteration_progress(result, interpolation_points=8)
 
 
 if __name__ == "__main__":

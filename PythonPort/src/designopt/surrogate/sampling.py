@@ -21,7 +21,7 @@ from designopt.surrogate.active_learning import (
     gaussian_misclassification_acquisition,
     uniform_design_box_sampler,
 )
-from designopt.surrogate.models import Prediction, SurrogateModel
+from designopt.surrogate.model_protocols import Prediction, SurrogateModel
 
 type ScalarAcquisition = Callable[[FloatArray], FloatArray]
 type ConstraintFunction = Callable[[FloatArray], FloatArray]

@@ -9,7 +9,8 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any, Protocol, cast
 
 import numpy as np
@@ -49,6 +50,151 @@ class ModelFactory(Protocol):
     """Construct a surrogate model from native keyword options."""
 
     def __call__(self, **options: object) -> SurrogateModel: ...
+
+
+class ModelParameterSnapshotter(Protocol):
+    """Extract a bounded, replay-relevant parameter snapshot from a model."""
+
+    def __call__(self, model: SurrogateModel) -> object:
+        """Return lightweight parameters describing ``model`` before update.
+
+        Parameters
+        ----------
+        model : SurrogateModel
+            Fitted pre-update model selected by the snapshot policy.
+
+        Returns
+        -------
+        object
+            Parameter or state payload to retain in the iteration record. The
+            active-learning workflow deep-copies the payload before storing it.
+        """
+        ...
+
+
+class SnapshotMode(StrEnum):
+    """Available active-learning history retention modes."""
+
+    METRICS_ONLY = "metrics-only"
+    PARAMETERS = "parameters"
+    CHECKPOINTS = "checkpoints"
+    FULL_MODELS = "full-models"
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveLearningSnapshotPolicy:
+    """Deterministic retention policy for pre-update active-learning state.
+
+    ``METRICS_ONLY`` retains no extra model state and is the memory-safe
+    default. ``PARAMETERS`` calls ``parameter_snapshotter`` only at retained
+    iterations. ``CHECKPOINTS`` deep-copies full models at its cadence, while
+    ``FULL_MODELS`` preserves the legacy every-iteration behavior.
+
+    Parameters
+    ----------
+    mode : SnapshotMode, default=SnapshotMode.METRICS_ONLY
+        Kind of snapshot retained in iteration records.
+    cadence : int, default=1
+        Positive one-based interval for parameter and checkpoint snapshots.
+    retain_final : bool, default=True
+        Also retain the final iteration when it is off cadence. The final
+        post-update model is always present in the result independently.
+    parameter_snapshotter : ModelParameterSnapshotter, optional
+        Required only for ``PARAMETERS`` mode and rejected for other modes.
+    """
+
+    mode: SnapshotMode = SnapshotMode.METRICS_ONLY
+    cadence: int = 1
+    retain_final: bool = True
+    parameter_snapshotter: ModelParameterSnapshotter | None = field(
+        default=None,
+        repr=False,
+    )
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, SnapshotMode):
+            raise TypeError("mode must be SnapshotMode")
+        if isinstance(self.cadence, bool) or not isinstance(self.cadence, int):
+            raise TypeError("cadence must be an integer")
+        if self.cadence <= 0:
+            raise ValueError("cadence must be positive")
+        if not isinstance(self.retain_final, bool):
+            raise TypeError("retain_final must be bool")
+        if self.mode is SnapshotMode.PARAMETERS:
+            if self.parameter_snapshotter is None:
+                raise ValueError("parameter snapshots require parameter_snapshotter")
+        elif self.parameter_snapshotter is not None:
+            raise ValueError("parameter_snapshotter is only valid for parameter snapshots")
+        if self.mode is SnapshotMode.FULL_MODELS and (self.cadence != 1 or not self.retain_final):
+            raise ValueError("full-model snapshots retain every iteration")
+
+    def retains_iteration(self, iteration: int, total_iterations: int) -> bool:
+        """Return whether a one-based iteration retains additional state.
+
+        Parameters
+        ----------
+        iteration : int
+            One-based iteration being recorded.
+        total_iterations : int
+            Nonnegative total number of requested iterations.
+
+        Returns
+        -------
+        bool
+            ``True`` when the configured policy retains this iteration.
+        """
+
+        if (
+            isinstance(iteration, bool)
+            or not isinstance(iteration, int)
+            or isinstance(total_iterations, bool)
+            or not isinstance(total_iterations, int)
+            or total_iterations < 0
+            or iteration < 1
+            or iteration > total_iterations
+        ):
+            raise ValueError("iteration must lie within the requested iteration count")
+        if self.mode is SnapshotMode.METRICS_ONLY:
+            return False
+        if self.mode is SnapshotMode.FULL_MODELS:
+            return True
+        return iteration % self.cadence == 0 or (
+            self.retain_final and iteration == total_iterations
+        )
+
+
+def _resolve_snapshot_policy(
+    save_models: bool,
+    snapshot_policy: ActiveLearningSnapshotPolicy | None,
+) -> ActiveLearningSnapshotPolicy:
+    """Normalize the legacy Boolean and typed policy to one retention contract."""
+
+    if not isinstance(save_models, bool):
+        raise TypeError("save_models must be bool")
+    if snapshot_policy is not None and not isinstance(
+        snapshot_policy, ActiveLearningSnapshotPolicy
+    ):
+        raise TypeError("snapshot_policy must be ActiveLearningSnapshotPolicy or None")
+    if save_models:
+        return ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)
+    return ActiveLearningSnapshotPolicy() if snapshot_policy is None else snapshot_policy
+
+
+def _capture_model_snapshot(
+    policy: ActiveLearningSnapshotPolicy,
+    model: SurrogateModel,
+    iteration: int,
+    total_iterations: int,
+) -> tuple[object | None, SurrogateModel | None]:
+    """Capture the policy-selected parameter payload or complete model."""
+
+    if not policy.retains_iteration(iteration, total_iterations):
+        return None, None
+    if policy.mode is SnapshotMode.PARAMETERS:
+        snapshotter = policy.parameter_snapshotter
+        assert snapshotter is not None
+        return copy.deepcopy(snapshotter(model)), None
+    return None, copy.deepcopy(model)
 
 
 def _gaussian_process_model_factory(**options: object) -> SurrogateModel:
@@ -484,6 +630,10 @@ class BayesianUncertaintyOptions:
     measure_choice: str | int = "performance"
     initial_region_growth: float = 0.1
     batch_size: int = 10
+    save_models: bool = False
+    snapshot_policy: ActiveLearningSnapshotPolicy = field(
+        default_factory=ActiveLearningSnapshotPolicy
+    )
 
     def __post_init__(self) -> None:
         for name, value, allow_zero in (
@@ -496,6 +646,9 @@ class BayesianUncertaintyOptions:
                 raise ValueError(f"{name} must be a {qualifier} integer")
         if not np.isfinite(self.initial_region_growth) or self.initial_region_growth < 0:
             raise ValueError("initial_region_growth must be nonnegative and finite")
+        policy = _resolve_snapshot_policy(self.save_models, self.snapshot_policy)
+        object.__setattr__(self, "save_models", policy.mode is SnapshotMode.FULL_MODELS)
+        object.__setattr__(self, "snapshot_policy", policy)
         _use_performance(self.measure_choice)
 
 
@@ -515,12 +668,13 @@ class BayesianUncertaintyIteration(ImmutableArrayRecord):
     """One multi-output Bayesian uncertainty-training iteration."""
 
     iteration: int
-    model_before_update: SurrogateModel
+    model_before_update: SurrogateModel | None
     selections: tuple[BayesianMeasureSelection, ...]
     evaluated_designs: FloatArray
     performance: FloatArray | None
     physical_feasibility: FloatArray | None
     mapping_metadata: object | None
+    model_parameters_before_update: object | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -687,6 +841,8 @@ def train_bayesian_uncertainty(
     sampling_options: Mapping[str, object] | None = None,
     optimizer: UncertaintyOptimizer = scipy_uncertainty_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
+    save_models: bool = False,
+    snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
@@ -732,6 +888,13 @@ def train_bayesian_uncertainty(
         deviation.
     optimizer_options : mapping, optional
         Keyword arguments forwarded to ``optimizer``.
+    save_models : bool, default=False
+        Legacy alias for full-model snapshots on every iteration. When true,
+        it takes precedence over ``snapshot_policy``.
+    snapshot_policy : ActiveLearningSnapshotPolicy, optional
+        Typed metrics-only, parameter, cadence-checkpoint, or full-model
+        retention contract. The default metrics-only policy stores neither
+        model parameters nor full pre-update models.
     logging_level : int, str, or None, default="info"
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
@@ -752,12 +915,15 @@ def train_bayesian_uncertainty(
     mappings.
     """
 
+    resolved_snapshot_policy = _resolve_snapshot_policy(save_models, snapshot_policy)
     options = BayesianUncertaintyOptions(
         iterations,
         number_initial_evaluations,
         measure_choice,
         initial_region_growth,
         batch_size,
+        resolved_snapshot_policy.mode is SnapshotMode.FULL_MODELS,
+        resolved_snapshot_policy,
     )
     level = _logging_level(logging_level)
     output_logger = logging.getLogger(__name__) if logger is None else logger
@@ -873,7 +1039,12 @@ def train_bayesian_uncertainty(
         proposed = _stable_unique_rows(proposed)
         evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed)
         evaluated_measure = _chosen_measure(evaluation, use_performance)
-        model_before = copy.deepcopy(model)
+        model_parameters_before, model_before = _capture_model_snapshot(
+            resolved_snapshot_policy,
+            model,
+            iteration,
+            iterations,
+        )
         model = model.update(proposed, evaluated_measure)
         designs, measures = _model_training_data(model)
         records.append(
@@ -885,6 +1056,7 @@ def train_bayesian_uncertainty(
                 evaluation.performance,
                 evaluation.physical_feasibility,
                 evaluation.metadata,
+                model_parameters_before,
             )
         )
         if level is not None:

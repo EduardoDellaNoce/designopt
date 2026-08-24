@@ -14,7 +14,7 @@ from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designopt.surrogate.classifier_plotting import _marching_tetrahedra
-from designopt.surrogate.models import SurrogateModel
+from designopt.surrogate.model_protocols import SurrogateModel
 
 
 def plot_surrogate_boundary(

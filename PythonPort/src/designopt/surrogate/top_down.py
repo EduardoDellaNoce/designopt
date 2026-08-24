@@ -9,21 +9,26 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Protocol
 
 import numpy as np
 from scipy.optimize import minimize_scalar
+from scipy.spatial.distance import cdist
 
 from designopt.core import BottomUpMapping
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.surrogate.active_learning import (
+    ActiveLearningSnapshotPolicy,
     BottomUpEvaluation,
     BoxSamplingFunction,
+    SnapshotMode,
+    _capture_model_snapshot,
     _chosen_measure,
     _evaluate_bottom_up,
+    _resolve_snapshot_policy,
     _use_performance,
     gaussian_misclassification_acquisition,
     uniform_design_box_sampler,
@@ -48,6 +53,37 @@ type LimitAcquisitionFunction = Callable[[Prediction, FloatArray, FloatArray, fl
 type AcquisitionParameterUpdater = Callable[[object, int], object]
 type ConfigurableModelFactory = Callable[..., SurrogateModel]
 type ConfigurableRegionalSamplingFunction = Callable[..., FloatArray]
+
+_MAX_PAIRWISE_DISTANCE_VALUES = 1_000_000
+
+
+def _minimum_scaled_distance(
+    designs: FloatArray,
+    training: FloatArray,
+    scale: FloatArray,
+) -> FloatArray:
+    """Return exact nearest-neighbor distances using bounded pairwise blocks."""
+
+    scaled_designs = designs / scale
+    scaled_training = training / scale
+    minima = np.full(designs.shape[0], np.inf, dtype=np.float64)
+    candidate_block_size = min(designs.shape[0], 1_024)
+    for candidate_start in range(0, designs.shape[0], candidate_block_size):
+        candidate_stop = min(candidate_start + candidate_block_size, designs.shape[0])
+        candidate_block = scaled_designs[candidate_start:candidate_stop]
+        training_block_size = max(
+            1,
+            _MAX_PAIRWISE_DISTANCE_VALUES // candidate_block.shape[0],
+        )
+        candidate_minima = np.full(candidate_block.shape[0], np.inf, dtype=np.float64)
+        for training_start in range(0, training.shape[0], training_block_size):
+            distances = cdist(
+                candidate_block,
+                scaled_training[training_start : training_start + training_block_size],
+            )
+            candidate_minima = np.minimum(candidate_minima, np.min(distances, axis=1))
+        minima[candidate_start:candidate_stop] = candidate_minima
+    return minima
 
 
 class CandidateMode(StrEnum):
@@ -536,11 +572,7 @@ class ExplorationCandidateStrategy:
             if training is None or training.shape[0] == 0:
                 return np.ones(designs.shape[0])
             scale = np.where(request.design_space.lengths > 0, request.design_space.lengths, 1.0)
-            distances = np.linalg.norm(
-                (designs[:, None, :] - training[None, :, :]) / scale,
-                axis=2,
-            )
-            return np.min(distances, axis=1)
+            return _minimum_scaled_distance(designs, training, scale)
 
         return _select_candidates(
             request,
@@ -567,6 +599,7 @@ class TopDownIteration(ImmutableArrayRecord):
     performance: FloatArray | None = None
     physical_feasibility: FloatArray | None = None
     mapping_metadata: object = None
+    model_parameters_before_update: object | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -588,6 +621,10 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     measure_choice: str | int | None = None
     model_type: str | None = None
     logging_level: int | str | None = None
+    save_models: bool = False
+    snapshot_policy: ActiveLearningSnapshotPolicy = field(
+        default_factory=ActiveLearningSnapshotPolicy
+    )
 
 
 def _measure(
@@ -637,6 +674,8 @@ def train_top_down(
     acquisition_parameters_initial: object = None,
     acquisition_parameters_update_function: AcquisitionParameterUpdater | None = None,
     initial_model: SurrogateModel | None = None,
+    save_models: bool = False,
+    snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     rng: np.random.Generator | None = None,
 ) -> TopDownActiveLearningResult:
     """Train a surrogate by alternating limit and exploration selections.
@@ -666,6 +705,12 @@ def train_top_down(
         Updates acquisition state before iterations after the first.
     initial_model : SurrogateModel, optional
         Fitted model whose retained samples replace ``initial_designs``.
+    save_models : bool, default=False
+        Legacy alias for full-model snapshots on every iteration. When true,
+        it takes precedence over ``snapshot_policy``.
+    snapshot_policy : ActiveLearningSnapshotPolicy, optional
+        Typed metrics-only, parameter, cadence-checkpoint, or full-model
+        retention contract. Metrics-only is the memory-safe default.
     rng : numpy.random.Generator, optional
         Generator controlling stochastic candidate selection.
 
@@ -678,6 +723,7 @@ def train_top_down(
 
     if iterations < 0:
         raise ValueError("iterations must be nonnegative")
+    resolved_snapshot_policy = _resolve_snapshot_policy(save_models, snapshot_policy)
     for name, cadence in (
         ("individual_limit_cadence", individual_limit_cadence),
         ("pure_exploration_cadence", pure_exploration_cadence),
@@ -822,6 +868,12 @@ def train_top_down(
                             )
                         )
                     )
+        model_parameters_before, model_before = _capture_model_snapshot(
+            resolved_snapshot_policy,
+            model,
+            iteration,
+            iterations,
+        )
         if not selections:
             records.append(
                 TopDownIteration(
@@ -832,7 +884,8 @@ def train_top_down(
                     np.empty(0),
                     (),
                     acquisition_parameters,
-                    copy.deepcopy(model),
+                    model_before,
+                    model_parameters_before_update=model_parameters_before,
                 )
             )
             continue
@@ -842,7 +895,6 @@ def train_top_down(
         unique_indices = np.sort(unique_indices)
         proposed = proposed[unique_indices]
         acquisition = acquisition[unique_indices]
-        model_before = copy.deepcopy(model)
         if proposed.shape[0]:
             selected_measures = _measure(measure_function, proposed, measures.shape[1])
             designs = np.vstack((designs, proposed))
@@ -860,6 +912,7 @@ def train_top_down(
                 tuple(selections),
                 acquisition_parameters,
                 model_before,
+                model_parameters_before_update=model_parameters_before,
             )
         )
     return TopDownActiveLearningResult(
@@ -872,6 +925,8 @@ def train_top_down(
         tuple(records),
         design_space,
         initial_design_data,
+        save_models=resolved_snapshot_policy.mode is SnapshotMode.FULL_MODELS,
+        snapshot_policy=resolved_snapshot_policy,
     )
 
 
@@ -997,6 +1052,8 @@ def train_top_down_mapping(
     initial_sampling_options: Mapping[str, object] | None = None,
     limit_strategy: CandidateStrategy | None = None,
     exploration_strategy: CandidateStrategy | None = None,
+    save_models: bool = False,
+    snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
@@ -1069,6 +1126,12 @@ def train_top_down_mapping(
     exploration_strategy : CandidateStrategy, optional
         Fully configured exploration candidate strategy overriding the regional
         sampling adapter.
+    save_models : bool, default=False
+        Legacy alias retaining every pre-update model. When true, it takes
+        precedence over ``snapshot_policy``.
+    snapshot_policy : ActiveLearningSnapshotPolicy, optional
+        Typed metrics-only, parameter, cadence-checkpoint, or full-model
+        retention contract. Metrics-only is the memory-safe default.
     logging_level : int, str, or None
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
@@ -1234,6 +1297,8 @@ def train_top_down_mapping(
         ),
         acquisition_parameters_update_function=updater,
         initial_model=initial_model,
+        save_models=save_models,
+        snapshot_policy=snapshot_policy,
         rng=generator,
     )
 
