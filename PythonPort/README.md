@@ -142,14 +142,62 @@ JUnit, XML coverage, and HTML coverage artifacts below `artifacts/`.
 Before a release or important handoff, run:
 
 ```shell
-uv run python run_pre_release_checks.py
+uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py
 ```
 
-The composed gate checks release metadata, the lockfile, Ruff, strict mypy,
+The composed gate checks release metadata, then fails closed unless
+`uv sync --locked --check --active` confirms that the current lockfile and the
+active interpreter environment match the complete workspace plus the `dev` and
+`docs` groups. Ruff, strict mypy,
 internal dependency contracts, documentation,
-isolated installs, built-wheel imports, tests, and coverage. Individual Nox
-sessions remain available, including `isolated`, `package`, `lint`, `types`,
-and `docs`.
+the repository source
+policy, Bandit, strict locked-and-hashed dependency auditing, isolated
+installs, a focused release-tool coverage ratchet, the CPython/dependency-edge
+matrices, fail-closed paired-size performance checks, exact recursively validated wheel/sdist
+contents built from a clean Git export, installed behavior, tests, and library
+coverage. Stages have explicit timeouts, start/end timestamps, declared
+outputs, safe environment fields, and retained logs. The gate retains release
+tool coverage XML, performance JSON/HTML, the tested
+archives and their SHA-256 hashes, a CycloneDX SBOM, and unsigned in-toto/SLSA-style
+provenance below `artifacts/pre-release`. Required logs and outputs must be new
+or changed since the run began, and their fresh paths are bound to the retained
+SHA-256 inventory. A dirty tree, a run using
+`--skip-stage`, or focused test paths is explicitly diagnostic and can never
+produce a release-qualified report. Independent review/attestation remains
+required.
+
+The performance evidence is not a fixed-size timing smoke test. Each v4 probe
+records paired work sizes and deterministic operation counts, scaling, an
+independent reference or invariant with a numeric tolerance, an output SHA-256
+checksum, traced peak memory, and qualified wall time. Streaming retention is a
+measured traced-byte delta after generator disposal. A missing evidence field,
+failed correctness check, excessive scaling, memory, retention, or wall time
+makes the performance stage nonzero and prevents release qualification.
+Individual Nox sessions remain available, including `isolated`, `package`,
+`lint`, `types`, `security`, and `docs`. Run `uv run nox -s security` for the
+source-policy, static-analysis, and dependency-advisory checks alone. A clean
+advisory scan is time-bounded evidence from the databases available when it
+runs, not a claim that the dependency graph is vulnerability-free.
+
+## Compatibility evidence
+
+Package metadata accepts exactly CPython 3.12 through 3.14, NumPy 1.26 through 2.x,
+SciPy 1.11.4 through 1.x, Matplotlib 3.8 through 3.x, and scikit-learn 1.4
+through 1.x. The optional ranges are OpenPyXL 3.1 through 3.x, defusedxml 0.7
+through 0.x, and cmocean 4.x. These ranges are compatibility declarations,
+not evidence that every combination has been exercised.
+
+The required pre-release matrix runs library and X-Ray behavior in locked Nox
+environments on CPython 3.12, 3.13, and 3.14. Python 3.15 and newer are not
+supported until metadata and that executed matrix are deliberately extended.
+The latest recorded complete audit ran on Windows 10 with CPython 3.13.5; the
+new matrix report is the release evidence for the other claimed minors.
+Windows is the currently qualified OS policy. Linux and macOS may work, but
+remain unclaimed until separate complete reports are retained. The gate also
+runs representative behavior with lowest direct dependency resolution on
+Python 3.12 and highest compatible resolution on Python 3.14. Those two edge
+lanes plus the locked matrix are the claimed dependency evidence; they do not
+prove every intermediate transitive combination.
 
 ## Versions and releases
 
@@ -163,11 +211,24 @@ uv run python prepare_release.py designopt 0.2.0.dev0
 ```
 
 Use `designopt-xray` instead when preparing the app. The helper updates only
-the selected distribution's version and release notes, refreshes `uv.lock`,
-and updates `CITATION.cff` for a `designopt` release. It never builds, tags,
-pushes, or publishes.
+the selected distribution's version and release notes and updates
+`CITATION.cff` for a `designopt` release. It rejects downgrades, validates a
+candidate lock in an isolated copy before committing, requires clean source
+for real final-release preparation, and atomically installs the prevalidated
+metadata and `uv.lock`. It never builds, tags, pushes, or publishes.
+
+After a clean-source qualification, `publish_qualified_artifacts.py` verifies
+the report, exact stage-output contract, freshness binding, SBOM, provenance,
+stage evidence, and exact retained hashes without
+publishing by default. Publication requires an exact-release-bound structured
+attestation from an independent reviewer and a distinct publication owner,
+plus explicit `--publish`. The tool uploads the qualified bytes directly and
+never rebuilds them.
 
 See [the architecture guide](docs/architecture.md) and
 [the distribution and release guide](docs/releasing.md) for details.
 
-The library, the application, and the examples are licensed under MIT OR Apache-2.0.
+The library, the application, and the examples are licensed under MIT OR
+Apache-2.0. Each component carries its own `LICENSE-MIT`, `LICENSE-APACHE`,
+and `NOTICE` files. Consult the license files shipped with the component or
+artifact you use.
