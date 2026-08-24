@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -163,12 +167,23 @@ def update_changelog(
 
     if Version(version).is_devrelease:
         return text
+    release_headings = re.findall(
+        rf"(?m)^##\s+{re.escape(version)}(?:\s+-[^\n]*)?[ \t]*$",
+        text,
+    )
+    if len(release_headings) > 1:
+        raise ValueError(f"The changelog contains duplicate {version!r} release headings.")
     heading = re.search(r"(?m)^## Unreleased[ \t]*$", text)
     if heading is None:
         raise ValueError("The distribution changelog has no '## Unreleased' heading.")
     next_heading = re.search(r"(?m)^##\s+\S+.*$", text[heading.end() :])
     section_end = heading.end() + next_heading.start() if next_heading is not None else len(text)
     notes = text[heading.end() : section_end].strip()
+    if notes and release_headings:
+        raise ValueError(
+            f"The changelog already contains a {version!r} release heading; "
+            "refusing to create a duplicate."
+        )
     if not notes and next_heading is not None:
         existing = text[section_end:].splitlines()[0]
         if re.match(rf"^##\s+{re.escape(version)}(?:\s+-|$)", existing):
@@ -252,6 +267,12 @@ def prepare_changes(
     if project is None:
         choices = ", ".join(sorted(projects))
         raise ValueError(f"Unknown distribution {distribution!r}. Choose one of: {choices}.")
+    current_version = canonical_version(project.version)
+    if Version(target_version) < Version(current_version):
+        raise ValueError(
+            f"Target version {target_version!r} is older than current version "
+            f"{current_version!r}; version downgrades are not allowed."
+        )
 
     pyproject = project.root / "pyproject.toml"
     changelog = project.root / "CHANGELOG.md"
@@ -279,11 +300,17 @@ def prepare_changes(
         originals[citation] = citation_text
         updates[citation] = update_citation(citation_text, target_version)
 
-    return {
+    changes = {
         path: (originals[path], new_text)
         for path, new_text in updates.items()
         if originals[path] != new_text
     }
+    if target_version == current_version and changes:
+        raise ValueError(
+            f"Target version {target_version!r} equals the current version but metadata "
+            "would still change; use a newer version or restore the prepared release state."
+        )
+    return changes
 
 
 def print_changes(changes: dict[Path, tuple[str, str]], python_root: Path) -> None:
@@ -309,8 +336,251 @@ def print_changes(changes: dict[Path, tuple[str, str]], python_root: Path) -> No
         )
 
 
-def apply_changes(changes: dict[Path, tuple[str, str]], python_root: Path, lock: bool) -> None:
-    """Write prepared metadata and optionally refresh the workspace lockfile.
+def _release_digest(
+    changes: dict[Path, tuple[str, str]],
+    python_root: Path,
+    candidate_lock: bytes | None,
+) -> str:
+    """Return deterministic evidence for candidate metadata and lock bytes."""
+
+    digest = hashlib.sha256()
+    for path, (_old_text, new_text) in sorted(changes.items(), key=lambda item: str(item[0])):
+        relative = path.resolve().relative_to(python_root.resolve()).as_posix()
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(new_text.encode("utf-8"))
+        digest.update(b"\0")
+    if candidate_lock is not None:
+        digest.update(b"uv.lock\0")
+        digest.update(candidate_lock)
+    return digest.hexdigest()
+
+
+def _require_executable(name: str) -> str:
+    """Return an executable path or reject the release before any write."""
+
+    executable = shutil.which(name)
+    if executable is None:
+        raise RuntimeError(f"Required release tool {name!r} is unavailable on PATH.")
+    return executable
+
+
+def _require_clean_source(python_root: Path) -> None:
+    """Reject a real release preparation unless its repository is clean."""
+
+    repository_root = python_root.parent.resolve()
+    command = (
+        "git",
+        "-c",
+        f"safe.directory={repository_root.as_posix()}",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    )
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=repository_root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as error:
+        raise RuntimeError(f"Could not inspect Git source state: {error}") from error
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or "Git status failed"
+        raise RuntimeError(f"Could not inspect Git source state: {detail}")
+    if completed.stdout.strip():
+        raise RuntimeError(
+            "A non-development release must start from a clean Git source tree; "
+            "commit or remove every tracked and untracked change first."
+        )
+
+
+def _preflight_writable_targets(
+    changes: dict[Path, tuple[str, str]],
+    lockfile: Path | None,
+) -> None:
+    """Verify source bytes and same-directory replacement capability before work."""
+
+    targets = [*changes, *((lockfile,) if lockfile is not None else ())]
+    for path in targets:
+        if path in changes:
+            expected = changes[path][0]
+            try:
+                current = path.read_text(encoding="utf-8")
+            except OSError as error:
+                raise RuntimeError(f"Could not read release target {path}: {error}") from error
+            if current != expected:
+                raise RuntimeError(f"Release target changed after planning: {path}")
+        if path.exists() and not os.access(path, os.W_OK):
+            raise RuntimeError(f"Release target is not writable: {path}")
+        if not path.parent.is_dir() or not os.access(path.parent, os.W_OK):
+            raise RuntimeError(f"Release target directory is not writable: {path.parent}")
+        descriptor: int | None = None
+        temporary_name: str | None = None
+        try:
+            descriptor, temporary_name = tempfile.mkstemp(
+                prefix=f".{path.name}.preflight-",
+                dir=path.parent,
+            )
+        except OSError as error:
+            raise RuntimeError(
+                f"Cannot create a same-directory release replacement for {path}: {error}"
+            ) from error
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+            if temporary_name is not None:
+                Path(temporary_name).unlink(missing_ok=True)
+
+
+def _candidate_ignore(_directory: str, names: list[str]) -> set[str]:
+    """Exclude local/generated trees when copying an isolated candidate workspace."""
+
+    ignored_names = {
+        ".coverage",
+        ".git",
+        ".mypy_cache",
+        ".nox",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".venv",
+        "artifacts",
+        "build",
+        "dist",
+        "site",
+        "__pycache__",
+    }
+    return {
+        name
+        for name in names
+        if name in ignored_names
+        or name.startswith(".nox")
+        or name.startswith(".pytest-")
+        or (name.startswith(".") and name != ".gitignore")
+        or name.endswith((".pyc", ".pyo"))
+    }
+
+
+def _validate_candidate_metadata(candidate_root: Path) -> None:
+    """Validate canonical project/citation metadata and the generated lock."""
+
+    projects = discover_projects(candidate_root)
+    for project in projects.values():
+        canonical_version(project.version)
+    family = projects.get(FAMILY_DISTRIBUTION)
+    if family is None:
+        raise RuntimeError("Candidate workspace is missing the designopt distribution.")
+    citation = candidate_root / "CITATION.cff"
+    match = re.search(r'(?m)^version:\s*"([^"]+)"$', citation.read_text(encoding="utf-8"))
+    if match is None or match.group(1) != family.version:
+        raise RuntimeError("Candidate CITATION.cff does not match the designopt version.")
+    lockfile = candidate_root / "uv.lock"
+    try:
+        lock_data = tomllib.loads(lockfile.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise RuntimeError(f"Candidate uv.lock is missing or invalid: {error}") from error
+    if not isinstance(lock_data.get("package"), list) or not lock_data["package"]:
+        raise RuntimeError("Candidate uv.lock contains no package records.")
+
+
+def _candidate_lock_bytes(
+    changes: dict[Path, tuple[str, str]],
+    python_root: Path,
+    uv_executable: str,
+) -> bytes:
+    """Generate and check a lock in an isolated candidate copy without real writes."""
+
+    with tempfile.TemporaryDirectory(prefix="designopt-prepare-release-") as temporary:
+        candidate_root = Path(temporary) / "PythonPort"
+        shutil.copytree(python_root, candidate_root, ignore=_candidate_ignore)
+        source_root = python_root.resolve()
+        for path, (_old_text, new_text) in changes.items():
+            relative = path.resolve().relative_to(source_root)
+            candidate = candidate_root / relative
+            candidate.write_text(new_text, encoding="utf-8")
+        for command in (
+            (uv_executable, "lock"),
+            (uv_executable, "lock", "--check"),
+        ):
+            try:
+                completed = subprocess.run(
+                    command,
+                    cwd=candidate_root,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            except OSError as error:
+                raise RuntimeError(
+                    f"Candidate {' '.join(command[1:])} could not start: {error}"
+                ) from error
+            if completed.returncode != 0:
+                detail = (completed.stderr or completed.stdout).strip()
+                raise RuntimeError(
+                    f"Candidate {' '.join(command[1:])} failed" + (f": {detail}" if detail else ".")
+                )
+        _validate_candidate_metadata(candidate_root)
+        return (candidate_root / "uv.lock").read_bytes()
+
+
+def _atomic_write(path: Path, content: bytes) -> None:
+    """Atomically replace one file with ``content`` from the same directory.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        File to replace.
+    content : bytes
+        Exact bytes to persist.
+    """
+
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, path)
+    except BaseException:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+
+def _restore_files(originals: dict[Path, bytes | None]) -> None:
+    """Restore a release transaction's exact input bytes.
+
+    Parameters
+    ----------
+    originals : dict of pathlib.Path to bytes or None
+        Original file bytes. ``None`` records that the path did not exist.
+    """
+
+    restore_errors: list[OSError] = []
+    for path, content in originals.items():
+        try:
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                _atomic_write(path, content)
+        except OSError as error:
+            restore_errors.append(error)
+    if restore_errors:
+        details = "; ".join(str(error) for error in restore_errors)
+        raise RuntimeError(f"Release rollback could not restore every file: {details}")
+
+
+def apply_changes(
+    changes: dict[Path, tuple[str, str]],
+    python_root: Path,
+    lock: bool,
+    *,
+    candidate_lock: bytes | None = None,
+    uv_executable: str = "uv",
+) -> None:
+    """Commit prevalidated metadata and lock bytes as one rollback-safe unit.
 
     Parameters
     ----------
@@ -320,30 +590,51 @@ def apply_changes(changes: dict[Path, tuple[str, str]], python_root: Path, lock:
         Workspace root in which ``uv lock`` is run.
     lock : bool
         Whether to regenerate ``uv.lock`` after writing metadata.
+    candidate_lock : bytes or None, optional
+        Already-generated lock bytes from the isolated candidate workspace.
+        When omitted and ``lock`` is true, this function generates them before
+        starting the real transaction.
+    uv_executable : str, optional
+        Executable used only when candidate lock bytes were not supplied.
 
     Raises
     ------
     RuntimeError
-        If ``uv lock`` fails; metadata and the previous lockfile are restored.
+        If preflight, candidate validation, replacement, or rollback fails.
     """
 
     lockfile = python_root / "uv.lock"
-    old_lock = lockfile.read_bytes() if lockfile.is_file() else None
-    for path, (_old_text, new_text) in changes.items():
-        path.write_text(new_text, encoding="utf-8")
-    if not lock:
-        return
-    result = subprocess.run(("uv", "lock"), cwd=python_root, check=False)
-    if result.returncode == 0:
-        return
-    for path, (old_text, _new_text) in changes.items():
-        path.write_text(old_text, encoding="utf-8")
-    if old_lock is None:
-        if lockfile.is_file():
-            lockfile.unlink()
-    else:
-        lockfile.write_bytes(old_lock)
-    raise RuntimeError("uv lock failed; prepared metadata and uv.lock were restored.")
+    _preflight_writable_targets(changes, lockfile if lock else None)
+    if lock and candidate_lock is None:
+        candidate_lock = _candidate_lock_bytes(changes, python_root, uv_executable)
+    if not lock and candidate_lock is not None:
+        raise ValueError("candidate_lock cannot be supplied when lock=False")
+    original_bytes: dict[Path, bytes | None] = {path: path.read_bytes() for path in changes}
+    if lock:
+        original_bytes[lockfile] = lockfile.read_bytes() if lockfile.is_file() else None
+
+    transaction_started = False
+    try:
+        for path, (_old_text, new_text) in changes.items():
+            transaction_started = True
+            _atomic_write(path, new_text.encode("utf-8"))
+        if lock:
+            transaction_started = True
+            assert candidate_lock is not None
+            _atomic_write(lockfile, candidate_lock)
+    except BaseException as error:
+        if transaction_started:
+            try:
+                _restore_files(original_bytes)
+            except RuntimeError as rollback_error:
+                raise RuntimeError(
+                    f"{error}; additionally, rollback failed: {rollback_error}"
+                ) from error
+        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+            raise
+        raise RuntimeError(
+            f"{error}; prepared metadata and uv.lock were restored byte-for-byte."
+        ) from error
 
 
 def parser() -> argparse.ArgumentParser:
@@ -375,7 +666,7 @@ def parser() -> argparse.ArgumentParser:
     argument_parser.add_argument(
         "--skip-lock",
         action="store_true",
-        help="Change metadata without running uv lock (useful during iteration)",
+        help="Skip candidate lock validation during a read-only dry run only",
     )
     argument_parser.add_argument(
         "--allow-empty-changelog",
@@ -409,12 +700,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments.release_date,
             arguments.allow_empty_changelog,
         )
+        target_version = Version(canonical_version(arguments.version))
+        if arguments.skip_lock and not arguments.dry_run:
+            raise ValueError("--skip-lock is permitted only together with --dry-run")
+        lock_enabled = not arguments.skip_lock
+        uv_executable = _require_executable("uv") if lock_enabled else "uv"
+        if not target_version.is_devrelease and not arguments.dry_run:
+            _require_executable("git")
+            _require_clean_source(PYTHON_ROOT)
+        lockfile = PYTHON_ROOT / "uv.lock" if lock_enabled else None
+        _preflight_writable_targets(changes, lockfile)
+        candidate_lock = (
+            _candidate_lock_bytes(changes, PYTHON_ROOT, uv_executable) if lock_enabled else None
+        )
+        evidence_digest = _release_digest(changes, PYTHON_ROOT, candidate_lock)
         if arguments.dry_run:
             print_changes(changes, PYTHON_ROOT)
             if not changes:
                 print("No release metadata changes are needed.")
+            print(
+                "Dry-run evidence: "
+                f"sha256={evidence_digest} metadata_files={len(changes)} "
+                f"candidate_lock_validated={str(lock_enabled).lower()}"
+            )
             return 0
-        apply_changes(changes, PYTHON_ROOT, lock=not arguments.skip_lock)
+        apply_changes(
+            changes,
+            PYTHON_ROOT,
+            lock=True,
+            candidate_lock=candidate_lock,
+            uv_executable=uv_executable,
+        )
     except (OSError, RuntimeError, ValueError) as error:
         print(f"ERROR {error}", file=sys.stderr)
         return 2

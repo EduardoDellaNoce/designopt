@@ -9,6 +9,8 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
+import pytest
+
 import prepare_release
 import run_pre_release_checks
 
@@ -102,3 +104,263 @@ def test_metadata_validation_accepts_independent_versions(tmp_path: Path) -> Non
             path.write_text(f"{name}\n", encoding="utf-8")
 
     assert run_pre_release_checks._release_metadata_errors(tmp_path) == []
+
+
+def test_release_preparation_rejects_version_downgrade(tmp_path: Path) -> None:
+    """A target older than published metadata is rejected before planning writes."""
+
+    _write_project(tmp_path, "designopt", "2.0.0")
+    (tmp_path / "CITATION.cff").write_text('version: "2.0.0"\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="downgrades are not allowed"):
+        prepare_release.prepare_changes(
+            tmp_path,
+            "designopt",
+            "1.9.9",
+            date(2026, 8, 23),
+        )
+
+
+def test_release_preparation_rejects_duplicate_release_heading(tmp_path: Path) -> None:
+    """Pending notes cannot be cut below an already-existing target heading."""
+
+    project = _write_project(tmp_path, "designopt", "1.2.0")
+    (project / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## Unreleased\n\n- New.\n\n## 1.3.0 - 2026-08-01\n\n- Old.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="already contains"):
+        prepare_release.prepare_changes(
+            tmp_path,
+            "designopt",
+            "1.3.0",
+            date(2026, 8, 23),
+        )
+
+
+def test_candidate_lock_failure_cannot_change_real_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Lock generation runs in an isolated copy before any real metadata write."""
+
+    project = _write_project(tmp_path, "designopt", "1.2.0")
+    (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
+    lockfile = tmp_path / "uv.lock"
+    lockfile.write_bytes(b"lock-before\r\n")
+    changes = prepare_release.prepare_changes(
+        tmp_path,
+        "designopt",
+        "1.3.0.dev0",
+        date(2026, 8, 23),
+    )
+    originals = {path: path.read_bytes() for path in changes}
+    originals[lockfile] = lockfile.read_bytes()
+
+    def fail_candidate(
+        _command: tuple[str, ...],
+        *,
+        cwd: Path,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+    ) -> object:
+        """Simulate a lock failure inside the disposable candidate copy."""
+
+        assert cwd != tmp_path
+        assert check is False
+        assert capture_output is True
+        assert text is True
+        return type("Completed", (), {"returncode": 1, "stderr": "bad lock", "stdout": ""})()
+
+    monkeypatch.setattr(prepare_release.subprocess, "run", fail_candidate)
+
+    with pytest.raises(RuntimeError, match="Candidate lock failed"):
+        prepare_release.apply_changes(changes, tmp_path, lock=True)
+
+    assert project.joinpath("pyproject.toml").read_bytes() == originals[project / "pyproject.toml"]
+    assert all(path.read_bytes() == content for path, content in originals.items())
+
+
+def test_candidate_lock_is_checked_before_its_bytes_are_returned(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Both lock generation and lock checking see only prepared candidate metadata."""
+
+    _write_project(tmp_path, "designopt", "1.2.0")
+    (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "designopt"\nversion = "1.2.0"\n',
+        encoding="utf-8",
+    )
+    changes = prepare_release.prepare_changes(
+        tmp_path,
+        "designopt",
+        "1.3.0.dev0",
+        date(2026, 8, 23),
+    )
+    commands: list[tuple[str, ...]] = []
+
+    def fake_uv(
+        command: tuple[str, ...],
+        *,
+        cwd: Path,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+    ) -> object:
+        """Confirm the isolated candidate is prepared before both uv commands."""
+
+        assert cwd != tmp_path
+        assert 'version = "1.3.0.dev0"' in (cwd / "pyproject.toml").read_text(encoding="utf-8")
+        assert 'version: "1.3.0.dev0"' in (cwd / "CITATION.cff").read_text(encoding="utf-8")
+        assert check is False and capture_output is True and text is True
+        commands.append(command)
+        (cwd / "uv.lock").write_text(
+            'version = 1\n\n[[package]]\nname = "designopt"\nversion = "1.3.0.dev0"\n',
+            encoding="utf-8",
+        )
+        return type("Completed", (), {"returncode": 0, "stderr": "", "stdout": ""})()
+
+    monkeypatch.setattr(prepare_release.subprocess, "run", fake_uv)
+    candidate = prepare_release._candidate_lock_bytes(changes, tmp_path, "uv")
+
+    assert commands == [("uv", "lock"), ("uv", "lock", "--check")]
+    assert b"1.3.0.dev0" in candidate
+    assert 'version = "1.2.0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+
+
+def test_release_preparation_rolls_back_injected_commit_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An atomic replacement failure restores all transaction inputs exactly."""
+
+    _write_project(tmp_path, "designopt", "1.2.0")
+    (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
+    lockfile = tmp_path / "uv.lock"
+    lockfile.write_bytes(b"original-lock\n")
+    changes = prepare_release.prepare_changes(
+        tmp_path,
+        "designopt",
+        "1.3.0.dev0",
+        date(2026, 8, 23),
+    )
+    originals = {path: path.read_bytes() for path in (*changes, lockfile)}
+
+    real_atomic_write = prepare_release._atomic_write
+    calls = 0
+
+    def fail_once(path: Path, content: bytes) -> None:
+        """Fail the second transaction replacement but allow rollback writes."""
+
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("injected replacement failure")
+        real_atomic_write(path, content)
+
+    monkeypatch.setattr(prepare_release, "_atomic_write", fail_once)
+
+    with pytest.raises(RuntimeError, match="restored byte-for-byte"):
+        prepare_release.apply_changes(
+            changes,
+            tmp_path,
+            lock=True,
+            candidate_lock=b"candidate-lock\n",
+        )
+
+    assert all(path.read_bytes() == content for path, content in originals.items())
+
+
+def test_real_final_release_requires_clean_source_before_locking(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Dirty final-release preparation fails before candidate generation or writes."""
+
+    project = _write_project(tmp_path, "designopt", "1.2.0")
+    citation = tmp_path / "CITATION.cff"
+    citation.write_text('version: "1.2.0"\n', encoding="utf-8")
+    lockfile = tmp_path / "uv.lock"
+    lockfile.write_text("version = 1\n", encoding="utf-8")
+    originals = {
+        path: path.read_bytes() for path in (project / "pyproject.toml", citation, lockfile)
+    }
+    monkeypatch.setattr(prepare_release, "PYTHON_ROOT", tmp_path)
+    monkeypatch.setattr(prepare_release, "_require_executable", lambda name: name)
+    monkeypatch.setattr(
+        prepare_release,
+        "_require_clean_source",
+        lambda _root: (_ for _ in ()).throw(RuntimeError("source tree is dirty")),
+    )
+    monkeypatch.setattr(
+        prepare_release,
+        "_candidate_lock_bytes",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("candidate must not run")),
+    )
+
+    assert prepare_release.main(("designopt", "1.3.0")) == 2
+    assert all(path.read_bytes() == content for path, content in originals.items())
+
+
+def test_missing_lock_tool_fails_before_writes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Tool availability is a precondition even for a validated development bump."""
+
+    project = _write_project(tmp_path, "designopt", "1.2.0")
+    citation = tmp_path / "CITATION.cff"
+    citation.write_text('version: "1.2.0"\n', encoding="utf-8")
+    lockfile = tmp_path / "uv.lock"
+    lockfile.write_text("version = 1\n", encoding="utf-8")
+    originals = {
+        path: path.read_bytes() for path in (project / "pyproject.toml", citation, lockfile)
+    }
+    monkeypatch.setattr(prepare_release, "PYTHON_ROOT", tmp_path)
+    monkeypatch.setattr(
+        prepare_release,
+        "_require_executable",
+        lambda _name: (_ for _ in ()).throw(RuntimeError("uv unavailable")),
+    )
+
+    assert prepare_release.main(("designopt", "1.3.0.dev0")) == 2
+    assert all(path.read_bytes() == content for path, content in originals.items())
+
+
+def test_dry_run_evidence_is_idempotent_and_read_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Identical inputs produce identical evidence without mutating source bytes."""
+
+    project = _write_project(tmp_path, "designopt", "1.2.0")
+    citation = tmp_path / "CITATION.cff"
+    citation.write_text('version: "1.2.0"\n', encoding="utf-8")
+    lockfile = tmp_path / "uv.lock"
+    lockfile.write_text("version = 1\n", encoding="utf-8")
+    originals = {
+        path: path.read_bytes() for path in (project / "pyproject.toml", citation, lockfile)
+    }
+    monkeypatch.setattr(prepare_release, "PYTHON_ROOT", tmp_path)
+    monkeypatch.setattr(prepare_release, "_require_executable", lambda _name: "uv")
+    monkeypatch.setattr(
+        prepare_release,
+        "_candidate_lock_bytes",
+        lambda *_args: b"deterministic-candidate-lock\n",
+    )
+    arguments = ("designopt", "1.3.0.dev0", "--dry-run")
+
+    assert prepare_release.main(arguments) == 0
+    first = capsys.readouterr().out
+    assert prepare_release.main(arguments) == 0
+    second = capsys.readouterr().out
+
+    assert first == second
+    assert "candidate_lock_validated=true" in first
+    assert all(path.read_bytes() == content for path, content in originals.items())
