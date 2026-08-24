@@ -19,15 +19,19 @@ from typing import cast
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray
-from designopt.sso.family.common import (
-    AssignmentScheme,
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designopt.sso.family.assignment_enumeration import (
+    DEFAULT_MAXIMUM_PATTERNS,
+    DEFAULT_MAXIMUM_SCHEMES,
+    _enforce_work_limit,
+    _validate_work_limit,
     all_assignment_schemes,
     all_commonality_patterns,
     canonicalize_assignment,
 )
-from designopt.sso.family.search import (
-    BoundedOptimizer,
+from designopt.sso.family.assignment_models import AssignmentScheme
+from designopt.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
+from designopt.sso.family.search_state import (
     BoxExhaustiveResult,
     ExhaustiveFamilyResult,
     FamilyCostFunction,
@@ -35,12 +39,11 @@ from designopt.sso.family.search import (
     OptimizationResult,
     SearchDiagnostics,
     VariantConstraint,
-    scipy_bounded_optimizer,
 )
 
 
 @dataclass(frozen=True, slots=True)
-class IntervalGrouping:
+class IntervalGrouping(ImmutableArrayRecord):
     """Assignment and shared scalar interval bounds.
 
     Attributes
@@ -56,7 +59,7 @@ class IntervalGrouping:
 
 
 @dataclass(frozen=True, slots=True)
-class BoxCommonality:
+class BoxCommonality(ImmutableArrayRecord):
     """Feasible sharing patterns and their multidimensional intersections.
 
     Attributes
@@ -75,7 +78,7 @@ class BoxCommonality:
 
 
 @dataclass(frozen=True, slots=True)
-class BoxGrouping:
+class BoxGrouping(ImmutableArrayRecord):
     """Assignment and shared box bounds for one component.
 
     Attributes
@@ -93,6 +96,8 @@ class BoxGrouping:
 def interval_commonality(
     intervals: FloatArray,
     patterns: BoolArray | None = None,
+    *,
+    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> tuple[BoolArray, FloatArray]:
     """Evaluate nonempty sharing patterns against interval intersections.
 
@@ -102,6 +107,8 @@ def interval_commonality(
         Ordered intervals retained for downstream processing.
     patterns : BoolArray | None
         Boolean sharing rows with one column per variant; ``None`` enumerates all.
+    maximum_patterns : int | None, default=100000
+        Maximum eager pattern work count; ``None`` explicitly disables the guard.
 
     Returns
     -------
@@ -112,11 +119,15 @@ def interval_commonality(
     values = np.asarray(intervals, dtype=np.float64)
     if values.ndim != 2 or values.shape[0] != 2 or np.any(values[0] > values[1]):
         raise ValueError("intervals must have shape (2, n_variants) and ordered bounds")
+    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
+    if patterns is not None:
+        _enforce_work_limit(len(patterns), maximum_patterns, "interval commonality")
     query = (
-        all_commonality_patterns(values.shape[1])
+        all_commonality_patterns(values.shape[1], maximum_patterns=maximum_patterns)
         if patterns is None
         else np.asarray(patterns, bool)
     )
+    _enforce_work_limit(query.shape[0], maximum_patterns, "interval commonality")
     if query.ndim != 2 or query.shape[1] != values.shape[1] or np.any(np.sum(query, axis=1) == 0):
         raise ValueError("patterns must be nonempty binary rows matching the variants")
     intersections = np.full((query.shape[0], 2), np.nan)
@@ -224,6 +235,8 @@ def box_commonality(
     boxes: FloatArray,
     component_indices: tuple[tuple[int, ...], ...] | None = None,
     patterns: BoolArray | None = None,
+    *,
+    maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> tuple[BoxCommonality, ...]:
     """Find patterns whose boxes intersect for every variable of a component.
 
@@ -235,6 +248,8 @@ def box_commonality(
         Zero-based selector into the corresponding array or component sequence.
     patterns : BoolArray | None
         Boolean sharing rows with one column per variant; ``None`` enumerates all.
+    maximum_patterns : int | None, default=100000
+        Maximum eager pattern work count; ``None`` explicitly disables the guard.
 
     Returns
     -------
@@ -245,11 +260,15 @@ def box_commonality(
     if values.ndim != 3 or values.shape[0] != 2 or np.any(values[0] > values[1]):
         raise ValueError("boxes must have shape (2, n_dimensions, n_variants)")
     components = component_indices or tuple((index,) for index in range(values.shape[1]))
+    maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
+    if patterns is not None:
+        _enforce_work_limit(len(patterns), maximum_patterns, "box commonality")
     query = (
-        all_commonality_patterns(values.shape[2])
+        all_commonality_patterns(values.shape[2], maximum_patterns=maximum_patterns)
         if patterns is None
         else np.asarray(patterns, bool)
     )
+    _enforce_work_limit(query.shape[0], maximum_patterns, "box commonality")
     output: list[BoxCommonality] = []
     for component in components:
         if not component or any(index < 0 or index >= values.shape[1] for index in component):
@@ -258,7 +277,11 @@ def box_commonality(
         uppers = np.full_like(lowers, np.nan)
         valid = np.ones(query.shape[0], dtype=np.bool_)
         for local, dimension in enumerate(component):
-            interval_valid, intersections = interval_commonality(values[:, dimension, :], query)
+            interval_valid, intersections = interval_commonality(
+                values[:, dimension, :],
+                query,
+                maximum_patterns=maximum_patterns,
+            )
             valid &= interval_valid
             lowers[:, local] = intersections[:, 0]
             uppers[:, local] = intersections[:, 1]
@@ -277,6 +300,7 @@ def optimize_box_product_family_exhaustive(
     assignment_bounds_by_component: Sequence[Sequence[tuple[object, object]]] | None = None,
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
+    maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
 ) -> BoxExhaustiveResult:
     """Optimize every assignment scheme independently for each box component.
 
@@ -304,6 +328,9 @@ def optimize_box_product_family_exhaustive(
         Optional nonpositive-feasible constraint callable.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
+    maximum_schemes : int | None, default=100000
+        Maximum component-assignment optimization count; ``None`` explicitly
+        disables the guard.
 
     Returns
     -------
@@ -323,10 +350,29 @@ def optimize_box_product_family_exhaustive(
         raise ValueError("at least one product variant is required")
     components = component_indices or tuple((index,) for index in range(values.shape[1]))
     _validate_components(components, values.shape[1])
+    maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
     if assignment_schemes_by_component is None:
-        shared_schemes = all_assignment_schemes(values.shape[2])
+        if components:
+            per_component_limit = (
+                None if maximum_schemes is None else maximum_schemes // len(components)
+            )
+            if per_component_limit == 0:
+                raise OverflowError(
+                    f"box-family exhaustive optimization exceeds the {maximum_schemes}-item limit"
+                )
+            shared_schemes = all_assignment_schemes(
+                values.shape[2],
+                maximum_schemes=per_component_limit,
+            )
+        else:
+            shared_schemes = ()
         schemes_by_component = tuple(shared_schemes for _ in components)
     else:
+        _enforce_work_limit(
+            sum(len(schemes) for schemes in assignment_schemes_by_component),
+            maximum_schemes,
+            "box-family exhaustive optimization",
+        )
         schemes_by_component = tuple(tuple(schemes) for schemes in assignment_schemes_by_component)
         if len(schemes_by_component) != len(components):
             raise ValueError("assignment scheme lists must match the number of components")

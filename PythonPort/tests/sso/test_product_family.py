@@ -6,15 +6,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import sys
 import unittest
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from itertools import islice
+from unittest.mock import patch
 
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.sso import AnalyticalRegion, Box, RegionDefinition
 from designopt.sso.family import (
+    DEFAULT_MAXIMUM_PATTERNS,
+    DEFAULT_MAXIMUM_SCHEMES,
     AssignmentGeneticOptions,
     AssignmentGeneticOutput,
     AssignmentMetaheuristicResult,
@@ -22,6 +27,7 @@ from designopt.sso.family import (
     CommonDesignResult,
     OptimizationResult,
     SearchCache,
+    SearchOutcome,
     all_assignment_schemes,
     all_binary_vectors,
     all_commonality_patterns,
@@ -32,12 +38,18 @@ from designopt.sso.family import (
     genetic_assignment_metaheuristic,
     group_intervals,
     interval_commonality,
+    iter_assignment_schemes,
+    iter_binary_vectors,
+    iter_commonality_patterns,
     optimize_box_product_family_exhaustive,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic,
     restricted_assignment_schemes,
+    score_compatible_groups,
     stirling_numbers,
+    validate_component_commonality,
 )
+from designopt.sso.family import common as family_common
 
 
 @dataclass(frozen=True)
@@ -108,6 +120,203 @@ class ProductFamilyTests(unittest.TestCase):
         self.assertEqual(stirling_numbers(4), (1, 7, 6, 1))
         self.assertEqual(bell_number(5), 52)
         self.assertEqual(len(all_assignment_schemes(4)), 15)
+
+    def test_lazy_enumerators_match_eager_order_and_support_prefixes(self) -> None:
+        """Streaming APIs preserve exact order without precomputing total spaces."""
+
+        for order in ("by_groups", "rgs"):
+            self.assertEqual(
+                tuple(iter_assignment_schemes(5, order=order)),
+                all_assignment_schemes(5, order=order),
+            )
+        np.testing.assert_array_equal(
+            np.stack(tuple(iter_binary_vectors(5, 2))),
+            all_binary_vectors(5, 2),
+        )
+        for sorted_patterns in (False, True):
+            np.testing.assert_array_equal(
+                np.stack(
+                    tuple(
+                        iter_commonality_patterns(
+                            5,
+                            exclude_singletons=True,
+                            sort_by_shared_count=sorted_patterns,
+                        )
+                    )
+                ),
+                all_commonality_patterns(
+                    5,
+                    exclude_singletons=True,
+                    sort_by_shared_count=sorted_patterns,
+                ),
+            )
+
+        huge = iter_assignment_schemes(30, maximum_schemes=5)
+        self.assertEqual(len(tuple(islice(huge, 5))), 5)
+        with self.assertRaisesRegex(OverflowError, "5-scheme limit"):
+            next(huge)
+
+    def test_lazy_enumerators_enforce_stream_and_row_budgets(self) -> None:
+        """Iterator budgets fail at the boundary without allocating whole matrices."""
+
+        vectors = iter_binary_vectors(8, 2, maximum_vectors=2)
+        self.assertEqual(len(tuple(islice(vectors, 2))), 2)
+        with self.assertRaisesRegex(OverflowError, "2-vector limit"):
+            next(vectors)
+        patterns = iter_commonality_patterns(8, maximum_patterns=2)
+        self.assertEqual(len(tuple(islice(patterns, 2))), 2)
+        with self.assertRaisesRegex(OverflowError, "2-pattern limit"):
+            next(patterns)
+        with self.assertRaisesRegex(OverflowError, "row allocation"):
+            next(iter_binary_vectors(8, 2, maximum_elements=7))
+        with self.assertRaisesRegex(OverflowError, "row allocation"):
+            next(iter_commonality_patterns(8, maximum_elements=7))
+
+    def test_lazy_prefixes_do_not_depend_on_python_recursion_depth(self) -> None:
+        """Very wide family enumerations use explicit stacks in every search mode."""
+
+        width = sys.getrecursionlimit() + 5
+        for order in ("rgs", "by_groups"):
+            scheme = next(iter_assignment_schemes(width, order=order, maximum_schemes=1))
+            self.assertEqual(scheme.groups, (0,) * width)
+        pattern = next(
+            iter_commonality_patterns(
+                width,
+                sort_by_shared_count=True,
+                maximum_patterns=1,
+            )
+        )
+        self.assertEqual(pattern.shape, (width,))
+        self.assertTrue(np.all(pattern))
+        restricted = restricted_assignment_schemes(
+            np.eye(width, dtype=np.bool_),
+            order="rgs",
+            maximum_schemes=1,
+        )
+        self.assertEqual(restricted[0].groups, tuple(range(width)))
+
+        allocation_width = 10_000
+        wide_scheme = next(
+            iter_assignment_schemes(
+                allocation_width,
+                order="rgs",
+                maximum_schemes=1,
+            )
+        )
+        self.assertEqual(wide_scheme.groups, (0,) * allocation_width)
+        wide_pattern = next(
+            iter_commonality_patterns(
+                allocation_width,
+                sort_by_shared_count=True,
+                maximum_patterns=1,
+            )
+        )
+        self.assertEqual(wide_pattern.shape, (allocation_width,))
+
+    def test_eager_enumeration_limits_fail_before_materialization(self) -> None:
+        """Exact combinatorial estimates reject unsafe work before constructors run."""
+
+        self.assertEqual(DEFAULT_MAXIMUM_SCHEMES, 100_000)
+        self.assertEqual(DEFAULT_MAXIMUM_PATTERNS, 100_000)
+        with (
+            patch.object(
+                family_common,
+                "AssignmentScheme",
+                side_effect=AssertionError("scheme materialized before preflight"),
+            ),
+            self.assertRaisesRegex(OverflowError, "115975 items; limit is 100000"),
+        ):
+            all_assignment_schemes(10)
+        with (
+            patch.object(
+                family_common,
+                "product",
+                side_effect=AssertionError("patterns materialized before preflight"),
+            ),
+            self.assertRaisesRegex(OverflowError, "131071 items; limit is 100000"),
+        ):
+            all_commonality_patterns(17)
+        with (
+            patch.object(
+                family_common.np,
+                "zeros",
+                side_effect=AssertionError("binary matrix allocated before preflight"),
+            ),
+            self.assertRaisesRegex(OverflowError, "100001 items; limit is 100000"),
+        ):
+            all_binary_vectors(100_001, 0)
+
+        self.assertEqual(len(all_assignment_schemes(4, maximum_schemes=15)), 15)
+        with self.assertRaisesRegex(OverflowError, "15 items; limit is 14"):
+            all_assignment_schemes(4, maximum_schemes=14)
+        complete = all_commonality_patterns(4, sort_by_shared_count=False)
+        with self.assertRaisesRegex(OverflowError, "14-scheme limit"):
+            restricted_assignment_schemes(complete, maximum_schemes=14)
+
+    def test_public_family_workflows_preflight_automatic_enumeration(self) -> None:
+        """Box and component exhaustive APIs reject Bell growth before optimizers run."""
+
+        optimizer_calls = 0
+
+        def optimizer(*args: object, **kwargs: object) -> OptimizationResult:
+            nonlocal optimizer_calls
+            optimizer_calls += 1
+            raise AssertionError("optimizer called before exhaustive preflight")
+
+        boxes = np.stack((np.zeros((1, 10)), np.ones((1, 10))))
+        with self.assertRaisesRegex(OverflowError, "115975 items; limit is 100000"):
+            optimize_box_product_family_exhaustive(
+                lambda design, assignment: float(np.sum(design) + assignment.number_of_groups),
+                boxes,
+                optimizer=optimizer,
+            )
+        regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(10))
+        with self.assertRaisesRegex(OverflowError, "115975 items; limit is 100000"):
+            optimize_component_product_family_exhaustive(
+                lambda design, assignment: float(np.sum(design) + assignment.number_of_groups),
+                regions,
+                optimizer=optimizer,
+            )
+        self.assertEqual(optimizer_calls, 0)
+
+    def test_box_commonality_pattern_limit_precedes_binary_product(self) -> None:
+        """Implicit box and interval pattern generation shares the public guard."""
+
+        intervals = np.vstack((np.zeros(17), np.ones(17)))
+        with patch.object(
+            family_common,
+            "product",
+            side_effect=AssertionError("patterns materialized before box preflight"),
+        ):
+            with self.assertRaisesRegex(OverflowError, "131071 items; limit is 100000"):
+                interval_commonality(intervals)
+            with self.assertRaisesRegex(OverflowError, "131071 items; limit is 100000"):
+                box_commonality(intervals[:, None, :])
+
+    def test_component_commonality_limits_precede_search(self) -> None:
+        """Exhaustive component subset workflows reject work before search calls."""
+
+        finder_calls = 0
+
+        def finder(*args: object, **kwargs: object) -> CommonDesignResult:
+            nonlocal finder_calls
+            finder_calls += 1
+            raise AssertionError("common-design search called before subset preflight")
+
+        regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(16))
+        with self.assertRaisesRegex(OverflowError, "100-item limit"):
+            score_compatible_groups(
+                regions,
+                common_design_finder=finder,
+                maximum_patterns=100,
+            )
+        with self.assertRaisesRegex(OverflowError, "100-item limit"):
+            validate_component_commonality(
+                regions,
+                common_design_finder=finder,
+                maximum_patterns=100,
+            )
+        self.assertEqual(finder_calls, 0)
 
     def test_assignment_schemes_are_zero_based_rgs(self) -> None:
         schemes = all_assignment_schemes(3)
@@ -579,8 +788,20 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         )
 
     def test_failed_pattern_prunes_superset_without_finder_call(self) -> None:
+        """A proof-backed failed subset prunes its supersets without search."""
+
         cache = SearchCache()
-        cache.store_common_design((0, 1), CommonDesignResult(False, None, np.inf, 1))
+        cache.store_common_design(
+            (0, 1),
+            CommonDesignResult(
+                False,
+                None,
+                np.inf,
+                1,
+                outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
+                certificate="test-proof",
+            ),
+        )
         regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
         finder_calls = 0
 
@@ -611,6 +832,55 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertTrue(np.isinf(result.best.optimization.cost))
         self.assertEqual(finder_calls, 0)
         self.assertEqual(result.diagnostics.failed_superset_prunes, 1)
+
+    def test_search_miss_is_retried_and_can_become_feasible(self) -> None:
+        """A bounded miss is neither cached nor promoted to an infeasibility proof."""
+
+        cache = SearchCache()
+        regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(2))
+        calls = 0
+
+        def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return CommonDesignResult(
+                    False,
+                    None,
+                    np.inf,
+                    1,
+                    outcome=SearchOutcome.SEARCH_MISS,
+                    reason="test-budget-exhausted",
+                    budget=1,
+                )
+            return CommonDesignResult(
+                True,
+                np.array([0.5]),
+                -1.0,
+                2,
+                selected[0].lower_bounds,
+                selected[0].upper_bounds,
+                budget=2,
+            )
+
+        def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+            del assignment
+            return float(np.sum(design**2))
+
+        kwargs = {
+            "optimizer": midpoint_optimizer,
+            "assignment_schemes": (AssignmentScheme((0, 0)),),
+            "common_design_finder": finder,
+            "cache": cache,
+        }
+        first = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
+        second = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
+
+        self.assertTrue(np.isinf(first.best.optimization.cost))
+        self.assertTrue(np.isfinite(second.best.optimization.cost))
+        self.assertEqual(calls, 2)
+        self.assertEqual(cache.failed_patterns, set())
+        self.assertFalse(cache.is_failed_superset((0, 1)))
 
     def test_clique_search_backtracks_from_infeasible_triple(self) -> None:
         regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))

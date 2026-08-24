@@ -15,6 +15,8 @@ from designopt.sso.family.boxes import (
     optimize_box_product_family_exhaustive,
 )
 from designopt.sso.family.common import (
+    DEFAULT_MAXIMUM_PATTERNS,
+    DEFAULT_MAXIMUM_SCHEMES,
     AssignmentScheme,
     AssignmentVectorization,
     BellNumberResult,
@@ -29,6 +31,9 @@ from designopt.sso.family.common import (
     canonicalize_assignment_with_arrays,
     compute_bell_number,
     increase_binary_cardinality,
+    iter_assignment_schemes,
+    iter_binary_vectors,
+    iter_commonality_patterns,
     restricted_assignment_schemes,
     stirling_numbers,
     vectors_for_assignment_scheme,
@@ -75,11 +80,14 @@ from designopt.sso.family.search import (
     OptimizationResult,
     SearchCache,
     SearchDiagnostics,
+    SearchOutcome,
     genetic_assignment_metaheuristic,
     scipy_bounded_optimizer,
 )
 
 __all__: list[str] = [
+    "DEFAULT_MAXIMUM_PATTERNS",
+    "DEFAULT_MAXIMUM_SCHEMES",
     "AssignmentGeneticOptions",
     "AssignmentGeneticOutput",
     "AssignmentMetaheuristic",
@@ -111,6 +119,7 @@ __all__: list[str] = [
     "ScoreGroupingMethod",
     "SearchCache",
     "SearchDiagnostics",
+    "SearchOutcome",
     "all_assignment_schemes",
     "all_binary_vectors",
     "all_commonality_patterns",
@@ -133,6 +142,9 @@ __all__: list[str] = [
     "group_intervals",
     "increase_binary_cardinality",
     "interval_commonality",
+    "iter_assignment_schemes",
+    "iter_binary_vectors",
+    "iter_commonality_patterns",
     "optimize_box_product_family_exhaustive",
     "optimize_component_product_family_exhaustive",
     "optimize_component_product_family_metaheuristic",
