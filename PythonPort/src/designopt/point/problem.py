@@ -13,6 +13,7 @@ import numpy as np
 
 from designopt.core.arrays import BoolArray as BoolArray
 from designopt.core.arrays import FloatArray as FloatArray
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.arrays import IntArray as IntArray
 
 
@@ -127,7 +128,7 @@ def as_points(value: object, *, dimension: int | None = None, name: str = "point
 
 
 @dataclass(frozen=True, slots=True)
-class Bounds:
+class Bounds(ImmutableArrayRecord):
     """Closed lower and upper bounds for a design vector.
 
     Attributes
@@ -154,8 +155,9 @@ class Bounds:
             raise ValueError("lower bounds cannot be +inf and upper bounds cannot be -inf.")
         if np.any(lower > upper):
             raise ValueError("every lower bound must be less than or equal to its upper bound.")
-        object.__setattr__(self, "lower", lower.copy())
-        object.__setattr__(self, "upper", upper.copy())
+        object.__setattr__(self, "lower", lower)
+        object.__setattr__(self, "upper", upper)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def dimension(self) -> int:
@@ -262,7 +264,7 @@ class Bounds:
 
 
 @dataclass(frozen=True, slots=True)
-class ConstraintValues:
+class ConstraintValues(ImmutableArrayRecord):
     """Sample-major inequality and equality residuals.
 
     Attributes
@@ -311,8 +313,9 @@ class ConstraintValues:
             raise ValueError("inequality and equality residuals must share a sample count.")
         if not np.all(np.isfinite(inequality)) or not np.all(np.isfinite(equality)):
             raise ValueError("constraint residuals must be finite.")
-        object.__setattr__(self, "inequality", inequality.copy())
-        object.__setattr__(self, "equality", equality.copy())
+        object.__setattr__(self, "inequality", inequality)
+        object.__setattr__(self, "equality", equality)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def sample_count(self) -> int:
@@ -370,7 +373,7 @@ class ConstraintValues:
 
 
 @dataclass(frozen=True, slots=True)
-class LinearConstraints:
+class LinearConstraints(ImmutableArrayRecord):
     """Linear residuals ``A @ x - b <= 0`` and ``Aeq @ x - beq == 0``.
 
     Attributes
@@ -417,6 +420,7 @@ class LinearConstraints:
             "equality_rhs",
             _constraint_rhs(self.equality_rhs, equality.shape[0], "equality_rhs"),
         )
+        ImmutableArrayRecord.__post_init__(self)
 
     def evaluate(self, points: object) -> ConstraintValues:
         """Evaluate both linear residual families for a sample-major batch.
@@ -536,7 +540,7 @@ def _normalize_constraint_output(
 
 
 @dataclass(frozen=True, slots=True)
-class OptimizationProblem:
+class OptimizationProblem(ImmutableArrayRecord):
     """A bounded callable optimization problem.
 
     Attributes
@@ -627,8 +631,9 @@ class OptimizationProblem:
                 > np.floor(self.bounds.upper[integer_indices])
             ):
                 raise ValueError("an integer variable has no integer value inside its bounds.")
-        object.__setattr__(self, "initial_design", initial.copy())
-        object.__setattr__(self, "integer_variables", integer_indices.copy())
+        object.__setattr__(self, "initial_design", initial)
+        object.__setattr__(self, "integer_variables", integer_indices)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def has_integer_variables(self) -> bool:

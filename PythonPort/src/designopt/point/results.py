@@ -6,12 +6,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol, cast
+from typing import Protocol
 
 import numpy as np
 
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.problem import (
     BoolArray,
     ConstraintValues,
@@ -19,31 +20,6 @@ from designopt.point.problem import (
     IntArray,
     OptimizationProblem,
 )
-
-
-def _read_only_value(value: object) -> object:
-    """Copy arrays into read-only storage and recurse through tuple traces."""
-
-    if isinstance(value, np.ndarray):
-        array = np.array(value, copy=True)
-        array.setflags(write=False)
-        return array
-    if isinstance(value, tuple):
-        return tuple(_read_only_value(item) for item in value)
-    return value
-
-
-class _ImmutableArrayRecord:
-    """Make NumPy payloads match the immutability promised by frozen records."""
-
-    __slots__ = ()
-
-    def __post_init__(self) -> None:
-        for record_field in fields(cast(Any, self)):
-            value = getattr(self, record_field.name)
-            immutable = _read_only_value(value)
-            if immutable is not value:
-                object.__setattr__(self, record_field.name, immutable)
 
 
 class OptimizationStatus(StrEnum):
@@ -62,7 +38,7 @@ class OptimizationStatus(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class EvaluationCounts(_ImmutableArrayRecord):
+class EvaluationCounts(ImmutableArrayRecord):
     """Counts of evaluations performed by a solver.
 
     Attributes
@@ -87,7 +63,7 @@ class EvaluationCounts(_ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ObjectiveEvaluation(_ImmutableArrayRecord):
+class ObjectiveEvaluation(ImmutableArrayRecord):
     """Detailed evaluation information for a single point.
 
     Attributes
@@ -121,7 +97,7 @@ class ObjectiveEvaluation(_ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class LineSearchIteration(_ImmutableArrayRecord):
+class LineSearchIteration(ImmutableArrayRecord):
     """One objective evaluation made by a line search.
 
     Attributes
@@ -149,7 +125,7 @@ class LineSearchIteration(_ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class LineSearchResult(_ImmutableArrayRecord):
+class LineSearchResult(ImmutableArrayRecord):
     """Accepted line-search step and its complete evaluation trace.
 
     Attributes
@@ -168,7 +144,7 @@ class LineSearchResult(_ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class IterationRecord(_ImmutableArrayRecord):
+class IterationRecord(ImmutableArrayRecord):
     """Common point-and-objective trace record.
 
     Attributes
@@ -224,7 +200,7 @@ class PatternSearchIteration(IterationRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ParetoIteration(_ImmutableArrayRecord):
+class ParetoIteration(ImmutableArrayRecord):
     """One multiobjective population and its current nondominated archive.
 
     Attributes
@@ -509,7 +485,7 @@ class BayesianIteration(IterationRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class OptimizationResult(_ImmutableArrayRecord):
+class OptimizationResult(ImmutableArrayRecord):
     """Base result shared by every optimizer and generic plotter.
 
     Attributes
@@ -769,7 +745,7 @@ class BayesianOptimizationResult(OptimizationResult):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class MultiobjectiveOptimizationResult(_ImmutableArrayRecord):
+class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     """Nondominated feasible archive returned by a multiobjective solver.
 
     Attributes

@@ -16,6 +16,7 @@ from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
 from scipy.stats import norm
 
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.options import BayesianOptions
 from designopt.point.problem import (
     Bounds,
@@ -47,7 +48,7 @@ ModelTrainer = Callable[[FloatArray, FloatArray, BayesianOptions], "GaussianProc
 
 
 @dataclass(frozen=True, slots=True)
-class GaussianProcessPrediction:
+class GaussianProcessPrediction(ImmutableArrayRecord):
     """Predictive mean and standard deviation.
 
     Attributes
@@ -63,7 +64,7 @@ class GaussianProcessPrediction:
 
 
 @dataclass(frozen=True, slots=True)
-class GaussianProcess:
+class GaussianProcess(ImmutableArrayRecord):
     """A small zero-mean RBF Gaussian-process regressor.
 
     Attributes
@@ -90,8 +91,9 @@ class GaussianProcess:
             raise ValueError("training_points and training_values are incompatible.")
         if self.length_scale <= 0.0 or self.noise < 0.0:
             raise ValueError("length_scale must be positive and noise nonnegative.")
-        object.__setattr__(self, "training_points", points.copy())
-        object.__setattr__(self, "training_values", values.copy())
+        object.__setattr__(self, "training_points", points)
+        object.__setattr__(self, "training_values", values)
+        ImmutableArrayRecord.__post_init__(self)
 
     def predict(self, points: object) -> GaussianProcessPrediction:
         """Predict the posterior mean and standard deviation.

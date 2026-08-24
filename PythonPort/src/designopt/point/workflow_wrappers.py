@@ -1,0 +1,650 @@
+"""Solver wrappers and workflow policies.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+
+import numpy as np
+
+from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
+from designopt.point.multiobjective import pareto_search
+from designopt.point.options import (
+    GeneticAlgorithmOptions,
+    ParetoSearchOptions,
+    PatternSearchOptions,
+)
+from designopt.point.pattern import pattern_search
+from designopt.point.population import genetic_algorithm
+from designopt.point.problem import (
+    FloatArray,
+    LinearConstraints,
+    NonlinearConstraints,
+    OptimizationProblem,
+    as_points,
+)
+from designopt.point.results import (
+    EvaluationCounts,
+    MultiobjectiveOptimizationResult,
+    OptimizationResult,
+    SequentialOptimizationResult,
+)
+from designopt.point.workflow_logging import (
+    ConstraintLogger,
+    ObjectiveLog,
+    ObjectiveLogger,
+    _merge_constraint_logs,
+    _merge_objective_logs,
+)
+
+
+def optimization_constrained_local_wrapper(
+    problem: OptimizationProblem,
+    *,
+    options: Mapping[str, object] | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    return_best_feasible: bool = True,
+    inequality_matrix: object | None = None,
+    inequality_rhs: object | None = None,
+    equality_matrix: object | None = None,
+    equality_rhs: object | None = None,
+) -> OptimizationResult:
+    """Run SciPy constrained local optimization with the toolbox workflow rules.
+
+    Linear constraints may be supplied either on ``problem`` or through these
+    convenience keywords. Evaluation logs, feasible-start recovery, and
+    best-feasible return behavior use no persistent
+    global state.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : Mapping[str, object] | None
+        Options forwarded to SciPy SLSQP; ``None`` uses SciPy defaults.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    return_best_feasible : bool
+        Return the best feasible history point when termination is unsuccessful.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
+
+    Returns
+    -------
+    OptimizationResult
+        SLSQP result with feasible-start result and optional objective/constraint
+        call logs attached; may be replaced by the best logged feasible point.
+
+    """
+
+    augmented = _with_wrapper_metadata(
+        problem,
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+    )
+    return _run_scalar_wrapper(
+        augmented,
+        lambda current: scipy_minimize(
+            current,
+            method="SLSQP",
+            options=None if options is None else dict(options),
+        ),
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=return_best_feasible,
+    )
+
+
+def optimization_genetic_algorithm_wrapper(
+    problem: OptimizationProblem,
+    *,
+    options: GeneticAlgorithmOptions | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    inequality_matrix: object | None = None,
+    inequality_rhs: object | None = None,
+    equality_matrix: object | None = None,
+    equality_rhs: object | None = None,
+    integer_variables: object | None = None,
+) -> OptimizationResult:
+    """Run the native genetic algorithm with the toolbox workflow rules.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : GeneticAlgorithmOptions | None
+        Population size, convergence, crossover, mutation, RNG, and stopping
+        settings; native defaults are constructed when omitted.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
+    integer_variables : object | None
+        Unique zero-based columns projected to integer values by the augmented problem.
+
+    Returns
+    -------
+    OptimizationResult
+        Genetic-algorithm population result with optional evaluation logs and
+        a retained feasible-start recovery result.
+
+    """
+
+    augmented = _with_wrapper_metadata(
+        problem,
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+        integer_variables=integer_variables,
+    )
+    return _run_scalar_wrapper(
+        augmented,
+        lambda current: genetic_algorithm(current, options=options),
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=False,
+    )
+
+
+def optimization_pattern_search_wrapper(
+    problem: OptimizationProblem,
+    *,
+    options: PatternSearchOptions | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    return_best_feasible: bool = True,
+    inequality_matrix: object | None = None,
+    inequality_rhs: object | None = None,
+    equality_matrix: object | None = None,
+    equality_rhs: object | None = None,
+) -> OptimizationResult:
+    """Run native bounded pattern search with the toolbox workflow rules.
+
+    Linear constraints may be supplied either on ``problem`` or through these
+    convenience keywords, as in the sibling
+    ``optimization_constrained_local_wrapper``/``optimization_genetic_algorithm_wrapper`` convenience
+    surface.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : PatternSearchOptions | None
+        Mesh expansion/contraction, polling, convergence, RNG, and stopping
+        settings; native defaults are used when omitted.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    return_best_feasible : bool
+        Return the best feasible history point when termination is unsuccessful.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
+
+    Returns
+    -------
+    OptimizationResult
+        Pattern-search result with optional evaluation logs and feasible-start
+        recovery; may report the best logged feasible design when requested.
+
+    """
+
+    augmented = _with_wrapper_metadata(
+        problem,
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+    )
+    return _run_scalar_wrapper(
+        augmented,
+        lambda current: pattern_search(current, options=options),
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=return_best_feasible,
+    )
+
+
+def optimization_pattern_search_local_wrapper(
+    problem: OptimizationProblem,
+    *,
+    pattern_search_options: PatternSearchOptions | None = None,
+    local_solver_options: Mapping[str, object] | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    return_best_feasible: bool = True,
+) -> SequentialOptimizationResult:
+    """Run pattern search and refine its result with constrained SLSQP.
+
+    Both phase results are retained. The normalized top-level fields describe
+    the local-refinement result.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    pattern_search_options : PatternSearchOptions | None
+        Global mesh-search settings; native defaults are used when omitted.
+    local_solver_options : Mapping[str, object] | None
+        SciPy SLSQP settings for the local refinement phase.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    return_best_feasible : bool
+        Return the best feasible history point when termination is unsuccessful.
+
+    Returns
+    -------
+    SequentialOptimizationResult
+        Combined result normalized to the refinement optimum/status, with
+        summed counts, merged histories/logs, and both phase results retained.
+
+    """
+
+    search = optimization_pattern_search_wrapper(
+        problem,
+        options=pattern_search_options,
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=return_best_feasible,
+    )
+    refinement_problem = _problem_with_initial(problem, search.x)
+    refinement = optimization_constrained_local_wrapper(
+        refinement_problem,
+        options=local_solver_options,
+        log_evaluations=log_evaluations,
+        find_feasible_initial_point=find_feasible_initial_point,
+        return_best_feasible=return_best_feasible,
+    )
+    return SequentialOptimizationResult(
+        problem=problem,
+        x=refinement.x.copy(),
+        fun=refinement.fun,
+        status=refinement.status,
+        success=refinement.success,
+        message=refinement.message,
+        n_iterations=search.n_iterations + refinement.n_iterations,
+        counts=EvaluationCounts(
+            objective=search.counts.objective + refinement.counts.objective,
+            constraints=search.counts.constraints + refinement.counts.constraints,
+            gradient=search.counts.gradient + refinement.counts.gradient,
+            hessian=search.counts.hessian + refinement.counts.hessian,
+            subproblems=search.counts.subproblems + refinement.counts.subproblems,
+        ),
+        initial_x=problem.initial_design[0].copy(),
+        initial_fun=search.initial_fun,
+        history=(*search.history, *refinement.history),
+        objective_log=_merge_objective_logs(search.objective_log, refinement.objective_log),
+        constraint_log=_merge_constraint_logs(search.constraint_log, refinement.constraint_log),
+        search_result=search,
+        refinement_result=refinement,
+    )
+
+
+def optimization_pareto_search_wrapper(
+    problem: OptimizationProblem,
+    *,
+    options: ParetoSearchOptions | None = None,
+    log_evaluations: bool = False,
+    find_feasible_initial_point: bool = True,
+    inequality_matrix: object | None = None,
+    inequality_rhs: object | None = None,
+    equality_matrix: object | None = None,
+    equality_rhs: object | None = None,
+) -> MultiobjectiveOptimizationResult:
+    """Run native bounded Pareto search with the toolbox workflow rules.
+
+    Linear constraints may be carried by ``problem`` or supplied through the
+    convenience keywords.  When requested, every initial point is checked and
+    an aggregate-violation problem is solved before the Pareto phase if any
+    initial point is infeasible.  The recovered point and complete feasibility
+    result remain available on the returned typed result.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : ParetoSearchOptions | None
+        Population, offspring, crossover/mutation, archive convergence, RNG,
+        and stopping settings; native defaults are used when omitted.
+    log_evaluations : bool
+        Whether to retain evaluated samples and responses in the result history.
+    find_feasible_initial_point : bool
+        Whether to repair an infeasible initial design before optimization.
+    inequality_matrix : object | None
+        Inequality coefficient matrix with one constraint per row.
+    inequality_rhs : object | None
+        Right-hand side corresponding to inequality rows.
+    equality_matrix : object | None
+        Equality coefficient matrix with one constraint per row.
+    equality_rhs : object | None
+        Right-hand side corresponding to equality rows.
+
+    Returns
+    -------
+    MultiobjectiveOptimizationResult
+        Pareto archive, objective vectors, final population/constraints,
+        iteration trace, optional call logs, and feasible-start recovery result.
+
+    """
+
+    if not isinstance(log_evaluations, bool) or not isinstance(find_feasible_initial_point, bool):
+        raise TypeError("wrapper policy options must be booleans.")
+    augmented = _with_wrapper_metadata(
+        problem,
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+    )
+
+    prepared, objective_logger, constraint_logger = _logged_problem(
+        augmented, enabled=log_evaluations
+    )
+    feasibility: OptimizationResult | None = None
+    if find_feasible_initial_point:
+        prepared, feasibility = _find_feasible_initial(
+            prepared,
+            all_initial_points_must_be_feasible=True,
+        )
+    result = pareto_search(prepared, options=options)
+    return replace(
+        result,
+        problem=problem,
+        initial_feasible_design=prepared.initial_design.copy(),
+        objective_log=None if objective_logger is None else objective_logger.history,
+        constraint_log=None if constraint_logger is None else constraint_logger.history,
+        constraint_violation_feasible=(None if feasibility is None else feasibility.fun),
+        feasibility_result=feasibility,
+    )
+
+
+def nonlinear_constraint_violation(
+    points: object,
+    constraints: NonlinearConstraints,
+    *,
+    equality_penalty_factor: float = 10.0,
+) -> FloatArray:
+    """Return the linear-inequality plus squared-equality violation.
+
+    Parameters
+    ----------
+    points : object
+        Sample-major design points to evaluate.
+    constraints : NonlinearConstraints
+        Constraint callbacks or evaluated constraint values.
+    equality_penalty_factor : float
+        Nonnegative multiplier applied to the sum of squared equality residuals.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Sum of positive inequality residuals plus the weighted sum of squared
+        equality residuals for each sample.
+
+    """
+
+    if equality_penalty_factor < 0.0 or not np.isfinite(equality_penalty_factor):
+        raise ValueError("equality_penalty_factor must be finite and nonnegative.")
+    values = constraints.evaluate(points)
+    inequality = np.sum(np.maximum(values.inequality, 0.0), axis=1)
+    equality = equality_penalty_factor * np.sum(values.equality**2, axis=1)
+    return np.asarray(inequality + equality, dtype=np.float64)
+
+
+def _with_wrapper_metadata(
+    problem: OptimizationProblem,
+    *,
+    inequality_matrix: object | None,
+    inequality_rhs: object | None,
+    equality_matrix: object | None,
+    equality_rhs: object | None,
+    integer_variables: object | None = None,
+) -> OptimizationProblem:
+    """Add wrapper-style linear and integer metadata to a typed problem."""
+
+    has_linear_override = any(
+        value is not None
+        for value in (inequality_matrix, inequality_rhs, equality_matrix, equality_rhs)
+    )
+    if not has_linear_override and integer_variables is None:
+        return problem
+    if has_linear_override and problem.linear_constraints is not None:
+        raise ValueError(
+            "linear constraints must be supplied either on problem or through wrapper keywords."
+        )
+    linear = (
+        None
+        if not has_linear_override
+        else LinearConstraints(
+            dimension=problem.bounds.dimension,
+            inequality_matrix=None
+            if inequality_matrix is None
+            else np.asarray(inequality_matrix, dtype=np.float64),
+            inequality_rhs=None
+            if inequality_rhs is None
+            else np.asarray(inequality_rhs, dtype=np.float64),
+            equality_matrix=None
+            if equality_matrix is None
+            else np.asarray(equality_matrix, dtype=np.float64),
+            equality_rhs=None
+            if equality_rhs is None
+            else np.asarray(equality_rhs, dtype=np.float64),
+        )
+    )
+    return OptimizationProblem(
+        objective=problem.objective,
+        initial_design=problem.initial_design,
+        bounds=problem.bounds,
+        constraints=problem.constraints,
+        linear_constraints=linear,
+        integer_variables=(
+            problem.integer_variables
+            if integer_variables is None
+            else np.asarray(integer_variables)
+        ),
+        name=problem.name,
+    )
+
+
+def _problem_with_initial(problem: OptimizationProblem, initial: object) -> OptimizationProblem:
+    """Rebuild a problem with one initial point without duplicating linear residuals."""
+
+    return OptimizationProblem(
+        objective=problem.objective,
+        initial_design=np.asarray(initial, dtype=np.float64),
+        bounds=problem.bounds,
+        constraints=problem.constraints,
+        integer_variables=problem.integer_variables,
+        name=problem.name,
+    )
+
+
+def _logged_problem(
+    problem: OptimizationProblem, *, enabled: bool
+) -> tuple[OptimizationProblem, ObjectiveLogger | None, ConstraintLogger | None]:
+    """Create an instance-local logged view of a problem when requested."""
+
+    if not enabled:
+        return problem, None, None
+    objective_logger = ObjectiveLogger(problem.objective)
+    original_constraints = problem.constraints
+    constraint_logger = (
+        None if original_constraints is None else ConstraintLogger(original_constraints)
+    )
+    if constraint_logger is None or original_constraints is None:
+        constraints = None
+    else:
+        constraints = NonlinearConstraints(
+            combined=constraint_logger,
+            tolerance=original_constraints.tolerance,
+        )
+    logged = OptimizationProblem(
+        objective=objective_logger,
+        initial_design=problem.initial_design,
+        bounds=problem.bounds,
+        constraints=constraints,
+        integer_variables=problem.integer_variables,
+        name=problem.name,
+    )
+    return logged, objective_logger, constraint_logger
+
+
+def _find_feasible_initial(
+    problem: OptimizationProblem,
+    *,
+    all_initial_points_must_be_feasible: bool = False,
+) -> tuple[OptimizationProblem, OptimizationResult | None]:
+    """Minimize aggregate violation when a start exceeds the wrapper's 1e-8 tolerance."""
+
+    if problem.constraints is None:
+        return problem, None
+    tolerance = 1e-8
+    initial_values = problem.constraints.evaluate(problem.initial_design)
+    feasible_indices = np.flatnonzero(initial_values.feasible(tolerance))
+    if all_initial_points_must_be_feasible and feasible_indices.size == len(problem.initial_design):
+        return problem, None
+    if not all_initial_points_must_be_feasible and feasible_indices.size:
+        return _problem_with_initial(problem, problem.initial_design[feasible_indices[0]]), None
+
+    constraints = problem.constraints
+
+    def violation(points: FloatArray) -> FloatArray:
+        """Evaluate the aggregate constraint violation.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Sum of positive inequality residuals and squared equality residuals
+            for each candidate point.
+
+        """
+        values = constraints.evaluate(points)
+        inequality = np.sum(np.maximum(values.inequality, 0.0), axis=1)
+        equality = np.sum(values.equality**2, axis=1)
+        return np.asarray(inequality + equality, dtype=np.float64)
+
+    initial_violation = initial_values.violation(tolerance)
+    best_initial = int(np.argmin(initial_violation))
+    feasibility_problem = OptimizationProblem(
+        objective=violation,
+        initial_design=problem.initial_design[best_initial],
+        bounds=problem.bounds,
+        integer_variables=problem.integer_variables,
+        name="initial_feasibility",
+    )
+    if problem.has_integer_variables:
+        feasibility = scipy_differential_evolution(
+            feasibility_problem,
+            options={"maxiter": 50, "popsize": 8, "polish": False},
+        )
+    else:
+        feasibility = scipy_minimize(
+            feasibility_problem,
+            method="SLSQP",
+            options={"maxiter": 200, "ftol": max(tolerance, 1e-12), "disp": False},
+        )
+    return _problem_with_initial(problem, feasibility.x), feasibility
+
+
+def _run_scalar_wrapper(
+    problem: OptimizationProblem,
+    solver: Callable[[OptimizationProblem], OptimizationResult],
+    *,
+    log_evaluations: bool,
+    find_feasible_initial_point: bool,
+    return_best_feasible: bool,
+) -> OptimizationResult:
+    """Apply common logging, feasible-start, and best-feasible wrapper behavior."""
+
+    if (
+        not isinstance(log_evaluations, bool)
+        or not isinstance(find_feasible_initial_point, bool)
+        or not isinstance(return_best_feasible, bool)
+    ):
+        raise TypeError("wrapper policy options must be booleans.")
+    prepared, objective_logger, constraint_logger = _logged_problem(
+        problem, enabled=log_evaluations
+    )
+    feasibility: OptimizationResult | None = None
+    if find_feasible_initial_point:
+        prepared, feasibility = _find_feasible_initial(prepared)
+    result = solver(prepared)
+    result = replace(
+        result,
+        problem=problem,
+        objective_log=None if objective_logger is None else objective_logger.history,
+        constraint_log=None if constraint_logger is None else constraint_logger.history,
+        feasibility_result=feasibility,
+    )
+    return _return_best_feasible(problem, result) if return_best_feasible else result
+
+
+def _return_best_feasible(
+    problem: OptimizationProblem, result: OptimizationResult
+) -> OptimizationResult:
+    """Select the best feasible point retained by logs or normalized history."""
+
+    points = [result.initial_x, *(item.best_x for item in result.history), result.x]
+    values = [result.initial_fun, *(item.best_fun for item in result.history), result.fun]
+    if isinstance(result.objective_log, ObjectiveLog):
+        logged_values = result.objective_log.objectives
+        if logged_values.ndim == 2 and logged_values.shape[1] == 1:
+            points.extend(result.objective_log.samples)
+            values.extend(logged_values[:, 0])
+    samples = as_points(np.asarray(points, dtype=np.float64), dimension=problem.bounds.dimension)
+    objectives = np.asarray(values, dtype=np.float64).reshape(-1)
+    if objectives.size != samples.shape[0]:
+        return result
+    feasible = (
+        np.ones(samples.shape[0], dtype=bool)
+        if problem.constraints is None
+        else problem.constraints.evaluate(samples).feasible(problem.constraints.tolerance)
+    )
+    if not np.any(feasible):
+        return result
+    indices = np.flatnonzero(feasible)
+    best = int(indices[np.argmin(objectives[feasible])])
+    if objectives[best] >= result.fun and (
+        problem.constraints is None
+        or bool(problem.constraints.evaluate(result.x).feasible(problem.constraints.tolerance)[0])
+    ):
+        return result
+    return replace(result, x=samples[best].copy(), fun=float(objectives[best]))

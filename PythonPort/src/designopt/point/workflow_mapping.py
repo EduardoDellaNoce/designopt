@@ -1,0 +1,460 @@
+"""Cached response mapping and mapped-design optimization workflows.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import numpy as np
+
+from designopt.core.evaluation import ScoreFunction, ScoreOptions, deficit_to_label_score
+from designopt.point.problem import (
+    Bounds,
+    FloatArray,
+    NonlinearConstraints,
+    OptimizationProblem,
+    as_points,
+)
+from designopt.point.results import MultiobjectiveOptimizationResult
+from designopt.point.workflow_contracts import (
+    DeficitEvaluator,
+    MappedOptimizationResult,
+    ResponseMapping,
+    ResponseRecord,
+    SolverFunction,
+    SolverOptions,
+    _DeficitResponse,
+    _MeasureResponse,
+)
+from designopt.point.workflow_dispatch import solve
+
+
+def optimize_quantities_of_interest(
+    mapping: ResponseMapping,
+    initial_design: object,
+    lower: object,
+    upper: object,
+    objective: Callable[[FloatArray, FloatArray], FloatArray | float],
+    *,
+    inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None = None,
+    fixed_variables: object | None = None,
+    solver: str | SolverFunction = "scipy-minimize",
+    options: SolverOptions | None = None,
+) -> MappedOptimizationResult:
+    """Optimize arbitrary quantities derived from one cached bottom-up response.
+
+    Parameters
+    ----------
+    mapping : ResponseMapping
+        Bottom-up response provider returning performance, physical-feasibility,
+        and optional metadata for full design rows.
+    initial_design : object
+        Initial design point or sample-major starting population.
+    lower : object
+        Per-variable lower bounds.
+    upper : object
+        Per-variable upper bounds.
+    objective : Callable[[FloatArray, FloatArray], FloatArray | float]
+        Objective callback evaluated at sample-major points.
+    inequality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Optional response-to-inequality mapper; values ``<= 0`` are feasible.
+    equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Optional response-to-equality mapper; zero values are feasible.
+    fixed_variables : object | None
+        Boolean mask or zero-based indices held at their initial values.
+    solver : str | SolverFunction
+        Optimization backend invoked by the workflow.
+    options : SolverOptions | None
+        Typed options for the selected solver, or a mapping for SciPy/custom
+        backends; solver defaults are used when omitted.
+
+    Returns
+    -------
+    MappedOptimizationResult
+        Reconstructed full optimum, scalar objective, underlying free-variable
+        solver result, and every uncached bottom-up evaluation record.
+
+    """
+
+    initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
+    cache = _ResponseCache(mapping.response, initial, fixed)
+
+    def mapped_objective(free_points: FloatArray) -> FloatArray | float:
+        """Evaluate the objective through the configured mapping.
+
+        Parameters
+        ----------
+        free_points : FloatArray
+            Coordinates of unconstrained nodes in sample-major form.
+
+        Returns
+        -------
+        FloatArray | float
+            Objective value or sample-major objective array produced from the
+            cached performance and physical-feasibility response.
+
+        """
+        response = cache.evaluate(free_points)
+        return objective(response.performance, response.physical_feasibility)
+
+    constraints = _mapped_constraints(cache, inequality, equality)
+    free_problem = OptimizationProblem(
+        objective=mapped_objective,
+        initial_design=initial[:, ~fixed],
+        bounds=Bounds(bounds.lower[~fixed], bounds.upper[~fixed]),
+        constraints=constraints,
+    )
+    optimization = solve(free_problem, solver, options=options)
+    if isinstance(optimization, MultiobjectiveOptimizationResult):
+        raise ValueError("mapped scalar optimization cannot use pareto-search.")
+    design = cache.expand(optimization.x.reshape(1, -1))[0]
+    return MappedOptimizationResult(
+        design=design,
+        objective=optimization.fun,
+        optimization=optimization,
+        evaluations=tuple(cache.history),
+    )
+
+
+def optimize_performance_score(
+    evaluator: DeficitEvaluator,
+    initial_design: object,
+    lower: object,
+    upper: object,
+    *,
+    performance_weight: object = 1.0,
+    physical_feasibility_weight: object = 1.0,
+    fixed_variables: object | None = None,
+    score_good: ScoreFunction | str | None = None,
+    score_bad: ScoreFunction | str | None = None,
+    score_good_options: ScoreOptions = None,
+    score_bad_options: ScoreOptions = None,
+    solver: str | SolverFunction = "scipy-minimize",
+    options: SolverOptions | None = None,
+) -> MappedOptimizationResult:
+    """Minimize performance-deficit score subject to physical feasibility.
+
+    Parameters
+    ----------
+    evaluator : DeficitEvaluator
+        Provider of sample-major performance and physical-feasibility deficits.
+    initial_design : object
+        Initial design point or sample-major starting population.
+    lower : object
+        Per-variable lower bounds.
+    upper : object
+        Per-variable upper bounds.
+    performance_weight : object
+        Nonnegative scalar or per-performance weight used in the deficit score.
+    physical_feasibility_weight : object
+        Nonnegative scalar or per-constraint multiplier for feasibility residuals.
+    fixed_variables : object | None
+        Boolean mask or zero-based indices held at their initial values.
+    score_good, score_bad : callable or {"worst-case", "max"}, optional
+        Custom scoring rule forwarded to
+        :func:`designopt.core.evaluation.deficit_to_label_score` for
+        satisfying and violating performance rows. The default score is the
+        weighted Euclidean norm of violations for violating rows and the
+        negative weighted geometric mean of margins for satisfying rows.
+    score_good_options, score_bad_options : sequence or mapping, optional
+        Positional or keyword arguments forwarded to the matching callback.
+    solver : str | SolverFunction
+        Optimization backend invoked by the workflow.
+    options : SolverOptions | None
+        Typed options for the selected solver, or a mapping for SciPy/custom
+        backends; solver defaults are used when omitted.
+
+    Returns
+    -------
+    MappedOptimizationResult
+        Full optimum and weighted deficit score, underlying solver result, and
+        all recorded evaluator responses.
+
+    """
+
+    class EvaluatorMapping:
+        """Describe callbacks used to map workflow evaluations."""
+
+        def response(self, samples: FloatArray) -> object:
+            """Evaluate and normalize the mapped model response.
+
+            Parameters
+            ----------
+            samples : FloatArray
+                Sample-major design points or recorded evaluations.
+
+            Returns
+            -------
+            object
+                Evaluator response exposing performance and physical-feasibility
+                deficit arrays and optional metadata.
+
+            """
+            return evaluator.evaluate(samples)
+
+    def objective(performance: FloatArray, _physical: FloatArray) -> FloatArray:
+        """Evaluate the locally defined scalar objective.
+
+        Parameters
+        ----------
+        performance : FloatArray
+            Sample-major performance-deficit matrix.
+        _physical : FloatArray
+            Physical deficits accepted for the shared callback signature but unused.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            Weighted aggregate positive performance deficit per sample.
+
+        """
+        if score_good is None and score_bad is None:
+            return _deficit_score(performance, performance_weight)
+        _, score = deficit_to_label_score(
+            performance,
+            performance_weight,
+            score_good=score_good,
+            score_bad=score_bad,
+            score_good_options=score_good_options,
+            score_bad_options=score_bad_options,
+        )
+        return score
+
+    def inequality(_performance: FloatArray, physical: FloatArray) -> FloatArray:
+        """Evaluate the locally assembled inequality constraints.
+
+        Parameters
+        ----------
+        _performance : FloatArray
+            Performance deficits accepted for the shared callback signature but unused.
+        physical : FloatArray
+            Sample-major physical-feasibility deficit matrix.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_physical_constraints)
+            Weighted physical-feasibility residuals.
+
+        """
+        weights = _weights(physical_feasibility_weight, physical.shape[1])
+        return physical * weights
+
+    return optimize_quantities_of_interest(
+        EvaluatorMapping(),
+        initial_design,
+        lower,
+        upper,
+        objective,
+        inequality=inequality,
+        fixed_variables=fixed_variables,
+        solver=solver,
+        options=options,
+    )
+
+
+class _ResponseCache:
+    """Exact-last-call cache shared by mapped objectives and constraints."""
+
+    def __init__(
+        self,
+        response: Callable[[FloatArray], object],
+        initial: FloatArray,
+        fixed: np.ndarray,
+    ) -> None:
+        self.response = response
+        self.initial = initial[0].copy()
+        self.fixed = fixed
+        self.last_free: FloatArray | None = None
+        self.last_record: ResponseRecord | None = None
+        self.history: list[ResponseRecord] = []
+
+    def expand(self, free_points: object) -> FloatArray:
+        """Expand unique evaluations back to the requested sample order.
+
+        Parameters
+        ----------
+        free_points : object
+            Coordinates of unconstrained nodes in sample-major form.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_dimensions)
+            Full designs with fixed coordinates restored from the initial design.
+
+        """
+        free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
+        full = np.repeat(self.initial.reshape(1, -1), free.shape[0], axis=0)
+        full[:, ~self.fixed] = free
+        return full
+
+    def evaluate(self, free_points: object) -> ResponseRecord:
+        """Evaluate a full mapped response, reusing an exact last-call cache.
+
+        Parameters
+        ----------
+        free_points : object
+            Coordinates of unconstrained nodes in sample-major form.
+
+        Returns
+        -------
+        ResponseRecord
+            Expanded full designs, normalized performance and physical arrays,
+            and optional metadata; repeated identical points return the cached record.
+
+        """
+        free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
+        if self.last_free is not None and np.array_equal(free, self.last_free):
+            assert self.last_record is not None
+            return self.last_record
+        designs = self.expand(free)
+        performance, physical, metadata = _response_parts(self.response(designs), designs.shape[0])
+        record = ResponseRecord(designs, performance, physical, metadata)
+        self.last_free = free.copy()
+        self.last_record = record
+        self.history.append(record)
+        return record
+
+
+def _response_parts(
+    value: object, sample_count: int
+) -> tuple[FloatArray, FloatArray, object | None]:
+    """Split a response object or tuple into performance and feasibility parts."""
+    if isinstance(value, _DeficitResponse):
+        performance_raw = value.performance_deficit
+        physical_raw = value.physical_feasibility_deficit
+        metadata = value.metadata
+    elif isinstance(value, _MeasureResponse):
+        performance_raw = value.performance_measure
+        physical_raw = value.physical_feasibility_measure
+        metadata = value.metadata
+    elif isinstance(value, tuple) and len(value) in (2, 3):
+        performance_raw, physical_raw = value[:2]
+        metadata = None if len(value) == 2 else value[2]
+    else:
+        raise TypeError(
+            "mapping response must be a two/three-item tuple or expose "
+            "performance and physical fields."
+        )
+    performance = _response_array(performance_raw, sample_count, "performance")
+    physical = _response_array(physical_raw, sample_count, "physical_feasibility")
+    return performance, physical, metadata
+
+
+def _response_array(value: object, sample_count: int, name: str) -> FloatArray:
+    """Normalize a workflow response component to sample-major array form."""
+    array = np.asarray(value, dtype=np.float64)
+    if array.ndim == 1:
+        array = array.reshape(sample_count, -1)
+    if array.ndim != 2 or array.shape[0] != sample_count:
+        raise ValueError(f"{name} must return one row per design sample.")
+    if np.any(np.isnan(array)) or np.any(array == np.inf):
+        raise ValueError(f"{name} must not contain NaN or positive infinity.")
+    return array.copy()
+
+
+def _mapped_constraints(
+    cache: _ResponseCache,
+    inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+) -> NonlinearConstraints | None:
+    """Map raw responses to inequality and equality constraint arrays."""
+    if inequality is None and equality is None:
+        return None
+
+    def combined(points: FloatArray) -> tuple[FloatArray | float, FloatArray | float]:
+        """Evaluate and concatenate the configured constraint groups.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Sample-major design points to evaluate.
+
+        Returns
+        -------
+        tuple[FloatArray | float, FloatArray | float]
+            Inequality and equality outputs mapped from the cached response;
+            absent groups are empty sample-major matrices.
+
+        """
+        response = cache.evaluate(points)
+        inequality_values: FloatArray | float = (
+            np.empty((points.shape[0], 0))
+            if inequality is None
+            else inequality(response.performance, response.physical_feasibility)
+        )
+        equality_values: FloatArray | float = (
+            np.empty((points.shape[0], 0))
+            if equality is None
+            else equality(response.performance, response.physical_feasibility)
+        )
+        return inequality_values, equality_values
+
+    return NonlinearConstraints(combined=combined)
+
+
+def _workflow_inputs(
+    initial_design: object,
+    lower: object,
+    upper: object,
+    fixed_variables: object | None,
+) -> tuple[FloatArray, Bounds, np.ndarray]:
+    """Validate workflow inputs and return normalized options and bounds."""
+    initial = as_points(initial_design, name="initial_design")
+    if initial.shape[0] != 1:
+        raise ValueError("mapped optimization requires exactly one initial design.")
+    dimension = initial.shape[1]
+    fixed = (
+        np.zeros(dimension, dtype=bool) if fixed_variables is None else np.asarray(fixed_variables)
+    )
+    if fixed.shape != (dimension,) or fixed.dtype != np.bool_:
+        raise TypeError("fixed_variables must be one boolean per design variable.")
+    if np.all(fixed):
+        raise ValueError("at least one design variable must remain free.")
+    lower_values = np.asarray(lower, dtype=np.float64).reshape(-1)
+    upper_values = np.asarray(upper, dtype=np.float64).reshape(-1)
+    free_count = int(np.count_nonzero(~fixed))
+    if lower_values.size == dimension and upper_values.size == dimension:
+        bounds = Bounds(lower_values, upper_values)
+    elif lower_values.size == free_count and upper_values.size == free_count:
+        full_lower = initial[0].copy()
+        full_upper = initial[0].copy()
+        full_lower[~fixed] = lower_values
+        full_upper[~fixed] = upper_values
+        bounds = Bounds(full_lower, full_upper)
+    else:
+        raise ValueError(
+            "bounds must contain either every variable or only the non-fixed variables."
+        )
+    if not bool(bounds.contains(initial)[0]):
+        raise ValueError("initial_design must lie inside the supplied bounds.")
+    return initial, bounds, fixed
+
+
+def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
+    """Aggregate positive normalized deficits into one score per sample."""
+    weights = _weights(weight, deficits.shape[1])
+    labels = np.max(deficits, axis=1) <= 0.0
+    scores = np.empty(deficits.shape[0], dtype=np.float64)
+    violated = np.maximum(deficits[~labels], 0.0) * weights
+    scores[~labels] = np.sqrt(np.sum(violated**2, axis=1))
+    if np.any(labels):
+        finite = np.where(np.isneginf(deficits[labels]), np.nan, np.abs(deficits[labels]))
+        exponents = weights / np.sum(weights)
+        scores[labels] = -np.nanprod(finite**exponents, axis=1)
+    if not np.all(np.isfinite(scores)):
+        raise ValueError("deficit score calculation produced a non-finite value.")
+    return scores
+
+
+def _weights(value: object, size: int) -> FloatArray:
+    """Broadcast and validate nonnegative objective aggregation weights."""
+    weights = np.asarray(value, dtype=np.float64).reshape(-1)
+    if weights.size == 1:
+        weights = np.full(size, weights[0])
+    if weights.size != size or np.any(weights <= 0.0) or not np.all(np.isfinite(weights)):
+        raise ValueError("deficit weights must be positive finite scalars or matching vectors.")
+    return weights
