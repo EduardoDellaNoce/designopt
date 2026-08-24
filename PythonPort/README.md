@@ -23,31 +23,33 @@ interactive shell lives in `designopt.xray`.
 `examples/` is a development workspace member. `docs/` is
 development-only and is not published.
 
-## Installation
+## Installation and availability
 
-Python 3.12 or newer is required. A library user installs DesignOpt with:
+CPython 3.12, 3.13, or 3.14 is required. The `designopt` and `designopt-xray`
+distribution names did not resolve on PyPI when these instructions were last
+verified on 2026-08-23. Until a release owner records and verifies a public
+release, install from a trusted source checkout rather than using a name-only
+`pip install` command.
 
-```shell
-pip install designopt
-```
-
-The standard install includes NumPy, SciPy, Matplotlib, and scikit-learn. Two
-optional feature groups are available:
-
-```shell
-pip install "designopt[io]"       # Excel workbook support via openpyxl
-pip install "designopt[colors]"   # cmocean palettes
-pip install "designopt[all]"      # every supported optional dependency
-```
-
-Install the interactive application separately:
+From `PythonPort`, install the reusable library into the active environment:
 
 ```shell
-pip install designopt-xray
+python -m pip install .
+python -m pip install ".[io]"       # Excel workbooks: OpenPyXL + hardened XML parsing
+python -m pip install ".[colors]"   # cmocean palettes
+python -m pip install ".[all]"      # every supported optional dependency
 ```
 
-`designopt-xray` depends on `designopt[io]`, so that command also installs the
-library and workbook support. From a repository checkout, install the complete
+scikit-learn is a required library dependency; it is not an extra. To add the
+interactive application from the same checkout after installing the library:
+
+```shell
+python -m pip install ./apps/designopt-xray
+```
+
+The app declares `designopt[io]>=0.1.0.dev0,<0.2`. Installing both local
+projects in one environment therefore supplies the library and workbook
+support without resolving an unrelated registry project. Install the complete
 locked development workspace with:
 
 ```shell
@@ -58,6 +60,16 @@ The name passed to `pip` is a distribution name; the name in an `import`
 statement is a Python package name. Distribution names conventionally use
 hyphens, while Python imports use identifiers and dots. Thus users install
 `designopt-xray` but run `import designopt.xray`.
+
+Read an installed distribution version from packaging metadata, not from a
+source-tree `__version__` assumption:
+
+```python
+from importlib.metadata import version
+
+library_version = version("designopt")
+app_version = version("designopt-xray")
+```
 
 There is deliberately no `designopt/__init__.py`. The top level is a PEP 420
 namespace so the separately installed X-Ray wheel can add `designopt.xray`
@@ -70,7 +82,7 @@ beside the modules supplied by the library wheel.
 - Stochastic APIs accept an explicit `numpy.random.Generator`. Where the
   argument is optional, omitting it draws a fresh unseeded generator; the only
   documented exception is
-  `designopt.surrogate.validation.cross_validation`, whose fold partition falls
+  `designopt.surrogate.validation.cross_validate`, whose fold partition falls
   back to `CROSS_VALIDATION_PARTITION_SEED` so reported metrics are reproducible.
 - Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and coercion
   helpers live in `designopt.core.arrays`; integer arrays use `numpy.int64`.

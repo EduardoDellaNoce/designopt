@@ -2,8 +2,7 @@
 
 The `designopt.sso` namespace provides box and component solution-space
 optimization, batch parameter studies, product-family design, and the Box
-X-Ray computation engine. For X-Ray specifically, see
-[Box X-Ray](xray.md).
+X-Ray computation engine. For X-Ray specifically, see [Box X-Ray](xray.md).
 
 ## Design evaluators
 
@@ -106,7 +105,38 @@ and `random_compatible_groups` for component-assignment search; and
 `genetic_assignment_metaheuristic` plus the exhaustive
 `optimize_*_product_family_exhaustive` functions for the assignment search
 itself. `all_assignment_schemes`, `restricted_assignment_schemes`, and
-`bell_number` expose the underlying combinatorics.
+`bell_number` expose the underlying combinatorics. For prefix consumption or
+large search spaces, `iter_assignment_schemes`, `iter_binary_vectors`, and
+`iter_commonality_patterns` preserve the eager APIs' deterministic ordering
+while yielding one independently owned result at a time. Their finite stream
+budgets raise before yielding an item beyond the limit; pass `None` only for a
+trusted, explicitly unbounded traversal.
+
+Common-design search reports `SearchOutcome.FEASIBLE`,
+`CERTIFIED_INFEASIBLE`, or `SEARCH_MISS` on `CommonDesignResult`. A bounded
+search miss is not proof that a common design does not exist and is never
+cached as an infeasible subset or used for monotonic superset pruning. The
+legacy `feasible` Boolean remains convenient for successful-result checks, but
+callers deciding whether to prune or stop must inspect `outcome`.
+
+Assignment enumeration and exhaustive product-family entry points default to
+reviewable 100,000-scheme/pattern work limits. A trusted caller may pass an
+explicit alternative (including the documented unlimited override), but
+should estimate the Bell-number/combinatorial workload before doing so.
+
+CSV, general workbook, and batch inputs accept a `WorkbookReadLimits` policy.
+Its defaults cap one file at 50 MiB and one worksheet at 200,000 rows, 1,024
+columns, 5,000,000 cells, and 1,000,000 characters per text cell before broad
+materialization. XLSX inputs also preflight ZIP member count, declared expanded
+bytes, per-member compression ratio, and encryption before workbook parsing.
+Callers coordinating multiple workflows may supply a shared
+`ResourceBudgetPolicy`; readers adapt it to their narrower immutable policy.
+`parse_spreadsheet_value` separately defaults to 1,000,000
+input characters, 32 levels of nesting, and 100,000 produced elements while
+remaining inert (it never calls `eval`). `CompensationEvaluator` caps its
+all-start A-space path expansion at 256 initial points by default. Treat larger
+overrides as trusted-workload configuration rather than as a way to make
+untrusted files safe.
 
 ## Visualization
 

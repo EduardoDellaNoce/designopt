@@ -15,7 +15,7 @@ shared helpers for evaluating and unwrapping predictions. `NonlinearSurrogate`
 wraps an arbitrary parametric `NonlinearModelFunction` with least-squares
 fitting; `quadratic_response` is a ready-made one.
 
-`designopt.surrogate.sklearn_models` adds scikit-learn-backed surrogates
+`designopt.surrogate.sklearn_models` provides scikit-learn-backed surrogates
 behind the same protocol: `kernel_surrogate` (kernel ridge),
 `ensemble_tree_surrogate`, `regression_tree_surrogate`,
 `neural_network_surrogate`, `cascade_forward_network_surrogate`,
@@ -28,6 +28,25 @@ families and candidate scores. Each scikit-learn factory accepts
 `parameter_space`, `search_method`, and `search_options` for grid or randomized
 cross-validation; fitted search objects and their `best_params_`/`cv_results_`
 are available through `SklearnRegressorSurrogate.fitted_models`.
+
+scikit-learn is a required dependency of the `designopt` distribution, not an
+optional extra. Imports are local to their owning factories and classifiers to
+avoid eager import cost, but a missing installation is not a supported
+capability mode and never selects a different model silently.
+
+## Fit failure and fallback policy
+
+Invalid optimizer method names and malformed options are configuration errors
+and raise before fitting. `CascadeForwardSurrogate` also raises when its
+optimizer does not converge or returns nonfinite state. `NonlinearSurrogate`
+and `GaussianProcessSurrogate` expose the explicit
+`fit_failure_action="fallback" | "error"` policy. Under `"error"`, the fit
+raises and a failed refit leaves the previously fitted model unchanged. Under
+`"fallback"`, a runtime failure in the protected fit route may use the simpler
+fallback model; optimizer non-convergence is tagged `"convergence"` and other
+caught fit failures are tagged `"numerical"`. Callers can inspect `used_fallback`,
+`fit_failures`, and `fit_failure_kinds` per output. A successful return without
+those diagnostics never implies that a failed optimizer was silently accepted.
 
 ## Classification
 
@@ -56,6 +75,32 @@ the same loop with an explicit `BayesianMeasureSelection` acquisition policy;
 `gaussian_misclassification_probability` are the built-in Bayesian
 misclassification-risk acquisition functions. `uniform_box_sampler` and
 `uniform_design_box_sampler` are the default initial-sample generators.
+
+Bayesian uncertainty and top-down histories retain selected designs,
+evaluations, acquisition data, and the final model by default. Their shared
+`ActiveLearningSnapshotPolicy` makes additional retention explicit:
+
+- `SnapshotMode.METRICS_ONLY` is the default and retains neither model
+  parameters nor pre-update models.
+- `SnapshotMode.PARAMETERS` invokes a caller-supplied
+  `parameter_snapshotter` at the configured cadence, retaining the final
+  pre-update parameter state by default.
+- `SnapshotMode.CHECKPOINTS` deep-copies models only at the configured cadence
+  and, by default, at the final iteration.
+- `SnapshotMode.FULL_MODELS` deep-copies every pre-update model. The
+  compatibility `save_models=True` switch selects this mode and takes precedence
+  over a supplied policy.
+
+The final post-update model always remains available as `result.model`, so
+`retain_final=False` only suppresses an off-cadence pre-update snapshot.
+Checkpoint and full-model snapshots support progress plotting; full histories
+can require quadratic memory for Gaussian-process training histories.
+
+For example, `ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS,
+cadence=5)` keeps pre-update models at iterations 5, 10, and so on, plus the
+last requested iteration. Parameter mode uses the same cadence rule but
+requires a `parameter_snapshotter(model)` callback returning only the bounded
+configuration or fitted state needed for later inspection.
 
 ## Top-down region-guided sampling
 

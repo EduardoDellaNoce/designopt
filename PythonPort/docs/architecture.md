@@ -1,5 +1,11 @@
 # Architecture
 
+Cross-cutting work limits use the immutable `designopt.core.ResourceBudgetPolicy`
+vocabulary. Subsystems adapt only the fields they own into narrow compatibility
+policies; there is no mutable process-wide budget. File readers and work planners
+validate the effective policy before broad allocation, and run archives can
+retain both the policy and exact work estimates as JSON evidence.
+
 ## Workspace layout
 
 The workspace root is both the reusable `designopt` distribution root and the
@@ -26,6 +32,15 @@ The library wheel contains all five reusable modules. There is deliberately no
 `designopt/__init__.py`: `designopt` is a PEP 420 namespace, allowing the
 separate app wheel to contribute `designopt.xray` without replacing or
 modifying the library installation.
+
+Artifact contents are narrower than the development workspace. The library
+wheel contains `designopt.core`, `.point`, `.surrogate`, `.sso`, and `.truss`
+plus its license metadata; its source distribution adds the library tests and
+release metadata. The app wheel contains only `designopt.xray` plus its license
+metadata; its source distribution adds the app tests and release metadata.
+`docs/`, `examples/`, local artifacts, and the other project are not
+folded into either source distribution. The pre-release package stage checks
+these allowlists and tests the exact wheel and source-distribution bytes.
 
 ## Strong internal boundaries
 

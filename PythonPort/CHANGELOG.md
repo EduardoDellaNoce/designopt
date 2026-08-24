@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+- Made common-design search outcomes explicit (`FEASIBLE`,
+  `CERTIFIED_INFEASIBLE`, and `SEARCH_MISS`) so bounded misses cannot poison
+  proof-backed pruning caches.
+- Added bounded workbook/literal/X-Ray inputs, projection preflight, safe CSV
+  text export, contained/concurrent run archives, and default work limits for
+  exhaustive family search and compensation paths. Added a shared immutable
+  resource-policy vocabulary, lazy family iterators, generic XLSX ZIP
+  preflight, transactional archive/export commits, and retained work-plan
+  evidence.
+- Made surrogate optimizer failure policy and diagnostics explicit, preserved
+  fitted state transactionally on failed refits, and made expensive
+  per-iteration active-learning model snapshots opt-in. The typed snapshot
+  policy now supports metrics-only, lightweight parameters, periodic model
+  checkpoints, and full legacy histories while preserving `save_models`.
+- Added immutable X-Ray work plans for pairs, evaluations, figures, memory,
+  export rows/bytes, plus a separate optimization plan for phase schedules,
+  evaluator rows, and retained memory; reviewed advanced overrides with
+  absolute caps; and supervisory background deadlines that discard late
+  isolated results. Arbitrary callbacks are not claimed to be forcibly killed.
+- Made local release qualification fail closed with stage timeouts and logs,
+  CPython 3.12/3.13/3.14 and dependency-edge matrices,
+  installed wheel/sdist behavior checks, source-policy/Bandit/dependency
+  security gates, performance evidence, exact artifact hashes, a CycloneDX
+  SBOM, unsigned provenance, and a separate explicit verify-before-publish
+  command. Required evidence is transaction-fresh and path/hash-bound across
+  the shared runner/publisher contract. Python 3.15+ and non-Windows hosts
+  remain outside the claimed support policy.
+- Upgraded performance qualification to paired-size v4 evidence with
+  deterministic operation counts, scaling checks, correctness references,
+  numeric tolerances, SHA-256 output checksums, measured streaming retention,
+  and conservative calibrated wall-time ceilings that affect qualification.
+- Synchronized package topology, registry availability, required versus
+  optional dependencies, source paths, public constants, coverage policy,
+  trust boundaries, support evidence, examples, and licensing language across
+  the API and user documentation.
 - Reorganized the project as a `uv` workspace with one MIT OR Apache-2.0 `designopt`
   library distribution and the independently versioned `designopt-xray` app.
 - Flattened the main library distribution to the workspace-level
@@ -9,8 +44,8 @@
 - Split common, point optimization, surrogate, solution-space, and truss code
   into strong internal `designopt.*` modules with enforced dependency
   direction while packaging and versioning them together.
-- Added `io`, `colors`, and `all` extras for optional OpenPyXL and cmocean
-  integrations.
+- Added `io`, `colors`, and `all` extras for optional OpenPyXL/defusedxml and
+  cmocean integrations.
 - Isolated the completed Matplotlib X-Ray controller as the `designopt-xray`
   application while retaining its reusable engine in `designopt.sso.xray`.
 - Made the examples an independent workspace member and moved whole-family
@@ -51,9 +86,9 @@
 - Added nine Python tutorials, vectorized benchmark functions, automated
   behavioral tests, and executable architecture/typing/license checks.
 - Added executable examples, a locked optional/development dependency graph,
-  locally executed test/quality/pre-release scripts, a 75% branch-coverage
-  gate, and isolated-package and wheel verification. The workspace intentionally
-  has no GitHub or GitLab CI configuration.
+  locally executed test/quality/pre-release scripts, a 78% combined-coverage
+  floor, a 65% branch-only floor, risk-module line ratchets, isolated-package
+  and wheel verification. The Python release workflow intentionally has no hosted CI job.
 - Completed all 50 benchmark functions and added engineering,
   quadrotor, truss-design, and consolidated point-optimization applications.
 - Added exact line-search/Pareto behavior, complete result/progress plotting,

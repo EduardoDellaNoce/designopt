@@ -18,11 +18,15 @@ problem can be imported by tests or run directly.
 - `data_to_model_to_solution_space.py` trains and cross-validates a surrogate
   from noisy data, finds a feasible seed, grows a box solution space, and
   independently validates it against the noise-free system.
+- `engineering_applications.py` collects the deterministic bead-slide,
+  2-D/5-D car-crash, ellipsoid, and hollow-sphere application models.
 - `point_optimization.py` compares local and population optimizers through the
   common `OptimizationResult` contract, then demonstrates retained
   pattern-search/SLSQP phases and a reproducible mixed-integer GA.
 - `product_family_design.py` runs the native assignment GA and continuous
   common-design optimization with reusable typed results.
+- `quadrotor_uav.py` evaluates the quadrotor sizing/performance model
+  and its physical-feasibility responses.
 - `solution_space_sphere.py` finds an empirical box solution space inside a
   sphere and demonstrates independent validation sampling.
 - `truss_analysis.py` demonstrates the engineering truss model.

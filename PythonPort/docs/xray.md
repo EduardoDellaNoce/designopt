@@ -28,19 +28,47 @@ which returns a `(XRayDomain, XRaySession)` pair. Workbook parsing handles
 comma-decimal locales and resolves theme/tint colors through a COM-free
 OpenPyXL pipeline.
 
+Every domain owns an `XRayResourceLimits` policy. Defaults cap a request at
+128 variables, 256 quantities, 512 projection pairs, 250,000 samples per
+plot, and 2,000,000 samples across one projection evaluation (including the
+corresponding evaluator rows);
+figures, estimated memory, wall time, export rows, and export bytes are also
+bounded. `XRayDomain.plan_workload()` returns an immutable `XRayWorkPlan`
+covering pairs, samples, evaluations, figures, memory, and export estimates
+before any sample array is allocated. Workbook input
+is additionally bounded by compressed and expanded bytes, archive member and
+compression-ratio limits, worksheet rows/columns/cells, and theme XML bytes.
+The ZIP preflight also rejects encryption, duplicate members, excess sheets,
+and oversized declared worksheet dimensions before OpenPyXL opens the file;
+the read-only row iterator enforces the same limits against actual content.
+Workbook option and color literals inherit the shared text, nesting, and
+element limits. `XRaySession.plan_optimization()` returns a separate immutable
+`XRayOptimizationWorkPlan` covering both phase schedules, total evaluator
+rows, the largest batch, and optimizer-owned retained/temporary memory.
+Arbitrary memory allocated inside a caller's evaluator is outside that
+ownership boundary.
+`evaluate_projections` validates the complete workload before calling the
+evaluator or allocating projection arrays. A shared `ResourceBudgetPolicy`
+can only tighten the X-Ray defaults. Raising a default requires
+`with_trusted_advanced_override`, its exact acknowledgement, and—when output
+limits rise—an explicit destination; mandatory absolute caps still apply.
+Limits cannot be disabled with `None` or an environment variable.
+
 ## Sessions and projections
 
 `XRaySession` holds the runtime state for one domain: evaluated projections,
 retained optimization results, and RNG state. `evaluate_projections(rng=...)`
 computes the configured two-variable projections (`get_plot_desired_pairs`,
-or every pairwise combination when unset) by delegating to
-`designopt.sso.plotting.evaluate_selective_projection` internally, and
+or every pairwise combination when unset) with the same sampling and
+classification contracts as the selective-projection helper, and
 `optimize(rng=...)` runs box solution-space optimization against the active
 quantities of interest to update the solution box.
 `reset_for_new_domain(domain=...)` rebinds a session to a new or edited
 domain without losing accumulated configuration. `export_npz` and
 `export_results_table` write the evaluated projections and a per-sample
 results table headlessly, without going through the GUI.
+Exports enforce exact retained row counts and conservative byte estimates
+before opening a destination, then stage and atomically replace CSV/NPZ files.
 
 ## Interactive application
 
@@ -53,6 +81,19 @@ controller.show()
 
 `create_xray_gui` builds an `XRayController` with Matplotlib sliders, buttons, checkboxes, and
 click-and-drag bound editing on each projection axes.
+Projection and optimization jobs run against isolated session snapshots on a
+single background worker. Cooperative cancellation is checked between
+projections. A supervising deadline releases the controller and permanently
+discards a late result. Arbitrary third-party evaluator code cannot be forcibly
+killed safely inside a Python thread, so a timed-out callback may continue in
+isolation until it returns; the application never commits that result and does
+not block shutdown waiting for it. The service rejects new jobs while that
+timed-out callback still owns its only worker, preventing queued jobs from
+timing out before they start.
+Accordingly, `XRayOptimizationWorkPlan.hard_deadline_enforced` is false for the
+current in-process application worker. A release policy requiring termination
+of untrusted or indefinitely blocked callbacks must fail closed until a
+separately reviewed, killable worker-process protocol exists.
 `XRayController.optimize()` and `.save(directory)` mirror the domain's
 `optimize` and export methods while additionally writing one 300 dpi PNG per
 projection axes plus the combined figure. The `designopt-xray` console
@@ -61,15 +102,25 @@ workbook, binds an importable evaluator reference, and opens the window
 directly from the command line; `--seed` makes the projection sampling
 reproducible.
 
-See `examples/xray_session.py` for a runnable workbook walkthrough of
+The evaluator reference imports and executes user-provided Python code with
+the permissions of the current process. Workbooks and evaluator modules must
+therefore come from trusted sources. Workbook parsing uses read-only OpenPyXL,
+preflights the XLSX ZIP container, and parses theme XML with `defusedxml`, but
+those defenses do not sandbox callbacks. CSV exports prefix formula-like text
+(`=`, `+`, `-`, `@`, tab, or carriage return) so spreadsheet applications do
+not execute it as a formula by default.
+
+In a full source checkout, `PythonPort/examples/xray_session.py` provides a
+runnable workbook walkthrough of
 both the headless session API and the GUI export path — running it directly
 (`uv run python examples/xray_session.py`) writes the combined projections
-figure plus one PNG per axes under `RESULTS/XRay/`.
+figure plus one PNG per axes under `RESULTS/XRay/`. The example and workbook
+are development assets and are not included in either distribution artifact.
 
 ## Known substitutions
 
-The draggable-bound hit-test uses a fixed tolerance band rather than the
-domain's `PatchRelativeWidth`/`PatchAlpha`/`PatchOptions` configuration,
-which is accepted and validated but not yet read by the GUI. Export produces
+The draggable-bound hit-test uses the domain's `PatchRelativeWidth`; arbitrary
+`PatchOptions` remain accepted for compatibility but are not all interpreted
+by the Matplotlib frontend. Export produces
 PNG images and an `.npz` archive. `export_results_table` writes the results
 table as CSV.

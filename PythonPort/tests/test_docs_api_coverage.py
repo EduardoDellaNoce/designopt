@@ -15,10 +15,62 @@ from pathlib import Path
 import pytest
 
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
-SRC_ROOTS = [
-    *sorted((PYTHON_ROOT / "packages").glob("*/src")),
-    *sorted((PYTHON_ROOT / "apps").glob("*/src")),
-]
+
+
+def _discover_source_roots(python_root: Path) -> list[Path]:
+    """Return current library and application ``src`` roots containing Python."""
+
+    candidates = [python_root / "src", *sorted((python_root / "apps").glob("*/src"))]
+    return [root for root in candidates if root.is_dir() and any(root.rglob("*.py"))]
+
+
+SRC_ROOTS = _discover_source_roots(PYTHON_ROOT)
+
+# mkdocstrings/griffe does not currently render headings for bare module
+# attributes. These public constants and PEP 695 aliases are therefore covered
+# by an explicit table in docs/api.md. This exact set is a reviewed API policy,
+# not a numeric threshold that permits arbitrary omissions.
+DOCUMENTED_PUBLIC_ATTRIBUTES = frozenset(
+    {
+        "designopt.core.arrays.BoolArray",
+        "designopt.core.arrays.FloatArray",
+        "designopt.core.arrays.IntArray",
+        "designopt.core.io.SpreadsheetValue",
+        "designopt.core.plotting.SSO_COLORS",
+        "designopt.point.workflows.SolverCallStyle",
+        "designopt.point.workflows.SolverFunction",
+        "designopt.point.workflows.SolverOptions",
+        "designopt.point.workflows.SolverResult",
+        "designopt.sso.component.SelectionCriterion",
+        "designopt.sso.family.DEFAULT_MAXIMUM_PATTERNS",
+        "designopt.sso.family.DEFAULT_MAXIMUM_SCHEMES",
+        "designopt.sso.family.GroupingSampler",
+        "designopt.sso.family.common.BoolArray",
+        "designopt.sso.family.common.DEFAULT_MAXIMUM_PATTERNS",
+        "designopt.sso.family.common.DEFAULT_MAXIMUM_SCHEMES",
+        "designopt.sso.family.common.FloatArray",
+        "designopt.sso.family.common.IntArray",
+        "designopt.sso.family.common.OrderMode",
+        "designopt.sso.family.components.GroupingSampler",
+        "designopt.sso.family.components.ScoreFunction",
+        "designopt.sso.family.search.FamilyCostFunction",
+        "designopt.sso.family.search.InequalityConstraint",
+        "designopt.sso.family.search.PatternKey",
+        "designopt.sso.family.search.ScalarObjective",
+        "designopt.sso.family.search.VariantConstraint",
+        "designopt.sso.regions.MEASURE_ESTIMATION_SEED",
+        "designopt.surrogate.gaussian_process.GaussianBasisFunction",
+        "designopt.surrogate.gaussian_process.GaussianBasisName",
+        "designopt.surrogate.gaussian_process.GaussianKernelFunction",
+        "designopt.surrogate.gaussian_process.GaussianKernelName",
+        "designopt.surrogate.models.FitFailureKind",
+        "designopt.surrogate.models.GaussianBasisFunction",
+        "designopt.surrogate.models.GaussianBasisName",
+        "designopt.surrogate.models.GaussianKernelFunction",
+        "designopt.surrogate.models.GaussianKernelName",
+        "designopt.surrogate.models.NonlinearModelFunction",
+    }
+)
 
 
 def _module_dotted_name(src_root: Path, module_path: Path) -> str:
@@ -79,6 +131,9 @@ class WorkspaceIndex:
         self.imported_by: dict[tuple[str, str], list[tuple[str, str]]] = {}
 
         known_modules = _workspace_module_names(src_roots)
+        if not known_modules:
+            raise ValueError("API coverage discovered zero Python modules under the src roots")
+        self.module_count = len(known_modules)
         for src_root in src_roots:
             for module_path in sorted(src_root.rglob("*.py")):
                 if any(
@@ -91,6 +146,9 @@ class WorkspaceIndex:
                 self._index_all(dotted, tree)
                 self._index_attributes(dotted, tree)
                 self._index_imports(dotted, module_path.stem == "__init__", tree, known_modules)
+        self.public_symbol_count = sum(len(names) for names in self.public_names.values())
+        if not self.public_symbol_count:
+            raise ValueError("API coverage discovered zero public __all__ symbols")
 
     def _index_all(self, dotted: str, tree: ast.Module) -> None:
         for node in tree.body:
@@ -188,11 +246,18 @@ class WorkspaceIndex:
 
 @pytest.fixture(scope="module")
 def workspace_index() -> WorkspaceIndex:
-    return WorkspaceIndex(SRC_ROOTS)
+    """Build and report a nonempty index of the current source layout."""
+
+    index = WorkspaceIndex(SRC_ROOTS)
+    print(
+        f"API coverage audited {index.module_count} modules and "
+        f"{index.public_symbol_count} public symbols."
+    )
+    return index
 
 
 @pytest.fixture(scope="module")
-def built_docs_text() -> str:
+def built_docs_text(tmp_path_factory: pytest.TempPathFactory) -> str:
     """Build the documentation site once and return its concatenated HTML text.
 
     A real ``mkdocs build`` is used, rather than statically parsing
@@ -201,7 +266,7 @@ def built_docs_text() -> str:
     modules) instead of what the source file merely requests.
     """
 
-    site_dir = Path.cwd() / ".pytest-tmp" / "docs-api-coverage-site"
+    site_dir = tmp_path_factory.mktemp("docs-api-coverage") / "site"
     subprocess.run(
         [sys.executable, "-m", "mkdocs", "build", "--strict", "--site-dir", str(site_dir)],
         cwd=PYTHON_ROOT,
@@ -235,26 +300,48 @@ def test_every_public_all_name_appears_in_the_built_api_reference(
     """
 
     missing: list[str] = []
-    unrenderable_attributes: list[str] = []
+    unrenderable_attributes: set[str] = set()
     for module, names in sorted(workspace_index.public_names.items()):
         for name in names:
+            qualified_name = f"{module}.{name}"
+            if not workspace_index.is_renderable(module, name):
+                unrenderable_attributes.add(qualified_name)
+                continue
             candidates = workspace_index.candidate_qualified_names(module, name)
             if any(candidate in built_docs_text for candidate in candidates):
                 continue
-            if workspace_index.is_renderable(module, name):
-                missing.append(f"{module}.{name}")
-            else:
-                unrenderable_attributes.append(f"{module}.{name}")
+            missing.append(qualified_name)
 
     assert not missing, (
         f"{len(missing)} public name(s) declared in __all__ are missing from the built "
         f"API reference (docs/api.md); add a mkdocstrings section covering their module "
         f"(or the module that re-exports them): {missing}"
     )
-    # Bare module attributes are exempt from the hard failure above (see docstring), but a
-    # regression that grows this list unexpectedly is still worth a human looking at it.
-    assert len(unrenderable_attributes) < 40, (
-        f"Unexpectedly many undocumentable module attributes ({len(unrenderable_attributes)}); "
-        f"re-check whether mkdocstrings gained support for rendering them: "
-        f"{unrenderable_attributes}"
+    assert unrenderable_attributes == DOCUMENTED_PUBLIC_ATTRIBUTES, (
+        "Bare public attributes differ from the exact reviewed documentation policy; "
+        f"actual={sorted(unrenderable_attributes)}, "
+        f"expected={sorted(DOCUMENTED_PUBLIC_ATTRIBUTES)}"
     )
+    missing_attribute_docs = sorted(
+        name for name in DOCUMENTED_PUBLIC_ATTRIBUTES if name not in built_docs_text
+    )
+    assert not missing_attribute_docs, (
+        "Public constants/type aliases are absent from the explicit docs/api.md table: "
+        f"{missing_attribute_docs}"
+    )
+
+
+def test_api_discovery_uses_current_library_and_application_roots() -> None:
+    """The scanner includes the consolidated library and separate X-Ray sources."""
+
+    relative_roots = {root.relative_to(PYTHON_ROOT).as_posix() for root in SRC_ROOTS}
+    assert relative_roots == {"src", "apps/designopt-xray/src"}
+
+
+def test_api_index_rejects_zero_discovery(tmp_path: Path) -> None:
+    """A stale or empty source-root configuration fails instead of passing vacuously."""
+
+    empty_src = tmp_path / "src"
+    empty_src.mkdir()
+    with pytest.raises(ValueError, match="zero Python modules"):
+        WorkspaceIndex([empty_src])
