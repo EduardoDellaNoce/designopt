@@ -15,7 +15,11 @@ from designopt.core.io.run_archive import (
     get_number_digits_integer,
     save_diary_files,
 )
-from designopt.core.io.workbooks import WorkbookModelData, read_workbook_model_data
+from designopt.core.io.workbooks import (
+    WorkbookModelData,
+    WorkbookReadLimits,
+    read_workbook_model_data,
+)
 
 __all__: list[str] = [
     "ConsoleLogging",
@@ -23,6 +27,7 @@ __all__: list[str] = [
     "RunArchive",
     "SpreadsheetValue",
     "WorkbookModelData",
+    "WorkbookReadLimits",
     "archive_files",
     "create_run_directory",
     "get_date_time",

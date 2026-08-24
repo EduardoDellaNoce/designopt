@@ -26,6 +26,7 @@ from designopt.core.mapping import (
     SurrogateMapping,
     SurrogateMappingOutput,
 )
+from designopt.core.resources import ResourceBudgetPolicy
 
 __all__: list[str] = [
     "BottomUpMapping",
@@ -39,6 +40,7 @@ __all__: list[str] = [
     "FixedVariableMapping",
     "MappingResult",
     "RequirementSpace",
+    "ResourceBudgetPolicy",
     "SurrogateMapping",
     "SurrogateMappingOutput",
     "deficit_to_label_score",

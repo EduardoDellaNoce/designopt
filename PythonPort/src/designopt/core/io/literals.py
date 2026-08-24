@@ -11,6 +11,8 @@ import re
 import numpy as np
 from numpy.typing import NDArray
 
+from designopt.core.resources import ResourceBudgetPolicy
+
 type SpreadsheetScalar = float | bool | str
 type SpreadsheetValue = SpreadsheetScalar | NDArray[np.float64] | list[list[object]]
 
@@ -18,13 +20,29 @@ _NUMBER_PATTERN = re.compile(r"^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eEdD][+-
 _SPECIAL_PATTERN = re.compile(r"^[+-]?(?:inf(?:inity)?|nan)$", re.IGNORECASE)
 
 
-def parse_spreadsheet_value(raw_value: object) -> SpreadsheetValue | object:
+def parse_spreadsheet_value(
+    raw_value: object,
+    *,
+    maximum_text_length: int = 1_000_000,
+    maximum_nesting_depth: int = 32,
+    maximum_elements: int = 100_000,
+    resource_policy: ResourceBudgetPolicy | None = None,
+) -> SpreadsheetValue | object:
     """Parse a safe subset of spreadsheet value literals.
 
     Parameters
     ----------
     raw_value : object
         Text, numeric scalar, Boolean, or NumPy array read from a cell.
+    maximum_text_length : int, default=1_000_000
+        Maximum number of characters accepted from one text cell.
+    maximum_nesting_depth : int, default=32
+        Maximum nested cell-array depth.
+    maximum_elements : int, default=100_000
+        Maximum scalar elements produced or accepted from one cell.
+    resource_policy : ResourceBudgetPolicy | None, optional
+        Shared policy whose string, literal-depth, and literal-element limits
+        further tighten the explicit parser limits.
 
     Returns
     -------
@@ -48,32 +66,104 @@ def parse_spreadsheet_value(raw_value: object) -> SpreadsheetValue | object:
     semicolons at top-level nesting depth.
     """
 
-    if isinstance(raw_value, (bool, int, float, np.number, np.ndarray)):
+    if resource_policy is not None:
+        if not isinstance(resource_policy, ResourceBudgetPolicy):
+            raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
+        maximum_text_length = min(maximum_text_length, resource_policy.maximum_string_length)
+        maximum_nesting_depth = min(
+            maximum_nesting_depth,
+            resource_policy.maximum_literal_depth,
+        )
+        maximum_elements = min(maximum_elements, resource_policy.maximum_literal_elements)
+    for name, value in (
+        ("maximum_text_length", maximum_text_length),
+        ("maximum_nesting_depth", maximum_nesting_depth),
+        ("maximum_elements", maximum_elements),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be a positive integer")
+        if value <= 0:
+            raise ValueError(f"{name} must be a positive integer")
+    state = [0]
+    return _parse_spreadsheet_value(
+        raw_value,
+        depth=0,
+        maximum_text_length=maximum_text_length,
+        maximum_nesting_depth=maximum_nesting_depth,
+        maximum_elements=maximum_elements,
+        state=state,
+    )
+
+
+def _parse_spreadsheet_value(
+    raw_value: object,
+    *,
+    depth: int,
+    maximum_text_length: int,
+    maximum_nesting_depth: int,
+    maximum_elements: int,
+    state: list[int],
+) -> SpreadsheetValue | object:
+    """Parse one value while sharing depth and element accounting."""
+    if depth > maximum_nesting_depth:
+        raise ValueError(
+            f"spreadsheet literal exceeds maximum nesting depth {maximum_nesting_depth}"
+        )
+    if isinstance(raw_value, np.ndarray):
+        _consume_elements(state, raw_value.size, maximum_elements)
+        return raw_value
+    if isinstance(raw_value, (bool, int, float, np.number)):
+        _consume_elements(state, 1, maximum_elements)
         return raw_value
     if not isinstance(raw_value, str):
         raise TypeError("spreadsheet value must be text, numeric, boolean, or an array")
+    if len(raw_value) > maximum_text_length:
+        raise ValueError(
+            f"spreadsheet text contains {len(raw_value):,} characters; the configured "
+            f"limit is {maximum_text_length:,}"
+        )
     text = raw_value.strip()
     if not text:
+        _consume_elements(state, 1, maximum_elements)
         return ""
     if text.casefold() == "true":
+        _consume_elements(state, 1, maximum_elements)
         return True
     if text.casefold() == "false":
+        _consume_elements(state, 1, maximum_elements)
         return False
     number = _numeric_scalar(text)
     if number is not None:
+        _consume_elements(state, 1, maximum_elements)
         return number
     if _is_quoted(text):
+        _consume_elements(state, 1, maximum_elements)
         quote = text[0]
         return text[1:-1].replace(quote * 2, quote)
     if text.startswith("[") or text.endswith("]"):
         if not (text.startswith("[") and text.endswith("]")):
             raise ValueError("numeric array literal has unmatched square brackets")
-        return _numeric_array(text[1:-1])
+        return _numeric_array(text[1:-1], state, maximum_elements)
     if text.startswith("{") or text.endswith("}"):
         if not (text.startswith("{") and text.endswith("}")):
             raise ValueError("cell array literal has unmatched curly braces")
-        return _cell_array(text[1:-1])
+        return _cell_array(
+            text[1:-1],
+            depth=depth,
+            maximum_text_length=maximum_text_length,
+            maximum_nesting_depth=maximum_nesting_depth,
+            maximum_elements=maximum_elements,
+            state=state,
+        )
+    _consume_elements(state, 1, maximum_elements)
     return raw_value
+
+
+def _consume_elements(state: list[int], count: int, maximum_elements: int) -> None:
+    """Add parsed elements to the shared budget and reject overflow."""
+    state[0] += count
+    if state[0] > maximum_elements:
+        raise ValueError(f"spreadsheet literal contains more than {maximum_elements:,} elements")
 
 
 def _numeric_scalar(text: str) -> float | None:
@@ -83,7 +173,11 @@ def _numeric_scalar(text: str) -> float | None:
     return float(re.sub("[dD]", "e", text))
 
 
-def _numeric_array(contents: str) -> NDArray[np.float64]:
+def _numeric_array(
+    contents: str,
+    state: list[int],
+    maximum_elements: int,
+) -> NDArray[np.float64]:
     """Parse the contents of a rectangular bracketed numeric matrix."""
     if not contents.strip():
         return np.empty((0, 0), dtype=np.float64)
@@ -100,6 +194,7 @@ def _numeric_array(contents: str) -> NDArray[np.float64]:
             if value is None:
                 raise ValueError(f"invalid numeric literal {token!r} in array")
             parsed.append(value)
+        _consume_elements(state, len(parsed), maximum_elements)
         if width is None:
             width = len(parsed)
         elif width != len(parsed):
@@ -108,7 +203,15 @@ def _numeric_array(contents: str) -> NDArray[np.float64]:
     return np.asarray(rows, dtype=np.float64)
 
 
-def _cell_array(contents: str) -> list[list[object]]:
+def _cell_array(
+    contents: str,
+    *,
+    depth: int,
+    maximum_text_length: int,
+    maximum_nesting_depth: int,
+    maximum_elements: int,
+    state: list[int],
+) -> list[list[object]]:
     """Recursively parse a rectangular brace-delimited cell-array body."""
     if not contents.strip():
         return []
@@ -124,7 +227,16 @@ def _cell_array(contents: str) -> list[list[object]]:
         for element in elements:
             if not element.strip():
                 raise ValueError("cell-array elements cannot be empty; use []")
-            row.append(parse_spreadsheet_value(element))
+            row.append(
+                _parse_spreadsheet_value(
+                    element,
+                    depth=depth + 1,
+                    maximum_text_length=maximum_text_length,
+                    maximum_nesting_depth=maximum_nesting_depth,
+                    maximum_elements=maximum_elements,
+                    state=state,
+                )
+            )
         rows.append(row)
     return rows
 

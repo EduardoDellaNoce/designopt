@@ -6,20 +6,35 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import importlib
+import json
 import logging
+import math
+import os
 import re
 import shutil
+import stat
 import sys
-from collections.abc import Iterable
+import threading
+import time
+import uuid
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO, TextIO
 
 import numpy as np
 
+from designopt.core.resources import ResourceBudgetPolicy
+
 _INVALID_FOLDER_CHARACTER = re.compile(r'[<>:"|?*/\\]')
 _DIAGNOSTIC_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z]\w*(?::[A-Za-z]\w*)+$")
+_STREAM_REDIRECTION_LOCK = threading.RLock()
+_STREAM_ARCHIVE_STACK: list[int] = []
+_ARCHIVE_LOCKS_GUARD = threading.Lock()
+_ARCHIVE_LOCKS: dict[Path, threading.RLock] = {}
 
 
 class _TeeTextIO:
@@ -342,6 +357,10 @@ class RunArchive:
         Logger whose records are written to ``Console Output.txt``.
     start_logging : bool, default=True
         Tee standard output/error and attach the file handler while active.
+    resource_policy : ResourceBudgetPolicy | None, optional
+        Effective resource policy recorded as run evidence on entry.
+    work_estimates : mapping of str to number, optional
+        Nonnegative pre-allocation estimates retained with the policy.
 
     Attributes
     ----------
@@ -355,32 +374,63 @@ class RunArchive:
     search_folders: tuple[Path | str, ...] = ()
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger())
     start_logging: bool = True
+    resource_policy: ResourceBudgetPolicy | None = None
+    work_estimates: Mapping[str, int | float] = field(default_factory=dict)
     path: Path | None = field(init=False, default=None)
     _handler: logging.FileHandler | None = field(init=False, default=None, repr=False)
     _console_stream: TextIO | None = field(init=False, default=None, repr=False)
     _stdout_previous: TextIO | None = field(init=False, default=None, repr=False)
     _stderr_previous: TextIO | None = field(init=False, default=None, repr=False)
+    _owns_stream_lock: bool = field(init=False, default=False, repr=False)
 
     def __enter__(self) -> RunArchive:
         """Create the run folder, archive files, and start scoped logging."""
+        resource_evidence = _resource_evidence_text(self.resource_policy, self.work_estimates)
         self.path = create_run_directory(self.root, self.folder_name)
-        if self.archive_files:
-            archive_files(self.path, self.archive_files, (self.root, *self.search_folders))
-        if self.start_logging:
-            console_path = self.path / "Console Output.txt"
-            handler = logging.FileHandler(console_path, encoding="utf-8")
-            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-            self.logger.addHandler(handler)
-            self._handler = handler
-            self._console_stream = console_path.open("a", encoding="utf-8", buffering=1)
-            self._stdout_previous = sys.stdout
-            self._stderr_previous = sys.stderr
-            sys.stdout = _TeeTextIO(sys.stdout, self._console_stream)
-            sys.stderr = _TeeTextIO(sys.stderr, self._console_stream)
+        try:
+            if self.archive_files:
+                archive_files(self.path, self.archive_files, (self.root, *self.search_folders))
+            if resource_evidence is not None:
+                evidence_path = self.path / "Resource Policy.json"
+                temporary_path = self.path / ".resource-policy.tmp"
+                temporary_path.write_text(resource_evidence, encoding="utf-8")
+                temporary_path.replace(evidence_path)
+            if self.start_logging:
+                _STREAM_REDIRECTION_LOCK.acquire()
+                self._owns_stream_lock = True
+                console_path = self.path / "Console Output.txt"
+                handler = logging.FileHandler(console_path, encoding="utf-8")
+                handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+                self.logger.addHandler(handler)
+                self._handler = handler
+                self._console_stream = console_path.open("a", encoding="utf-8", buffering=1)
+                self._stdout_previous = sys.stdout
+                self._stderr_previous = sys.stderr
+                sys.stdout = _TeeTextIO(sys.stdout, self._console_stream)
+                sys.stderr = _TeeTextIO(sys.stderr, self._console_stream)
+                _STREAM_ARCHIVE_STACK.append(id(self))
+        except BaseException:
+            self._close_logging_resources()
+            self._release_stream_lock()
+            assert self.path is not None
+            _remove_failed_run_directory(self.path)
+            self.path = None
+            raise
         return self
 
     def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
         """Restore streams and close logging resources without suppressing errors."""
+        if self._owns_stream_lock and (
+            not _STREAM_ARCHIVE_STACK or _STREAM_ARCHIVE_STACK[-1] != id(self)
+        ):
+            raise RuntimeError("RunArchive logging contexts must exit in last-in, first-out order")
+        if self._owns_stream_lock:
+            _STREAM_ARCHIVE_STACK.pop()
+        self._close_logging_resources()
+        self._release_stream_lock()
+
+    def _close_logging_resources(self) -> None:
+        """Restore streams and close resources owned by this archive."""
         if self._stdout_previous is not None:
             sys.stdout = self._stdout_previous
             self._stdout_previous = None
@@ -395,6 +445,12 @@ class RunArchive:
             self._console_stream.close()
             self._console_stream = None
 
+    def _release_stream_lock(self) -> None:
+        """Release process-wide stream ownership when held by this archive."""
+        if self._owns_stream_lock:
+            self._owns_stream_lock = False
+            _STREAM_REDIRECTION_LOCK.release()
+
 
 def save_diary_files(
     folder_name: str,
@@ -404,6 +460,8 @@ def save_diary_files(
     root: Path | str | None = None,
     start_diary: bool = True,
     logger: logging.Logger | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
+    work_estimates: Mapping[str, int | float] | None = None,
 ) -> RunArchive:
     """Create a configured scoped run archive.
 
@@ -421,6 +479,10 @@ def save_diary_files(
         Enable scoped stdout, stderr, and logger capture.
     logger : logging.Logger, optional
         Logger to attach during the context.
+    resource_policy : ResourceBudgetPolicy | None, optional
+        Effective resource limits retained in ``Resource Policy.json``.
+    work_estimates : mapping of str to number, optional
+        Nonnegative work estimates retained beside the resource limits.
 
     Returns
     -------
@@ -442,7 +504,46 @@ def save_diary_files(
         search_folders=tuple(additional_search_folders),
         logger=logging.getLogger() if logger is None else logger,
         start_logging=start_diary,
+        resource_policy=resource_policy,
+        work_estimates={} if work_estimates is None else dict(work_estimates),
     )
+
+
+def _resource_evidence_text(
+    policy: ResourceBudgetPolicy | None,
+    estimates: Mapping[str, int | float],
+) -> str | None:
+    """Validate and serialize an effective policy and its work estimates."""
+
+    if policy is not None and not isinstance(policy, ResourceBudgetPolicy):
+        raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
+    normalized_estimates: dict[str, int | float] = {}
+    for name, value in estimates.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("work estimate names must be nonempty strings")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError("work estimates must be finite nonnegative numbers")
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("work estimates must be finite nonnegative numbers")
+        normalized_estimates[name] = value
+    if policy is None and not normalized_estimates:
+        return None
+    payload = {
+        "policy": None if policy is None else dict(policy.as_mapping()),
+        "work_estimates": normalized_estimates,
+    }
+    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
+
+
+def _remove_failed_run_directory(path: Path) -> None:
+    """Remove only the newly owned run directory after failed entry."""
+
+    if not path.exists():
+        return
+    resolved = path.resolve(strict=True)
+    if resolved.parent.parent.name != "RESULTS" or not resolved.is_dir():
+        raise RuntimeError("refusing to clean a failed run directory outside RESULTS")
+    shutil.rmtree(resolved)
 
 
 def create_run_directory(root: Path | str, folder_name: str) -> Path:
@@ -471,13 +572,17 @@ def create_run_directory(root: Path | str, folder_name: str) -> Path:
         / folder_name
         / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     )
+    base.parent.mkdir(parents=True, exist_ok=True)
     candidate = base
     index = 1
-    while candidate.exists():
-        candidate = base.with_name(f"{base.name}_{index:03d}")
-        index += 1
-    candidate.mkdir(parents=True)
-    return candidate
+    while True:
+        try:
+            candidate.mkdir()
+        except FileExistsError:
+            candidate = base.with_name(f"{base.name}_{index:03d}")
+            index += 1
+        else:
+            return candidate
 
 
 def archive_files(
@@ -508,25 +613,231 @@ def archive_files(
         Destination paths for files that were found and copied.
     """
 
+    resolved_run_directory = run_directory.resolve(strict=True)
+    if not resolved_run_directory.is_dir():
+        raise ValueError("run_directory must name an existing directory")
+    with _exclusive_archive_lock(resolved_run_directory):
+        return _archive_files_transaction(
+            resolved_run_directory,
+            files,
+            search_folders,
+        )
+
+
+def _archive_files_transaction(
+    run_directory: Path,
+    files: Iterable[Path | str],
+    search_folders: Iterable[Path | str],
+) -> tuple[Path, ...]:
+    """Commit one archive update while the per-run lock is held."""
+    resolved_run_directory = run_directory.resolve(strict=True)
     archive_directory = run_directory / "Files"
-    archive_directory.mkdir(exist_ok=True)
+    _recover_interrupted_archive_transaction(run_directory, archive_directory)
+    if archive_directory.exists():
+        _reject_archive_links(archive_directory)
+        resolved_archive_directory = archive_directory.resolve(strict=True)
+        if (
+            not resolved_archive_directory.is_dir()
+            or resolved_archive_directory.parent != resolved_run_directory
+        ):
+            raise ValueError("run archive Files directory must remain inside run_directory")
     search_paths = tuple(Path(folder).resolve() for folder in search_folders)
-    copied: list[Path] = []
+    requested_sources: list[tuple[Path, Path]] = []
+    target_keys: set[str] = set()
     for file in files:
         requested = Path(file)
-        if requested.is_absolute() or ".." in requested.parts:
+        if requested.is_absolute() or requested in {Path(), Path(".")} or ".." in requested.parts:
             raise ValueError("archive file names must be relative and may not traverse parents")
-        source = next(
-            (folder / requested for folder in search_paths if (folder / requested).is_file()),
-            None,
-        )
+        source: Path | None = None
+        for folder in search_paths:
+            candidate = folder / requested
+            if not candidate.is_file():
+                continue
+            resolved_candidate = candidate.resolve(strict=True)
+            if not resolved_candidate.is_relative_to(folder):
+                raise ValueError(f"archive file {file!s} resolves outside its search folder")
+            source = resolved_candidate
+            break
         if source is None:
             logging.getLogger(__name__).warning("archive file %s was not found", file)
             continue
-        target = archive_directory / source.name
-        shutil.copy2(source, target)
-        copied.append(target)
-    return tuple(copied)
+        target_key = requested.as_posix().casefold()
+        if target_key in target_keys:
+            raise FileExistsError(f"duplicate archive destination: {requested}")
+        target_keys.add(target_key)
+        target = archive_directory / requested
+        if target.exists():
+            raise FileExistsError(f"archive destination already exists: {target}")
+        requested_sources.append((requested, source))
+
+    transaction_id = uuid.uuid4().hex
+    staging_directory = run_directory / f".Files-stage-{transaction_id}"
+    backup_directory = run_directory / f".Files-backup-{transaction_id}"
+    try:
+        if archive_directory.exists():
+            shutil.copytree(archive_directory, staging_directory, symlinks=True)
+            _reject_archive_links(staging_directory)
+        else:
+            staging_directory.mkdir()
+        resolved_staging_directory = staging_directory.resolve(strict=True)
+        if resolved_staging_directory.parent != resolved_run_directory:
+            raise ValueError("run archive staging directory must remain inside run_directory")
+        for requested, source in requested_sources:
+            target = staging_directory / requested
+            target.parent.mkdir(parents=True, exist_ok=True)
+            resolved_target_parent = target.parent.resolve(strict=True)
+            if not resolved_target_parent.is_relative_to(resolved_staging_directory):
+                raise ValueError(
+                    f"archive destination for {requested!s} resolves outside the Files folder"
+                )
+            shutil.copy2(source, target)
+
+        had_archive = archive_directory.exists()
+        if had_archive:
+            archive_directory.replace(backup_directory)
+        try:
+            staging_directory.replace(archive_directory)
+        except BaseException:
+            if had_archive and backup_directory.exists() and not archive_directory.exists():
+                backup_directory.replace(archive_directory)
+            raise
+        if backup_directory.exists():
+            try:
+                shutil.rmtree(backup_directory)
+            except OSError:
+                logging.getLogger(__name__).warning(
+                    "committed run archive but could not remove backup %s",
+                    backup_directory,
+                    exc_info=True,
+                )
+    except BaseException:
+        if staging_directory.exists():
+            shutil.rmtree(staging_directory)
+        raise
+    return tuple(archive_directory / requested for requested, _ in requested_sources)
+
+
+def _recover_interrupted_archive_transaction(
+    run_directory: Path,
+    archive_directory: Path,
+) -> None:
+    """Restore or discard internal transaction trees left by process death."""
+    transaction_pattern = re.compile(r"^\.Files-(stage|backup)-[0-9a-f]{32}$")
+    transients = tuple(
+        path for path in run_directory.iterdir() if transaction_pattern.fullmatch(path.name)
+    )
+    backups = tuple(path for path in transients if path.name.startswith(".Files-backup-"))
+    stages = tuple(path for path in transients if path.name.startswith(".Files-stage-"))
+    if len(backups) > 1:
+        raise RuntimeError("multiple interrupted run archive backups require manual recovery")
+    resolved_run_directory = run_directory.resolve(strict=True)
+    for transient in transients:
+        _reject_archive_links(transient)
+        if (
+            not transient.is_dir()
+            or transient.resolve(strict=True).parent != resolved_run_directory
+        ):
+            raise ValueError(f"invalid run archive transaction tree: {transient}")
+    if backups:
+        backup = backups[0]
+        if archive_directory.exists():
+            shutil.rmtree(backup)
+        else:
+            backup.replace(archive_directory)
+    for stage in stages:
+        shutil.rmtree(stage)
+
+
+@contextmanager
+def _exclusive_archive_lock(
+    run_directory: Path,
+    *,
+    timeout_seconds: float = 30.0,
+) -> Iterator[None]:
+    """Hold same-process and cross-process locks for one run directory."""
+    lock_path = run_directory / ".Files.lock"
+    with _ARCHIVE_LOCKS_GUARD:
+        thread_lock = _ARCHIVE_LOCKS.setdefault(lock_path, threading.RLock())
+    with thread_lock, lock_path.open("a+b") as stream:
+        _validate_archive_lock_file(lock_path, stream)
+        stream.seek(0, os.SEEK_END)
+        if stream.tell() == 0:
+            stream.write(b"\0")
+            stream.flush()
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            try:
+                _lock_one_byte(stream)
+                break
+            except OSError as error:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"timed out waiting for run archive lock {lock_path}"
+                    ) from error
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock_one_byte(stream)
+
+
+def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
+    """Require an owned regular lock file instead of a link or hard link."""
+    metadata = path.lstat()
+    descriptor_metadata = os.fstat(stream.fileno())
+    attributes = getattr(metadata, "st_file_attributes", 0)
+    if (
+        path.is_symlink()
+        or attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        or not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_nlink != 1
+        or not os.path.samestat(metadata, descriptor_metadata)
+    ):
+        raise ValueError(f"run archive lock must be an owned regular file: {path}")
+
+
+def _lock_one_byte(stream: BinaryIO) -> None:
+    """Acquire one nonblocking platform file lock byte."""
+    stream.seek(0)
+    if os.name == "nt":
+        windows_locking = importlib.import_module("msvcrt")
+        windows_locking.locking(stream.fileno(), windows_locking.LK_NBLCK, 1)
+        return
+    posix_locking = importlib.import_module("fcntl")
+    posix_locking.flock(
+        stream.fileno(),
+        posix_locking.LOCK_EX | posix_locking.LOCK_NB,
+    )
+
+
+def _unlock_one_byte(stream: BinaryIO) -> None:
+    """Release one platform file lock byte."""
+    stream.seek(0)
+    if os.name == "nt":
+        windows_locking = importlib.import_module("msvcrt")
+        windows_locking.locking(stream.fileno(), windows_locking.LK_UNLCK, 1)
+        return
+    posix_locking = importlib.import_module("fcntl")
+    posix_locking.flock(stream.fileno(), posix_locking.LOCK_UN)
+
+
+def _reject_archive_links(root: Path) -> None:
+    """Reject symlinks and Windows reparse points anywhere in an archive tree."""
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        metadata = current.lstat()
+        attributes = getattr(metadata, "st_file_attributes", 0)
+        if current.is_symlink() or attributes & getattr(
+            stat,
+            "FILE_ATTRIBUTE_REPARSE_POINT",
+            0,
+        ):
+            raise ValueError(f"run archive contains a link or reparse point: {current}")
+        if not current.is_dir():
+            continue
+        with os.scandir(current) as entries:
+            pending.extend(Path(entry.path) for entry in entries)
 
 
 def _validate_folder_name(value: str) -> None:

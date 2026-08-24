@@ -6,13 +6,19 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from pathlib import Path
+from threading import Barrier
+from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose
@@ -22,6 +28,7 @@ from designopt.core.io import (
     ConsoleLogging,
     ConsoleLoggingError,
     RunArchive,
+    archive_files,
     create_run_directory,
     get_date_time,
     get_number_digits_integer,
@@ -35,6 +42,7 @@ from designopt.core.numdiff import (
     hessian,
     signal_derivative,
 )
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.signal import (
     derivative_with_low_pass_filter,
     low_pass_filter_first_order,
@@ -50,6 +58,18 @@ class DifferentiationTests(unittest.TestCase):
         coordinates = np.linspace(-2.0, 2.0, 9)
         derivative = signal_derivative(coordinates**3, coordinates, 1, 5)
         assert_allclose(derivative, 3.0 * coordinates**2, atol=1e-12)
+
+    def test_signal_derivative_reuses_repeated_boundary_stencils(self) -> None:
+        """Long signals solve each unique finite-difference stencil only once."""
+
+        signal = np.linspace(-3.0, 3.0, 1_000) ** 3
+        with patch(
+            "designopt.core.numdiff.finite_difference_coefficients",
+            wraps=finite_difference_coefficients,
+        ) as coefficient_solver:
+            derivative = signal_derivative(signal, 0.01, 1, 7)
+        self.assertLessEqual(coefficient_solver.call_count, 7)
+        self.assertEqual(derivative.shape, signal.shape)
 
     def test_gradient_vector_outputs(self) -> None:
         def function(points: np.ndarray) -> np.ndarray:
@@ -248,6 +268,21 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             with self.subTest(literal=literal), self.assertRaises(ValueError):
                 parse_spreadsheet_value(literal)
 
+    def test_spreadsheet_literal_resource_limits(self) -> None:
+        """Cell parsing rejects excessive text, nesting, and element counts."""
+
+        with self.assertRaisesRegex(ValueError, "characters"):
+            parse_spreadsheet_value("12345", maximum_text_length=4)
+        nested = "1"
+        for _ in range(4):
+            nested = "{" + nested + "}"
+        with self.assertRaisesRegex(ValueError, "nesting depth"):
+            parse_spreadsheet_value(nested, maximum_nesting_depth=3)
+        with self.assertRaisesRegex(ValueError, "more than 3 elements"):
+            parse_spreadsheet_value("[1 2; 3 4]", maximum_elements=3)
+        with self.assertRaisesRegex(ValueError, "more than 2 elements"):
+            parse_spreadsheet_value("{1, {2, 3}}", maximum_elements=2)
+
     def test_run_archive_collision_logging_and_traversal(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -272,6 +307,273 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertIn("standard error marker", diary)
             with self.assertRaises(ValueError):
                 create_run_directory(root, "../escape")
+
+    def test_run_directory_creation_is_atomic_under_concurrency(self) -> None:
+        """Concurrent callers receive distinct directories without a check-create race."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with ThreadPoolExecutor(max_workers=8) as executor:
+                paths = tuple(executor.map(lambda _: create_run_directory(root, "case"), range(8)))
+        self.assertEqual(len(paths), len(set(paths)))
+
+    def test_run_archive_rejects_out_of_order_stream_cleanup(self) -> None:
+        """Nested logging contexts cannot close a stream still owned by another archive."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            original_stdout = sys.stdout
+            first = RunArchive("first", root=Path(temporary))
+            second = RunArchive("second", root=Path(temporary))
+            first.__enter__()
+            second.__enter__()
+            with self.assertRaisesRegex(RuntimeError, "last-in, first-out"):
+                first.__exit__(None, None, None)
+            second.__exit__(None, None, None)
+            first.__exit__(None, None, None)
+            self.assertIs(sys.stdout, original_stdout)
+
+    def test_run_archive_records_resource_evidence_and_cleans_failed_entry(self) -> None:
+        """Run evidence captures limits, while invalid estimates create no partial run."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            policy = ResourceBudgetPolicy(maximum_samples=321)
+            with RunArchive(
+                "evidence",
+                root=root,
+                start_logging=False,
+                resource_policy=policy,
+                work_estimates={"projection_samples": 123},
+            ) as archive:
+                assert archive.path is not None
+                payload = json.loads(
+                    (archive.path / "Resource Policy.json").read_text(encoding="utf-8")
+                )
+            self.assertEqual(payload["policy"]["maximum_samples"], 321)
+            self.assertEqual(payload["work_estimates"]["projection_samples"], 123)
+
+            with self.assertRaisesRegex(ValueError, "finite nonnegative"):
+                RunArchive(
+                    "invalid",
+                    root=root,
+                    start_logging=False,
+                    resource_policy=policy,
+                    work_estimates={"bad": -1},
+                ).__enter__()
+            self.assertFalse((root / "RESULTS" / "invalid").exists())
+
+    def test_archive_files_preserves_paths_and_rejects_link_escape(self) -> None:
+        """Archive copies cannot flatten collisions or follow links outside search roots."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            search = root / "search"
+            run = root / "run"
+            (search / "left").mkdir(parents=True)
+            (search / "right").mkdir()
+            run.mkdir()
+            (search / "left" / "data.txt").write_text("left", encoding="utf-8")
+            (search / "right" / "data.txt").write_text("right", encoding="utf-8")
+            copied = archive_files(
+                run,
+                ("left/data.txt", "right/data.txt"),
+                (search,),
+            )
+            self.assertEqual(
+                tuple(path.relative_to(run / "Files") for path in copied),
+                (Path("left/data.txt"), Path("right/data.txt")),
+            )
+
+            outside = root / "outside.txt"
+            outside.write_text("outside", encoding="utf-8")
+            link = search / "escape.txt"
+            try:
+                os.symlink(outside, link)
+            except OSError:
+                link.write_text("inside", encoding="utf-8")
+                real_resolve = Path.resolve
+
+                def escaped_resolve(path: Path, *args: object, **kwargs: object) -> Path:
+                    if path == link:
+                        return outside
+                    return real_resolve(path, *args, **kwargs)  # type: ignore[arg-type]
+
+                with (
+                    patch.object(Path, "resolve", escaped_resolve),
+                    self.assertRaisesRegex(ValueError, "outside its search folder"),
+                ):
+                    archive_files(run, ("escape.txt",), (search,))
+            else:
+                with self.assertRaisesRegex(ValueError, "outside its search folder"):
+                    archive_files(run, ("escape.txt",), (search,))
+
+    def test_archive_files_rolls_back_a_failed_copy_batch(self) -> None:
+        """A mid-copy failure preserves the complete prior archive atomically."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            search = root / "search"
+            run = root / "run"
+            search.mkdir()
+            (run / "Files").mkdir(parents=True)
+            (run / "Files" / "prior.txt").write_text("prior", encoding="utf-8")
+            (search / "first.txt").write_text("first", encoding="utf-8")
+            (search / "second.txt").write_text("second", encoding="utf-8")
+            copy_calls = 0
+
+            def failing_copy(source: Path, target: Path) -> None:
+                nonlocal copy_calls
+                copy_calls += 1
+                if copy_calls == 2:
+                    raise OSError("injected copy failure")
+                target.write_bytes(source.read_bytes())
+
+            with (
+                patch("designopt.core.io.run_archive.shutil.copy2", side_effect=failing_copy),
+                self.assertRaisesRegex(OSError, "injected copy failure"),
+            ):
+                archive_files(run, ("first.txt", "second.txt"), (search,))
+
+            self.assertEqual((run / "Files" / "prior.txt").read_text(encoding="utf-8"), "prior")
+            self.assertFalse((run / "Files" / "first.txt").exists())
+            self.assertFalse((run / "Files" / "second.txt").exists())
+            self.assertEqual(tuple(run.glob(".Files-*-*")), ())
+
+    def test_archive_files_recovers_a_process_interrupted_swap(self) -> None:
+        """The next locked update restores prior files after the directory-swap crash window."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            search = root / "search"
+            run = root / "run"
+            backup = run / ".Files-backup-00000000000000000000000000000001"
+            stage = run / ".Files-stage-00000000000000000000000000000001"
+            search.mkdir()
+            backup.mkdir(parents=True)
+            stage.mkdir()
+            (backup / "prior.txt").write_text("prior", encoding="utf-8")
+            (stage / "uncommitted.txt").write_text("new", encoding="utf-8")
+            (search / "added.txt").write_text("added", encoding="utf-8")
+
+            archive_files(run, ("added.txt",), (search,))
+
+            self.assertEqual((run / "Files" / "prior.txt").read_text(), "prior")
+            self.assertEqual((run / "Files" / "added.txt").read_text(), "added")
+            self.assertFalse((run / "Files" / "uncommitted.txt").exists())
+            self.assertEqual(tuple(run.glob(".Files-*-*")), ())
+
+    def test_archive_files_serializes_same_run_updates_and_rejects_existing_links(self) -> None:
+        """Concurrent additions cannot lose updates and prior linked trees fail closed."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            search = root / "search"
+            run = root / "run"
+            search.mkdir()
+            run.mkdir()
+            (search / "first.txt").write_text("first", encoding="utf-8")
+            (search / "second.txt").write_text("second", encoding="utf-8")
+            start = Barrier(2)
+
+            def _archive(name: str) -> tuple[Path, ...]:
+                """Start both same-run archive transactions together."""
+                start.wait(5)
+                return archive_files(run, (name,), (search,))
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                futures = tuple(
+                    executor.submit(_archive, name) for name in ("first.txt", "second.txt")
+                )
+                for future in futures:
+                    future.result()
+            self.assertEqual((run / "Files" / "first.txt").read_text(), "first")
+            self.assertEqual((run / "Files" / "second.txt").read_text(), "second")
+
+            outside = root / "outside.txt"
+            outside.write_text("outside", encoding="utf-8")
+            linked = run / "Files" / "linked.txt"
+            try:
+                os.symlink(outside, linked)
+            except OSError:
+                return
+            with self.assertRaisesRegex(ValueError, "link or reparse point"):
+                archive_files(run, (), (search,))
+
+    def test_archive_files_lock_serializes_cross_process_updates(self) -> None:
+        """A second process cannot enter one run transaction while its lock is held."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            search = root / "search"
+            run = root / "run"
+            search.mkdir()
+            run.mkdir()
+            (search / "data.txt").write_text("data", encoding="utf-8")
+            holder_script = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "from designopt.core.io.run_archive import _exclusive_archive_lock\n"
+                "with _exclusive_archive_lock(Path(sys.argv[1])):\n"
+                "    print('locked', flush=True)\n"
+                "    sys.stdin.readline()\n"
+            )
+            contender_script = (
+                "import sys\n"
+                "from pathlib import Path\n"
+                "from designopt.core.io import archive_files\n"
+                "print('attempting', flush=True)\n"
+                "archive_files(Path(sys.argv[1]), ('data.txt',), (Path(sys.argv[2]),))\n"
+                "print('committed', flush=True)\n"
+            )
+            holder = subprocess.Popen(
+                [sys.executable, "-c", holder_script, str(run)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            contender: subprocess.Popen[str] | None = None
+            try:
+                assert holder.stdout is not None
+                self.assertEqual(holder.stdout.readline().strip(), "locked")
+                contender = subprocess.Popen(
+                    [sys.executable, "-c", contender_script, str(run), str(search)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                assert contender.stdout is not None
+                self.assertEqual(contender.stdout.readline().strip(), "attempting")
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    contender.wait(timeout=0.25)
+            finally:
+                if holder.stdin is not None:
+                    holder.stdin.write("\n")
+                    holder.stdin.flush()
+                holder.wait(timeout=5)
+            assert contender is not None
+            self.assertEqual(contender.wait(timeout=5), 0)
+            assert contender.stdout is not None
+            self.assertEqual(contender.stdout.readline().strip(), "committed")
+            self.assertEqual((run / "Files" / "data.txt").read_text(), "data")
+
+    def test_archive_files_rejects_a_linked_lock_file(self) -> None:
+        """The synchronization file cannot redirect locking outside the run tree."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run = root / "run"
+            search = root / "search"
+            run.mkdir()
+            search.mkdir()
+            outside = root / "outside.lock"
+            outside.write_bytes(b"x")
+            try:
+                os.symlink(outside, run / ".Files.lock")
+            except OSError:
+                return
+            with self.assertRaisesRegex(ValueError, "owned regular file"):
+                archive_files(run, (), (search,))
 
     def test_logging_compatibility_helpers(self) -> None:
         """Timestamp, digit, logger, and diary facades preserve their contracts."""
