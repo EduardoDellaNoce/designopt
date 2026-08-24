@@ -7,7 +7,7 @@ name = "designopt"
 version = "0.1.0.dev0"
 description = "Engineering optimization algorithms and applications"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.15"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
@@ -15,32 +15,59 @@ dependencies = [
     "matplotlib>=3.8,<4",
     "numpy>=1.26,<3",
     "scikit-learn>=1.4,<2",
-    "scipy>=1.11,<2",
+    "scipy>=1.11.4,<2",
 ]
 
+[project.urls]
+Homepage = "https://github.com/EduardoDellaNoce/designopt"
+Repository = "https://github.com/EduardoDellaNoce/designopt.git"
+Documentation = "https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort/docs"
+Changelog = "https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/CHANGELOG.md"
+Issues = "https://github.com/EduardoDellaNoce/designopt/issues"
+Security = "https://github.com/EduardoDellaNoce/designopt/issues"
+
 [project.optional-dependencies]
-io = ["openpyxl>=3.1,<4"]
+io = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1"]
 colors = ["cmocean>=4,<5"]
-all = ["openpyxl>=3.1,<4", "cmocean>=4,<5"]
+all = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1", "cmocean>=4,<5"]
 
 [dependency-groups]
+build = ["hatchling>=1.27,<2"]
 dev = [
+    "bandit>=1.8,<2",
     "build>=1.2,<2",
     "import-linter>=2.1,<3",
     "mypy>=1.11,<2",
     "nox>=2025.2.9",
     "packaging>=24,<27",
-    "pytest>=8,<9",
+    "pip-audit>=2.9,<3",
+    "pytest>=9.0.3,<10",
     "pytest-cov>=5,<7",
     "ruff>=0.6,<1",
 ]
 docs = [
     "mkdocs-material>=9.5,<10",
     "mkdocstrings[python]>=0.27,<1",
+    "ruff>=0.6,<1",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/designopt"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/designopt",
+    "/tests",
+    "/README.md",
+    "/LICENSE-MIT", "/LICENSE-APACHE",
+    "/NOTICE",
+    "/CHANGELOG.md",
+    "/CITATION.cff",
+    "/CONTRIBUTING.md",
+    "/SECURITY.md",
+    "/pyproject.toml",
+]
+exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]
 
 [tool.uv.workspace]
 members = ["apps/*", "examples"]
@@ -77,6 +104,24 @@ skip_covered = true
 # Measured on the full suite: 80.5% combined, 66.6% branch-only.
 branch_fail_under = 65.0
 
+[tool.designopt.coverage.module_line_fail_under]
+"src/designopt/core/validation.py" = 45.0
+"src/designopt/core/functions.py" = 55.0
+"src/designopt/core/arrays.py" = 85.0
+"src/designopt/core/geometry/convex_hull.py" = 70.0
+"src/designopt/core/io/run_archive.py" = 75.0
+"src/designopt/core/io/workbooks.py" = 70.0
+"src/designopt/core/resources.py" = 70.0
+"src/designopt/core/plotting/colors.py" = 65.0
+"src/designopt/point/plotting/animation.py" = 65.0
+"src/designopt/sso/_xray_domain.py" = 75.0
+"src/designopt/sso/_xray_export.py" = 80.0
+"src/designopt/sso/_xray_runtime.py" = 85.0
+"src/designopt/sso/_xray_types.py" = 75.0
+"src/designopt/surrogate/gaussian_process.py" = 78.0
+"src/designopt/surrogate/nonlinear_models.py" = 68.0
+"apps/designopt-xray/src/designopt/xray/_jobs.py" = 80.0
+
 [tool.mypy]
 python_version = "3.12"
 strict = true
@@ -94,9 +139,12 @@ files = [
     "examples/tutorials/*.py",
     "noxfile.py",
     "prepare_release.py",
+    "publish_qualified_artifacts.py",
     "run_all_tests.py",
     "run_local_quality_checks.py",
+    "run_performance_checks.py",
     "run_pre_release_checks.py",
+    "run_security_checks.py",
 ]
 exclude = ["^dist/", "^site/", "^\\.nox/", "^\\.pytest-tmp/"]
 
@@ -109,6 +157,7 @@ disable_error_code = ["no-any-return"]
 # Third-party runtime dependencies that ship no inline types and no stub
 # package on PyPI (or whose stub package this workspace does not depend on).
 module = [
+    "defusedxml.*",
     "scipy.*",
     "sklearn.*",
     "openpyxl.*",

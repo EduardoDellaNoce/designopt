@@ -7,23 +7,87 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
 import re
+import signal
 import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from types import MappingProxyType
+from typing import TextIO, cast
 
 from packaging.version import InvalidVersion, Version
 
 PYTHON_ROOT = Path(__file__).resolve().parent
 DEFAULT_ARTIFACT_ROOT = PYTHON_ROOT / "artifacts" / "pre-release"
+QUALIFICATION_POLICY_VERSION = "3"
+RELEASE_QUALIFICATION_MODE = "release"
+DIAGNOSTIC_MODE = "diagnostic"
+REQUIRED_STAGE_IDS: tuple[str, ...] = (
+    "metadata",
+    "lock",
+    "ruff-check",
+    "ruff-format",
+    "mypy",
+    "import-contracts",
+    "release-tool-coverage",
+    "security",
+    "docs",
+    "isolated-tests",
+    "python-matrix",
+    "dependency-range",
+    "performance-budgets",
+    "artifacts",
+    "tests-coverage",
+)
+REQUIRED_STAGE_PRIMARY_OUTPUTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        **{stage_id: () for stage_id in REQUIRED_STAGE_IDS},
+        "release-tool-coverage": ("release-tools-coverage.xml",),
+        "performance-budgets": (
+            "performance/performance.html",
+            "performance/performance.json",
+        ),
+        "artifacts": ("distributions/*.whl", "distributions/*.tar.gz"),
+        "tests-coverage": ("coverage.xml", "test-results.xml"),
+    }
+)
+SAFE_STAGE_ENVIRONMENT_KEYS = frozenset(
+    {
+        "CI",
+        "DESIGNOPT_CLEAN_EXPORT_COMMIT",
+        "DESIGNOPT_RELEASE_COVERAGE_XML",
+        "MPLBACKEND",
+        "NO_COLOR",
+        "PYTHONHASHSEED",
+        "PYTHONUTF8",
+        "UV_OFFLINE",
+        "VIRTUAL_ENV",
+    }
+)
+UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
+    {
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "UV_ACTIVE",
+        "UV_NO_PROJECT",
+        "UV_NO_SYNC",
+        "UV_PROJECT",
+        "UV_PROJECT_ENVIRONMENT",
+        "UV_WORKING_DIRECTORY",
+    }
+)
+
+type _EvidenceFingerprint = tuple[int, int, int, str]
 
 # Require the release metadata files of each Python distribution.
 REQUIRED_METADATA_FILES: tuple[str, ...] = (
@@ -45,8 +109,30 @@ class _StageResult:
     name: str
     command: tuple[str, ...]
     duration_seconds: float
-    return_code: int
+    return_code: int | None
     error: str | None = None
+    stage_id: str = ""
+    required: bool = True
+    status: str = "passed"
+    log_file: str | None = None
+    timeout_seconds: int | None = None
+    log_tail: tuple[str, ...] = ()
+    started_at: str | None = None
+    finished_at: str | None = None
+    declared_outputs: tuple[str, ...] = ()
+    environment: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _StageDefinition:
+    """Stable manifest entry for one local qualification stage."""
+
+    stage_id: str
+    name: str
+    command: tuple[str, ...]
+    required: bool = True
+    timeout_seconds: int = 1_800
+    declared_outputs: tuple[str, ...] = ()
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -73,7 +159,10 @@ def _parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="NAME",
-        help="Skip a stage by its printed name. Repeatable.",
+        help=(
+            "Skip a stage by its printed name. Repeatable. Any skipped stage makes "
+            "the report diagnostic rather than release-qualified."
+        ),
     )
     parser.add_argument(
         "--fail-on-skips",
@@ -223,35 +312,210 @@ def _console_script(name: str) -> str:
     return str(candidate) if candidate.is_file() else name
 
 
+def _locked_environment_command() -> tuple[str, ...]:
+    """Return the authoritative active-environment lock consistency check.
+
+    ``uv sync --check`` is read-only: it fails when either project metadata
+    would change ``uv.lock`` or the selected environment is not synchronized.
+    The explicit project and active-environment selections prevent an ambient
+    uv setting from redirecting the check away from the interpreter used by
+    the later direct stages.
+    """
+
+    return (
+        _console_script("uv"),
+        "sync",
+        "--project",
+        str(PYTHON_ROOT),
+        "--locked",
+        "--check",
+        "--active",
+        "--all-packages",
+        "--group",
+        "dev",
+        "--group",
+        "docs",
+    )
+
+
+def _qualification_environment(
+    artifact_root: Path,
+    source: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Bind qualification subprocesses to one sanitized active environment.
+
+    Parameters
+    ----------
+    artifact_root : pathlib.Path
+        Root receiving private caches and release evidence.
+    source : mapping of str to str or None, optional
+        Ambient environment to copy. ``None`` uses :data:`os.environ`.
+
+    Returns
+    -------
+    dict of str to str
+        Subprocess environment whose virtual-environment identity matches
+        :data:`sys.prefix` and whose project/interpreter redirectors have been
+        removed.
+    """
+
+    environment = dict(os.environ if source is None else source)
+    for key in UNTRUSTED_STAGE_ENVIRONMENT_KEYS:
+        environment.pop(key, None)
+    environment["VIRTUAL_ENV"] = str(Path(sys.prefix).resolve())
+    environment["PYTHONNOUSERSITE"] = "1"
+    environment.setdefault("UV_CACHE_DIR", str(artifact_root / ".uv-cache"))
+    environment.setdefault("PIP_CACHE_DIR", str(artifact_root / ".pip-cache"))
+    environment.setdefault("MPLCONFIGDIR", str(artifact_root / ".mplconfig"))
+    environment.setdefault("MPLBACKEND", "Agg")
+    environment["DESIGNOPT_ARTIFACT_DIR"] = str(artifact_root / "distributions")
+    environment["DESIGNOPT_RELEASE_COVERAGE_XML"] = str(
+        artifact_root / "release-tools-coverage.xml"
+    )
+    return environment
+
+
+def _safe_stage_environment(environment: dict[str, str]) -> dict[str, str]:
+    """Return only explicitly non-secret environment fields for evidence."""
+
+    return {
+        key: environment[key] for key in sorted(SAFE_STAGE_ENVIRONMENT_KEYS) if key in environment
+    }
+
+
 def _run_stage(
     name: str,
     command: tuple[str, ...],
     environment: dict[str, str],
+    *,
+    timeout_seconds: int,
+    log_file: Path,
+    declared_outputs: tuple[str, ...] = (),
 ) -> _StageResult:
-    """Run one gate stage without a shell and retain its diagnostic status."""
+    """Run one bounded gate stage and retain its complete log and concise tail."""
 
     print(f"\n--- {name} ---", flush=True)
     started = time.perf_counter()
+    started_at = _timestamp()
+    log_file.parent.mkdir(parents=True, exist_ok=True)
     try:
-        completed = subprocess.run(
-            command,
-            cwd=PYTHON_ROOT,
-            check=False,
-            env=environment,
-        )
-        return_code = completed.returncode
+        with log_file.open("w", encoding="utf-8", errors="replace") as log_stream:
+            process = _start_stage_process(command, environment, log_stream)
+            try:
+                return_code = process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                _terminate_process_tree(process)
+                raise
+            except BaseException:
+                _terminate_process_tree(process)
+                raise
         error = None
+        status = "passed" if return_code == 0 else "failed"
+    except subprocess.TimeoutExpired:
+        return_code = 124
+        error = f"stage exceeded its {timeout_seconds}-second timeout"
+        status = "timed_out"
+        print(error, file=sys.stderr, flush=True)
     except OSError as exception:
         return_code = 127
         error = str(exception)
+        status = "failed"
         print(error, file=sys.stderr, flush=True)
+    log_tail = () if status == "passed" else _read_log_tail(log_file)
+    if log_tail:
+        print("--- log tail ---", file=sys.stderr, flush=True)
+        print("\n".join(log_tail), file=sys.stderr, flush=True)
+    finished_at = _timestamp()
     return _StageResult(
         name=name,
         command=command,
         duration_seconds=round(time.perf_counter() - started, 3),
         return_code=return_code,
         error=error,
+        status=status,
+        log_file=str(log_file),
+        timeout_seconds=timeout_seconds,
+        log_tail=log_tail,
+        started_at=started_at,
+        finished_at=finished_at,
+        declared_outputs=declared_outputs,
+        environment=_safe_stage_environment(environment),
     )
+
+
+def _start_stage_process(
+    command: tuple[str, ...],
+    environment: dict[str, str],
+    log_stream: TextIO,
+) -> subprocess.Popen[str]:
+    """Start one stage in a process group that can be cancelled as a unit."""
+
+    creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
+    return subprocess.Popen(
+        command,
+        cwd=PYTHON_ROOT,
+        env=environment,
+        stdout=log_stream,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=os.name != "nt",
+        creationflags=creation_flags,
+    )
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    """Terminate one timed-out or cancelled stage and its descendants."""
+
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ("taskkill", "/PID", str(process.pid), "/T", "/F"),
+                check=False,
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            process.kill()
+    else:
+        try:
+            _signal_process_group(process.pid, int(signal.SIGTERM))
+        except ProcessLookupError:
+            return
+        except OSError:
+            process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            process.kill()
+        else:
+            try:
+                force_signal = int(getattr(signal, "SIGKILL", signal.SIGTERM))
+                _signal_process_group(process.pid, force_signal)
+            except ProcessLookupError:
+                return
+            except OSError:
+                process.kill()
+        process.wait(timeout=5)
+
+
+def _signal_process_group(process_id: int, signal_number: int) -> None:
+    """Send a signal to a POSIX process group without Windows-only type errors."""
+
+    kill_process_group = cast(Callable[[int, int], None], vars(os)["killpg"])
+    kill_process_group(process_id, signal_number)
+
+
+def _read_log_tail(log_file: Path, maximum_lines: int = 20) -> tuple[str, ...]:
+    """Return the final nonempty lines from a retained stage log."""
+
+    try:
+        lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ()
+    return tuple(lines[-maximum_lines:])
 
 
 def _timestamp() -> str:
@@ -260,27 +524,454 @@ def _timestamp() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _sha256(path: Path) -> str:
+    """Return the hexadecimal SHA-256 digest of one evidence file."""
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _repository_identity() -> dict[str, str | bool | None]:
+    """Capture the source commit and dirty state without trusting global Git config."""
+
+    repository_root = PYTHON_ROOT.parent
+
+    def git(*arguments: str) -> subprocess.CompletedProcess[str]:
+        """Run one read-only Git identity query against the repository root.
+
+        Parameters
+        ----------
+        *arguments : str
+            Git subcommand and arguments to execute.
+
+        Returns
+        -------
+        subprocess.CompletedProcess[str]
+            Completed query with captured text output.
+        """
+
+        return subprocess.run(
+            (
+                "git",
+                "-c",
+                f"safe.directory={repository_root.as_posix()}",
+                *arguments,
+            ),
+            cwd=repository_root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    try:
+        commit_result = git("rev-parse", "HEAD")
+        status_result = git("status", "--porcelain", "--untracked-files=all")
+    except OSError as error:
+        return {"commit": None, "dirty": True, "error": str(error)}
+    if commit_result.returncode != 0 or status_result.returncode != 0:
+        diagnostic = (commit_result.stderr or status_result.stderr).strip()
+        return {
+            "commit": None,
+            "dirty": True,
+            "error": diagnostic or "Git identity failed",
+        }
+    return {
+        "commit": commit_result.stdout.strip(),
+        "dirty": bool(status_result.stdout.strip()),
+        "error": None,
+    }
+
+
+def _tool_versions() -> dict[str, str | None]:
+    """Return installed qualification tool and numerical dependency versions."""
+
+    result: dict[str, str | None] = {}
+    for distribution in (
+        "hatchling",
+        "mypy",
+        "nox",
+        "numpy",
+        "pytest",
+        "ruff",
+        "scikit-learn",
+        "scipy",
+        "uv",
+    ):
+        try:
+            result[distribution] = version(distribution)
+        except PackageNotFoundError:
+            result[distribution] = None
+    return result
+
+
+def _write_sbom(sbom_file: Path) -> None:
+    """Write a deterministic CycloneDX inventory from the checked uv lock."""
+
+    lock_file = PYTHON_ROOT / "uv.lock"
+    lock_data = tomllib.loads(lock_file.read_text(encoding="utf-8"))
+    lock_digest = _sha256(lock_file)
+    serial = (
+        f"{lock_digest[:8]}-{lock_digest[8:12]}-{lock_digest[12:16]}-"
+        f"{lock_digest[16:20]}-{lock_digest[20:32]}"
+    )
+    components: list[dict[str, str]] = []
+    for package in lock_data.get("package", []):
+        if not isinstance(package, dict):
+            continue
+        name = package.get("name")
+        version = package.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            continue
+        components.append(
+            {
+                "type": "library",
+                "name": name,
+                "version": version,
+                "purl": f"pkg:pypi/{name}@{version}",
+            }
+        )
+    payload = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "serialNumber": f"urn:uuid:{serial}",
+        "version": 1,
+        "metadata": {
+            "component": {"type": "application", "name": "designopt-workspace"},
+            "properties": [
+                {"name": "designopt:uv-lock-sha256", "value": lock_digest},
+            ],
+        },
+        "components": sorted(components, key=lambda item: (item["name"], item["version"])),
+    }
+    sbom_file.parent.mkdir(parents=True, exist_ok=True)
+    sbom_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _write_provenance(
+    provenance_file: Path,
+    *,
+    repository: dict[str, str | bool | None],
+    stages: Sequence[_StageResult],
+    artifacts: Sequence[dict[str, str | int]],
+    finished_at: str | None,
+) -> None:
+    """Bind source, invocation, report, and retained artifacts in one statement."""
+
+    payload = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "subject": [
+            {"name": str(item["file"]), "digest": {"sha256": str(item["sha256"])}}
+            for item in artifacts
+        ],
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://designopt.dev/local-qualification/v1",
+                "externalParameters": {
+                    "policyVersion": QUALIFICATION_POLICY_VERSION,
+                    "stages": [
+                        {
+                            "id": stage.stage_id,
+                            "command": list(stage.command),
+                            "status": stage.status,
+                            "startedOn": stage.started_at,
+                            "finishedOn": stage.finished_at,
+                            "declaredOutputs": list(stage.declared_outputs),
+                        }
+                        for stage in stages
+                    ],
+                },
+                "resolvedDependencies": [
+                    {
+                        "uri": "git+local",
+                        "digest": {"gitCommit": repository.get("commit")},
+                    },
+                    {
+                        "uri": "uv.lock",
+                        "digest": {"sha256": _sha256(PYTHON_ROOT / "uv.lock")},
+                    },
+                ],
+            },
+            "runDetails": {
+                "builder": {"id": "designopt-local-pre-release"},
+                "metadata": {
+                    "finishedOn": finished_at,
+                    "sourceDirty": repository.get("dirty"),
+                    "qualificationPolicyVersion": QUALIFICATION_POLICY_VERSION,
+                },
+            },
+        },
+    }
+    provenance_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def _retained_evidence_inventory(
+    report_root: Path,
+    stages: Sequence[_StageResult],
+) -> list[dict[str, str | int]]:
+    """Return hashes and sizes for logs and primary qualification evidence."""
+
+    candidates = {
+        report_root / "coverage.xml",
+        report_root / "performance" / "performance.html",
+        report_root / "performance" / "performance.json",
+        report_root / "test-results.xml",
+    }
+    for stage in stages:
+        if stage.log_file is not None:
+            candidates.add(Path(stage.log_file))
+        for declared in stage.declared_outputs:
+            if declared.startswith("distributions/"):
+                continue
+            if any(character in declared for character in "*?["):
+                candidates.update(report_root.glob(declared))
+            else:
+                candidates.add(report_root / declared)
+    inventory: list[dict[str, str | int]] = []
+    root = report_root.resolve()
+    for candidate in sorted(candidates):
+        path = candidate.resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            continue
+        inventory.append(
+            {
+                "file": path.relative_to(root).as_posix(),
+                "sha256": _sha256(path),
+                "size": path.stat().st_size,
+            }
+        )
+    return inventory
+
+
+def _evidence_fingerprint(path: Path) -> _EvidenceFingerprint:
+    """Return a content and filesystem-identity fingerprint for one evidence file."""
+
+    metadata = path.stat()
+    return (
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+        _sha256(path),
+    )
+
+
+def _declared_evidence_paths(
+    report_root: Path,
+    stages: Sequence[_StageResult],
+) -> tuple[Path, ...]:
+    """Return existing files named by stage logs and declared-output patterns."""
+
+    candidates: set[Path] = set()
+    for stage in stages:
+        if stage.log_file is not None:
+            candidates.add(Path(stage.log_file))
+        for declared in stage.declared_outputs:
+            if any(character in declared for character in "*?["):
+                candidates.update(path for path in report_root.glob(declared) if path.is_file())
+            else:
+                candidate = report_root / declared
+                if candidate.is_file():
+                    candidates.add(candidate)
+    return tuple(sorted(candidates))
+
+
+def _evidence_snapshot(
+    report_root: Path,
+    stages: Sequence[_StageResult],
+) -> dict[str, _EvidenceFingerprint]:
+    """Fingerprint pre-existing declared evidence before a qualification transaction."""
+
+    root = report_root.resolve()
+    snapshot: dict[str, _EvidenceFingerprint] = {}
+    for candidate in _declared_evidence_paths(report_root, stages):
+        try:
+            resolved = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if not resolved.is_relative_to(root):
+            continue
+        snapshot[resolved.relative_to(root).as_posix()] = _evidence_fingerprint(resolved)
+    return snapshot
+
+
+def _is_fresh_evidence(
+    report_root: Path,
+    path: Path,
+    baseline: Mapping[str, _EvidenceFingerprint],
+) -> bool:
+    """Return whether *path* is contained and new or changed since *baseline*."""
+
+    root = report_root.resolve()
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    if not resolved.is_file() or not resolved.is_relative_to(root):
+        return False
+    name = resolved.relative_to(root).as_posix()
+    return baseline.get(name) != _evidence_fingerprint(resolved)
+
+
+def _required_evidence_is_complete(
+    report_root: Path,
+    stages: Sequence[_StageResult],
+    evidence_baseline: Mapping[str, _EvidenceFingerprint],
+) -> bool:
+    """Return whether every required output is contained and fresh for this run."""
+
+    for stage in stages:
+        if stage.required:
+            if stage.log_file is None:
+                return False
+            expected_log = report_root / "logs" / f"{stage.stage_id}.log"
+            expected_outputs = (
+                f"logs/{stage.stage_id}.log",
+                *REQUIRED_STAGE_PRIMARY_OUTPUTS.get(stage.stage_id, ()),
+            )
+            if (
+                stage.stage_id not in REQUIRED_STAGE_PRIMARY_OUTPUTS
+                or stage.declared_outputs != expected_outputs
+            ):
+                return False
+            try:
+                if Path(stage.log_file).resolve(strict=True) != expected_log.resolve(strict=True):
+                    return False
+            except (OSError, RuntimeError):
+                return False
+            if not _is_fresh_evidence(
+                report_root,
+                Path(stage.log_file),
+                evidence_baseline,
+            ):
+                return False
+            for declared in stage.declared_outputs:
+                if any(character in declared for character in "*?["):
+                    matches = tuple(path for path in report_root.glob(declared) if path.is_file())
+                    if not matches or not all(
+                        _is_fresh_evidence(report_root, path, evidence_baseline) for path in matches
+                    ):
+                        return False
+                else:
+                    if not _is_fresh_evidence(
+                        report_root,
+                        report_root / declared,
+                        evidence_baseline,
+                    ):
+                        return False
+    return True
+
+
+def _fresh_required_evidence_files(
+    report_root: Path,
+    stages: Sequence[_StageResult],
+    evidence_baseline: Mapping[str, _EvidenceFingerprint],
+) -> list[str]:
+    """Return required file names proven fresh against the transaction baseline."""
+
+    root = report_root.resolve()
+    fresh: set[str] = set()
+    for stage in stages:
+        if not stage.required:
+            continue
+        candidates: list[Path] = []
+        if stage.log_file is not None:
+            candidates.append(Path(stage.log_file))
+        for declared in stage.declared_outputs:
+            if any(character in declared for character in "*?["):
+                candidates.extend(path for path in report_root.glob(declared) if path.is_file())
+            else:
+                candidates.append(report_root / declared)
+        for candidate in candidates:
+            if not _is_fresh_evidence(report_root, candidate, evidence_baseline):
+                continue
+            resolved = candidate.resolve(strict=True)
+            fresh.add(resolved.relative_to(root).as_posix())
+    return sorted(fresh)
+
+
 def _write_report(
     report_file: Path,
     *,
     started_at: str,
     finished_at: str | None,
-    passed: bool,
+    mode: str,
     stages: Sequence[_StageResult],
+    evidence_baseline: Mapping[str, _EvidenceFingerprint],
 ) -> None:
-    """Persist the current environment and stage outcomes as readable JSON."""
+    """Persist stage evidence, deriving qualification from the complete manifest."""
+
+    artifacts = _artifact_inventory(report_file.parent / "distributions")
+    repository = _repository_identity()
+    sbom_file = report_file.parent / "qualification-sbom.cdx.json"
+    provenance_file = report_file.parent / "qualification-provenance.intoto.json"
+    _write_sbom(sbom_file)
+    retained_evidence = _retained_evidence_inventory(report_file.parent, stages)
+    fresh_required_files = _fresh_required_evidence_files(
+        report_file.parent,
+        stages,
+        evidence_baseline,
+    )
+    required_evidence_is_fresh = _required_evidence_is_complete(
+        report_file.parent,
+        stages,
+        evidence_baseline,
+    )
+    release_qualified = (
+        _is_release_qualified(mode, stages, artifacts)
+        and repository.get("commit") is not None
+        and repository.get("dirty") is False
+        and required_evidence_is_fresh
+    )
+    diagnostic_succeeded = bool(
+        stages
+        and all(stage.status in {"passed", "skipped"} for stage in stages)
+        and any(stage.status == "passed" for stage in stages)
+    )
+    _write_provenance(
+        provenance_file,
+        repository=repository,
+        stages=stages,
+        artifacts=artifacts,
+        finished_at=finished_at,
+    )
 
     payload = {
+        "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
+        "mode": mode,
         "started_at": started_at,
         "finished_at": finished_at,
-        "passed": passed,
+        "passed": release_qualified,
+        "release_qualified": release_qualified,
+        "diagnostic_succeeded": diagnostic_succeeded,
         "environment": {
             "python": sys.version,
             "python_executable": sys.executable,
             "platform": platform.platform(),
             "workspace": str(PYTHON_ROOT),
+            "source": repository,
+            "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock"),
+            "tools": _tool_versions(),
         },
         "stages": [asdict(stage) for stage in stages],
+        "artifacts": artifacts,
+        "evidence": {
+            "sbom": {
+                "file": sbom_file.name,
+                "sha256": _sha256(sbom_file),
+                "size": sbom_file.stat().st_size,
+            },
+            "provenance": {
+                "file": provenance_file.name,
+                "sha256": _sha256(provenance_file),
+                "size": provenance_file.stat().st_size,
+            },
+            "retained_files": retained_evidence,
+            "qualification_transaction": {
+                "all_required_outputs_fresh": required_evidence_is_fresh,
+                "baseline_file_count": len(evidence_baseline),
+                "fresh_files": fresh_required_files,
+            },
+            "review_attestation": "required outside this unsigned local statement",
+        },
     }
     report_file.parent.mkdir(parents=True, exist_ok=True)
     report_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -300,12 +991,59 @@ def _nox_command(nox_environment_root: Path, session: str) -> tuple[str, ...]:
     )
 
 
+def _artifact_inventory(distribution_root: Path) -> list[dict[str, str | int]]:
+    """Return hashes for retained publishable archives below ``distribution_root``."""
+
+    if not distribution_root.is_dir():
+        return []
+    inventory: list[dict[str, str | int]] = []
+    for path in sorted(distribution_root.iterdir()):
+        if not path.is_file() or not (path.name.endswith(".whl") or path.name.endswith(".tar.gz")):
+            continue
+        inventory.append(
+            {
+                "file": path.name,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "size": path.stat().st_size,
+            }
+        )
+    return inventory
+
+
+def _is_release_qualified(
+    mode: str,
+    stages: Sequence[_StageResult],
+    artifacts: Sequence[dict[str, str | int]],
+) -> bool:
+    """Return whether all mandatory stages and exact publishable archives passed."""
+
+    required_stages = tuple(stage for stage in stages if stage.required)
+    if (
+        mode != RELEASE_QUALIFICATION_MODE
+        or tuple(stage.stage_id for stage in required_stages) != REQUIRED_STAGE_IDS
+    ):
+        return False
+    if any(stage.status != "passed" for stage in required_stages):
+        return False
+    filenames = {str(artifact["file"]) for artifact in artifacts}
+    expected_kinds = (
+        ("designopt-", ".whl"),
+        ("designopt-", ".tar.gz"),
+        ("designopt_xray-", ".whl"),
+        ("designopt_xray-", ".tar.gz"),
+    )
+    return len(filenames) == len(expected_kinds) and all(
+        any(name.startswith(prefix) and name.endswith(suffix) for name in filenames)
+        for prefix, suffix in expected_kinds
+    )
+
+
 def _stage_commands(
     artifact_root: Path,
     *,
     test_paths: Sequence[str] = (),
     fail_on_skips: bool = False,
-) -> tuple[tuple[str, tuple[str, ...]], ...]:
+) -> tuple[_StageDefinition, ...]:
     """Build the ordered local checks that replace the hosted CI pipeline.
 
     Parameters
@@ -334,19 +1072,124 @@ def _stage_commands(
         *(("--fail-on-skips",) if fail_on_skips else ()),
     )
     return (
-        (
+        _StageDefinition(
+            "metadata",
             "Release metadata consistency",
             (sys.executable, str(PYTHON_ROOT / "run_pre_release_checks.py"), "--check-metadata"),
+            timeout_seconds=120,
         ),
-        ("Locked dependency graph", (_console_script("uv"), "lock", "--check")),
-        ("Ruff source checks", (sys.executable, "-m", "ruff", "check", ".")),
-        ("Ruff format check", (sys.executable, "-m", "ruff", "format", "--check", ".")),
-        ("Strict type checks", (sys.executable, "-m", "mypy")),
-        ("Package dependency contracts", (_console_script("lint-imports"),)),
-        ("Strict documentation build", _nox_command(nox_environment_root, "docs")),
-        ("Isolated distribution tests", _nox_command(nox_environment_root, "isolated")),
-        ("Wheel build and import check", _nox_command(nox_environment_root, "package")),
-        ("Complete tests and branch coverage", test_command),
+        _StageDefinition(
+            "lock",
+            "Locked qualification environment",
+            _locked_environment_command(),
+            timeout_seconds=120,
+        ),
+        _StageDefinition(
+            "ruff-check",
+            "Ruff source checks",
+            (sys.executable, "-m", "ruff", "check", "."),
+            timeout_seconds=300,
+        ),
+        _StageDefinition(
+            "ruff-format",
+            "Ruff format check",
+            (sys.executable, "-m", "ruff", "format", "--check", "."),
+            timeout_seconds=300,
+        ),
+        _StageDefinition(
+            "mypy",
+            "Strict type checks",
+            (sys.executable, "-m", "mypy"),
+            timeout_seconds=900,
+        ),
+        _StageDefinition(
+            "import-contracts",
+            "Package dependency contracts",
+            (_console_script("lint-imports"),),
+            timeout_seconds=300,
+        ),
+        _StageDefinition(
+            "release-tool-coverage",
+            "Release tooling branch coverage",
+            _nox_command(nox_environment_root, "release_tools"),
+            timeout_seconds=900,
+            declared_outputs=REQUIRED_STAGE_PRIMARY_OUTPUTS["release-tool-coverage"],
+        ),
+        _StageDefinition(
+            "security",
+            "Source and dependency security",
+            _nox_command(nox_environment_root, "security"),
+            timeout_seconds=900,
+        ),
+        _StageDefinition(
+            "docs",
+            "Strict documentation build",
+            _nox_command(nox_environment_root, "docs"),
+            timeout_seconds=900,
+        ),
+        _StageDefinition(
+            "isolated-tests",
+            "Isolated distribution tests",
+            _nox_command(nox_environment_root, "isolated"),
+            timeout_seconds=1_800,
+        ),
+        _StageDefinition(
+            "python-matrix",
+            "Supported CPython matrix",
+            (
+                sys.executable,
+                "-m",
+                "nox",
+                "--envdir",
+                str(nox_environment_root),
+                "-s",
+                "matrix-3.12",
+                "matrix-3.13",
+                "matrix-3.14",
+            ),
+            timeout_seconds=5_400,
+        ),
+        _StageDefinition(
+            "dependency-range",
+            "Minimum and latest compatible dependencies",
+            (
+                sys.executable,
+                "-m",
+                "nox",
+                "--envdir",
+                str(nox_environment_root),
+                "-s",
+                "dependencies-minimum",
+                "dependencies-latest",
+            ),
+            timeout_seconds=3_600,
+        ),
+        _StageDefinition(
+            "performance-budgets",
+            "Algorithmic performance budgets",
+            (
+                sys.executable,
+                str(PYTHON_ROOT / "run_performance_checks.py"),
+                "--output-dir",
+                str(artifact_root / "performance"),
+            ),
+            timeout_seconds=300,
+            declared_outputs=REQUIRED_STAGE_PRIMARY_OUTPUTS["performance-budgets"],
+        ),
+        _StageDefinition(
+            "artifacts",
+            "Wheel and sdist installed behavior",
+            _nox_command(nox_environment_root, "package"),
+            timeout_seconds=1_800,
+            declared_outputs=REQUIRED_STAGE_PRIMARY_OUTPUTS["artifacts"],
+        ),
+        _StageDefinition(
+            "tests-coverage",
+            "Complete tests and branch coverage",
+            test_command,
+            timeout_seconds=3_600,
+            declared_outputs=REQUIRED_STAGE_PRIMARY_OUTPUTS["tests-coverage"],
+        ),
     )
 
 
@@ -372,12 +1215,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     artifact_root = options.artifact_root.resolve()
     report_file = artifact_root / "pre-release-report.json"
-    stage_environment = os.environ.copy()
-    stage_environment.setdefault("UV_CACHE_DIR", str(artifact_root / ".uv-cache"))
-    stage_environment.setdefault("PIP_CACHE_DIR", str(artifact_root / ".pip-cache"))
-    stage_environment.setdefault("MPLCONFIGDIR", str(artifact_root / ".mplconfig"))
+    stage_environment = _qualification_environment(artifact_root)
+    initial_repository = _repository_identity()
+    if (
+        isinstance(initial_repository.get("commit"), str)
+        and initial_repository.get("dirty") is False
+    ):
+        stage_environment["DESIGNOPT_CLEAN_EXPORT_COMMIT"] = str(initial_repository["commit"])
     started_at = _timestamp()
-    stages: list[_StageResult] = []
     skipped_stage_names = set(options.skip_stage)
 
     print("=== DesignOpt Python local pre-release checks ===", flush=True)
@@ -388,25 +1233,89 @@ def main(argv: Sequence[str] | None = None) -> int:
         test_paths=tuple(options.test_paths),
         fail_on_skips=options.fail_on_skips,
     )
-    unknown_skips = skipped_stage_names - {name for name, _ in all_stages}
+    mode = (
+        DIAGNOSTIC_MODE if skipped_stage_names or options.test_paths else RELEASE_QUALIFICATION_MODE
+    )
+    stages = [
+        _StageResult(
+            name=stage.name,
+            command=stage.command,
+            duration_seconds=0.0,
+            return_code=None,
+            stage_id=stage.stage_id,
+            required=stage.required,
+            status="not_run",
+            timeout_seconds=stage.timeout_seconds,
+            declared_outputs=(
+                f"logs/{stage.stage_id}.log",
+                *stage.declared_outputs,
+            ),
+            environment=_safe_stage_environment(stage_environment),
+        )
+        for stage in all_stages
+    ]
+    evidence_baseline = _evidence_snapshot(artifact_root, stages)
+    unknown_skips = skipped_stage_names - {stage.name for stage in all_stages}
     if unknown_skips:
+        finished_at = _timestamp()
+        _write_report(
+            report_file,
+            started_at=started_at,
+            finished_at=finished_at,
+            mode=DIAGNOSTIC_MODE,
+            stages=stages,
+            evidence_baseline=evidence_baseline,
+        )
         print(
             f"Unknown --skip-stage name(s): {', '.join(sorted(unknown_skips))}",
             file=sys.stderr,
         )
         return 2
-    for name, command in all_stages:
-        if name in skipped_stage_names:
-            print(f"\n--- {name} (skipped) ---", flush=True)
+    for index, definition in enumerate(all_stages):
+        if definition.name in skipped_stage_names:
+            print(f"\n--- {definition.name} (skipped) ---", flush=True)
+            skipped_at = _timestamp()
+            stages[index] = replace(
+                stages[index],
+                status="skipped",
+                started_at=skipped_at,
+                finished_at=skipped_at,
+            )
+            _write_report(
+                report_file,
+                started_at=started_at,
+                finished_at=None,
+                mode=mode,
+                stages=stages,
+                evidence_baseline=evidence_baseline,
+            )
             continue
-        result = _run_stage(name, command, stage_environment)
-        stages.append(result)
+        result = _run_stage(
+            definition.name,
+            definition.command,
+            stage_environment,
+            timeout_seconds=definition.timeout_seconds,
+            log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
+            declared_outputs=stages[index].declared_outputs,
+        )
+        result = replace(
+            result,
+            stage_id=definition.stage_id,
+            required=definition.required,
+            status=(
+                "timed_out"
+                if result.status == "timed_out"
+                else ("passed" if result.return_code == 0 else "failed")
+            ),
+        )
+        stages[index] = result
         _write_report(
             report_file,
             started_at=started_at,
             finished_at=None,
-            passed=False,
+            mode=mode,
             stages=stages,
+            evidence_baseline=evidence_baseline,
         )
         if result.return_code != 0:
             finished_at = _timestamp()
@@ -414,25 +1323,42 @@ def main(argv: Sequence[str] | None = None) -> int:
                 report_file,
                 started_at=started_at,
                 finished_at=finished_at,
-                passed=False,
+                mode=mode,
                 stages=stages,
+                evidence_baseline=evidence_baseline,
             )
             print(
-                f"\nPre-release checks failed at '{name}'. Report: {report_file}",
+                f"\nPre-release checks failed at '{definition.name}'. Report: {report_file}",
                 file=sys.stderr,
                 flush=True,
             )
-            return result.return_code
+            return result.return_code if result.return_code is not None else 1
 
     finished_at = _timestamp()
     _write_report(
         report_file,
         started_at=started_at,
         finished_at=finished_at,
-        passed=True,
+        mode=mode,
         stages=stages,
+        evidence_baseline=evidence_baseline,
     )
-    print(f"\nPre-release checks passed. Report: {report_file}", flush=True)
+    if mode == RELEASE_QUALIFICATION_MODE:
+        final_report = json.loads(report_file.read_text(encoding="utf-8"))
+        if final_report.get("release_qualified") is not True:
+            print(
+                "\nPre-release checks completed but clean-source or required artifact "
+                f"evidence is missing. Report: {report_file}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return 1
+        print(f"\nPre-release checks passed. Report: {report_file}", flush=True)
+    else:
+        print(
+            f"\nDiagnostic checks completed; report is not release-qualified: {report_file}",
+            flush=True,
+        )
     return 0
 
 

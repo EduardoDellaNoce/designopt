@@ -15,7 +15,8 @@ import tempfile
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
-from xml.etree import ElementTree
+
+from defusedxml import ElementTree
 
 PYTHON_ROOT = Path(__file__).resolve().parent
 
@@ -89,9 +90,14 @@ def _coverage_requested(options: argparse.Namespace) -> bool:
 
 
 def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[str, str]:
-    """Build a subprocess environment with coverage data in an ignored folder."""
+    """Build a headless subprocess environment rooted in one private temp tree."""
 
     environment = os.environ.copy()
+    environment["MPLBACKEND"] = "Agg"
+    environment["MPLCONFIGDIR"] = str(base_temp / "matplotlib")
+    environment["TMPDIR"] = str(base_temp)
+    environment["TEMP"] = str(base_temp)
+    environment["TMP"] = str(base_temp)
     if not _coverage_requested(options):
         return environment
     if options.coverage_xml is not None:
@@ -134,6 +140,15 @@ def _branch_fail_under() -> float:
     document = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     coverage_section = document.get("tool", {}).get("designopt", {}).get("coverage", {})
     return float(coverage_section.get("branch_fail_under", 0.0))
+
+
+def _module_line_fail_under() -> dict[str, float]:
+    """Return normalized source-file line-coverage ratchets from project policy."""
+
+    document = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    coverage_section = document.get("tool", {}).get("designopt", {}).get("coverage", {})
+    configured = coverage_section.get("module_line_fail_under", {})
+    return {str(path).replace("\\", "/"): float(floor) for path, floor in configured.items()}
 
 
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
@@ -219,6 +234,33 @@ def _branch_coverage_percent(coverage_json_file: Path) -> float | None:
     return 100.0 * float(totals.get("covered_branches", 0)) / num_branches
 
 
+def _module_coverage_errors(coverage_json_file: Path) -> list[str]:
+    """Return missing or regressed risk-module line-coverage diagnostics."""
+
+    policy = _module_line_fail_under()
+    if not policy:
+        return []
+    if not coverage_json_file.is_file():
+        return ["coverage JSON is missing; module ratchets could not be checked"]
+    document = json.loads(coverage_json_file.read_text(encoding="utf-8"))
+    files = {
+        str(path).replace("\\", "/"): details for path, details in document.get("files", {}).items()
+    }
+    errors: list[str] = []
+    for path, floor in policy.items():
+        details = files.get(path)
+        if details is None:
+            errors.append(f"{path} is absent from the coverage report")
+            continue
+        summary = details.get("summary", {})
+        statements = int(summary.get("num_statements", 0))
+        covered = int(summary.get("covered_lines", 0))
+        percent = 100.0 if not statements else 100.0 * covered / statements
+        if percent < floor:
+            errors.append(f"{path} line coverage {percent:.2f}% is below {floor:.1f}%")
+    return errors
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run all selected tests and return pytest's process status.
 
@@ -255,7 +297,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 return 1
         if completed.returncode == 0 and _coverage_requested(options):
-            branch_percent = _branch_coverage_percent(_coverage_json_file(base_temp_path))
+            coverage_json = _coverage_json_file(base_temp_path)
+            branch_percent = _branch_coverage_percent(coverage_json)
             floor = _branch_fail_under()
             if branch_percent is not None and floor > 0.0 and branch_percent < floor:
                 print(
@@ -263,6 +306,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"Total branch coverage: {branch_percent:.2f}%",
                     file=sys.stderr,
                 )
+                return 1
+            module_errors = _module_coverage_errors(coverage_json)
+            if module_errors:
+                for error in module_errors:
+                    print(f"FAIL {error}", file=sys.stderr)
                 return 1
     return completed.returncode
 

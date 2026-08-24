@@ -6,7 +6,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
+
+os.environ.setdefault("MPLBACKEND", "Agg")
 
 import numpy as np
 import pytest

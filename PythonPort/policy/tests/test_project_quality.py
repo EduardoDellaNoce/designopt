@@ -22,7 +22,13 @@ PACKAGE_SPECS = {
     "truss": ("designopt.truss", {"designopt.core"}),
 }
 SNAKE_CASE = re.compile(r"^_*[a-z][a-z0-9_]*$|^_+$")
-FRAMEWORK_METHODS = {"setUp", "tearDown", "setUpClass", "tearDownClass"}
+FRAMEWORK_METHODS = {
+    "setUp",
+    "setUpClass",
+    "startElement",
+    "tearDown",
+    "tearDownClass",
+}
 NUMPY_PARAMETER_ENTRY = re.compile(
     r"^(?P<names>\*{0,2}[A-Za-z_]\w*"
     r"(?:\s*,\s*\*{0,2}[A-Za-z_]\w*)*)\s*:\s*(?P<type>\S.*)$"
@@ -328,7 +334,7 @@ def test_library_and_application_have_independent_release_metadata() -> None:
             project = tomllib.load(stream)["project"]
         found.add(project["name"])
         assert project["license"] == "MIT OR Apache-2.0"
-        assert project["requires-python"] == ">=3.12"
+        assert project["requires-python"] == ">=3.12,<3.15"
         assert (root / "LICENSE-MIT").is_file()
         assert (root / "LICENSE-APACHE").is_file()
         assert (root / "NOTICE").is_file()
@@ -336,6 +342,23 @@ def test_library_and_application_have_independent_release_metadata() -> None:
         assert (root / "CHANGELOG.md").is_file()
     assert found == expected_names
     assert (PYTHON_ROOT / "src" / "designopt").is_dir()
+    with (APP_ROOT / "pyproject.toml").open("rb") as stream:
+        application = tomllib.load(stream)
+    assert "designopt[io]>=0.1.0.dev0,<0.2" in application["project"]["dependencies"]
+    assert application["tool"]["hatch"]["build"]["targets"]["sdist"]["include"] == [
+        "/src/designopt",
+        "/tests",
+        "/README.md",
+        "/LICENSE-MIT", "/LICENSE-APACHE",
+        "/NOTICE",
+        "/CHANGELOG.md",
+        "/pyproject.toml",
+    ]
+    assert application["tool"]["hatch"]["build"]["targets"]["sdist"]["exclude"] == [
+        "**/.mpl-cache",
+        "**/__pycache__",
+        "**/*.pyc",
+    ]
 
 
 def test_legacy_package_and_compatibility_aliases_are_absent() -> None:
@@ -508,7 +531,7 @@ def test_examples_are_a_separate_project() -> None:
 
 
 def test_python_verification_remains_local() -> None:
-    """Hosted GitHub and GitLab pipelines must not replace the local check scripts."""
+    """Hosted workflows must not replace the local check scripts."""
 
     repository_root = PYTHON_ROOT.parent
     assert not (repository_root / ".gitlab-ci.yml").exists()

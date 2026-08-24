@@ -7,12 +7,12 @@ name = "designopt-xray"
 version = "0.1.0.dev0"
 description = "Interactive Matplotlib application for DesignOpt X-Ray sessions"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.15"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
 authors = [{ name = "Eduardo Rodrigues Della Noce" }]
 dependencies = [
-    "designopt[io]>=0.1.0.dev0",
+    "designopt[io]>=0.1.0.dev0,<0.2",
     "matplotlib>=3.8,<4",
     "numpy>=1.26,<3",
 ]
@@ -22,3 +22,23 @@ designopt-xray = "designopt.xray.gui:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/designopt"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/designopt",
+    "/tests",
+    "/README.md",
+    "/LICENSE-MIT", "/LICENSE-APACHE",
+    "/NOTICE",
+    "/CHANGELOG.md",
+    "/pyproject.toml",
+]
+exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]
+
+[project.urls]
+Homepage = "https://github.com/EduardoDellaNoce/designopt"
+Repository = "https://github.com/EduardoDellaNoce/designopt.git"
+Documentation = "https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort/docs"
+Changelog = "https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/apps/designopt-xray/CHANGELOG.md"
+Issues = "https://github.com/EduardoDellaNoce/designopt/issues"
+Security = "https://github.com/EduardoDellaNoce/designopt/issues"
