@@ -26,6 +26,10 @@
   box/component, objective/constraint, and exploration/consolidation flows.
 
 # Tests, figures, and paths
+- All project QA and CI-equivalent qualification is executed locally. Do not
+  add or restore GitLab CI, GitHub Actions, or another hosted CI workflow for
+  this repository. Use the relevant local check lanes, retaining their
+  evidence below the ignored `artifacts` directory.
 - Add meaningful regression tests for changed behavior and direct tests for
   extracted helpers. Do not name test functions so they can shadow production
   functions.
