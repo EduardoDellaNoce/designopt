@@ -7,25 +7,31 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from designopt.xray import create_xray_gui
+from designopt.xray.gui import main, wrap_text_to_limit
+from numpy.testing import assert_allclose
+
 from designopt.sso import (
     DesignEvaluation,
     DesignParameter,
     DesignVariable,
     QuantityOfInterest,
     XRayDomain,
+    XRayResourceLimits,
     XRaySession,
     parse_xray_workbook,
 )
-from designopt.xray import create_xray_gui
-from designopt.xray.gui import main, wrap_text_to_limit
-from numpy.testing import assert_allclose
+from designopt.sso.xray import _theme_colors, _worksheet_rows
 
 
 class _DeficitEvaluator:
@@ -39,6 +45,12 @@ def _variables() -> tuple[DesignVariable, ...]:
         DesignVariable("x", 0, 10, 2, 8, description="first", unit="m"),
         DesignVariable("y", -1, 1, -0.5, 0.5, display_name="Y"),
     )
+
+
+def _write_mock_reader_xlsx(path: Path) -> None:
+    """Write a structurally zipped placeholder consumed by a mocked reader."""
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
 
 
 def test_wrap_text_to_limit_breaks_at_spaces_and_keeps_long_words() -> None:
@@ -265,7 +277,7 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
     module = ModuleType("openpyxl")
     module.load_workbook = lambda *_args, **_kwargs: workbook  # type: ignore[attr-defined]
     filename = tmp_path / "box.xlsx"
-    filename.write_bytes(b"fixture")
+    _write_mock_reader_xlsx(filename)
     existing = XRayDomain(_DeficitEvaluator())
     runtime = XRaySession(existing, save_directory=tmp_path)
     runtime.projections = cast_projection_sentinel = (object(),)
@@ -290,6 +302,82 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
     assert parsed_runtime.projections == ()
     assert parsed_runtime.save_directory == tmp_path
     assert cast_projection_sentinel != parsed_runtime.projections
+
+
+def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) -> None:
+    """An invalid runtime target leaves an existing domain byte-for-byte unchanged."""
+    domain = XRayDomain(_DeficitEvaluator(), _variables())
+    before = repr(domain)
+    with pytest.raises(TypeError, match="gui_runtime_state"):
+        parse_xray_workbook(tmp_path / "missing.xlsx", domain, object())  # type: ignore[arg-type]
+    assert repr(domain) == before
+
+
+def test_xray_workbook_resource_limits_precede_reader_allocation(tmp_path: Path) -> None:
+    """Workbook bytes, declared worksheet shape, and theme XML are bounded."""
+
+    filename = tmp_path / "oversized.xlsx"
+    filename.write_bytes(b"more than four bytes")
+    limits = XRayResourceLimits(maximum_workbook_bytes=4)
+    domain = XRayDomain(_DeficitEvaluator(), resource_limits=limits)
+    with pytest.raises(ValueError, match="workbook is"):
+        parse_xray_workbook(filename, domain)
+
+    sheet = SimpleNamespace(max_row=11, max_column=2, iter_rows=lambda: iter(()))
+    row_limits = XRayResourceLimits(maximum_worksheet_rows=10)
+    with pytest.raises(ValueError, match="declares 11 rows"):
+        _worksheet_rows(sheet, limits=row_limits)
+
+    with pytest.raises(ValueError, match="workbook theme"):
+        _theme_colors(b"<theme/>" * 4, maximum_bytes=8)
+    assert _theme_colors(b"<!DOCTYPE theme [<!ENTITY x 'x'>]><theme>&x;</theme>") == ()
+
+    declared_theme = tmp_path / "declared-theme-large.xlsx"
+    with ZipFile(declared_theme, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("xl/theme/theme1.xml", "123456789")
+    theme_domain = XRayDomain(
+        _DeficitEvaluator(),
+        resource_limits=XRayResourceLimits(maximum_theme_bytes=8),
+    )
+    with pytest.raises(ValueError, match=r"workbook theme.*declares 9 bytes"):
+        parse_xray_workbook(declared_theme, theme_domain)
+
+    declared_sheets = tmp_path / "declared-sheet-count-large.xlsx"
+    with ZipFile(declared_sheets, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr(
+            "xl/workbook.xml",
+            """<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheets><sheet name="a"/><sheet name="b"/><sheet name="c"/></sheets>
+            </workbook>""",
+        )
+        archive.writestr("xl/worksheets/sheet1.xml", "<worksheet/>")
+    sheet_domain = XRayDomain(
+        _DeficitEvaluator(),
+        resource_limits=XRayResourceLimits(maximum_sheets=2),
+    )
+    with pytest.raises(ValueError, match="more than 2 worksheets"):
+        parse_xray_workbook(declared_sheets, sheet_domain)
+
+    declared = tmp_path / "declared-large.xlsx"
+    with ZipFile(declared, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet><dimension ref="A1:B11"/><sheetData/></worksheet>',
+        )
+    limited_domain = XRayDomain(
+        _DeficitEvaluator(),
+        resource_limits=XRayResourceLimits(maximum_worksheet_rows=10),
+    )
+    with pytest.raises(ValueError, match="declares 11 rows"):
+        parse_xray_workbook(declared, limited_domain)
+
+    malformed = tmp_path / "malformed.xlsx"
+    malformed.write_bytes(b"not a zip")
+    with pytest.raises(ValueError, match="valid XLSX ZIP"):
+        parse_xray_workbook(malformed)
 
 
 def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path) -> None:
@@ -473,6 +561,72 @@ def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path
         controller.close()
 
 
+def test_rebuild_controls_disconnects_widgets_before_removing_axes(tmp_path: Path) -> None:
+    """A rebuild disconnects every stale widget before detaching its axes."""
+
+    plt.switch_backend("Agg")
+    domain = XRayDomain(
+        _DeficitEvaluator(),
+        _variables(),
+        (QuantityOfInterest("q", lower=-1.0, upper=0.5),),
+        number_samples_per_plot=8,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = create_xray_gui(
+        domain,
+        runtime,
+        show=False,
+        rng=np.random.default_rng(4),
+    )
+    old_widgets = (
+        *controller.sliders,
+        *controller.buttons.values(),
+        controller.qoi_checkboxes,
+    )
+    assert all(widget is not None for widget in old_widgets)
+    events: list[tuple[str, int]] = []
+
+    def _record(
+        index: int,
+        event: str,
+        callback: Callable[[], object],
+    ) -> Callable[[], object]:
+        def _wrapped() -> object:
+            events.append((event, index))
+            return callback()
+
+        return _wrapped
+
+    try:
+        with ExitStack() as patches:
+            for index, widget in enumerate(old_widgets):
+                assert widget is not None
+                patches.enter_context(
+                    patch.object(
+                        widget,
+                        "disconnect_events",
+                        _record(index, "disconnect", widget.disconnect_events),
+                    )
+                )
+                patches.enter_context(
+                    patch.object(
+                        widget.ax,
+                        "remove",
+                        _record(index, "remove", widget.ax.remove),
+                    )
+                )
+            controller._rebuild_controls()
+
+        disconnect_positions = [
+            events.index(("disconnect", index)) for index in range(len(old_widgets))
+        ]
+        remove_positions = [events.index(("remove", index)) for index in range(len(old_widgets))]
+        assert max(disconnect_positions) < min(remove_positions)
+        controller.figure.canvas.draw()
+    finally:
+        controller.close()
+
+
 def test_controller_handles_empty_projections_and_evaluator_failures() -> None:
     """Headless construction keeps figures usable when projections are unavailable."""
 
@@ -518,7 +672,7 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
     model_module = ModuleType("xray_command_line_model")
     model_module.model = _DeficitEvaluator()  # type: ignore[attr-defined]
     filename = tmp_path / "box.xlsx"
-    filename.write_bytes(b"fixture")
+    _write_mock_reader_xlsx(filename)
     captured: dict[str, object] = {}
 
     def _record(

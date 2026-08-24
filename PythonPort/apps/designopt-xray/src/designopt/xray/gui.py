@@ -15,38 +15,44 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import argparse
-import importlib
-import re
+import shutil
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from math import ceil
 from pathlib import Path
+from threading import get_ident
 from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
-from designopt.sso.plotting import ProjectionEvaluation
-from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
+from designopt.xray._services import _filename_component, _import_evaluator
 from matplotlib.axes import Axes
-from matplotlib.backend_bases import Event, MouseEvent
+from matplotlib.backend_bases import Event, MouseEvent, TimerBase
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 from matplotlib.widgets import Button, CheckButtons, RangeSlider
 
+from designopt.sso.plotting import ProjectionEvaluation
+from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
+
+from ._jobs import (
+    XRayJobCancelled,
+    XRayJobCompleted,
+    XRayJobFailed,
+    XRayJobHandle,
+    XRayJobKind,
+    XRayJobProgress,
+    XRayJobService,
+    XRayJobTimedOut,
+    XRayOptimizationJobResult,
+    XRayProjectionJobResult,
+)
+
 type SelectionCallback = Callable[[np.ndarray], None]
-
-
-_INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-
-
-def _filename_component(name: str) -> str:
-    """Return a cross-platform-safe filename component for a variable name."""
-
-    component = _INVALID_FILENAME_CHARACTERS.sub("_", name).strip(" .")
-    return component or "variable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +122,7 @@ class XRayController:
     runtime: XRaySession
     rng: np.random.Generator = field(default_factory=np.random.default_rng)
     selection_callbacks: list[SelectionCallback] = field(default_factory=list)
+    job_service: XRayJobService = field(default_factory=XRayJobService, repr=False)
     figure: Figure = field(init=False)
     axes: dict[tuple[int, int], Axes] = field(init=False, default_factory=dict)
     sliders: tuple[RangeSlider, ...] = field(init=False, default=())
@@ -127,14 +134,23 @@ class XRayController:
     _boundary_patches: dict[Rectangle, _Boundary] = field(init=False, default_factory=dict)
     _active_drag: _Boundary | None = field(init=False, default=None)
     _slider_callback_enabled: bool = field(init=False, default=True)
+    _job_timer: TimerBase = field(init=False)
+    _active_job: XRayJobHandle | None = field(init=False, default=None)
+    _active_job_signature: str | None = field(init=False, default=None)
+    _ui_thread_identifier: int = field(init=False)
+    _closed: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
         """Validate domain state, build controls, and evaluate projections."""
 
         if not self.domain.variables:
             raise ValueError("Box X-Ray GUI requires at least one design variable")
+        self._ui_thread_identifier = get_ident()
         self.runtime.domain = self.domain
         self._build_figure()
+        self._job_timer = self.figure.canvas.new_timer(interval=50)
+        self._job_timer.add_callback(self._poll_background_jobs)
+        self._job_timer.start()
         self.refresh()
 
     def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
@@ -403,15 +419,59 @@ class XRayController:
 
         root = Path.cwd() / "RESULTS" / "XRay" if directory is None else Path(directory)
         folder = root / f"XRay-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"
-        folder.mkdir(parents=True, exist_ok=False)
-        self.figure.savefig(folder / "projections.png", dpi=300, bbox_inches="tight")
-        self._save_axis_images(folder)
-        if self.runtime.projections:
-            self.runtime.export_results_table(folder / "results.csv")
-        self.runtime.export_npz(folder / "data.npz")
+        self.domain.resource_limits.validate_output_destination(folder)
+        if folder.exists():
+            raise FileExistsError(f"X-Ray save destination already exists: {folder}")
+        estimated_bytes = self._estimate_save_bytes()
+        maximum_bytes = self.domain.resource_limits.maximum_output_bytes
+        if estimated_bytes > maximum_bytes:
+            raise ValueError(
+                f"Box X-Ray save requires an estimated {estimated_bytes:,} bytes; the "
+                f"configured maximum_output_bytes is {maximum_bytes:,}"
+            )
+        root.mkdir(parents=True, exist_ok=True)
+        staging = root / f".{folder.name}.{uuid.uuid4().hex}.stage"
+        staging.mkdir()
+        try:
+            self.figure.savefig(staging / "projections.png", dpi=300, bbox_inches="tight")
+            self._save_axis_images(staging)
+            if self.runtime.projections:
+                self.runtime.export_results_table(staging / "results.csv")
+            self.runtime.export_npz(staging / "data.npz")
+            actual_bytes = sum(path.stat().st_size for path in staging.rglob("*") if path.is_file())
+            if actual_bytes > maximum_bytes:
+                raise ValueError(
+                    f"Box X-Ray save produced {actual_bytes:,} bytes; the configured "
+                    f"maximum_output_bytes is {maximum_bytes:,}"
+                )
+            staging.replace(folder)
+        except BaseException:
+            if staging.exists() and staging.resolve().parent == root.resolve():
+                shutil.rmtree(staging)
+            raise
         self.runtime.save_directory = root
         self._set_status(f"Saved to {folder}")
         return folder
+
+    def _estimate_save_bytes(self) -> int:
+        """Conservatively estimate combined images and numeric/text exports."""
+        dpi = 300
+        figure_size = self.figure.get_size_inches()
+        width = float(figure_size[0])
+        height = float(figure_size[1])
+        image_bytes = ceil(width * dpi) * ceil(height * dpi) * 4 + 65_536
+        if self.axes:
+            self.figure.canvas.draw()
+            renderer = cast(Any, self.figure.canvas).get_renderer()
+            for axes in self.axes.values():
+                bbox = axes.get_tightbbox(renderer)
+                if bbox is None:
+                    continue
+                extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
+                image_bytes += ceil(extent.width * dpi) * ceil(extent.height * dpi) * 4 + 65_536
+        plan = self.runtime.last_work_plan
+        export_bytes = 0 if plan is None else plan.export_byte_estimate
+        return image_bytes + export_bytes
 
     def _save_axis_images(self, folder: Path) -> None:
         """Export one 300-dpi PNG per projection axes, cropped to its bounds.
@@ -452,9 +512,143 @@ class XRayController:
         plt.show(block=block)
 
     def close(self) -> None:
-        """Close the figure owned by this controller and release GUI resources."""
+        """Cancel work, join ordinary jobs, and close the owned figure.
 
+        A worker already released by its supervising deadline is not joined;
+        its isolated result remains discarded when third-party code returns.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        self._job_timer.stop()
+        self.job_service.shutdown()
+        self._active_job = None
+        self._active_job_signature = None
         plt.close(self.figure)
+
+    def cancel_background_job(self) -> bool:
+        """Request cancellation of the active projection or optimization job.
+
+        Returns
+        -------
+        bool
+            True when an unfinished controller job received the request.
+        """
+        if self._active_job is None:
+            return False
+        cancelled = self.job_service.cancel(self._active_job)
+        if cancelled:
+            self._set_status("Cancelling…")
+            self.figure.canvas.draw_idle()
+        return cancelled
+
+    def _worker_rng(self) -> np.random.Generator:
+        """Reserve a deterministic child generator for one worker job."""
+        seed = int(self.rng.integers(0, np.iinfo(np.int64).max))
+        return np.random.default_rng(seed)
+
+    def _start_projection_job(self) -> None:
+        """Submit isolated projection work without touching Matplotlib off-thread."""
+        if self._active_job is not None or self._closed:
+            return
+        self.last_error = None
+        try:
+            handle = self.job_service.submit_projection_evaluation(
+                self.runtime,
+                rng=self._worker_rng(),
+            )
+        except Exception as error:
+            self.last_error = error
+            self._set_status(str(error), error=True)
+            return
+        self._active_job = handle
+        self._active_job_signature = repr(self.domain)
+        self._set_background_controls(False)
+        self._set_status("Evaluating projections…")
+        self.figure.canvas.draw_idle()
+
+    def _start_optimization_job(self) -> None:
+        """Submit isolated optimization work for controller-thread handoff."""
+        if self._active_job is not None or self._closed:
+            return
+        self.last_error = None
+        try:
+            handle = self.job_service.submit_optimization(
+                self.runtime,
+                rng=self._worker_rng(),
+            )
+        except Exception as error:
+            self.last_error = error
+            self._set_status(str(error), error=True)
+            return
+        self._active_job = handle
+        self._active_job_signature = repr(self.domain)
+        self._set_background_controls(False)
+        self._set_status("Optimizing…")
+        self.figure.canvas.draw_idle()
+
+    def _poll_background_jobs(self) -> None:
+        """Apply worker messages on the controller's owning event thread."""
+        if get_ident() != self._ui_thread_identifier:
+            raise RuntimeError("X-Ray job events must be applied on the controller thread")
+        for event in self.job_service.poll_events():
+            if self._active_job is None or event.handle != self._active_job:
+                continue
+            if isinstance(event, XRayJobProgress):
+                action = (
+                    "Optimizing" if event.handle.kind is XRayJobKind.OPTIMIZATION else "Evaluating"
+                )
+                self._set_status(f"{action}… {event.completed}/{event.total}")
+                self.figure.canvas.draw_idle()
+                continue
+            signature = self._active_job_signature
+            self._active_job = None
+            self._active_job_signature = None
+            self._set_background_controls(True)
+            if isinstance(event, XRayJobCancelled):
+                self._set_status("Background job cancelled")
+            elif isinstance(event, XRayJobTimedOut):
+                self.last_error = TimeoutError(
+                    f"Background job exceeded {event.timeout_seconds:g} seconds; "
+                    "any late isolated result will be discarded"
+                )
+                self._set_status(str(self.last_error), error=True)
+            elif isinstance(event, XRayJobFailed):
+                self.last_error = event.error
+                self._set_status(str(event.error), error=True)
+            elif isinstance(event, XRayJobCompleted):
+                if signature != repr(self.domain):
+                    self._set_status("Discarded stale background result")
+                else:
+                    self._apply_background_result(event.result)
+            self.figure.canvas.draw_idle()
+
+    def _apply_background_result(
+        self,
+        result: XRayProjectionJobResult | XRayOptimizationJobResult,
+    ) -> None:
+        """Commit one isolated result and redraw exclusively on the UI thread."""
+        if isinstance(result, XRayProjectionJobResult):
+            self.runtime.projections = result.projections
+            self.runtime.evaluation_data = result.evaluation_data
+            self.runtime.last_work_plan = result.work_plan
+            self.refresh(evaluate=False)
+            return
+        self.runtime.optimization = result.optimization
+        self.runtime.last_optimization_work_plan = result.work_plan
+        self.domain.set_solution_box(result.solution_box)
+        self._sync_sliders()
+        self.refresh(evaluate=False)
+        self._start_projection_job()
+
+    def _set_background_controls(self, active: bool) -> None:
+        """Enable or disable model-affecting widgets during isolated work."""
+        for slider in self.sliders:
+            slider.set_active(active)
+        for button in self.buttons.values():
+            button.set_active(active)
+        if self.qoi_checkboxes is not None:
+            self.qoi_checkboxes.active = active
 
     def _build_figure(self) -> None:
         """Create projection axes, status text, controls, and mouse bindings.
@@ -582,11 +776,18 @@ class XRayController:
         """Remove and recreate controls after a design-space limit change."""
 
         for slider in self.sliders:
+            slider.disconnect_events()
+        for button in self.buttons.values():
+            button.disconnect_events()
+        if self.qoi_checkboxes is not None:
+            self.qoi_checkboxes.disconnect_events()
+        for slider in self.sliders:
             slider.ax.remove()
         for button in self.buttons.values():
             button.ax.remove()
         if self.qoi_checkboxes is not None:
             self.qoi_checkboxes.ax.remove()
+        self.sliders = ()
         self.buttons.clear()
         self.qoi_checkboxes = None
         bottom = self.figure.subplotpars.bottom
@@ -792,23 +993,23 @@ class XRayController:
     def _on_qoi_toggle(self, label: str | None) -> None:
         """Apply a checkbox's active state to its quantity of interest."""
 
-        if label is None:
+        if label is None or self._active_job is not None:
             return
         labels = self.domain.get_quantities_of_interest_display_names()
         index = labels.index(label)
         active = bool(self.qoi_checkboxes.get_status()[index]) if self.qoi_checkboxes else True
         self.domain.update_quantities_of_interest_active_status(active, index)
-        self.refresh()
+        self._start_projection_job()
 
     def _on_update(self, _event: Event) -> None:
         """Handle the update button by evaluating and redrawing projections."""
 
-        self.refresh()
+        self._start_projection_job()
 
     def _on_optimize(self, _event: Event) -> None:
         """Handle the optimize button by running the controller optimization."""
 
-        self.optimize()
+        self._start_optimization_job()
 
     def _on_save(self, _event: Event) -> None:
         """Handle the save button while keeping write errors inside the GUI."""
@@ -829,7 +1030,12 @@ class XRayController:
         through :meth:`select_nearest`.
         """
 
-        if event.inaxes not in self.axes.values() or event.xdata is None or event.ydata is None:
+        if (
+            self._active_job is not None
+            or event.inaxes not in self.axes.values()
+            or event.xdata is None
+            or event.ydata is None
+        ):
             return
         pair = next(pair for pair, axes in self.axes.items() if axes is event.inaxes)
         variables = self.domain.variables
@@ -884,7 +1090,7 @@ class XRayController:
 
         if self._active_drag is not None:
             self._active_drag = None
-            self.refresh()
+            self._start_projection_job()
 
     def _sync_sliders(self) -> None:
         """Copy domain solution bounds into sliders without recursive callbacks."""
@@ -981,22 +1187,6 @@ def create_xray_gui(
     if show:
         controller.show(block=block)
     return controller
-
-
-def _import_evaluator(reference: str) -> Callable[..., Any]:
-    """Import a ``module:attribute`` reference and return the named callable."""
-
-    module_name, separator, attribute = reference.partition(":")
-    if not separator or not module_name or not attribute:
-        raise ValueError("evaluator reference must use the MODULE:ATTRIBUTE form")
-    module = importlib.import_module(module_name)
-    try:
-        evaluator = getattr(module, attribute)
-    except AttributeError as error:
-        raise ValueError(f"{module_name} does not define {attribute}") from error
-    if not callable(evaluator) and not hasattr(evaluator, "evaluate"):
-        raise ValueError(f"{reference} is neither callable nor an evaluator object")
-    return cast(Callable[..., Any], evaluator)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

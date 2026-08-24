@@ -1,0 +1,360 @@
+"""Background job and controller handoff tests for Box X-Ray.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from threading import Event, Thread, get_ident
+from types import SimpleNamespace
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+from designopt.xray import create_xray_gui
+from designopt.xray._jobs import (
+    XRayJobCancelled,
+    XRayJobCompleted,
+    XRayJobFailed,
+    XRayJobProgress,
+    XRayJobService,
+    XRayJobTimedOut,
+    XRayOptimizationJobResult,
+    XRayProjectionJobResult,
+)
+
+from designopt.sso import (
+    BoxSsoOptions,
+    DesignEvaluation,
+    DesignVariable,
+    LeannessPolicy,
+    QuantityOfInterest,
+    XRayDomain,
+    XRayResourceLimits,
+    XRaySession,
+)
+
+
+class _DeficitEvaluator:
+    """Return a deterministic radial performance deficit."""
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Evaluate one sample-major design batch."""
+        deficit = (np.sum(samples**2, axis=1) - 0.5)[:, None]
+        return DesignEvaluation(deficit, np.empty((samples.shape[0], 0)))
+
+
+class _BlockingEvaluator(_DeficitEvaluator):
+    """Block selected calls until a test releases the evaluator."""
+
+    def __init__(self, *, block_after: int = 0) -> None:
+        """Configure the number of calls allowed before blocking."""
+        self.block_after = block_after
+        self.calls = 0
+        self.started = Event()
+        self.release = Event()
+        self.finished = Event()
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Block after the configured call count, then evaluate normally."""
+        self.calls += 1
+        if self.calls > self.block_after:
+            self.started.set()
+            if not self.release.wait(5):
+                raise TimeoutError("blocking evaluator was not released")
+        try:
+            return super().evaluate(samples)
+        finally:
+            self.finished.set()
+
+
+class _FailingEvaluator:
+    """Raise a deterministic worker exception."""
+
+    def evaluate(self, _samples: np.ndarray) -> DesignEvaluation:
+        """Raise the configured model failure."""
+        raise RuntimeError("worker model failed")
+
+
+def _session(
+    evaluator: object,
+    *,
+    dimensions: int = 3,
+    timeout_seconds: float = 3_600.0,
+) -> XRaySession:
+    """Create a small multi-projection session for job-service tests."""
+    variables = tuple(
+        DesignVariable(f"x{index}", -1.0, 1.0, -0.25, 0.25) for index in range(dimensions)
+    )
+    domain = XRayDomain(
+        evaluator,  # type: ignore[arg-type]
+        variables,
+        (QuantityOfInterest("radius", upper=0.5),),
+        number_samples_per_plot=5,
+        resource_limits=XRayResourceLimits(maximum_wall_time_seconds=timeout_seconds),
+    )
+    return XRaySession(domain)
+
+
+def test_worker_deadline_releases_ownership_and_discards_late_result() -> None:
+    """A supervising deadline emits once and a late isolated result stays hidden."""
+
+    evaluator = _BlockingEvaluator()
+    session = _session(evaluator, dimensions=2, timeout_seconds=0.25)
+    service = XRayJobService()
+    try:
+        handle = service.submit_projection_evaluation(session, number_samples=2)
+        assert evaluator.started.wait(5)
+        assert service.wait(handle, 5)
+        events = service.poll_events()
+        timeout = next(event for event in events if isinstance(event, XRayJobTimedOut))
+        assert timeout.handle == handle
+        assert timeout.timeout_seconds == 0.25
+        assert not service.is_running(handle)
+        with pytest.raises(RuntimeError, match="timed-out X-Ray callback"):
+            service.submit_projection_evaluation(session, number_samples=2)
+        evaluator.release.set()
+        assert evaluator.finished.wait(5)
+        state = service._states[handle.identifier]
+        assert state.worker_finished.wait(5)
+        assert not any(isinstance(event, XRayJobCompleted) for event in service.poll_events())
+        assert session.projections == ()
+    finally:
+        evaluator.release.set()
+        service.shutdown()
+
+
+def test_projection_job_delivers_progress_without_exposing_partial_results() -> None:
+    """Projection results stay isolated until the owning thread applies them."""
+    session = _session(_DeficitEvaluator())
+    service = XRayJobService()
+    try:
+        handle = service.submit_projection_evaluation(
+            session,
+            number_samples=4,
+            rng=np.random.default_rng(4),
+        )
+        assert service.wait(handle, 5)
+        assert session.projections == ()
+        assert session.evaluation_data == ()
+        events = service.poll_events()
+        progress = [event for event in events if isinstance(event, XRayJobProgress)]
+        completed = [event for event in events if isinstance(event, XRayJobCompleted)]
+        assert [(event.completed, event.total) for event in progress] == [
+            (0, 3),
+            (1, 3),
+            (2, 3),
+            (3, 3),
+        ]
+        assert len(completed) == 1
+        assert isinstance(completed[0].result, XRayProjectionJobResult)
+        assert len(completed[0].result.projections) == 3
+    finally:
+        service.shutdown()
+
+
+def test_projection_job_cancellation_is_terminal_and_transactional() -> None:
+    """Cancellation discards snapshot results and emits no success message."""
+    evaluator = _BlockingEvaluator()
+    session = _session(evaluator)
+    service = XRayJobService()
+    try:
+        handle = service.submit_projection_evaluation(session, number_samples=3)
+        assert evaluator.started.wait(5)
+        assert service.cancel(handle)
+        evaluator.release.set()
+        assert service.wait(handle, 5)
+        events = service.poll_events()
+        assert any(isinstance(event, XRayJobCancelled) for event in events)
+        assert not any(isinstance(event, XRayJobCompleted) for event in events)
+        assert session.projections == ()
+        assert not service.cancel(handle)
+    finally:
+        evaluator.release.set()
+        service.shutdown()
+
+
+def test_optimization_cancellation_discards_the_isolated_proposal() -> None:
+    """A running optimizer may finish internally but its cancelled result is hidden."""
+    evaluator = _BlockingEvaluator()
+    session = _session(evaluator, dimensions=2)
+    service = XRayJobService()
+    options = BoxSsoOptions(
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=1,
+        number_samples=20,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    try:
+        handle = service.submit_optimization(session, options=options)
+        assert evaluator.started.wait(5)
+        assert service.cancel(handle)
+        evaluator.release.set()
+        assert service.wait(handle, 10)
+        events = service.poll_events()
+        assert any(isinstance(event, XRayJobCancelled) for event in events)
+        assert not any(isinstance(event, XRayJobCompleted) for event in events)
+        assert session.optimization is None
+    finally:
+        evaluator.release.set()
+        service.shutdown()
+
+
+def test_job_failure_and_optimization_results_are_handed_off_as_data() -> None:
+    """Worker failures and optimization proposals never mutate live state."""
+    failed_session = _session(_FailingEvaluator(), dimensions=2)
+    service = XRayJobService()
+    try:
+        failed = service.submit_projection_evaluation(failed_session, number_samples=2)
+        assert service.wait(failed, 5)
+        failure = next(event for event in service.poll_events() if isinstance(event, XRayJobFailed))
+        assert isinstance(failure.error, RuntimeError)
+        assert str(failure.error) == "worker model failed"
+
+        session = _session(_DeficitEvaluator(), dimensions=2)
+        original_box = session.domain.solution_box
+        options = BoxSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=1,
+            number_samples=30,
+            apply_leanness=LeannessPolicy.NEVER,
+        )
+        optimized = service.submit_optimization(
+            session,
+            options=options,
+            rng=np.random.default_rng(8),
+        )
+        assert service.wait(optimized, 10)
+        completion = next(
+            event for event in service.poll_events() if isinstance(event, XRayJobCompleted)
+        )
+        assert isinstance(completion.result, XRayOptimizationJobResult)
+        assert completion.result.work_plan.evaluations == 60
+        assert not completion.result.work_plan.hard_deadline_enforced
+        assert session.optimization is None
+        np.testing.assert_array_equal(
+            session.domain.solution_box.as_array(),
+            original_box.as_array(),
+        )
+    finally:
+        service.shutdown()
+
+
+def test_shutdown_cancels_active_work_joins_worker_and_closes_service() -> None:
+    """Shutdown waits deterministically and rejects every later submission."""
+    evaluator = _BlockingEvaluator()
+    session = _session(evaluator, dimensions=2)
+    service = XRayJobService()
+    handle = service.submit_projection_evaluation(session, number_samples=2)
+    assert evaluator.started.wait(5)
+    shutdown = Thread(target=service.shutdown)
+    shutdown.start()
+    evaluator.release.set()
+    shutdown.join(5)
+    assert not shutdown.is_alive()
+    assert service.wait(handle, 0)
+    assert any(isinstance(event, XRayJobCancelled) for event in service.poll_events())
+    with pytest.raises(RuntimeError, match="shut down"):
+        service.submit_projection_evaluation(session)
+    service.shutdown()
+
+
+def test_controller_commits_worker_result_only_during_owner_thread_poll() -> None:
+    """The controller leaves Matplotlib and live session state on its owner thread."""
+    plt.switch_backend("Agg")
+    evaluator = _BlockingEvaluator(block_after=1)
+    session = _session(evaluator, dimensions=2)
+    controller = create_xray_gui(
+        session.domain,
+        session,
+        show=False,
+        rng=np.random.default_rng(9),
+    )
+    try:
+        prior = session.projections
+        controller._on_update(SimpleNamespace())  # type: ignore[arg-type]
+        handle = controller._active_job
+        assert handle is not None
+        assert evaluator.started.wait(5)
+        evaluator.release.set()
+        assert controller.job_service.wait(handle, 5)
+        assert session.projections is prior
+        controller._poll_background_jobs()
+        assert session.projections is not prior
+        assert controller._active_job is None
+
+        errors: list[Exception] = []
+
+        def _wrong_thread_poll() -> None:
+            """Capture controller ownership enforcement from another thread."""
+            try:
+                controller._poll_background_jobs()
+            except Exception as error:
+                errors.append(error)
+
+        thread = Thread(target=_wrong_thread_poll)
+        thread.start()
+        thread.join(5)
+        assert get_ident() == controller._ui_thread_identifier
+        assert len(errors) == 1
+        assert isinstance(errors[0], RuntimeError)
+    finally:
+        evaluator.release.set()
+        controller.close()
+
+
+def test_controller_optimization_handoff_chains_a_projection_job() -> None:
+    """An applied optimization updates controls before asynchronously refreshing."""
+    plt.switch_backend("Agg")
+    session = _session(_DeficitEvaluator(), dimensions=2)
+    session.domain.optimization_options = BoxSsoOptions(
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=1,
+        number_samples=20,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    controller = create_xray_gui(session.domain, session, show=False)
+    try:
+        controller._on_optimize(SimpleNamespace())  # type: ignore[arg-type]
+        optimization_handle = controller._active_job
+        assert optimization_handle is not None
+        assert controller.job_service.wait(optimization_handle, 10)
+        controller._poll_background_jobs()
+        assert session.optimization is not None
+        projection_handle = controller._active_job
+        assert projection_handle is not None
+        assert projection_handle != optimization_handle
+        assert controller.job_service.wait(projection_handle, 5)
+        controller._poll_background_jobs()
+        assert controller._active_job is None
+        assert session.projections
+    finally:
+        controller.close()
+
+
+def test_controller_close_cancels_and_joins_its_active_worker() -> None:
+    """Controller close performs deterministic service shutdown before returning."""
+    plt.switch_backend("Agg")
+    evaluator = _BlockingEvaluator(block_after=1)
+    session = _session(evaluator, dimensions=2)
+    controller = create_xray_gui(session.domain, session, show=False)
+    controller._on_update(SimpleNamespace())  # type: ignore[arg-type]
+    handle = controller._active_job
+    assert handle is not None
+    assert evaluator.started.wait(5)
+    state = controller.job_service._states[handle.identifier]
+
+    def _release_after_cancel() -> None:
+        """Release model work only after close has requested cancellation."""
+        assert state.cancel_requested.wait(5)
+        evaluator.release.set()
+
+    release = Thread(target=_release_after_cancel)
+    release.start()
+    controller.close()
+    release.join(5)
+    assert not release.is_alive()
+    assert state.done.is_set()
+    assert not controller.job_service.is_running(handle)
+    controller.close()

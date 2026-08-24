@@ -125,7 +125,11 @@ from designopt.sso.xray import (
     DesignVariable,
     QuantityOfInterest,
     XRayDomain,
+    XRayEvaluationCancelledError,
+    XRayOptimizationWorkPlan,
+    XRayResourceLimits,
     XRaySession,
+    XRayWorkPlan,
     parse_xray_workbook,
 )
 
@@ -181,7 +185,11 @@ __all__ = [
     "TrimmingOrderMode",
     "TrimmingPasses",
     "XRayDomain",
+    "XRayEvaluationCancelledError",
+    "XRayOptimizationWorkPlan",
+    "XRayResourceLimits",
     "XRaySession",
+    "XRayWorkPlan",
     "balanced_component_choice",
     "box_measure_minimum_length",
     "box_measure_volume",
