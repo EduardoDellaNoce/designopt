@@ -9,7 +9,7 @@ from __future__ import annotations
 import csv
 import tempfile
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import matplotlib
@@ -19,6 +19,8 @@ from numpy.typing import NDArray
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from designopt.core.io import WorkbookReadLimits
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.sso import (
     BatchCase,
     BoundingBoxRegion,
@@ -41,10 +43,14 @@ from designopt.sso import (
     PlanarCut,
     PlanarRegion,
     QuantityOfInterest,
+    RegionClassification,
     RequirementSpace,
     TrimmingOrderMode,
+    TrimmingPasses,
     XRayDomain,
+    XRayResourceLimits,
     XRaySession,
+    XRayWorkPlan,
     box_measure_minimum_length,
     box_measure_volume,
     deficit_to_label_score,
@@ -66,6 +72,7 @@ from designopt.sso import (
     trim_components,
     trimming_order,
 )
+from designopt.sso._xray_types import _spreadsheet_safe_text
 from designopt.sso.evaluation import MultiFidelityOutput
 
 
@@ -169,6 +176,45 @@ class TrimmingTests(unittest.TestCase):
         self.assertEqual(result.diagnostics[0].component_index, 1)
         self.assertIsNone(result.cuts[0])
         self.assertIsNotNone(result.cuts[1])
+
+    def test_component_trim_reuses_initial_classification_across_passes(self) -> None:
+        """Invariant region masks are classified once despite orders and anchor passes."""
+
+        class CountingPlanarRegion(PlanarRegion):
+            """Planar region recording calls to its classification method."""
+
+            classification_calls = 0
+
+            def classify(self, samples: object) -> RegionClassification:
+                """Record and delegate one sample classification."""
+
+                type(self).classification_calls += 1
+                return super().classify(samples)
+
+        def no_cuts(
+            region: object,
+            remove: np.ndarray,
+            keep: np.ndarray,
+            slack: float,
+        ) -> Sequence[object]:
+            """Return no proposals so only invariant classifications are counted."""
+
+            del region, remove, keep, slack
+            return ()
+
+        region = CountingPlanarRegion(Box(np.zeros(1), np.ones(1)))
+        result = trim_components(
+            np.array([[0.1], [0.4], [0.8]]),
+            np.array([True, False, False]),
+            np.array([[2, 1], [1, 2]]),
+            (region,),
+            ComponentLayout((np.array([0]),), 1),
+            trimming_method=no_cuts,  # type: ignore[arg-type]
+            passes=TrimmingPasses.FULL,
+        )
+
+        self.assertIs(result.regions[0], region)
+        self.assertEqual(CountingPlanarRegion.classification_calls, 1)
 
 
 class RegionTests(unittest.TestCase):
@@ -595,6 +641,20 @@ class UtilityTests(unittest.TestCase):
             cases = read_batch_cases(path)
         self.assertEqual(cases, (BatchCase("a", "r", {"seed": 3, "grid": True}),))
 
+    def test_batch_csv_resource_limits(self) -> None:
+        """Batch tables reject row and cell-text overflow before case parsing."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "batch.csv"
+            path.write_text("ID,ReferenceID\na,r\nb,r\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "1-row limit"):
+                read_batch_cases(path, limits=WorkbookReadLimits(maximum_rows=1))
+            with self.assertRaisesRegex(ValueError, "character"):
+                read_batch_cases(
+                    path,
+                    limits=WorkbookReadLimits(maximum_cell_text_length=1),
+                )
+
     def test_headless_xray_and_plot(self) -> None:
         domain = XRayDomain(
             CircleEvaluator(),
@@ -674,6 +734,238 @@ class UtilityTests(unittest.TestCase):
         ]
         self.assertEqual([row[-1] for row in body], expected_classification)
         self.assertTrue(set(row[-1] for row in body) <= {"Good", "Bad"})
+
+    def test_xray_export_limits_preserve_an_existing_destination(self) -> None:
+        """Row preflight rejects output before opening or replacing its destination."""
+
+        session = self._xray_session()
+        session.evaluate_projections(number_samples=3, rng=np.random.default_rng(55))
+        session.domain.resource_limits = XRayResourceLimits(maximum_output_rows=2)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "results.csv"
+            target.write_text("prior\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "maximum_output_rows"):
+                session.export_results_table(target)
+            self.assertEqual(target.read_text(encoding="utf-8"), "prior\n")
+            self.assertEqual(tuple(Path(directory).glob(".*.tmp")), ())
+
+    def test_xray_resource_limits_reject_work_before_allocation(self) -> None:
+        limits = XRayResourceLimits(
+            maximum_samples_per_plot=10,
+            maximum_total_projection_samples=12,
+        )
+        with self.assertRaisesRegex(ValueError, "configured limit is 10"):
+            XRayDomain(
+                CircleEvaluator(),
+                (
+                    DesignVariable("x", -1, 1, -0.2, 0.2),
+                    DesignVariable("y", -1, 1, -0.2, 0.2),
+                ),
+                desired_pairs=((0, 1),),
+                number_samples_per_plot=11,
+                resource_limits=limits,
+            )
+
+        domain = XRayDomain(
+            CircleEvaluator(),
+            (
+                DesignVariable("x", -1, 1, -0.2, 0.2),
+                DesignVariable("y", -1, 1, -0.2, 0.2),
+                DesignVariable("z", -1, 1, -0.2, 0.2),
+            ),
+            desired_pairs=((0, 1), (0, 2), (1, 2)),
+            number_samples_per_plot=4,
+            resource_limits=limits,
+        )
+        self.assertEqual(domain.validate_projection_workload(), 12)
+        with self.assertRaisesRegex(ValueError, "total projection samples"):
+            XRaySession(domain).evaluate_projections(number_samples=5)
+
+    def test_xray_work_plan_covers_evaluations_figures_memory_and_exports(self) -> None:
+        """One immutable plan exposes and validates every bounded work dimension."""
+
+        domain = XRayDomain(
+            CircleEvaluator(),
+            (
+                DesignVariable("x", -1, 1, -0.2, 0.2),
+                DesignVariable("y", -1, 1, -0.2, 0.2),
+                DesignVariable("z", -1, 1, -0.2, 0.2),
+            ),
+            (QuantityOfInterest("radius", upper=0.5),),
+            desired_pairs=((0, 1), (0, 2)),
+            number_samples_per_plot=4,
+        )
+        plan = domain.plan_workload()
+        self.assertIsInstance(plan, XRayWorkPlan)
+        self.assertEqual(plan.selected_pair_count, 2)
+        self.assertEqual(plan.samples, 8)
+        self.assertEqual(plan.evaluations, 8)
+        self.assertEqual(plan.figures, 2)
+        self.assertGreater(plan.memory_bytes, 0)
+        self.assertEqual(plan.export_rows, 8)
+        self.assertGreater(plan.export_bytes, 0)
+        self.assertEqual(dict(plan.as_mapping())["sample_count"], 8)
+        session = XRaySession(domain)
+        session.evaluate_projections(rng=np.random.default_rng(44))
+        self.assertEqual(session.last_work_plan, plan)
+
+    def test_xray_optimization_plan_preflights_schedule_and_memory(self) -> None:
+        """Optimizer work is rejected before evaluator submission when it exceeds policy."""
+
+        session = self._xray_session()
+        plan = session.plan_optimization(
+            BoxSsoOptions(
+                maximum_exploration_iterations=2,
+                maximum_consolidation_iterations=1,
+                exploration_samples=(10, 20),
+                consolidation_samples=30,
+            )
+        )
+        self.assertEqual(plan.iterations, 3)
+        self.assertEqual(plan.evaluations, 60)
+        self.assertEqual(plan.largest_batch_size, 30)
+        self.assertGreater(plan.memory_bytes, 0)
+        self.assertFalse(plan.hard_deadline_enforced)
+
+        session.domain.resource_limits = XRayResourceLimits(maximum_total_evaluations=59)
+        with self.assertRaisesRegex(ValueError, "requests 60 evaluator rows"):
+            session.plan_optimization(
+                BoxSsoOptions(
+                    maximum_exploration_iterations=2,
+                    maximum_consolidation_iterations=1,
+                    exploration_samples=(10, 20),
+                    consolidation_samples=30,
+                )
+            )
+
+    def test_xray_limits_adapt_shared_policy_and_require_reviewed_overrides(self) -> None:
+        """Shared limits only tighten defaults and advanced increases remain capped."""
+
+        shared = ResourceBudgetPolicy(
+            maximum_variables=3,
+            maximum_pairs=2,
+            maximum_samples=20,
+            maximum_evaluations=18,
+            maximum_figures=2,
+            maximum_output_rows=16,
+            maximum_output_bytes=10_000,
+            maximum_memory_estimate_bytes=20_000,
+            maximum_wall_time_seconds=5.0,
+        )
+        limits = XRayResourceLimits.from_policy(shared)
+        self.assertEqual(limits.maximum_variables, 3)
+        self.assertEqual(limits.maximum_sheets, shared.maximum_sheets)
+        self.assertEqual(limits.maximum_total_evaluations, 18)
+        self.assertEqual(limits.maximum_wall_time_seconds, 5.0)
+        with self.assertRaisesRegex(ValueError, "trusted advanced override"):
+            XRayResourceLimits(maximum_pairs=513)
+        with self.assertRaisesRegex(ValueError, "confirmation text"):
+            XRayResourceLimits().with_trusted_advanced_override(
+                {"maximum_pairs": 513},
+                confirmation="yes",
+            )
+        raised = XRayResourceLimits().with_trusted_advanced_override(
+            {"maximum_pairs": 513},
+            confirmation=XRayResourceLimits.TRUSTED_ADVANCED_CONFIRMATION,
+        )
+        self.assertEqual(raised.maximum_pairs, 513)
+        with self.assertRaisesRegex(ValueError, "explicit destination"):
+            raised.with_trusted_advanced_override(
+                {"maximum_output_rows": 2_000_001},
+                confirmation=XRayResourceLimits.TRUSTED_ADVANCED_CONFIRMATION,
+            )
+        with self.assertRaisesRegex(ValueError, "absolute cap"):
+            raised.with_trusted_advanced_override(
+                {"maximum_wall_time_seconds": 100_000.0},
+                confirmation=XRayResourceLimits.TRUSTED_ADVANCED_CONFIRMATION,
+            )
+
+    def test_xray_projection_evaluation_is_cancellable_and_transactional(self) -> None:
+        """Cancellation between pairs preserves prior results and reports progress."""
+
+        from designopt.sso import XRayEvaluationCancelledError
+
+        domain = XRayDomain(
+            CircleEvaluator(),
+            (
+                DesignVariable("x", -1, 1, -0.2, 0.2),
+                DesignVariable("y", -1, 1, -0.2, 0.2),
+                DesignVariable("z", -1, 1, -0.2, 0.2),
+            ),
+            desired_pairs=((0, 1), (0, 2), (1, 2)),
+        )
+        session = XRaySession(domain)
+        prior_projections = session.evaluate_projections(
+            number_samples=2,
+            rng=np.random.default_rng(7),
+        )
+        prior_evaluations = session.evaluation_data
+        cancelled = False
+        progress: list[tuple[int, int]] = []
+
+        def record_progress(completed: int, total: int) -> None:
+            nonlocal cancelled
+            progress.append((completed, total))
+            cancelled = True
+
+        with self.assertRaises(XRayEvaluationCancelledError):
+            session.evaluate_projections(
+                number_samples=3,
+                cancel_requested=lambda: cancelled,
+                progress_callback=record_progress,
+                rng=np.random.default_rng(8),
+            )
+        self.assertEqual(progress, [(1, 3)])
+        self.assertIs(session.projections, prior_projections)
+        self.assertIs(session.evaluation_data, prior_evaluations)
+
+    def test_export_results_table_neutralizes_formula_like_headers(self) -> None:
+        domain = XRayDomain(
+            CircleEvaluator(),
+            (
+                DesignVariable("=external()", -1, 1, -0.2, 0.2),
+                DesignVariable("@command", -1, 1, -0.2, 0.2),
+            ),
+            (QuantityOfInterest("+radius", upper=0.5),),
+            desired_pairs=((0, 1),),
+        )
+        session = XRaySession(domain)
+        session.evaluate_projections(number_samples=2, rng=np.random.default_rng(6))
+        with tempfile.TemporaryDirectory() as directory:
+            path = session.export_results_table(Path(directory) / "results.csv")
+            with path.open(encoding="utf-8") as stream:
+                header = next(csv.reader(stream))
+        self.assertEqual(header[0], "'=external()")
+        self.assertEqual(header[1], "'@command")
+        self.assertEqual(header[2], "deficit_+radius")
+
+    def test_spreadsheet_text_policy_covers_all_formula_prefixes_and_csv_round_trips(
+        self,
+    ) -> None:
+        """Every dangerous prefix is escaped without corrupting ordinary Unicode CSV text."""
+
+        dangerous = (
+            "=formula()",
+            "+command",
+            "-1+2",
+            "@name",
+            "\tformula",
+            "\rformula",
+            "\nformula",
+            "   =space-prefixed",
+        )
+        self.assertEqual(
+            tuple(_spreadsheet_safe_text(value) for value in dangerous),
+            tuple(f"'{value}" for value in dangerous),
+        )
+        safe = ("Δ-response", "comma,value", 'quoted "value"', "line\nbreak", " ordinary")
+        self.assertEqual(tuple(_spreadsheet_safe_text(value) for value in safe), safe)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "round-trip.csv"
+            with path.open("w", encoding="utf-8", newline="") as stream:
+                csv.writer(stream).writerow((*dangerous, *safe))
+            with path.open(encoding="utf-8", newline="") as stream:
+                self.assertEqual(tuple(next(csv.reader(stream))), (*dangerous, *safe))
 
     def test_export_results_table_requires_evaluated_projections(self) -> None:
         session = self._xray_session()

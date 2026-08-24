@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import unittest
 from collections.abc import Callable
+from unittest.mock import patch
 
 import numpy as np
+from scipy.spatial.distance import cdist as scipy_cdist
 
 from designopt.sso import (
     CompensationEvaluationOutput,
@@ -17,6 +19,7 @@ from designopt.sso import (
     CompensationOptimizationStep,
     DesignEvaluation,
 )
+from designopt.sso.evaluation import _minimum_distance_path
 
 
 class CompensationEvaluatorBehaviorTests(unittest.TestCase):
@@ -70,6 +73,27 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         assert isinstance(given.metadata, CompensationEvaluationOutput)
         np.testing.assert_allclose(given.metadata.b_space_optimal, [[0.7]])
         np.testing.assert_array_equal(given.metadata.number_initial_evaluations, [1])
+
+    def test_path_ordering_uses_row_bounded_distances_and_caps_all_starts(self) -> None:
+        """Exact greedy ordering avoids an all-pairs matrix and bounds cubic mode."""
+
+        samples = np.random.default_rng(8).normal(size=(300, 3))
+        shapes: list[tuple[int, int]] = []
+
+        def recording_cdist(left: np.ndarray, right: np.ndarray, **options: object) -> np.ndarray:
+            shapes.append((left.shape[0], right.shape[0]))
+            return scipy_cdist(left, right, **options)
+
+        with patch("designopt.sso.evaluation.cdist", side_effect=recording_cdist):
+            order, distance = _minimum_distance_path(samples)
+        self.assertEqual(order.shape, (300,))
+        self.assertEqual(distance.shape, (300,))
+        self.assertTrue(shapes)
+        self.assertTrue(all(left_rows == 1 for left_rows, _ in shapes))
+        self.assertTrue(all(right_rows == 300 for _, right_rows in shapes))
+
+        with self.assertRaisesRegex(ValueError, "configured limit is 256"):
+            _minimum_distance_path(samples, number_initial_points=None)
 
     def test_full_space_rows_keep_paired_starts_during_path_ordering(self) -> None:
         """Path traversal changes evaluation order without mismatching B values."""

@@ -14,6 +14,7 @@ from scipy.optimize import linprog
 from scipy.spatial import ConvexHull
 
 from designopt.core import deficit_to_label_score
+from designopt.core.arrays import ImmutableArrayRecord, as_vector
 
 from ..models import BoolArray, Box, FloatArray, IntArray
 from .base import (
@@ -32,7 +33,7 @@ from .base import (
 
 
 @dataclass(frozen=True, slots=True)
-class PlanarCut:
+class PlanarCut(ImmutableArrayRecord):
     """One normalized inward-facing half-space cut.
 
     A point is inside when ``point @ direction >= threshold``, where
@@ -44,9 +45,9 @@ class PlanarCut:
     anchor : FloatArray
         Point on the cutting plane with shape ``(dimension,)``.
     inward_normal : FloatArray
-        Plane normal directed toward the retained half-space.
+        Finite, nonzero plane normal directed toward the retained half-space.
     normalization : FloatArray
-        Per-dimension scale factors used when evaluating signed distances.
+        Finite per-dimension scale factors used when evaluating signed distances.
     """
 
     anchor: FloatArray
@@ -55,15 +56,18 @@ class PlanarCut:
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
-        anchor = np.asarray(self.anchor, dtype=float)
-        normal = np.asarray(self.inward_normal, dtype=float)
-        normalization = np.asarray(self.normalization, dtype=float)
-        if anchor.ndim != 1 or normal.shape != anchor.shape or normalization.shape != anchor.shape:
+        anchor = as_vector(self.anchor, name="anchor")
+        normal = as_vector(self.inward_normal, name="inward_normal")
+        normalization = as_vector(self.normalization, name="normalization")
+        if not anchor.size or normal.shape != anchor.shape or normalization.shape != anchor.shape:
             raise ValueError("planar cut arrays must be equal one-dimensional vectors")
+        if not np.any(normal != 0.0):
+            raise ValueError("inward_normal must be nonzero")
         safe = np.where(np.abs(normalization) > np.finfo(float).eps, normalization, 1.0)
-        object.__setattr__(self, "anchor", anchor.copy())
-        object.__setattr__(self, "inward_normal", normal.copy())
+        object.__setattr__(self, "anchor", anchor)
+        object.__setattr__(self, "inward_normal", normal)
         object.__setattr__(self, "normalization", safe)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def direction(self) -> FloatArray:

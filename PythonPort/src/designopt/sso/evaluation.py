@@ -236,7 +236,7 @@ class MappingEvaluationOutput(ImmutableArrayRecord):
 
     performance_measure: FloatArray
     physical_feasibility_measure: FloatArray
-    bottom_up_mapping_output: object | None
+    bottom_up_mapping_output: object | None = field(metadata={"immutable": "opaque"})
     performance_normalization_factor: FloatArray
     physical_feasibility_normalization_factor: FloatArray
 
@@ -1067,6 +1067,7 @@ def _minimum_distance_path(
     normalize_dimensions: bool = True,
     metric: str | Callable[[np.ndarray, np.ndarray], float] = "euclidean",
     distance_options: Mapping[str, object] | None = None,
+    maximum_initial_points: int = 256,
 ) -> tuple[np.ndarray, FloatArray]:
     """Choose a nearest-neighbour path with the smallest maximum segment.
 
@@ -1082,6 +1083,8 @@ def _minimum_distance_path(
         Metric accepted by :func:`scipy.spatial.distance.cdist`.
     distance_options : mapping, optional
         Additional keyword arguments passed to ``cdist``.
+    maximum_initial_points : int, default=256
+        Hard cap on starting rows tried by the quadratic-time greedy path.
 
     Returns
     -------
@@ -1097,35 +1100,50 @@ def _minimum_distance_path(
     if number_initial_points is None:
         number_initial_points = number_samples
     if (
+        isinstance(maximum_initial_points, bool)
+        or not isinstance(maximum_initial_points, int)
+        or maximum_initial_points <= 0
+    ):
+        raise ValueError("maximum_initial_points must be a positive integer")
+    if (
         isinstance(number_initial_points, bool)
         or not isinstance(number_initial_points, int)
         or number_initial_points <= 0
     ):
         raise ValueError("a_space_order_passes must be a positive integer or None")
     number_initial_points = min(number_initial_points, number_samples)
+    if number_initial_points > maximum_initial_points:
+        raise ValueError(
+            f"A-space path requests {number_initial_points:,} starting points; the configured "
+            f"limit is {maximum_initial_points:,}"
+        )
     points = np.asarray(samples, dtype=np.float64)
     if normalize_dimensions and points.shape[1]:
         span = np.ptp(points, axis=0)
         span[span <= 0.0] = 1.0
         points = (points - np.min(points, axis=0)) / span
-    distances_all = cdist(points, points, metric=metric, **dict(distance_options or {}))
+    metric_options = dict(distance_options or {})
     best_order: list[int] | None = None
     best_distances: list[float] | None = None
     shortest_maximum = np.inf
     for initial in range(number_initial_points):
-        remaining = set(range(number_samples))
-        remaining.remove(initial)
+        remaining = np.ones(number_samples, dtype=bool)
+        remaining[initial] = False
         order = [initial]
         distances = [0.0]
-        while remaining:
+        while np.any(remaining):
             current = order[-1]
-            candidate = min(
-                remaining,
-                key=lambda index: (float(distances_all[current, index]), index),
-            )
-            distances.append(float(distances_all[current, candidate]))
+            current_distances = cdist(
+                points[current : current + 1],
+                points,
+                metric=metric,
+                **metric_options,
+            )[0]
+            current_distances[~remaining] = np.inf
+            candidate = int(np.argmin(current_distances))
+            distances.append(float(current_distances[candidate]))
             order.append(candidate)
-            remaining.remove(candidate)
+            remaining[candidate] = False
         maximum = max(distances)
         if maximum < shortest_maximum:
             best_order = order
@@ -1170,6 +1188,8 @@ class CompensationEvaluator:
         Keyword arguments forwarded to the bounded optimizer.
     a_space_order_passes : int | None
         Number of leading A-space rows tried as path starts; ``None`` tries all.
+    maximum_a_space_path_starts : int
+        Hard cap on path starting rows, including explicit all-start mode.
     a_space_normalize_dimensions : bool
         Whether A-space path distances use unit-range coordinates.
     a_space_distance_metric : str | Callable[[np.ndarray, np.ndarray], float]
@@ -1236,6 +1256,7 @@ class CompensationEvaluator:
     optimizer: Callable[..., CompensationOptimizationStep] = scipy_compensation_optimizer
     optimizer_options: Mapping[str, object] = field(default_factory=dict)
     a_space_order_passes: int | None = 1
+    maximum_a_space_path_starts: int = 256
     a_space_normalize_dimensions: bool = True
     a_space_distance_metric: str | Callable[[np.ndarray, np.ndarray], float] = "euclidean"
     a_space_distance_options: Mapping[str, object] = field(default_factory=dict)
@@ -1322,6 +1343,12 @@ class CompensationEvaluator:
             or self.a_space_order_passes <= 0
         ):
             raise ValueError("a_space_order_passes must be a positive integer or None")
+        if (
+            isinstance(self.maximum_a_space_path_starts, bool)
+            or not isinstance(self.maximum_a_space_path_starts, int)
+            or self.maximum_a_space_path_starts <= 0
+        ):
+            raise ValueError("maximum_a_space_path_starts must be a positive integer")
         for name in (
             "accept_full_space_sample",
             "use_closest_evaluated",
@@ -1521,30 +1548,47 @@ class CompensationEvaluator:
             normalize_dimensions=self.a_space_normalize_dimensions,
             metric=self.a_space_distance_metric,
             distance_options=self.a_space_distance_options,
+            maximum_initial_points=self.maximum_a_space_path_starts,
         )
         performance_rows: list[FloatArray | None] = [None] * a_samples.shape[0]
         physical_rows: list[FloatArray | None] = [None] * a_samples.shape[0]
         sample_results: list[CompensationSampleResult | None] = [None] * a_samples.shape[0]
-        cached = (
+        initial_cached = (
             np.empty((0, self.a_space_mask.size), dtype=float)
             if self.precomputed_optimal_sample is None
             else self.precomputed_optimal_sample.copy()
         )
+        cache_store = np.empty(
+            (initial_cached.shape[0] + a_samples.shape[0], self.a_space_mask.size),
+            dtype=float,
+        )
+        cache_count = initial_cached.shape[0]
+        cache_store[:cache_count] = initial_cached
         new_cache: list[FloatArray] = []
 
         for original_index in path_order:
             a_current = a_samples[original_index]
             starts: list[FloatArray] = []
-            if self.use_closest_evaluated and cached.shape[0]:
+            if self.use_closest_evaluated and cache_count:
+                cached = cache_store[:cache_count]
                 distances = cdist(
                     a_current[None, :],
                     cached[:, self._a_indices],
                     metric=self.a_space_distance_metric,
                     **dict(self.a_space_distance_options),
                 )[0]
-                indices = np.argsort(distances, kind="stable")
-                if self.maximum_closest_evaluated is not None:
-                    indices = indices[: self.maximum_closest_evaluated]
+                if (
+                    self.maximum_closest_evaluated is not None
+                    and self.maximum_closest_evaluated < distances.size
+                ):
+                    limit = self.maximum_closest_evaluated
+                    if limit == 0:
+                        indices = np.empty(0, dtype=int)
+                    else:
+                        indices = np.argpartition(distances, limit - 1)[:limit]
+                        indices = indices[np.lexsort((indices, distances[indices]))]
+                else:
+                    indices = np.argsort(distances, kind="stable")
                 starts.extend(cached[indices][:, self._b_indices])
             if current_b is not None and self.use_sample_current:
                 starts.append(current_b[original_index])
@@ -1631,7 +1675,8 @@ class CompensationEvaluator:
             successful = best.score <= 0 and self._feasible(best.evaluation)
             if successful or self.include_bad_in_closest:
                 full = self._full_design(a_current, best.design)
-                cached = np.vstack((cached, full))
+                cache_store[cache_count] = full
+                cache_count += 1
                 new_cache.append(full)
 
         if self.append_new_closest and new_cache:

@@ -116,6 +116,46 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             [True, False, True],
         )
 
+    def test_convex_hull_classification_is_translation_and_scale_invariant(self) -> None:
+        """Use local facet projections for every public hull configuration."""
+
+        vertices = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+        queries = np.array([[0.5, 0.5], [1.5, 0.5], [1.0, 1.0], [-0.25, 0.5]])
+        expected = np.array([True, False, True, False])
+        angle = 0.37
+        rotation = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+        transformations = (
+            (1.0, np.eye(2), np.zeros(2)),
+            (3.0, rotation, np.array([1e12, -1e12])),
+            (8.0, np.eye(2), np.array([1e15, -1e15])),
+            (1e-15, np.eye(2), np.zeros(2)),
+        )
+
+        for scale, transform, translation in transformations:
+            transformed_vertices = scale * (vertices @ transform.T) + translation
+            transformed_queries = scale * (queries @ transform.T) + translation
+            bounds = Box(
+                np.min(transformed_vertices, axis=0) - scale,
+                np.max(transformed_vertices, axis=0) + scale,
+            )
+            for normalize_variables in (False, True):
+                for ordered_vertices in (transformed_vertices, transformed_vertices[::-1]):
+                    with self.subTest(
+                        scale=scale,
+                        normalize_variables=normalize_variables,
+                        reversed_vertices=ordered_vertices is not transformed_vertices,
+                    ):
+                        region = ConvexHullRegion.fit(
+                            bounds,
+                            ordered_vertices,
+                            np.ones(ordered_vertices.shape[0], dtype=bool),
+                            normalize_variables=normalize_variables,
+                        )
+                        classification = region.classify(transformed_queries)
+                        np.testing.assert_array_equal(classification.is_inside, expected)
+                        self.assertLess(classification.score[0], 0.0)
+                        self.assertGreater(classification.score[1], 0.0)
+
     def test_planar_generation_growth_update_measure_and_shape(self) -> None:
         """Verify the one-dimensional planar lifecycle and dependent state."""
 

@@ -1,0 +1,891 @@
+"""Component SSO preparation, optimization orchestration, and postprocessing.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from time import perf_counter
+
+import numpy as np
+
+from ._component_convergence import _component_converged
+from ._component_regions import (
+    _combined_sampling_box,
+    _component_measures,
+    _initial_component_regions,
+    candidate_cut_method,
+    sample_component_shapes,
+)
+from ._component_trimming import (
+    ComponentTrimResult,
+    CutDiagnostics,
+    _component_leanness_pass,
+    balanced_component_choice,
+    component_trimming_leanness,
+    preserve_viable_cut_cost,
+    trim_components,
+)
+from .box import (
+    _adapt_growth,
+    _change_ratio,
+    _phase_indices,
+    _phase_iteration_number,
+    _stage_times,
+    sample_box,
+    trimming_order,
+)
+from .evaluation import DesignEvaluator, evaluate, label_evaluation
+from .models import (
+    BoolArray,
+    Box,
+    ComponentIterationRecord,
+    ComponentOptimizationResult,
+    ComponentRunMetrics,
+    ComponentSsoOptions,
+    DesignEvaluation,
+    DesignLabels,
+    FloatArray,
+    IterationTimings,
+    LeannessPolicy,
+    OptimizationPhase,
+    TrimmingOrderMode,
+)
+from .regions import CandidateRegion, ComponentLayout, SamplingResult, sample_individual_feasible
+
+_LOGGER = logging.getLogger("designopt.sso.component")
+
+
+def _adjust_padding(
+    padding: FloatArray,
+    sampling_box: Box,
+    minimum: int,
+    maximum: int | None,
+    sampler: Callable[[Box, int, np.random.Generator], FloatArray],
+    rng: np.random.Generator,
+) -> FloatArray:
+    """Trim or extend padding rows to configured iteration limits."""
+    adjusted = padding if maximum is None else padding[:maximum]
+    missing = max(0, minimum - adjusted.shape[0])
+    if missing:
+        supplement = np.asarray(sampler(sampling_box, missing, rng), dtype=float)
+        if supplement.shape != (missing, sampling_box.dimension) or np.any(
+            ~np.isfinite(supplement)
+        ):
+            raise ValueError("padding_sampler returned invalid samples")
+        adjusted = np.vstack((adjusted, supplement))
+    return adjusted
+
+
+def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabels:
+    """Concatenate two aligned label batches along their sample axis."""
+    return DesignLabels(
+        *(
+            np.concatenate((getattr(first, name), getattr(second, name)))
+            for name in (
+                "score",
+                "is_good_performance",
+                "is_physically_feasible",
+                "is_acceptable",
+                "is_useful",
+            )
+        )
+    )
+
+
+def _trim_with_options(
+    samples: FloatArray,
+    viable: BoolArray,
+    score: FloatArray,
+    regions: Sequence[CandidateRegion],
+    layout: ComponentLayout,
+    options: ComponentSsoOptions,
+    rng: np.random.Generator,
+) -> tuple[ComponentTrimResult, float]:
+    """Invoke configured/default component trimming strategies consistently.
+
+    Returns
+    -------
+    result : ComponentTrimResult
+        Trimmed regions, component measures, and cut diagnostics.
+    order_seconds : float
+        Wall-clock seconds spent computing the removal order, reported
+        separately so callers can record the trimming-order stage.
+    """
+    orderer = trimming_order if options.trimming_orderer is None else options.trimming_orderer
+    trimmer = trim_components if options.trimmer is None else options.trimmer
+    start = perf_counter()
+    order = orderer(
+        ~viable,
+        score,
+        mode=options.trimming_order,
+        rng=rng,
+    )
+    order_seconds = perf_counter() - start
+    result = trimmer(
+        samples,
+        viable,
+        order,
+        regions,
+        layout,
+        slack=options.trimming_slack,
+        cut_cost=options.cut_cost or preserve_viable_cut_cost,
+        component_choice=options.component_choice or balanced_component_choice,
+        trimming_method=options.trimming_method or candidate_cut_method,
+        optimal_choice=options.optimal_choice,
+        passes=options.trimming_passes,
+        prune_redundant=options.prune_redundant_cuts,
+        detailed_redundancy=options.detailed_planar_redundancy,
+    )
+    return result, order_seconds
+
+
+def _component_iteration_record(
+    *,
+    phase: OptimizationPhase,
+    rate: float,
+    requested: int,
+    samples: FloatArray,
+    evaluation_data: DesignEvaluation,
+    labels: DesignLabels,
+    acceptable_count: int,
+    useful_count: int,
+    joint_count: int,
+    purity: float,
+    before_measure: FloatArray,
+    after_measure: FloatArray,
+    padding: FloatArray,
+    padding_used: FloatArray,
+    shape_samples: FloatArray,
+    before_box: Box,
+    after_box: Box,
+    before_regions: tuple[CandidateRegion, ...],
+    after_regions: tuple[CandidateRegion, ...],
+    trimming_diagnostics: tuple[CutDiagnostics, ...],
+    timings: IterationTimings,
+    options: ComponentSsoOptions,
+) -> ComponentIterationRecord:
+    """Build one retained component trace record from an executed iteration."""
+
+    return ComponentIterationRecord(
+        phase=phase,
+        growth_rate=rate,
+        number_evaluated_samples=requested,
+        number_good_designs=int(np.count_nonzero(labels.is_good_performance)),
+        number_physically_feasible_designs=int(np.count_nonzero(labels.is_physically_feasible)),
+        number_acceptable_and_useful_designs=joint_count,
+        number_acceptable_designs=acceptable_count,
+        number_useful_designs=useful_count,
+        measure_before_trim=float(np.prod(before_measure)),
+        measure_after_trim=float(np.prod(after_measure)),
+        purity=purity,
+        evaluated_samples=(
+            samples.copy() if options.save_evaluated_samples or options.save_samples else None
+        ),
+        evaluation=evaluation_data if options.save_evaluation else None,
+        labels=labels if options.save_labels else None,
+        evaluation_output=(
+            evaluation_data.metadata
+            if options.save_evaluation_output or options.save_evaluation
+            else None
+        ),
+        design_score=(
+            labels.score.copy() if options.save_design_score or options.save_labels else None
+        ),
+        is_good_performance=(
+            labels.is_good_performance.copy()
+            if options.save_is_good_performance or options.save_labels
+            else None
+        ),
+        is_physically_feasible=(
+            labels.is_physically_feasible.copy()
+            if options.save_is_physically_feasible or options.save_labels
+            else None
+        ),
+        is_acceptable=(
+            labels.is_acceptable.copy()
+            if options.save_is_acceptable or options.save_labels
+            else None
+        ),
+        is_useful=(
+            labels.is_useful.copy() if options.save_is_useful or options.save_labels else None
+        ),
+        timings=timings,
+        component_measure_before_trim=before_measure,
+        component_measure_after_trim=after_measure,
+        padding_samples=(padding_used.copy() if options.save_padding_samples else None),
+        sampling_box_before_trim=(
+            before_box if options.save_sampling_box_before_trim or options.save_spaces else None
+        ),
+        sampling_box_after_trim=(
+            after_box if options.save_sampling_box_after_trim or options.save_spaces else None
+        ),
+        candidate_regions_before_trim=(
+            before_regions
+            if options.save_candidate_regions_before_trim or options.save_spaces
+            else None
+        ),
+        candidate_regions_after_trim=(
+            after_regions
+            if options.save_candidate_regions_after_trim or options.save_spaces
+            else None
+        ),
+        trimming_diagnostics=trimming_diagnostics,
+        number_padding_samples_generated=padding.shape[0],
+        number_padding_samples_used=padding_used.shape[0],
+        number_shape_samples_used=shape_samples.shape[0],
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedComponentTrim:
+    """Aligned sample groups and timings prepared for component trimming."""
+
+    samples: FloatArray
+    acceptable: BoolArray
+    useful: BoolArray
+    score: FloatArray
+    is_padding: BoolArray
+    is_shape: BoolArray
+    padding_used: FloatArray
+    shape_samples: FloatArray
+    considered_samples: FloatArray
+    considered_labels: DesignLabels
+    shape_seconds: float
+    prepare_seconds: float
+
+
+def _prepare_component_trim(
+    phase: OptimizationPhase,
+    samples: FloatArray,
+    labels: DesignLabels,
+    padding: FloatArray,
+    before_regions: tuple[CandidateRegion, ...],
+    layout: ComponentLayout,
+    sampling_box: Box,
+    options: ComponentSsoOptions,
+    rng: np.random.Generator,
+    previous_samples: FloatArray,
+    previous_labels: DesignLabels | None,
+    shape_sampler: Callable[..., object],
+) -> _PreparedComponentTrim:
+    """Combine current, reused, shape, and padding samples for one trim pass."""
+
+    considered_samples = samples
+    considered_labels = labels
+    if (
+        phase is OptimizationPhase.CONSOLIDATION
+        and options.reuse_previous_samples
+        and previous_labels is not None
+    ):
+        considered_samples = np.vstack((previous_samples, samples))
+        considered_labels = _concatenate_labels(previous_labels, labels)
+    shape_samples = np.empty((0, samples.shape[1]), dtype=float)
+    shape_seconds = 0.0
+    use_shapes = (
+        options.use_shape_samples_exploration
+        if phase is OptimizationPhase.EXPLORATION
+        else options.use_shape_samples_consolidation
+    )
+    if use_shapes:
+        start = perf_counter()
+        shape_type = (
+            options.shape_type_exploration
+            if phase is OptimizationPhase.EXPLORATION
+            else options.shape_type_consolidation
+        )
+        shape_samples = np.asarray(
+            shape_sampler(before_regions, layout, sampling_box, shape_type, rng),
+            dtype=float,
+        )
+        if (
+            shape_samples.ndim != 2
+            or shape_samples.shape[1] != samples.shape[1]
+            or np.any(~np.isfinite(shape_samples))
+        ):
+            raise ValueError("shape_sampler returned invalid samples")
+        shape_seconds = perf_counter() - start
+    start = perf_counter()
+    trimming_samples = considered_samples
+    trimming_acceptable = considered_labels.is_acceptable.copy()
+    trimming_useful = considered_labels.is_useful.copy()
+    trimming_score = considered_labels.score.copy()
+    trimming_padding = np.zeros(considered_samples.shape[0], dtype=bool)
+    trimming_shape = np.zeros(considered_samples.shape[0], dtype=bool)
+    if shape_samples.shape[0]:
+        shape_useful = (
+            options.shape_samples_useful_exploration
+            if phase is OptimizationPhase.EXPLORATION
+            else options.shape_samples_useful_consolidation
+        )
+        trimming_samples = np.vstack((trimming_samples, shape_samples))
+        trimming_acceptable = np.concatenate(
+            (trimming_acceptable, np.ones(shape_samples.shape[0], dtype=bool))
+        )
+        trimming_useful = np.concatenate(
+            (trimming_useful, np.full(shape_samples.shape[0], shape_useful, dtype=bool))
+        )
+        trimming_score = np.concatenate(
+            (trimming_score, np.zeros(shape_samples.shape[0], dtype=float))
+        )
+        trimming_padding = np.concatenate(
+            (trimming_padding, np.ones(shape_samples.shape[0], dtype=bool))
+        )
+        trimming_shape = np.concatenate(
+            (trimming_shape, np.ones(shape_samples.shape[0], dtype=bool))
+        )
+    padding_used = np.empty((0, samples.shape[1]), dtype=float)
+    if options.use_padding and padding.shape[0]:
+        padding_used = padding
+        trimming_samples = np.vstack((trimming_samples, padding))
+        trimming_acceptable = np.concatenate(
+            (trimming_acceptable, np.ones(padding.shape[0], dtype=bool))
+        )
+        trimming_useful = np.concatenate((trimming_useful, np.zeros(padding.shape[0], dtype=bool)))
+        trimming_score = np.concatenate((trimming_score, -np.ones(padding.shape[0], dtype=float)))
+        trimming_padding = np.concatenate((trimming_padding, np.ones(padding.shape[0], dtype=bool)))
+        trimming_shape = np.concatenate((trimming_shape, np.zeros(padding.shape[0], dtype=bool)))
+    return _PreparedComponentTrim(
+        trimming_samples,
+        trimming_acceptable,
+        trimming_useful,
+        trimming_score,
+        trimming_padding,
+        trimming_shape,
+        padding_used,
+        shape_samples,
+        considered_samples,
+        considered_labels,
+        shape_seconds,
+        perf_counter() - start,
+    )
+
+
+def optimize_components(
+    evaluator: DesignEvaluator | Callable[[FloatArray], object],
+    initial_design: Box | object | Sequence[CandidateRegion],
+    design_space: Box,
+    component_layout: ComponentLayout,
+    *,
+    options: ComponentSsoOptions | None = None,
+    rng: np.random.Generator | None = None,
+) -> ComponentOptimizationResult:
+    """Approximate a Cartesian component solution space with stochastic SSO.
+
+    Parameters
+    ----------
+    evaluator : DesignEvaluator or callable
+        Evaluates full sample-major designs and returns coercible deficits.
+    initial_design : Box, array-like, or sequence of CandidateRegion
+        Initial full-design point/box or one initialized/uninitialized region
+        per component.  A bound array uses shape ``(2, n_variables)``.
+    design_space : Box
+        Immutable full-design exploration bounds.
+    component_layout : ComponentLayout
+        Complete zero-based partition mapping local component coordinates into
+        full designs.
+    options : ComponentSsoOptions, optional
+        Sampling, padding, shape, trimming, convergence, and retention policy.
+    rng : numpy.random.Generator, optional
+        Explicit generator, taking precedence over ``options.random_state``.
+
+    Returns
+    -------
+    ComponentOptimizationResult
+        Final candidate-region tuple, component indices, initial RNG state,
+        effective options, and chronological iteration records.
+
+    Notes
+    -----
+    Exploration expands regions; consolidation samples without growth.  Shape
+    points and optionally reused prior samples supplement candidate samples.
+    Unsuitable samples roll the candidate back.  Retained optional arrays are
+    ``None`` when disabled rather than empty sentinels.
+    """
+
+    config = ComponentSsoOptions() if options is None else options
+    generator = config.random_generator(rng)
+    initial_state = copy.deepcopy(generator.bit_generator.state)
+    if component_layout.dimension != design_space.dimension:
+        raise ValueError("component layout and design space dimensions differ")
+    regions, initial = _initial_component_regions(
+        initial_design,
+        design_space,
+        component_layout,
+        config,
+    )
+    records: list[ComponentIterationRecord] = []
+    total_evaluations = 0
+    rate = config.growth_rate
+    exploration_iterations, consolidation_iterations = config.phase_iterations()
+    previous_samples = np.empty((0, design_space.dimension), dtype=float)
+    previous_labels: DesignLabels | None = None
+    previous_purity = 1.0
+    current_measure = float(np.prod(_component_measures(regions)))
+    previous_grown_measure = current_measure
+    last_trimming_data: (
+        tuple[
+            FloatArray,
+            BoolArray,
+            BoolArray,
+            BoolArray,
+            BoolArray,
+            FloatArray,
+        ]
+        | None
+    ) = None
+    invalid_consolidation_sample = False
+    candidate_sampler = (
+        sample_individual_feasible if config.candidate_sampler is None else config.candidate_sampler
+    )
+    padding_sampler = sample_box if config.padding_sampler is None else config.padding_sampler
+    shape_sampler = (
+        sample_component_shapes if config.shape_sampler is None else config.shape_sampler
+    )
+
+    for phase, maximum in (
+        (OptimizationPhase.EXPLORATION, exploration_iterations),
+        (OptimizationPhase.CONSOLIDATION, consolidation_iterations),
+    ):
+        for iteration in range(maximum):
+            start_total = perf_counter()
+            prior_sampling_box = _combined_sampling_box(regions, component_layout)
+            adapt_time = 0.0
+            grow_time = 0.0
+            if phase is OptimizationPhase.EXPLORATION:
+                if iteration > 0 and config.adaptive_growth:
+                    start = perf_counter()
+                    rate = _adapt_growth(
+                        rate,
+                        previous_purity,
+                        previous_grown_measure,
+                        current_measure,
+                        design_space.dimension,
+                        config,
+                    )
+                    adapt_time = perf_counter() - start
+                start = perf_counter()
+                before_regions = tuple(region.expanded(rate) for region in regions)
+                grow_time = perf_counter() - start
+            else:
+                before_regions = regions
+            requested = config.sample_count(phase, iteration)
+            if config.maximum_function_evaluations is not None:
+                remaining = config.maximum_function_evaluations - total_evaluations
+                if requested > remaining:
+                    break
+            start = perf_counter()
+            sampled: SamplingResult = candidate_sampler(
+                before_regions,
+                component_layout,
+                requested,
+                generator,
+            )
+            samples = np.asarray(sampled.samples, dtype=float)
+            raw_padding = np.asarray(sampled.padding_samples, dtype=float)
+            if samples.shape != (requested, design_space.dimension) or np.any(
+                ~np.isfinite(samples)
+            ):
+                raise ValueError("candidate_sampler returned invalid evaluated samples")
+            if (
+                raw_padding.ndim != 2
+                or raw_padding.shape[1] != design_space.dimension
+                or np.any(~np.isfinite(raw_padding))
+            ):
+                raise ValueError("candidate_sampler returned invalid padding samples")
+            sampling_box_before = _combined_sampling_box(before_regions, component_layout)
+            minimum_padding, maximum_padding = config.padding_limits(iteration)
+            padding = _adjust_padding(
+                raw_padding,
+                sampling_box_before,
+                minimum_padding,
+                maximum_padding,
+                padding_sampler,
+                generator,
+            )
+            generate_time = perf_counter() - start
+            start = perf_counter()
+            evaluation_data = evaluate(evaluator, samples)
+            evaluate_time = perf_counter() - start
+            total_evaluations += requested
+            start = perf_counter()
+            labels = label_evaluation(evaluation_data, config.requirement_space)
+            label_time = perf_counter() - start
+            before_measure = _component_measures(before_regions)
+            start = perf_counter()
+            purity = float(np.count_nonzero(labels.is_acceptable) / requested)
+            acceptable_count = int(np.count_nonzero(labels.is_acceptable))
+            useful_count = int(np.count_nonzero(labels.is_useful))
+            joint_count = int(np.count_nonzero(labels.is_acceptable_and_useful))
+            count_time = perf_counter() - start
+            if config.allows_logging("debug"):
+                _LOGGER.debug(
+                    "component SSO %s iteration %d counts: samples=%d padding=%d "
+                    "good=%d physically_feasible=%d acceptable=%d useful=%d joint=%d",
+                    phase.value,
+                    iteration + 1,
+                    requested,
+                    padding.shape[0],
+                    int(np.count_nonzero(labels.is_good_performance)),
+                    int(np.count_nonzero(labels.is_physically_feasible)),
+                    acceptable_count,
+                    useful_count,
+                    joint_count,
+                )
+            rollback = phase is OptimizationPhase.EXPLORATION and (
+                acceptable_count == 0
+                or useful_count == 0
+                or joint_count == 0
+                or (config.adaptive_growth and purity < config.minimum_purity_reset)
+            )
+            invalid_sample = phase is OptimizationPhase.CONSOLIDATION and joint_count == 0
+            if (rollback or invalid_sample) and config.allows_logging("warn"):
+                _LOGGER.warning(
+                    "component SSO %s iteration %d kept the prior regions because "
+                    "the sample was unsuitable for trimming",
+                    phase.value,
+                    iteration + 1,
+                )
+            purity_satisfied = (
+                phase is OptimizationPhase.CONSOLIDATION and purity >= config.consolidation_purity
+            )
+            shape_time = 0.0
+            prepare_time = 0.0
+            order_time = 0.0
+            trim_time = 0.0
+            leanness_time = 0.0
+            start = perf_counter()
+            after_regions = regions
+            after_measure = _component_measures(regions)
+            measure_time = perf_counter() - start
+            trimming_diagnostics: tuple[CutDiagnostics, ...] = ()
+            padding_used = np.empty((0, design_space.dimension), dtype=float)
+            shape_samples = np.empty((0, design_space.dimension), dtype=float)
+            performed_trim = not rollback and not invalid_sample and not purity_satisfied
+            if performed_trim:
+                prepared = _prepare_component_trim(
+                    phase,
+                    samples,
+                    labels,
+                    padding,
+                    before_regions,
+                    component_layout,
+                    sampling_box_before,
+                    config,
+                    generator,
+                    previous_samples,
+                    previous_labels,
+                    shape_sampler,
+                )
+                trimming_samples = prepared.samples
+                trimming_acceptable = prepared.acceptable
+                trimming_useful = prepared.useful
+                trimming_score = prepared.score
+                trimming_padding = prepared.is_padding
+                trimming_shape = prepared.is_shape
+                padding_used = prepared.padding_used
+                shape_samples = prepared.shape_samples
+                shape_time = prepared.shape_seconds
+                prepare_time = prepared.prepare_seconds
+                start = perf_counter()
+                trim, order_time = _trim_with_options(
+                    trimming_samples,
+                    trimming_acceptable,
+                    trimming_score,
+                    before_regions,
+                    component_layout,
+                    config,
+                    generator,
+                )
+                trim_time = max(perf_counter() - start - order_time, 0.0)
+                after_regions, after_measure = trim.regions, trim.component_measure
+                trimming_diagnostics = trim.diagnostics
+                if config.apply_leanness is LeannessPolicy.ALWAYS:
+                    start = perf_counter()
+                    is_remove = ~trimming_useful & ~trimming_padding
+                    is_keep = (
+                        trimming_acceptable & trimming_useful & (~trimming_padding | trimming_shape)
+                    )
+                    orderer = (
+                        trimming_order
+                        if config.trimming_orderer is None
+                        else config.trimming_orderer
+                    )
+                    lean_order = orderer(
+                        is_remove,
+                        trimming_score,
+                        mode=TrimmingOrderMode.LOW_TO_HIGH,
+                        rng=generator,
+                    )
+                    after_regions, lean_diagnostics = _component_leanness_pass(
+                        trimming_samples,
+                        is_keep,
+                        lean_order,
+                        component_layout,
+                        after_regions,
+                        trimming_method=config.trimming_method or candidate_cut_method,
+                        slack=config.trimming_slack,
+                        prune_redundant=config.prune_redundant_cuts,
+                        detailed_redundancy=config.detailed_planar_redundancy,
+                    )
+                    leanness_time = perf_counter() - start
+                    start = perf_counter()
+                    after_measure = _component_measures(after_regions)
+                    measure_time = perf_counter() - start
+                    trimming_diagnostics += lean_diagnostics
+                last_trimming_data = (
+                    trimming_samples,
+                    trimming_acceptable,
+                    trimming_useful,
+                    trimming_padding,
+                    trimming_shape,
+                    trimming_score,
+                )
+                if phase is OptimizationPhase.CONSOLIDATION and config.reuse_previous_samples:
+                    previous_samples = prepared.considered_samples
+                    previous_labels = prepared.considered_labels
+            before_box = sampling_box_before
+            after_box = _combined_sampling_box(after_regions, component_layout)
+            start = perf_counter()
+            converged = _component_converged(
+                phase=phase,
+                performed_trim=performed_trim,
+                prior_sampling_box=prior_sampling_box,
+                current_sampling_box=after_box,
+                purity_satisfied=purity_satisfied,
+                options=config,
+            )
+            convergence_time = perf_counter() - start
+            records.append(
+                _component_iteration_record(
+                    phase=phase,
+                    rate=rate,
+                    requested=requested,
+                    samples=samples,
+                    evaluation_data=evaluation_data,
+                    labels=labels,
+                    acceptable_count=acceptable_count,
+                    useful_count=useful_count,
+                    joint_count=joint_count,
+                    purity=purity,
+                    before_measure=before_measure,
+                    after_measure=after_measure,
+                    padding=padding,
+                    padding_used=padding_used,
+                    shape_samples=shape_samples,
+                    before_box=before_box,
+                    after_box=after_box,
+                    before_regions=before_regions,
+                    after_regions=after_regions,
+                    trimming_diagnostics=trimming_diagnostics,
+                    timings=IterationTimings(
+                        adapt_growth_rate=adapt_time,
+                        grow=grow_time,
+                        generate=generate_time,
+                        evaluate=evaluate_time,
+                        label=label_time,
+                        count=count_time,
+                        shape=shape_time,
+                        prepare=prepare_time,
+                        trimming_order=order_time,
+                        trim=trim_time,
+                        leanness=leanness_time,
+                        measure=measure_time,
+                        convergence=convergence_time,
+                        total=perf_counter() - start_total,
+                    ),
+                    options=config,
+                )
+            )
+            if config.allows_logging("info"):
+                _LOGGER.info(
+                    "component SSO %s iteration %d: purity=%.6g measure=%.6g",
+                    phase.value,
+                    iteration + 1,
+                    purity,
+                    current_measure,
+                )
+            previous_purity = purity
+            previous_grown_measure = float(np.prod(before_measure))
+            if performed_trim:
+                regions = after_regions
+                current_measure = float(np.prod(after_measure))
+                if phase is OptimizationPhase.EXPLORATION:
+                    previous_samples = samples
+                    previous_labels = labels
+            if invalid_sample:
+                invalid_consolidation_sample = True
+                break
+            if converged:
+                break
+    if (
+        config.apply_leanness in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
+        and not invalid_consolidation_sample
+        and last_trimming_data is not None
+    ):
+        samples, acceptable, useful, is_padding, is_shape, score = last_trimming_data
+        is_remove = ~useful & ~is_padding
+        is_keep = acceptable & useful & (~is_padding | is_shape)
+        orderer = trimming_order if config.trimming_orderer is None else config.trimming_orderer
+        lean_order = orderer(
+            is_remove,
+            score,
+            mode=TrimmingOrderMode.LOW_TO_HIGH,
+            rng=generator,
+        )
+        regions = component_trimming_leanness(
+            samples,
+            is_keep,
+            lean_order,
+            component_layout,
+            regions,
+            trimming_method=config.trimming_method or candidate_cut_method,
+            slack=config.trimming_slack,
+            prune_redundant=config.prune_redundant_cuts,
+            detailed_redundancy=config.detailed_planar_redundancy,
+        )
+    return ComponentOptimizationResult(
+        initial_design=initial,
+        design_space=design_space,
+        options=config,
+        initial_rng_state=initial_state,
+        iterations=tuple(records),
+        candidate_regions=tuple(regions),
+        component_indices=component_layout.indices,
+    )
+
+
+def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunMetrics:
+    """Convert a component optimization trace into aligned cumulative metrics.
+
+    Parameters
+    ----------
+    result : ComponentOptimizationResult
+        Completed optimization trace.
+
+    Returns
+    -------
+    ComponentRunMetrics
+        Per-iteration one-dimensional series plus component-measure matrices of
+        shape ``(n_iterations, n_components)``.  Total measures are normalized
+        by the design-space volume and component measures by the design-space
+        volume of their own component.  ``cumulative_time`` and
+        every ``time_elapsed_*`` series are in seconds; ``padding_ratio``,
+        normalized measures, and change ratios are dimensionless.
+
+    Notes
+    -----
+    Change ratios divide each iteration by its predecessor with a zero
+    predecessor for the first iteration, so the leading entry is ``inf`` (or
+    ``nan`` for a zero measure).
+    """
+
+    records = result.iterations
+    phases = tuple(item.phase for item in records)
+    evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)
+    useful = np.asarray([item.number_useful_designs for item in records], dtype=int)
+    before = np.asarray([item.measure_before_trim for item in records], dtype=float)
+    after = np.asarray([item.measure_after_trim for item in records], dtype=float)
+    lengths = result.design_space.lengths
+    full = float(np.prod(lengths))
+    component_full = np.asarray(
+        [
+            float(np.prod(lengths[np.asarray(indices, dtype=int)]))
+            for indices in result.component_indices
+        ],
+        dtype=float,
+    )
+    component_before = (
+        np.stack([item.component_measure_before_trim for item in records], axis=0)
+        if records
+        else np.empty((0, len(result.component_indices)))
+    )
+    component_after = (
+        np.stack([item.component_measure_after_trim for item in records], axis=0)
+        if records
+        else np.empty((0, len(result.component_indices)))
+    )
+    component_scale = np.where(component_full != 0.0, component_full, 1.0)
+    generated_padding = np.asarray(
+        [item.number_padding_samples_generated for item in records],
+        dtype=int,
+    )
+    used_padding = np.asarray(
+        [item.number_padding_samples_used for item in records],
+        dtype=int,
+    )
+    padding_denominator = evaluations + used_padding
+    exploration_start, exploration_end, consolidation_start, consolidation_end = _phase_indices(
+        phases
+    )
+    times = _stage_times(records, "total")
+    return ComponentRunMetrics(
+        phase=phases,
+        evaluations=evaluations,
+        cumulative_evaluations=np.cumsum(evaluations),
+        purity=np.asarray([item.purity for item in records]),
+        measure_before_trim=before,
+        measure_after_trim=after,
+        normalized_measure=np.divide(after, full, out=np.zeros_like(after), where=full != 0),
+        growth_rate=np.asarray([item.growth_rate for item in records]),
+        cumulative_time=np.cumsum(times),
+        index_exploration_start=exploration_start,
+        index_exploration_end=exploration_end,
+        index_consolidation_start=consolidation_start,
+        index_consolidation_end=consolidation_end,
+        is_using_requirement_spaces=bool(np.any(useful != evaluations)),
+        phase_iteration_number=_phase_iteration_number(phases),
+        number_good_designs=np.asarray([item.number_good_designs for item in records], dtype=int),
+        number_physically_feasible_designs=np.asarray(
+            [item.number_physically_feasible_designs for item in records], dtype=int
+        ),
+        number_acceptable_designs=np.asarray(
+            [item.number_acceptable_designs for item in records], dtype=int
+        ),
+        number_useful_designs=useful,
+        number_acceptable_and_useful_designs=np.asarray(
+            [item.number_acceptable_and_useful_designs for item in records], dtype=int
+        ),
+        normalized_measure_before_trim=np.divide(
+            before, full, out=np.zeros_like(before), where=full != 0
+        ),
+        ratio_measure_change_before_trim=_change_ratio(before),
+        ratio_measure_change_after_trim=_change_ratio(after),
+        time_elapsed_adapt_growth_rate=_stage_times(records, "adapt_growth_rate"),
+        time_elapsed_grow=_stage_times(records, "grow"),
+        time_elapsed_generate=_stage_times(records, "generate"),
+        time_elapsed_evaluate=_stage_times(records, "evaluate"),
+        time_elapsed_label=_stage_times(records, "label"),
+        time_elapsed_count=_stage_times(records, "count"),
+        time_elapsed_measure=_stage_times(records, "measure"),
+        time_elapsed_trim=_stage_times(records, "trim"),
+        time_elapsed_convergence=_stage_times(records, "convergence"),
+        time_elapsed_iteration=times,
+        generated_padding=generated_padding,
+        used_padding=used_padding,
+        padding_ratio=np.divide(
+            used_padding,
+            padding_denominator,
+            out=np.zeros_like(used_padding, dtype=float),
+            where=padding_denominator != 0,
+        ),
+        shape_samples=np.asarray(
+            [item.number_shape_samples_used for item in records],
+            dtype=int,
+        ),
+        component_measure_before_trim=component_before,
+        component_measure_after_trim=component_after,
+        normalized_component_measure_before_trim=component_before / component_scale,
+        normalized_component_measure_after_trim=component_after / component_scale,
+        ratio_component_measure_change_before_trim=_change_ratio(component_before),
+        ratio_component_measure_change_after_trim=_change_ratio(component_after),
+        time_elapsed_shape=_stage_times(records, "shape"),
+        time_elapsed_prepare=_stage_times(records, "prepare"),
+        time_elapsed_trimming_order=_stage_times(records, "trimming_order"),
+        time_elapsed_leanness=_stage_times(records, "leanness"),
+    )

@@ -13,6 +13,7 @@ from itertools import product
 import numpy as np
 
 from designopt.core import deficit_to_label_score
+from designopt.core.arrays import ImmutableArrayRecord, as_vector
 
 from ..models import BoolArray, Box, FloatArray
 from .base import (
@@ -29,7 +30,7 @@ from .base import (
 
 
 @dataclass(frozen=True, slots=True)
-class CornerCut:
+class CornerCut(ImmutableArrayRecord):
     """Axis-aligned corner-removal anchor and orientation.
 
     Attributes
@@ -37,7 +38,7 @@ class CornerCut:
     anchor : FloatArray
         Removed-corner anchor with shape ``(dimension,)``.
     corner_direction : BoolArray
-        Boolean per-axis direction mask identifying the removed orthant.
+        Strictly Boolean per-axis direction mask identifying the removed orthant.
     """
 
     anchor: FloatArray
@@ -45,12 +46,15 @@ class CornerCut:
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
-        anchor = np.asarray(self.anchor, dtype=float)
-        direction = np.asarray(self.corner_direction, dtype=bool)
-        if anchor.ndim != 1 or direction.shape != anchor.shape:
+        anchor = as_vector(self.anchor, name="anchor")
+        direction = np.asarray(self.corner_direction)
+        if direction.dtype != np.bool_:
+            raise TypeError("corner_direction must contain only Boolean values")
+        if not anchor.size or direction.ndim != 1 or direction.shape != anchor.shape:
             raise ValueError("corner cut arrays must be equal one-dimensional vectors")
-        object.__setattr__(self, "anchor", anchor.copy())
-        object.__setattr__(self, "corner_direction", direction.copy())
+        object.__setattr__(self, "anchor", anchor)
+        object.__setattr__(self, "corner_direction", direction)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def signed_anchor(self) -> FloatArray:

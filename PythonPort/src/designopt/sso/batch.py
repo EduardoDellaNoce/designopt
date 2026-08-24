@@ -18,12 +18,15 @@ import inspect
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields
+from itertools import islice
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 import numpy as np
 
-from designopt.core.io import parse_spreadsheet_value
+from designopt.core.io import WorkbookReadLimits, parse_spreadsheet_value
+from designopt.core.io.workbooks import _validate_workbook_archive
+from designopt.core.resources import ResourceBudgetPolicy
 
 from .box import (
     box_measure_volume,
@@ -178,15 +181,50 @@ def _parse_value(value: object) -> object:
     return parse_spreadsheet_value(value)
 
 
-def _csv_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
+def _csv_rows(
+    path: Path,
+    limits: WorkbookReadLimits,
+) -> tuple[list[str], list[dict[str, object]]]:
     """Read a UTF-8-with-BOM-compatible CSV into headers and row mappings."""
     with path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         headers = list(reader.fieldnames or [])
-        return headers, [cast(dict[str, object], row) for row in reader]
+        if len(headers) > limits.maximum_columns:
+            raise ValueError(
+                f"batch CSV contains {len(headers):,} columns; the configured limit is "
+                f"{limits.maximum_columns:,}"
+            )
+        if any(len(header) > limits.maximum_cell_text_length for header in headers):
+            raise ValueError(
+                "batch CSV header exceeds the configured "
+                f"{limits.maximum_cell_text_length:,}-character cell limit"
+            )
+        rows: list[dict[str, object]] = []
+        for index, row in enumerate(reader, start=1):
+            if index > limits.maximum_rows:
+                raise ValueError(
+                    f"batch CSV exceeds the configured {limits.maximum_rows:,}-row limit"
+                )
+            values = cast(dict[str, object], row)
+            for value in values.values():
+                if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
+                    raise ValueError(
+                        f"batch CSV cell contains {len(value):,} characters; the configured "
+                        f"limit is {limits.maximum_cell_text_length:,}"
+                    )
+            rows.append(values)
+        if len(rows) * len(headers) > limits.maximum_cells:
+            raise ValueError(
+                f"batch CSV contains {len(rows) * len(headers):,} cells; the configured "
+                f"limit is {limits.maximum_cells:,}"
+            )
+        return headers, rows
 
 
-def _workbook_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
+def _workbook_rows(
+    path: Path,
+    limits: WorkbookReadLimits,
+) -> tuple[list[str], list[dict[str, object]]]:
     """Read the active Excel sheet in value-only mode and close the workbook."""
     try:
         from openpyxl import load_workbook
@@ -197,26 +235,83 @@ def _workbook_rows(path: Path) -> tuple[list[str], list[dict[str, object]]]:
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         worksheet = workbook.active
+        declared_rows = getattr(worksheet, "max_row", None)
+        declared_columns = getattr(worksheet, "max_column", None)
+        if isinstance(declared_rows, int) and declared_rows > limits.maximum_rows:
+            raise ValueError(
+                f"batch worksheet declares {declared_rows:,} rows; the configured limit is "
+                f"{limits.maximum_rows:,}"
+            )
+        if isinstance(declared_columns, int) and declared_columns > limits.maximum_columns:
+            raise ValueError(
+                f"batch worksheet declares {declared_columns:,} columns; the configured limit "
+                f"is {limits.maximum_columns:,}"
+            )
+        if (
+            isinstance(declared_rows, int)
+            and isinstance(declared_columns, int)
+            and declared_rows * declared_columns > limits.maximum_cells
+        ):
+            raise ValueError(
+                f"batch worksheet declares {declared_rows * declared_columns:,} cells; the "
+                f"configured limit is {limits.maximum_cells:,}"
+            )
         values = worksheet.iter_rows(values_only=True)
         try:
             first = next(values)
         except StopIteration:
             return [], []
         headers = ["" if value is None else str(value) for value in first]
-        rows = [dict(zip(headers, row, strict=True)) for row in values]
+        if len(headers) > limits.maximum_columns:
+            raise ValueError(
+                f"batch worksheet contains {len(headers):,} columns; the configured limit is "
+                f"{limits.maximum_columns:,}"
+            )
+        if any(len(header) > limits.maximum_cell_text_length for header in headers):
+            raise ValueError(
+                "batch worksheet header exceeds the configured "
+                f"{limits.maximum_cell_text_length:,}-character cell limit"
+            )
+        materialized = list(islice(values, limits.maximum_rows + 1))
+        if len(materialized) > limits.maximum_rows:
+            raise ValueError(
+                f"batch worksheet exceeds the configured {limits.maximum_rows:,}-row limit"
+            )
+        if len(materialized) * len(headers) > limits.maximum_cells:
+            raise ValueError(
+                f"batch worksheet contains {len(materialized) * len(headers):,} cells; the "
+                f"configured limit is {limits.maximum_cells:,}"
+            )
+        rows: list[dict[str, object]] = []
+        for row in materialized:
+            if len(row) != len(headers):
+                raise ValueError("batch worksheet rows must match the header column count")
+            for value in row:
+                if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
+                    raise ValueError(
+                        f"batch worksheet cell contains {len(value):,} characters; the "
+                        f"configured limit is {limits.maximum_cell_text_length:,}"
+                    )
+            rows.append(dict(zip(headers, row, strict=True)))
         return headers, rows
     finally:
         workbook.close()
 
 
-def read_batch_cases(filename: str | Path) -> tuple[BatchCase, ...]:
+def read_batch_cases(
+    filename: str | Path,
+    *,
+    limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
+) -> tuple[BatchCase, ...]:
     """Read cases from a CSV or Excel batch table.
 
     Parameters
     ----------
     filename : str or pathlib.Path
         ``.csv``, ``.xlsx``, or ``.xlsm`` file.  Excel support requires the
-        package's optional ``excel`` dependency.
+        package's optional ``io`` dependency.
+    limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional
+        Resource policy for CSV or workbook bytes, rows, columns, cells, and text.
 
     Returns
     -------
@@ -233,10 +328,26 @@ def read_batch_cases(filename: str | Path) -> tuple[BatchCase, ...]:
     """
 
     path = Path(filename)
+    resource_limits = (
+        WorkbookReadLimits.from_policy(limits)
+        if isinstance(limits, ResourceBudgetPolicy)
+        else WorkbookReadLimits()
+        if limits is None
+        else limits
+    )
+    if not isinstance(resource_limits, WorkbookReadLimits):
+        raise TypeError("limits must be WorkbookReadLimits, ResourceBudgetPolicy, or None")
+    if path.is_file() and path.stat().st_size > resource_limits.maximum_file_bytes:
+        raise ValueError(
+            f"batch input is {path.stat().st_size:,} bytes; the configured limit is "
+            f"{resource_limits.maximum_file_bytes:,} bytes"
+        )
     if path.suffix.casefold() == ".csv":
-        headers, rows = _csv_rows(path)
+        headers, rows = _csv_rows(path, resource_limits)
     elif path.suffix.casefold() in {".xlsx", ".xlsm"}:
-        headers, rows = _workbook_rows(path)
+        if path.is_file():
+            _validate_workbook_archive(path, resource_limits)
+        headers, rows = _workbook_rows(path, resource_limits)
     else:
         raise ValueError("batch tables must be CSV, XLSX, or XLSM files")
     required = {"ID", "ReferenceID"}
@@ -901,6 +1012,7 @@ def batch_sso_stochastic_analysis(
     component_postprocessor: Callable[[ComponentOptimizationResult], ComponentRunMetrics] = (
         postprocess_components
     ),
+    input_limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
     seed: int | None = None,
 ) -> BatchSsoResult:
     """Run a reproducible batch of box or component SSO analyses.
@@ -930,6 +1042,8 @@ def batch_sso_stochastic_analysis(
         Component-SSO optimizer used when ``component_layout`` is supplied.
     component_postprocessor : callable
         Converts each component optimization result to its batch metrics.
+    input_limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional
+        Resource limits used only when ``cases`` is a CSV or workbook path.
     seed : int, optional
         Explicit identical seed for every case.
 
@@ -941,7 +1055,9 @@ def batch_sso_stochastic_analysis(
     """
 
     processed = (
-        read_batch_cases(cases) if isinstance(cases, (str, Path)) else _validate_batch_cases(cases)
+        read_batch_cases(cases, limits=input_limits)
+        if isinstance(cases, (str, Path))
+        else _validate_batch_cases(cases)
     )
     if not isinstance(evaluator, DesignEvaluator):
         raise TypeError("evaluator must implement the DesignEvaluator protocol")

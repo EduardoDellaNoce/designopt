@@ -11,12 +11,15 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.validation import is_valid_component_index
+
 from ..models import IntArray
 from .base import _strict_logical
 
 
 @dataclass(frozen=True, slots=True)
-class ComponentLayout:
+class ComponentLayout(ImmutableArrayRecord):
     """Validated disjoint zero-based indices for componentwise sampling.
 
     Attributes
@@ -36,20 +39,33 @@ class ComponentLayout:
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
-        converted = tuple(np.asarray(index, dtype=int).reshape(-1).copy() for index in self.indices)
-        if not converted or any(index.size == 0 for index in converted):
-            raise ValueError("each component must contain at least one index")
-        joined = np.concatenate(converted)
-        if np.any((joined < 0) | (joined >= self.dimension)):
-            raise ValueError("component indices are outside the design dimension")
-        if np.unique(joined).size != joined.size:
-            raise ValueError("component indices must be disjoint and unique")
-        require_complete = _strict_logical(self.require_complete, "require_complete")
-        if require_complete and not np.array_equal(
-            np.sort(joined),
-            np.arange(self.dimension),
+        dimension = np.asarray(self.dimension)
+        if (
+            dimension.ndim != 0
+            or dimension.dtype == np.bool_
+            or not np.issubdtype(dimension.dtype, np.number)
+            or np.iscomplexobj(dimension)
+            or not bool(np.isfinite(dimension))
+            or float(dimension) <= 0
+            or not float(dimension).is_integer()
         ):
-            raise ValueError("components must form a complete zero-based partition")
+            raise ValueError("dimension must be a positive non-Boolean integer")
+        normalized_dimension = int(dimension)
+        require_complete = _strict_logical(self.require_complete, "require_complete")
+        if not self.indices:
+            raise ValueError("at least one component index is required")
+        is_valid, message = is_valid_component_index(
+            self.indices,
+            normalized_dimension,
+            require_complete,
+        )
+        if not is_valid:
+            raise ValueError(message)
+        converted = tuple(np.asarray(index, dtype=np.int64).copy() for index in self.indices)
+        if any(index.size == 0 for index in converted):
+            raise ValueError("each component must contain at least one index")
         object.__setattr__(self, "indices", converted)
+        object.__setattr__(self, "dimension", normalized_dimension)
         object.__setattr__(self, "require_complete", require_complete)
+        ImmutableArrayRecord.__post_init__(self)
 

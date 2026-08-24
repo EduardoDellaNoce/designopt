@@ -6,10 +6,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.spatial import ConvexHull
+
+from designopt.core.geometry import ConvexPolytope, convex_hull
 
 from ..models import Box, FloatArray
 from .base import (
@@ -61,6 +62,12 @@ class ConvexHullRegion:
     sampling_box_slack: float = 0.0
     normalize_variables: bool = False
     normalize_growth_direction: bool = False
+    _classification_hull: ConvexPolytope | None = field(
+        init=False,
+        default=None,
+        repr=False,
+        compare=False,
+    )
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -91,8 +98,20 @@ class ConvexHullRegion:
             raise ValueError("equations and volume must be finite and volume nonnegative")
         if np.any(vertices < self.bounds.lower) or np.any(vertices > self.bounds.upper):
             raise ValueError("vertices must lie inside candidate-region bounds")
+        relative_vertices = vertices - vertices[0]
+        reference_indices = np.argmax(relative_vertices @ equations[:, :-1].T, axis=0)
         object.__setattr__(self, "vertices", vertices.copy())
         object.__setattr__(self, "equations", equations.copy())
+        object.__setattr__(
+            self,
+            "_classification_hull",
+            ConvexPolytope(
+                vertices,
+                reference_indices[:, None],
+                equations,
+                float(self.volume),
+            ),
+        )
 
     @classmethod
     def fit(
@@ -140,20 +159,20 @@ class ConvexHullRegion:
             raise ValueError("a full-dimensional convex hull needs at least dimension + 1 points")
         scale = np.where(bounds.lengths > np.finfo(float).eps, bounds.lengths, 1.0)
         hull_points = (selected - bounds.lower) / scale if normalize_variables else selected
-        hull = ConvexHull(hull_points)
+        hull = convex_hull(hull_points)
         equations = np.asarray(hull.equations, dtype=float).copy()
         if normalize_variables:
             normal = equations[:, :-1] / scale
             equations = np.column_stack((normal, equations[:, -1] - normal @ bounds.lower))
-        physical_hull = ConvexHull(selected)
+        physical_hull = convex_hull(selected)
         selected_indices = np.flatnonzero(labels)
         shape = np.zeros(points.shape[0], dtype=bool)
-        shape[selected_indices[np.unique(physical_hull.simplices)]] = True
+        shape[selected_indices[np.unique(physical_hull.facets)]] = True
         return cls(
             bounds,
-            selected[hull.vertices].copy(),
+            selected[np.unique(hull.facets)].copy(),
             equations,
-            float(physical_hull.volume),
+            physical_hull.measure,
             RegionDefinition(points, labels, shape),
             sampling_box_slack,
             normalize_variables,
@@ -311,9 +330,10 @@ class ConvexHullRegion:
                 np.ones(points.shape[0], dtype=bool),
                 np.zeros(points.shape[0], dtype=float),
             )
-        distances = points @ self.equations[:, :-1].T + self.equations[:, -1]
-        score = np.max(distances, axis=1)
-        return RegionClassification(score <= 10 * np.finfo(float).eps, score)
+        if self._classification_hull is None:
+            raise RuntimeError("initialized hull is missing classification geometry")
+        is_inside, score = self._classification_hull.classify(points)
+        return RegionClassification(is_inside, score)
 
     def expanded(self, growth_rate: float) -> ConvexHullRegion:
         """Move hull vertices outward, clip to bounds, and refit the hull.

@@ -49,6 +49,7 @@ from designopt.sso import (
     sample_set_hit_and_run,
     trim_components,
 )
+from designopt.sso.component import _sampling_box_change
 
 
 class CountingThresholdEvaluator:
@@ -448,6 +449,24 @@ class ComponentBehaviorTests(unittest.TestCase):
             options=early,
         )
         self.assertEqual(len(early_result.iterations), 1)
+
+    def test_component_exploration_convergence_is_origin_independent(self) -> None:
+        """Equivalent local bound movement has the same convergence ratio after translation."""
+
+        prior = Box(np.array([0.0, 0.0]), np.array([8.0, 16.0]))
+        current = Box(np.array([1.0, 2.0]), np.array([7.0, 14.0]))
+        translation = np.array([1e15, -1e15])
+        translated_prior = Box(prior.lower + translation, prior.upper + translation)
+        translated_current = Box(current.lower + translation, current.upper + translation)
+
+        local_change = _sampling_box_change(prior, current)
+        translated_change = _sampling_box_change(translated_prior, translated_current)
+        np.testing.assert_allclose(local_change, np.full((2, 2), 0.125))
+        np.testing.assert_allclose(translated_change, local_change)
+        self.assertEqual(bool(np.all(local_change <= 0.1)), False)
+        self.assertEqual(bool(np.all(translated_change <= 0.1)), False)
+        self.assertEqual(bool(np.all(local_change <= 0.13)), True)
+        self.assertEqual(bool(np.all(translated_change <= 0.13)), True)
 
     def test_shape_flags_and_final_component_leanness_are_effective(self) -> None:
         """Include shape points and use their useful label during final leanness."""

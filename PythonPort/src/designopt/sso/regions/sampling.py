@@ -18,6 +18,8 @@ from ..models import Box, FloatArray, IntArray
 from .base import CandidateRegion, SamplingMethod, _strict_logical
 from .layout import ComponentLayout
 
+_MAXIMUM_UNBOUNDED_PADDING_BYTES = 256 * 1024 * 1024
+
 
 @dataclass(frozen=True, slots=True)
 class SamplingResult(ImmutableArrayRecord):
@@ -130,22 +132,25 @@ def sample_all_feasible(
     sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
     accepted: list[FloatArray] = []
     rejected: list[FloatArray] = []
+    rejected_count = 0
+    rejected_bytes = 0
     attempted = 0
     batches = 0
     need = number_samples
+    lower = np.empty(layout.dimension, dtype=float)
+    upper = np.empty(layout.dimension, dtype=float)
+    for region, indices in zip(regions, layout.indices, strict=True):
+        box = region.bounds if sample_design_space else region.sampling_box
+        lower[indices] = box.lower
+        upper[indices] = box.upper
+    proposal_box = Box(lower, upper)
     while need > 0 and batches < maximum_batches:
         batch_size = number_samples
         if maximum_evaluations is not None and attempted + batch_size > maximum_evaluations:
             break
-        lower = np.empty(layout.dimension, dtype=float)
-        upper = np.empty(layout.dimension, dtype=float)
-        for region, indices in zip(regions, layout.indices, strict=True):
-            box = region.bounds if sample_design_space else region.sampling_box
-            lower[indices] = box.lower
-            upper[indices] = box.upper
         points = _sample_from_method(
             base_sampler,
-            Box(lower, upper),
+            proposal_box,
             batch_size,
             rng,
             sampler_options,
@@ -164,7 +169,18 @@ def sample_all_feasible(
         else:
             cutoff = points.shape[0]
         if np.any(~inside[:cutoff]):
-            rejected.append(points[:cutoff][~inside[:cutoff]])
+            candidate_padding = points[:cutoff][~inside[:cutoff]]
+            if maximum_padding is not None:
+                candidate_padding = candidate_padding[: max(maximum_padding - rejected_count, 0)]
+            elif rejected_bytes + candidate_padding.nbytes > _MAXIMUM_UNBOUNDED_PADDING_BYTES:
+                raise RuntimeError(
+                    "unbounded padding retention exceeds the 256 MiB safety limit; "
+                    "set maximum_padding explicitly"
+                )
+            if candidate_padding.size:
+                rejected.append(candidate_padding)
+                rejected_count += candidate_padding.shape[0]
+                rejected_bytes += candidate_padding.nbytes
         need -= take
         attempted += batch_size
         batches += 1
@@ -172,8 +188,7 @@ def sample_all_feasible(
     padding = np.vstack(rejected) if rejected else np.empty((0, layout.dimension), dtype=float)
     if need:
         raise RuntimeError("candidate-region sampling limit reached before filling the sample")
-    returned_padding = padding if maximum_padding is None else padding[:maximum_padding]
-    return SamplingResult(samples, returned_padding, attempted, batches)
+    return SamplingResult(samples, padding, attempted, batches)
 
 
 def sample_individual_feasible(
@@ -256,6 +271,7 @@ def sample_individual_feasible(
     sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
     samples = np.full((number_samples, layout.dimension), np.nan, dtype=float)
     padding_components: list[FloatArray] = []
+    retained_padding_bytes = 0
     attempted_total = 0
     batches_total = 0
     for region, indices in zip(regions, layout.indices, strict=True):
@@ -264,6 +280,7 @@ def sample_individual_feasible(
         attempted = 0
         batches = 0
         rejected: list[FloatArray] = []
+        rejected_count = 0
         while need and batches < maximum_batches:
             batch_size = number_samples
             if maximum_evaluations is not None and attempted + batch_size > maximum_evaluations:
@@ -287,7 +304,23 @@ def sample_individual_feasible(
             else:
                 cutoff = points.shape[0]
             if np.any(~inside[:cutoff]):
-                rejected.append(points[:cutoff][~inside[:cutoff]])
+                candidate_padding = points[:cutoff][~inside[:cutoff]]
+                if maximum_padding is not None:
+                    candidate_padding = candidate_padding[
+                        : max(maximum_padding - rejected_count, 0)
+                    ]
+                elif (
+                    retained_padding_bytes + candidate_padding.nbytes
+                    > _MAXIMUM_UNBOUNDED_PADDING_BYTES
+                ):
+                    raise RuntimeError(
+                        "unbounded padding retention exceeds the 256 MiB safety limit; "
+                        "set maximum_padding explicitly"
+                    )
+                if candidate_padding.size:
+                    rejected.append(candidate_padding)
+                    rejected_count += candidate_padding.shape[0]
+                    retained_padding_bytes += candidate_padding.nbytes
             need -= take
             attempted += batch_size
             batches += 1
@@ -297,8 +330,6 @@ def sample_individual_feasible(
         component_padding = (
             np.vstack(rejected) if rejected else np.empty((0, indices.size), dtype=float)
         )
-        if maximum_padding is not None:
-            component_padding = component_padding[:maximum_padding]
         padding_components.append(component_padding)
         attempted_total += attempted
         batches_total += batches
