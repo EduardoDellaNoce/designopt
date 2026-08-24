@@ -28,14 +28,14 @@ from designopt.surrogate.active_learning import (
     uniform_design_box_sampler,
 )
 from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
-from designopt.surrogate.models import SurrogateModel
+from designopt.surrogate.model_protocols import SurrogateModel
 
 ModelFactory = Callable[[], SurrogateModel]
 
 CROSS_VALIDATION_PARTITION_SEED = 0
 """Seed of the fallback generator that shuffles balanced cross-validation folds.
 
-:func:`cross_validation` is the one documented exception to the library's
+:func:`cross_validate` is the one documented exception to the library's
 unseeded-fallback convention: omitting ``rng`` produces the same partition on
 every call so reported fold metrics are reproducible without threading a
 generator through calling code.

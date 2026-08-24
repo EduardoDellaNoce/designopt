@@ -1,0 +1,172 @@
+"""Linear least-squares surrogate model.
+
+This capability module depends only on core arrays and the shared surrogate
+prediction/training contracts.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Self
+
+import numpy as np
+
+from designopt.core.arrays import FloatArray
+from designopt.surrogate.model_protocols import Prediction, _matrix, _training_matrices
+
+
+@dataclass(slots=True)
+class LinearSurrogate:
+    """Multi-output ordinary or weighted linear least-squares surrogate."""
+
+    include_intercept: bool = True
+    design_samples: FloatArray | None = field(default=None, init=False)
+    measures: FloatArray | None = field(default=None, init=False)
+    coefficients: FloatArray | None = field(default=None, init=False)
+
+    def fit(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        *,
+        sample_weights: FloatArray | None = None,
+    ) -> Self:
+        """Fit an ordinary or weighted multi-output linear model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs. Rows with nonfinite data are removed.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Responses paired with the training designs.
+        sample_weights : ndarray, optional
+            Nonnegative row weights of shape ``(n_samples,)`` or a symmetric
+            positive-semidefinite matrix of shape ``(n_samples, n_samples)``.
+
+        Returns
+        -------
+        Self
+            This instance with fitted coefficients and filtered training data.
+
+        Raises
+        ------
+        ValueError
+            If shapes disagree or the supplied weights are invalid.
+        """
+        raw_x = np.asarray(design_samples, dtype=np.float64)
+        raw_y = np.asarray(measures, dtype=np.float64)
+        if raw_y.ndim == 1:
+            raw_y = raw_y[:, None]
+        if raw_x.ndim != 2 or raw_y.ndim != 2 or raw_x.shape[0] != raw_y.shape[0]:
+            raise ValueError("training data must be sample-major matrices with matching rows")
+        valid = np.all(np.isfinite(raw_x), axis=1) & np.all(np.isfinite(raw_y), axis=1)
+        x, y = raw_x[valid], raw_y[valid]
+        if x.shape[0] == 0:
+            raise ValueError("no finite training samples are available")
+        design = np.column_stack((np.ones(x.shape[0]), x)) if self.include_intercept else x
+        if sample_weights is not None:
+            weights = np.asarray(sample_weights, dtype=np.float64)
+            if weights.ndim == 1:
+                if weights.shape != (raw_x.shape[0],):
+                    raise ValueError("sample_weights vector must match the original sample count")
+                weights = weights[valid]
+                if np.any(~np.isfinite(weights)) or np.any(weights < 0) or not np.any(weights > 0):
+                    raise ValueError(
+                        "sample_weights must be finite, nonnegative, and contain a positive entry"
+                    )
+                root_weights = np.sqrt(weights / np.mean(weights[weights > 0]))
+                design = design * root_weights[:, None]
+                target = y * root_weights[:, None]
+            elif weights.ndim == 2:
+                if weights.shape != (raw_x.shape[0], raw_x.shape[0]):
+                    raise ValueError("sample_weights matrix must be square with one row per sample")
+                weights = weights[np.ix_(valid, valid)]
+                if np.any(~np.isfinite(weights)) or not np.allclose(weights, weights.T):
+                    raise ValueError("sample_weights matrix must be finite and symmetric")
+                eigenvalues, eigenvectors = np.linalg.eigh(weights)
+                tolerance = (
+                    np.finfo(float).eps
+                    * max(weights.shape[0], 1)
+                    * max(float(np.max(np.abs(eigenvalues))), 1.0)
+                )
+                if np.any(eigenvalues < -tolerance) or not np.any(eigenvalues > tolerance):
+                    raise ValueError(
+                        "sample_weights matrix must be positive semidefinite and nonzero"
+                    )
+                root_matrix = np.sqrt(np.maximum(eigenvalues, 0.0))[:, None] * eigenvectors.T
+                design = root_matrix @ design
+                target = root_matrix @ y
+            else:
+                raise ValueError("sample_weights must be a vector or square matrix")
+        else:
+            target = y
+        self.coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
+        self.design_samples = x.copy()
+        self.measures = y.copy()
+        return self
+
+    def update(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        *,
+        sample_weights: FloatArray | None = None,
+    ) -> Self:
+        """Append observations and refit the weighted linear model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major training designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New output observations.
+        sample_weights : ndarray, optional
+            Weights passed to :meth:`fit` for the combined data set.
+
+        Returns
+        -------
+        Self
+            This refitted model.
+        """
+        x, y = _training_matrices(design_samples, measures)
+        if self.design_samples is None or self.measures is None:
+            return self.fit(x, y, sample_weights=sample_weights)
+        if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
+            raise ValueError("new data dimensions must match the fitted data")
+        return self.fit(
+            np.vstack((self.design_samples, x)),
+            np.vstack((self.measures, y)),
+            sample_weights=sample_weights,
+        )
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Predict outputs from the fitted linear coefficients.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted design width.
+
+        Returns
+        -------
+        Prediction
+            Mean array of shape ``(n_samples, n_measures)`` without uncertainty.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        """
+        if self.coefficients is None or self.design_samples is None:
+            raise RuntimeError("the surrogate has not been fitted")
+        x = _matrix(design_samples, "design_samples")
+        if x.shape[1] != self.design_samples.shape[1]:
+            raise ValueError("design dimension does not match the fitted model")
+        design = np.column_stack((np.ones(x.shape[0]), x)) if self.include_intercept else x
+        return Prediction(design @ self.coefficients)
+
+
+__all__ = ["LinearSurrogate"]

@@ -1,4 +1,4 @@
-"""Optional scikit-learn model adapter.
+"""Adapters for the required scikit-learn runtime dependency.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -8,12 +8,34 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from inspect import signature
 from typing import Any, Literal, Self, cast
 
 import numpy as np
 
 from designopt.core.arrays import FloatArray
-from designopt.surrogate.models import CascadeForwardSurrogate, Prediction
+from designopt.surrogate.cascade_models import CascadeForwardSurrogate
+from designopt.surrogate.model_protocols import Prediction
+
+
+def _supports_return_std(model: object) -> bool:
+    """Inspect the effective estimator for an explicit ``return_std`` parameter."""
+
+    candidate: Any = model
+    visited: set[int] = set()
+    while id(candidate) not in visited:
+        visited.add(id(candidate))
+        if hasattr(candidate, "best_estimator_"):
+            candidate = candidate.best_estimator_
+            continue
+        if hasattr(candidate, "_final_estimator"):
+            candidate = candidate._final_estimator
+            continue
+        break
+    try:
+        return "return_std" in signature(candidate.predict).parameters
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 class _AdaptiveStepwiseRegressor:
@@ -150,6 +172,7 @@ class SklearnRegressorSurrogate:
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
     _models: list[Any] = field(default_factory=list, init=False, repr=False)
+    _uncertainty_support: tuple[bool, ...] = field(default=(), init=False, repr=False)
 
     @property
     def fitted_models(self) -> tuple[Any, ...]:
@@ -181,7 +204,7 @@ class SklearnRegressorSurrogate:
         """
         try:
             from sklearn.base import clone
-        except ImportError as error:  # pragma: no cover - optional dependency
+        except ImportError as error:  # pragma: no cover - broken installation
             raise ImportError("install scikit-learn to use sklearn models") from error
         x = np.asarray(design_samples, dtype=np.float64)
         y = np.asarray(measures, dtype=np.float64)
@@ -194,6 +217,7 @@ class SklearnRegressorSurrogate:
         if x.shape[0] == 0:
             raise ValueError("no finite training samples are available")
         self._models = [clone(self.estimator).fit(x, y[:, index]) for index in range(y.shape[1])]
+        self._uncertainty_support = tuple(_supports_return_std(model) for model in self._models)
         self.design_samples = x.copy()
         self.measures = y.copy()
         return self
@@ -249,13 +273,13 @@ class SklearnRegressorSurrogate:
             raise ValueError("design_samples must be a sample-major matrix")
         if x.shape[1] != self.design_samples.shape[1]:
             raise ValueError("design dimension does not match the fitted data")
-        mean = np.column_stack([model.predict(x) for model in self._models])
-        standard_deviation: FloatArray | None = None
-        try:
+        if all(self._uncertainty_support):
             predictions = [model.predict(x, return_std=True) for model in self._models]
+            mean = np.column_stack([entry[0] for entry in predictions])
             standard_deviation = np.column_stack([entry[1] for entry in predictions])
-        except TypeError:
-            pass
+        else:
+            mean = np.column_stack([model.predict(x) for model in self._models])
+            standard_deviation = None
         return Prediction(mean, standard_deviation)
 
 
@@ -295,7 +319,7 @@ def hyperparameter_search_surrogate(
 
     try:
         from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
-    except ImportError as error:  # pragma: no cover - optional dependency
+    except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to use hyperparameter search") from error
     if not parameter_space:
         raise ValueError("parameter_space must contain at least one parameter")
@@ -370,7 +394,7 @@ def regression_tree_surrogate(
 
     try:
         from sklearn.tree import DecisionTreeRegressor
-    except ImportError as error:  # pragma: no cover - optional dependency
+    except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to use regression trees") from error
     return _surrogate_with_optional_search(
         DecisionTreeRegressor(**estimator_options),
@@ -409,7 +433,7 @@ def ensemble_tree_surrogate(
 
     try:
         from sklearn.ensemble import RandomForestRegressor
-    except ImportError as error:  # pragma: no cover - optional dependency
+    except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to use tree ensembles") from error
     options = {"n_estimators": 100, "random_state": 0, **estimator_options}
     return _surrogate_with_optional_search(
@@ -450,7 +474,7 @@ def kernel_surrogate(
         from sklearn.kernel_ridge import KernelRidge
         from sklearn.pipeline import make_pipeline
         from sklearn.preprocessing import StandardScaler
-    except ImportError as error:  # pragma: no cover - optional dependency
+    except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to use kernel models") from error
     options = {"kernel": "rbf", **estimator_options}
     return _surrogate_with_optional_search(
@@ -491,7 +515,7 @@ def svm_regression_surrogate(
         from sklearn.pipeline import make_pipeline
         from sklearn.preprocessing import StandardScaler
         from sklearn.svm import SVR
-    except ImportError as error:  # pragma: no cover - optional dependency
+    except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to use SVM regression") from error
     options = {"kernel": "rbf", **estimator_options}
     return _surrogate_with_optional_search(
@@ -532,7 +556,7 @@ def neural_network_surrogate(
         from sklearn.neural_network import MLPRegressor
         from sklearn.pipeline import make_pipeline
         from sklearn.preprocessing import StandardScaler
-    except ImportError as error:  # pragma: no cover - optional dependency
+    except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to use neural networks") from error
     options = {"hidden_layer_sizes": (100,), "max_iter": 1_000, "random_state": 0}
     options.update(estimator_options)
@@ -576,7 +600,7 @@ def stepwise_linear_surrogate(
     try:
         from sklearn.pipeline import make_pipeline
         from sklearn.preprocessing import StandardScaler
-    except ImportError as error:  # pragma: no cover - optional dependency
+    except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to use stepwise regression") from error
     if (
         isinstance(cross_validation, bool)

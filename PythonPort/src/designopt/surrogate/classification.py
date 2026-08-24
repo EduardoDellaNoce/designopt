@@ -203,7 +203,7 @@ def train_svm_classifier(
     two_class_options: Mapping[str, object] | None = None,
     one_class_options: Mapping[str, object] | None = None,
 ) -> SklearnSvmClassifier:
-    """Train an optional sklearn SVM, including a one-class bootstrap case.
+    """Train a scikit-learn SVM, including a one-class bootstrap case.
 
     Parameters
     ----------
@@ -223,14 +223,15 @@ def train_svm_classifier(
     Raises
     ------
     ImportError
-        If the optional scikit-learn dependency is unavailable.
+        If the required scikit-learn dependency is missing from a broken base
+        installation.
     ValueError
         If designs/labels are not finite aligned sample-major data.
     """
 
     try:
         from sklearn.svm import SVC, OneClassSVM
-    except ImportError as error:  # pragma: no cover - optional dependency
+    except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to train SVM classifiers") from error
     samples = np.asarray(design_samples, dtype=float)
     target = np.asarray(labels, dtype=bool).reshape(-1)
@@ -428,8 +429,8 @@ def train_svm_active(
 ) -> SvmActiveLearningResult:
     """Train a classifier by repeatedly sampling nearest its decision boundary.
 
-    The default trainer uses the optional scikit-learn extra. Supplying a
-    ``classifier_trainer`` keeps the complete workflow dependency-neutral.
+    The default trainer uses the required scikit-learn dependency. Supplying a
+    ``classifier_trainer`` keeps the complete workflow backend-neutral.
 
     Parameters
     ----------

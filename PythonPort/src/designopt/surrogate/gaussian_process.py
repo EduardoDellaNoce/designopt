@@ -1,0 +1,834 @@
+"""Bounded native Gaussian-process surrogate and family selection.
+
+This capability module owns kernel/basis configuration, covariance fitting, and
+chunked posterior prediction. It depends only on core arrays and shared model
+contracts; other concrete surrogate families are independent siblings.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from copy import copy
+from dataclasses import dataclass, field, fields, replace
+from itertools import product
+from math import isqrt
+from typing import Any, Literal, Self, cast
+
+import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import minimize
+from scipy.spatial.distance import cdist
+
+from designopt.core.arrays import FloatArray, read_only_array
+from designopt.surrogate.model_protocols import (
+    FitFailureKind,
+    Prediction,
+    _matrix,
+    _OptimizerConvergenceError,
+    _positive_integer,
+    _training_matrices,
+)
+
+GaussianKernelFunction = Callable[[FloatArray, FloatArray, FloatArray], FloatArray]
+GaussianBasisFunction = Callable[[FloatArray], FloatArray]
+GaussianKernelName = Literal[
+    "squared_exponential",
+    "exponential",
+    "matern32",
+    "matern52",
+    "rational_quadratic",
+]
+GaussianBasisName = Literal["zero", "constant", "linear", "quadratic"]
+
+_SCIPY_MINIMIZE_METHODS = frozenset(
+    {
+        "nelder-mead",
+        "powell",
+        "cg",
+        "bfgs",
+        "newton-cg",
+        "l-bfgs-b",
+        "tnc",
+        "cobyla",
+        "cobyqa",
+        "slsqp",
+        "trust-constr",
+        "dogleg",
+        "trust-ncg",
+        "trust-exact",
+        "trust-krylov",
+    }
+)
+
+_DEFAULT_MAXIMUM_GP_COVARIANCE_BYTES = 256 * 1024**2
+_DEFAULT_GP_PREDICTION_WORKING_BYTES = 32 * 1024**2
+
+
+class _OptimizerConfigurationError(ValueError):
+    """Identify optimizer configuration defects that must never trigger fallback."""
+
+
+@dataclass(slots=True)
+class GaussianProcessSurrogate:
+    """Dependency-free multi-output Gaussian-process surrogate.
+
+    The native backend supports this continuous configuration: standardization,
+    basis/mean choice, kernel choice, scalar or
+    automatic-relevance length scales, noise, hyperparameter optimization,
+    optimizer options, an observable fit-failure policy, and optional
+    cross-validated search over discrete kernel and basis families.
+
+    ``maximum_covariance_matrix_bytes`` caps each unavoidable dense training
+    covariance matrix. Posterior queries are split into exact blocks whose
+    pairwise matrices fit ``prediction_working_memory_bytes``; returned mean and
+    deviation arrays are outside that working-memory allowance.
+    """
+
+    kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
+    basis: GaussianBasisName | GaussianBasisFunction = "constant"
+    length_scale: float | Sequence[float] | None = None
+    noise: float = 1e-8
+    standardize: bool = True
+    optimize_hyperparameters: bool | str | Sequence[str] = True
+    optimizer_method: str = "L-BFGS-B"
+    optimizer_options: Mapping[str, Any] = field(default_factory=dict)
+    length_scale_bounds: tuple[float, float] = (np.exp(-8.0), np.exp(8.0))
+    noise_bounds: tuple[float, float] = (np.exp(-25.0), 1.0)
+    rational_quadratic_alpha: float = 1.0
+    fit_failure_action: Literal["fallback", "error"] = "fallback"
+    kernel_candidates: Sequence[GaussianKernelName] | None = None
+    basis_candidates: Sequence[GaussianBasisName] | None = None
+    model_selection_folds: int = 5
+    maximum_covariance_matrix_bytes: int = _DEFAULT_MAXIMUM_GP_COVARIANCE_BYTES
+    prediction_working_memory_bytes: int = _DEFAULT_GP_PREDICTION_WORKING_BYTES
+    design_samples: FloatArray | None = field(default=None, init=False)
+    measures: FloatArray | None = field(default=None, init=False)
+    used_fallback: tuple[bool, ...] = field(default=(), init=False)
+    fit_failures: tuple[str | None, ...] = field(default=(), init=False)
+    fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
+    _x_mean: FloatArray | None = field(default=None, init=False, repr=False)
+    _x_scale: FloatArray | None = field(default=None, init=False, repr=False)
+    _y_mean: FloatArray | None = field(default=None, init=False, repr=False)
+    _y_scale: FloatArray | None = field(default=None, init=False, repr=False)
+    _basis_coefficients: FloatArray | None = field(default=None, init=False, repr=False)
+    _factor: tuple[FloatArray, bool] | None = field(default=None, init=False, repr=False)
+    _alpha: FloatArray | None = field(default=None, init=False, repr=False)
+    _fitted_length_scale: FloatArray | None = field(default=None, init=False)
+    _fitted_noise: float | None = field(default=None, init=False)
+    _fitted_kernel: str | GaussianKernelFunction | None = field(
+        default=None, init=False, repr=False
+    )
+    selected_kernel: GaussianKernelName | GaussianKernelFunction | None = field(
+        default=None,
+        init=False,
+    )
+    selected_basis: GaussianBasisName | GaussianBasisFunction | None = field(
+        default=None,
+        init=False,
+    )
+    model_selection_scores: tuple[tuple[object, object, float], ...] = field(
+        default=(),
+        init=False,
+    )
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.noise) or self.noise < 0:
+            raise ValueError("noise must be a nonnegative finite scalar")
+        if self.fit_failure_action not in {"fallback", "error"}:
+            raise ValueError("fit_failure_action must be 'fallback' or 'error'")
+        if not isinstance(self.optimizer_method, str):
+            raise TypeError("optimizer_method must be a string")
+        if self.optimizer_method.casefold() not in _SCIPY_MINIMIZE_METHODS:
+            raise ValueError("optimizer_method is not supported by scipy.optimize.minimize")
+        if not isinstance(self.optimizer_options, Mapping):
+            raise TypeError("optimizer_options must be a mapping")
+        if any(not isinstance(name, str) for name in self.optimizer_options):
+            raise TypeError("optimizer_options keys must be strings")
+        object.__setattr__(self, "optimizer_options", dict(self.optimizer_options))
+        if (
+            isinstance(self.model_selection_folds, bool)
+            or not isinstance(self.model_selection_folds, int)
+            or self.model_selection_folds < 2
+        ):
+            raise ValueError("model_selection_folds must be an integer of at least two")
+        if self.kernel_candidates is not None and not self.kernel_candidates:
+            raise ValueError("kernel_candidates must be nonempty when supplied")
+        if self.basis_candidates is not None and not self.basis_candidates:
+            raise ValueError("basis_candidates must be nonempty when supplied")
+        _positive_integer(
+            self.maximum_covariance_matrix_bytes,
+            "maximum_covariance_matrix_bytes",
+        )
+        prediction_bytes = _positive_integer(
+            self.prediction_working_memory_bytes,
+            "prediction_working_memory_bytes",
+        )
+        if prediction_bytes < np.dtype(np.float64).itemsize:
+            raise ValueError(
+                "prediction_working_memory_bytes must allow at least one float64 value"
+            )
+        for name, bounds in (
+            ("length_scale_bounds", self.length_scale_bounds),
+            ("noise_bounds", self.noise_bounds),
+        ):
+            if (
+                len(bounds) != 2
+                or not np.all(np.isfinite(bounds))
+                or bounds[0] <= 0
+                or bounds[0] >= bounds[1]
+            ):
+                raise ValueError(f"{name} must contain increasing positive finite values")
+        if not np.isfinite(self.rational_quadratic_alpha) or self.rational_quadratic_alpha <= 0:
+            raise ValueError("rational_quadratic_alpha must be positive and finite")
+        if not callable(self.kernel):
+            kernel_name = self.kernel.casefold().replace("_", "").replace("-", "")
+            aliases: dict[str, GaussianKernelName] = {
+                "rbf": "squared_exponential",
+                "squaredexponential": "squared_exponential",
+                "ardsquaredexponential": "squared_exponential",
+                "exponential": "exponential",
+                "ardexponential": "exponential",
+                "matern32": "matern32",
+                "ardmatern32": "matern32",
+                "matern52": "matern52",
+                "ardmatern52": "matern52",
+                "rationalquadratic": "rational_quadratic",
+                "ardrationalquadratic": "rational_quadratic",
+            }
+            if kernel_name not in aliases:
+                raise ValueError("kernel is not a supported native kernel")
+            self.kernel = aliases[kernel_name]
+        if not callable(self.basis):
+            basis_name = self.basis.casefold().replace("_", "").replace("-", "")
+            basis_aliases: dict[str, GaussianBasisName] = {
+                "none": "zero",
+                "zero": "zero",
+                "constant": "constant",
+                "linear": "linear",
+                "quadratic": "quadratic",
+                "purequadratic": "quadratic",
+            }
+            if basis_name not in basis_aliases:
+                raise ValueError("basis must be zero, constant, linear, quadratic, or callable")
+            self.basis = basis_aliases[basis_name]
+        try:
+            self._optimization_flags()
+        except (TypeError, ValueError) as error:
+            raise ValueError("optimize_hyperparameters is invalid") from error
+
+    def __getstate__(self) -> dict[str, object]:
+        """Return every configured and fitted field for serialization."""
+
+        return {model_field.name: getattr(self, model_field.name) for model_field in fields(self)}
+
+    def __setstate__(self, state: Mapping[str, object]) -> None:
+        """Restore serialized state and reapply fitted-array protection."""
+
+        for name, value in state.items():
+            object.__setattr__(self, name, value)
+        self._freeze_fitted_arrays()
+
+    def _freeze_fitted_arrays(self) -> None:
+        """Replace fitted arrays with owning read-only snapshots."""
+
+        for name in (
+            "design_samples",
+            "measures",
+            "_x_mean",
+            "_x_scale",
+            "_y_mean",
+            "_y_scale",
+            "_basis_coefficients",
+            "_alpha",
+            "_fitted_length_scale",
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, read_only_array(value, dtype=np.float64))
+        if self._factor is not None:
+            object.__setattr__(
+                self,
+                "_factor",
+                (read_only_array(self._factor[0], dtype=np.float64), self._factor[1]),
+            )
+
+    def _select_discrete_configuration(self, x: FloatArray, y: FloatArray) -> None:
+        """Choose kernel/basis families by deterministic out-of-fold mean-square error."""
+
+        if self.kernel_candidates is None and self.basis_candidates is None:
+            self.selected_kernel = self.kernel
+            self.selected_basis = self.basis
+            self.model_selection_scores = ()
+            return
+        kernel_choices: Sequence[GaussianKernelName | GaussianKernelFunction] = (
+            (self.kernel,) if self.kernel_candidates is None else self.kernel_candidates
+        )
+        basis_choices: Sequence[GaussianBasisName | GaussianBasisFunction] = (
+            (self.basis,) if self.basis_candidates is None else self.basis_candidates
+        )
+        folds = min(self.model_selection_folds, x.shape[0])
+        if folds < 2:
+            self.kernel = kernel_choices[0]
+            self.basis = basis_choices[0]
+            self.selected_kernel = self.kernel
+            self.selected_basis = self.basis
+            self.model_selection_scores = ((self.kernel, self.basis, np.nan),)
+            return
+        fold_index = np.arange(x.shape[0]) % folds
+        scores: list[tuple[object, object, float]] = []
+        for kernel_name, basis_name in product(kernel_choices, basis_choices):
+            squared_error = 0.0
+            value_count = 0
+            try:
+                for fold in range(folds):
+                    validation = fold_index == fold
+                    candidate = replace(
+                        self,
+                        kernel=kernel_name,
+                        basis=basis_name,
+                        kernel_candidates=None,
+                        basis_candidates=None,
+                    ).fit(x[~validation], y[~validation])
+                    difference = candidate.predict(x[validation]).mean - y[validation]
+                    squared_error += float(np.sum(difference**2))
+                    value_count += difference.size
+                score = squared_error / value_count
+            except (ArithmeticError, RuntimeError, TypeError, ValueError):
+                score = np.inf
+            scores.append((kernel_name, basis_name, score))
+        finite = [entry for entry in scores if np.isfinite(entry[2])]
+        if not finite:
+            raise RuntimeError("no Gaussian-process kernel/basis candidate could be fitted")
+        selected_kernel, selected_basis, _ = min(finite, key=lambda entry: entry[2])
+        self.kernel = cast(GaussianKernelName | GaussianKernelFunction, selected_kernel)
+        self.basis = cast(GaussianBasisName | GaussianBasisFunction, selected_basis)
+        self.selected_kernel = self.kernel
+        self.selected_basis = self.basis
+        self.model_selection_scores = tuple(scores)
+
+    @property
+    def fitted_length_scale(self) -> FloatArray | None:
+        """Return fitted scalar/ARD length scales.
+
+        Returns
+        -------
+        ndarray of shape (n_dimensions,) or None
+            A defensive copy of fitted scales, or ``None`` before fitting.
+        """
+
+        return None if self._fitted_length_scale is None else self._fitted_length_scale.copy()
+
+    @property
+    def fitted_noise(self) -> float | None:
+        """Return the fitted diagonal covariance noise.
+
+        Returns
+        -------
+        float or None
+            Nonnegative fitted noise, or ``None`` before fitting.
+        """
+
+        return self._fitted_noise
+
+    def _initial_length_scale(self, dimension: int) -> FloatArray:
+        """Broadcast and validate initial scalar or ARD GP length scales."""
+        if self.length_scale is None:
+            return np.full(dimension, max(np.sqrt(dimension), 1.0), dtype=np.float64)
+        values = np.asarray(self.length_scale, dtype=np.float64).reshape(-1)
+        if values.size == 1:
+            values = np.full(dimension, float(values[0]), dtype=np.float64)
+        if values.shape != (dimension,) or np.any(~np.isfinite(values)) or np.any(values <= 0):
+            raise ValueError("length_scale must be positive and scalar or match the design width")
+        return values
+
+    def _basis_matrix(self, designs: FloatArray) -> FloatArray:
+        """Build the selected finite Gaussian-process mean-function matrix."""
+        if callable(self.basis):
+            matrix = np.asarray(self.basis(designs), dtype=np.float64)
+            if matrix.ndim == 1:
+                matrix = matrix[:, None]
+        elif self.basis == "zero":
+            matrix = np.empty((designs.shape[0], 0), dtype=np.float64)
+        elif self.basis == "constant":
+            matrix = np.ones((designs.shape[0], 1), dtype=np.float64)
+        elif self.basis == "linear":
+            matrix = np.column_stack((np.ones(designs.shape[0]), designs))
+        else:
+            matrix = np.column_stack((np.ones(designs.shape[0]), designs, designs**2))
+        if matrix.ndim != 2 or matrix.shape[0] != designs.shape[0] or np.any(~np.isfinite(matrix)):
+            raise ValueError("basis callable must return a finite sample-major matrix")
+        return matrix
+
+    def _kernel_matrix(
+        self,
+        left: FloatArray,
+        right: FloatArray,
+        length_scale: FloatArray,
+        kernel: str | GaussianKernelFunction | None = None,
+    ) -> FloatArray:
+        """Evaluate and validate the configured GP covariance matrix between sample sets."""
+        selected = self.kernel if kernel is None else kernel
+        if callable(selected):
+            matrix = np.asarray(selected(left, right, length_scale), dtype=np.float64)
+        else:
+            scaled_left = left / length_scale
+            scaled_right = right / length_scale
+            matrix = cdist(scaled_left, scaled_right, metric="sqeuclidean")
+            if selected == "squared_exponential":
+                matrix *= -0.5
+                np.exp(matrix, out=matrix)
+            elif selected == "exponential":
+                np.sqrt(matrix, out=matrix)
+                matrix *= -1.0
+                np.exp(matrix, out=matrix)
+            elif selected == "matern32":
+                np.sqrt(matrix, out=matrix)
+                matrix *= np.sqrt(3.0)
+                decay = np.exp(-matrix)
+                matrix += 1.0
+                matrix *= decay
+            elif selected == "matern52":
+                distance = np.sqrt(matrix)
+                matrix *= 5.0 / 3.0
+                distance *= np.sqrt(5.0)
+                matrix += distance
+                matrix += 1.0
+                np.exp(-distance, out=distance)
+                matrix *= distance
+            else:
+                matrix /= 2.0 * self.rational_quadratic_alpha
+                matrix += 1.0
+                np.power(
+                    matrix,
+                    -self.rational_quadratic_alpha,
+                    out=matrix,
+                )
+        if matrix.shape != (left.shape[0], right.shape[0]) or np.any(~np.isfinite(matrix)):
+            raise ValueError("kernel must return a finite left-sample by right-sample matrix")
+        if left is right:
+            if not np.allclose(matrix, matrix.T, rtol=1e-10, atol=1e-12):
+                raise ValueError("kernel self-covariance must be symmetric")
+            if np.any(np.diag(matrix) < 0.0):
+                raise ValueError("kernel self-covariance diagonal must be nonnegative")
+        return matrix
+
+    def _kernel_diagonal(
+        self,
+        samples: FloatArray,
+        length_scale: FloatArray,
+        kernel: str | GaussianKernelFunction,
+    ) -> FloatArray:
+        """Evaluate the configured kernel's validated self-covariance diagonal."""
+
+        if not callable(kernel):
+            return np.ones(samples.shape[0], dtype=np.float64)
+        diagonal = np.empty(samples.shape[0], dtype=np.float64)
+        float_bytes = np.dtype(np.float64).itemsize
+        matrix_elements = max(self.prediction_working_memory_bytes // float_bytes, 1)
+        block_rows = max(isqrt(matrix_elements), 1)
+        for start in range(0, samples.shape[0], block_rows):
+            stop = min(start + block_rows, samples.shape[0])
+            block = samples[start:stop]
+            covariance = self._kernel_matrix(block, block, length_scale, kernel)
+            diagonal[start:stop] = np.diag(covariance)
+        return diagonal
+
+    def _validate_covariance_budget(self, sample_count: int) -> None:
+        """Reject a training covariance matrix that exceeds the configured cap."""
+
+        required_bytes = sample_count * sample_count * np.dtype(np.float64).itemsize
+        if required_bytes > self.maximum_covariance_matrix_bytes:
+            raise ValueError(
+                "Gaussian-process covariance matrix requires "
+                f"{required_bytes} bytes, exceeding maximum_covariance_matrix_bytes="
+                f"{self.maximum_covariance_matrix_bytes}"
+            )
+
+    def _prediction_chunk_rows(self, training_count: int) -> int:
+        """Choose a query block that bounds pairwise posterior temporaries."""
+
+        float_bytes = np.dtype(np.float64).itemsize
+        working_elements = max(self.prediction_working_memory_bytes // float_bytes, 1)
+        # Cross-covariance and its Cholesky solve coexist during variance
+        # evaluation. Callable kernels also need a square self-covariance block
+        # to obtain the prior diagonal through their documented matrix protocol.
+        rows = working_elements // max(2 * training_count, 1)
+        if callable(self._fitted_kernel):
+            rows = min(
+                rows, isqrt(training_count * training_count + working_elements) - training_count
+            )
+        if rows < 1:
+            minimum_bytes = max(2 * training_count, 1) * float_bytes
+            if callable(self._fitted_kernel):
+                minimum_bytes += float_bytes
+            raise ValueError(
+                "prediction_working_memory_bytes is too small for one query; "
+                f"at least {minimum_bytes} bytes are required"
+            )
+        return rows
+
+    def _optimization_flags(self) -> tuple[bool, bool]:
+        """Resolve whether GP length-scale and noise likelihood optimization are enabled."""
+        if isinstance(self.optimize_hyperparameters, bool):
+            return self.optimize_hyperparameters, self.optimize_hyperparameters
+        if isinstance(self.optimize_hyperparameters, str):
+            normalized = self.optimize_hyperparameters.casefold().replace("_", "").replace("-", "")
+            if normalized in {"all", "auto"}:
+                return True, True
+            if normalized in {"none", "off"}:
+                return False, False
+            requested: Sequence[str] = (self.optimize_hyperparameters,)
+        else:
+            requested = self.optimize_hyperparameters
+        names = {str(name).casefold().replace("_", "").replace("-", "") for name in requested}
+        recognized = {"kernelscale", "lengthscale", "sigma", "noise"}
+        unknown = names - recognized - {"basisfunction", "kernelfunction"}
+        if unknown:
+            raise ValueError(f"unrecognized hyperparameters: {sorted(unknown)}")
+        return bool(names & {"kernelscale", "lengthscale"}), bool(names & {"sigma", "noise"})
+
+    def _fit_configuration(
+        self,
+        xs: FloatArray,
+        residual: FloatArray,
+        initial_length: FloatArray,
+        initial_noise: float,
+    ) -> tuple[FloatArray, float, tuple[FloatArray, bool], FloatArray]:
+        """Optimize configured GP hyperparameters and produce a Cholesky factorization."""
+        optimize_length, optimize_noise = self._optimization_flags()
+        optimize_length = optimize_length and xs.shape[0] > 1
+        optimize_noise = optimize_noise and xs.shape[0] > 1
+        parameter_parts: list[float] = []
+        bounds: list[tuple[float, float]] = []
+        if optimize_length:
+            parameter_parts.extend(np.log(initial_length).tolist())
+            bounds.extend([tuple(np.log(self.length_scale_bounds))] * xs.shape[1])
+        if optimize_noise:
+            parameter_parts.append(float(np.log(initial_noise)))
+            bounds.append(tuple(np.log(self.noise_bounds)))
+
+        def unpack(log_parameters: FloatArray) -> tuple[FloatArray, float]:
+            """Decode log parameters into length scales and covariance noise.
+
+            Parameters
+            ----------
+            log_parameters : ndarray
+                Optimized log length scales followed by log noise when enabled.
+
+            Returns
+            -------
+            ndarray, float
+                Positive length-scale vector and diagonal covariance noise.
+            """
+            cursor = 0
+            if optimize_length:
+                length = np.exp(log_parameters[: xs.shape[1]])
+                cursor = xs.shape[1]
+            else:
+                length = initial_length
+            noise = float(np.exp(log_parameters[cursor])) if optimize_noise else initial_noise
+            return np.asarray(length, dtype=np.float64), noise
+
+        def likelihood(log_parameters: FloatArray) -> float:
+            """Evaluate negative log marginal likelihood for GP hyperparameters.
+
+            Parameters
+            ----------
+            log_parameters : ndarray
+                Candidate transformed length scales and noise.
+
+            Returns
+            -------
+            float
+                Negative log marginal likelihood, or infinity when covariance
+                factorization fails.
+            """
+            length, noise = unpack(log_parameters)
+            covariance = self._kernel_matrix(xs, xs, length)
+            covariance.flat[:: xs.shape[0] + 1] += noise
+            try:
+                factor = cho_factor(covariance, lower=True, check_finite=False)
+                alpha = cho_solve(factor, residual, check_finite=False)
+            except (np.linalg.LinAlgError, ValueError):
+                return np.inf
+            return float(
+                0.5 * np.sum(residual * alpha)
+                + residual.shape[1] * np.sum(np.log(np.diag(factor[0])))
+                + 0.5 * xs.shape[0] * residual.shape[1] * np.log(2 * np.pi)
+            )
+
+        if parameter_parts:
+            try:
+                solution = minimize(
+                    likelihood,
+                    np.asarray(parameter_parts),
+                    method=self.optimizer_method,
+                    bounds=bounds,
+                    options=dict(self.optimizer_options),
+                )
+            except (TypeError, ValueError) as error:
+                raise _OptimizerConfigurationError("invalid optimizer configuration") from error
+            if not solution.success:
+                raise _OptimizerConvergenceError(
+                    f"Gaussian-process optimizer did not converge: {solution.message}"
+                )
+            if np.any(~np.isfinite(solution.x)) or not np.isfinite(solution.fun):
+                raise _OptimizerConvergenceError(
+                    "Gaussian-process optimizer returned nonfinite results"
+                )
+            fitted_length, fitted_noise = unpack(np.asarray(solution.x, dtype=np.float64))
+        else:
+            fitted_length, fitted_noise = initial_length, initial_noise
+        covariance = self._kernel_matrix(xs, xs, fitted_length)
+        covariance.flat[:: xs.shape[0] + 1] += fitted_noise
+        factor = cho_factor(covariance, lower=True, check_finite=False)
+        alpha = cho_solve(factor, residual, check_finite=False)
+        return fitted_length, fitted_noise, factor, alpha
+
+    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit basis, covariance, and optional GP hyperparameters.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Paired output measures.
+
+        Returns
+        -------
+        Self
+            This fitted Gaussian-process model.
+
+        Raises
+        ------
+        RuntimeError
+            If fitting fails and ``fit_failure_action`` is ``"error"``.
+        """
+        x, y = _training_matrices(design_samples, measures)
+        self._validate_covariance_budget(x.shape[0])
+        candidate = copy(self)
+        candidate._fit_validated(x, y)
+        for model_field in fields(self):
+            setattr(self, model_field.name, getattr(candidate, model_field.name))
+        return self
+
+    def _fit_validated(self, x: FloatArray, y: FloatArray) -> None:
+        """Fit validated matrices on an isolated candidate before atomic commit."""
+
+        self._select_discrete_configuration(x, y)
+        self._x_mean = np.mean(x, axis=0) if self.standardize else np.zeros(x.shape[1])
+        self._x_scale = np.std(x, axis=0) if self.standardize else np.ones(x.shape[1])
+        self._x_scale[self._x_scale <= np.finfo(float).eps] = 1.0
+        self._y_mean = np.mean(y, axis=0) if self.standardize else np.zeros(y.shape[1])
+        self._y_scale = np.std(y, axis=0) if self.standardize else np.ones(y.shape[1])
+        self._y_scale[self._y_scale <= np.finfo(float).eps] = 1.0
+        xs = (x - self._x_mean) / self._x_scale
+        ys = (y - self._y_mean) / self._y_scale
+        basis = self._basis_matrix(xs)
+        self._basis_coefficients = (
+            np.linalg.lstsq(basis, ys, rcond=None)[0]
+            if basis.shape[1]
+            else np.empty((0, ys.shape[1]), dtype=np.float64)
+        )
+        residual = ys - basis @ self._basis_coefficients
+        initial_length = self._initial_length_scale(x.shape[1])
+        initial_noise = max(self.noise, 1e-12)
+        try:
+            fitted_length, fitted_noise, factor, alpha = self._fit_configuration(
+                xs, residual, initial_length, initial_noise
+            )
+            fitted_kernel: str | GaussianKernelFunction = self.kernel
+            failures: tuple[str | None, ...] = (None,) * y.shape[1]
+            failure_kinds: tuple[FitFailureKind | None, ...] = (None,) * y.shape[1]
+            fallback = (False,) * y.shape[1]
+        except _OptimizerConfigurationError:
+            raise
+        except Exception as error:
+            if self.fit_failure_action == "error":
+                raise RuntimeError("Gaussian-process fitting failed") from error
+            fitted_length = np.full(x.shape[1], max(np.sqrt(x.shape[1]), 1.0))
+            fitted_noise = max(1e-8, initial_noise)
+            fitted_kernel = "squared_exponential"
+            covariance = self._kernel_matrix(xs, xs, fitted_length, kernel=fitted_kernel)
+            covariance.flat[:: x.shape[0] + 1] += fitted_noise
+            factor = cho_factor(covariance, lower=True, check_finite=False)
+            alpha = cho_solve(factor, residual, check_finite=False)
+            failures = (f"{type(error).__name__}: {error}",) * y.shape[1]
+            failure_kind: FitFailureKind = (
+                "convergence" if isinstance(error, _OptimizerConvergenceError) else "numerical"
+            )
+            failure_kinds = (failure_kind,) * y.shape[1]
+            fallback = (True,) * y.shape[1]
+        self._factor = factor
+        self._alpha = alpha
+        self._fitted_length_scale = np.asarray(fitted_length, dtype=np.float64)
+        self._fitted_noise = float(fitted_noise)
+        self._fitted_kernel = fitted_kernel
+        self.fit_failures = failures
+        self.fit_failure_kinds = failure_kinds
+        self.used_fallback = fallback
+        self.design_samples = x
+        self.measures = y
+        self._freeze_fitted_arrays()
+
+    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append observations and refit the Gaussian process.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New output observations.
+
+        Returns
+        -------
+        Self
+            This refitted Gaussian-process model.
+        """
+        x, y = _training_matrices(design_samples, measures)
+        if self.design_samples is None or self.measures is None:
+            return self.fit(x, y)
+        return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Predict GP posterior means and marginal standard deviations.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Query designs matching the fitted input width.
+
+        Returns
+        -------
+        Prediction
+            Mean and standard-deviation matrices of shape
+            ``(n_samples, n_measures)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        """
+        if any(
+            item is None
+            for item in (
+                self.design_samples,
+                self._x_mean,
+                self._x_scale,
+                self._y_mean,
+                self._y_scale,
+                self._factor,
+                self._alpha,
+                self._fitted_length_scale,
+                self._basis_coefficients,
+                self._fitted_kernel,
+            )
+        ):
+            raise RuntimeError("the surrogate has not been fitted")
+        assert self.design_samples is not None
+        assert self._x_mean is not None and self._x_scale is not None
+        assert self._y_mean is not None and self._y_scale is not None
+        assert self._factor is not None and self._alpha is not None
+        assert self._fitted_length_scale is not None
+        assert self._basis_coefficients is not None
+        assert self._fitted_kernel is not None
+        x = _matrix(design_samples, "design_samples")
+        if x.shape[1] != self.design_samples.shape[1]:
+            raise ValueError("design dimension does not match the fitted model")
+        train = (self.design_samples - self._x_mean) / self._x_scale
+        query = (x - self._x_mean) / self._x_scale
+        mean = np.empty((query.shape[0], self._y_mean.size), dtype=np.float64)
+        deviation = np.empty_like(mean)
+        if query.shape[0] == 0:
+            return Prediction(mean, deviation)
+        chunk_rows = self._prediction_chunk_rows(train.shape[0])
+        for start in range(0, query.shape[0], chunk_rows):
+            stop = min(start + chunk_rows, query.shape[0])
+            query_block = query[start:stop]
+            cross_covariance = self._kernel_matrix(
+                query_block,
+                train,
+                self._fitted_length_scale,
+                self._fitted_kernel,
+            )
+            normalized_mean = (
+                self._basis_matrix(query_block) @ self._basis_coefficients
+                + cross_covariance @ self._alpha
+            )
+            solved = cho_solve(self._factor, cross_covariance.T, check_finite=False)
+            prior_variance = self._kernel_diagonal(
+                query_block,
+                self._fitted_length_scale,
+                self._fitted_kernel,
+            )
+            variance = np.maximum(
+                prior_variance - np.sum(cross_covariance * solved.T, axis=1),
+                0.0,
+            )
+            mean[start:stop] = normalized_mean * self._y_scale + self._y_mean
+            deviation[start:stop] = np.sqrt(variance)[:, None] * self._y_scale[None, :]
+        return Prediction(mean, deviation)
+
+
+def gaussian_process_search_surrogate(
+    *,
+    kernel_candidates: Sequence[GaussianKernelName] = (
+        "squared_exponential",
+        "exponential",
+        "matern32",
+        "matern52",
+        "rational_quadratic",
+    ),
+    basis_candidates: Sequence[GaussianBasisName] = (
+        "zero",
+        "constant",
+        "linear",
+        "quadratic",
+    ),
+    model_selection_folds: int = 5,
+    **model_options: object,
+) -> GaussianProcessSurrogate:
+    """Create a native GP with cross-validated kernel/basis family search.
+
+    Continuous length-scale and noise optimization remains controlled by
+    :class:`GaussianProcessSurrogate`; this factory adds the discrete family
+    selection by cross-validated search.
+
+    Parameters
+    ----------
+    kernel_candidates : sequence of str
+        Kernel families compared by deterministic cross-validation.
+    basis_candidates : sequence of str
+        Mean-basis families compared by deterministic cross-validation.
+    model_selection_folds : int, default=5
+        Maximum number of folds used to score each discrete configuration.
+    **model_options : object
+        Remaining options forwarded to ``GaussianProcessSurrogate``.
+
+    Returns
+    -------
+    GaussianProcessSurrogate
+        Unfitted native surrogate configured to select its kernel and basis.
+    """
+
+    return GaussianProcessSurrogate(
+        kernel_candidates=kernel_candidates,
+        basis_candidates=basis_candidates,
+        model_selection_folds=model_selection_folds,
+        **cast(dict[str, Any], model_options),
+    )
+
+
+__all__ = [
+    "GaussianBasisFunction",
+    "GaussianBasisName",
+    "GaussianKernelFunction",
+    "GaussianKernelName",
+    "GaussianProcessSurrogate",
+    "gaussian_process_search_surrogate",
+]

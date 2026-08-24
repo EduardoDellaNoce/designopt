@@ -21,7 +21,7 @@ from matplotlib.collections import Collection
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.testing import assert_allclose
 
-from designopt.core.io import read_workbook_model_data
+from designopt.core.io import WorkbookReadLimits, read_workbook_model_data
 from designopt.surrogate import (
     plot_classifier_decision_boundary_2d,
     plot_classifier_decision_boundary_3d,
@@ -142,6 +142,33 @@ class WorkbookDataTests(unittest.TestCase):
         with patch.dict(sys.modules, {"openpyxl": module}), self.assertRaises(ValueError):
             read_workbook_model_data("unused.xlsx")
         self.assertTrue(workbook.closed)
+
+    def test_workbook_resource_limits_bound_materialization(self) -> None:
+        """Rows, columns, cells, and text are checked before large arrays are built."""
+
+        workbook = _FakeWorkbook([_FakeWorksheet((("A",), (1,), (2,)))])
+        module = _openpyxl_module(workbook)
+        with (
+            patch.dict(sys.modules, {"openpyxl": module}),
+            self.assertRaisesRegex(ValueError, "2-row limit"),
+        ):
+            read_workbook_model_data(
+                "unused.xlsx",
+                limits=WorkbookReadLimits(maximum_rows=2),
+            )
+        self.assertTrue(workbook.closed)
+
+        text_workbook = _FakeWorkbook([_FakeWorksheet((("A",), ("12345",)))])
+        module = _openpyxl_module(text_workbook)
+        with (
+            patch.dict(sys.modules, {"openpyxl": module}),
+            self.assertRaisesRegex(ValueError, "5 characters"),
+        ):
+            read_workbook_model_data(
+                "unused.xlsx",
+                limits=WorkbookReadLimits(maximum_cell_text_length=4),
+            )
+        self.assertTrue(text_workbook.closed)
 
 
 class ClassifierPlotTests(unittest.TestCase):

@@ -1,0 +1,281 @@
+"""Nonlinear independent-output least-squares surrogate models.
+
+This capability module owns nonlinear parameter fitting and its documented
+linear fallback. It depends only on core arrays and shared model contracts.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from inspect import signature
+from typing import Any, Literal, Self
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from designopt.core.arrays import FloatArray
+from designopt.surrogate.model_protocols import (
+    FitFailureKind,
+    Prediction,
+    _matrix,
+    _OptimizerConvergenceError,
+)
+
+NonlinearModelFunction = Callable[[FloatArray, FloatArray], FloatArray]
+
+
+def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> FloatArray:
+    """Evaluate an intercept plus independent linear and quadratic terms.
+
+    Parameters
+    ----------
+    parameters : ndarray of shape (1 + 2 * n_dimensions,)
+        Intercept followed by linear and elementwise-square coefficients.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Query designs.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Scalar quadratic response for each design.
+    """
+
+    x = _matrix(design_samples, "design_samples")
+    beta = np.asarray(parameters, dtype=np.float64).reshape(-1)
+    expected = 1 + 2 * x.shape[1]
+    if beta.size != expected:
+        raise ValueError(f"quadratic response requires {expected} parameters")
+    return np.asarray(
+        beta[0] + x @ beta[1 : 1 + x.shape[1]] + x**2 @ beta[1 + x.shape[1] :],
+        dtype=np.float64,
+    )
+
+
+@dataclass(slots=True)
+class NonlinearSurrogate:
+    """Independent-output nonlinear least-squares surrogate.
+
+    The default model is the intercept-plus-linear-plus-quadratic
+    response.  A failed nonlinear fit can either raise or use a transparent
+    linear least-squares fallback for that output.
+    """
+
+    model_function: NonlinearModelFunction = quadratic_response
+    initial_parameters: FloatArray | Sequence[FloatArray] | None = None
+    least_squares_options: Mapping[str, Any] = field(default_factory=dict)
+    fit_failure_action: Literal["fallback", "error"] = "fallback"
+    design_samples: FloatArray | None = field(default=None, init=False)
+    measures: FloatArray | None = field(default=None, init=False)
+    parameters: tuple[FloatArray, ...] = field(default=(), init=False)
+    used_fallback: tuple[bool, ...] = field(default=(), init=False)
+    fit_failures: tuple[str | None, ...] = field(default=(), init=False)
+    fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
+
+    def __post_init__(self) -> None:
+        if not callable(self.model_function):
+            raise TypeError("model_function must be callable")
+        if self.fit_failure_action not in ("fallback", "error"):
+            raise ValueError("fit_failure_action must be 'fallback' or 'error'")
+        if not isinstance(self.least_squares_options, Mapping):
+            raise TypeError("least_squares_options must be a mapping")
+        option_names = set(self.least_squares_options)
+        if any(not isinstance(name, str) for name in option_names):
+            raise TypeError("least_squares_options keys must be strings")
+        supported = set(signature(least_squares).parameters) - {"fun", "x0"}
+        unknown = option_names - supported
+        if unknown:
+            raise ValueError(f"unsupported least_squares_options: {sorted(unknown)}")
+        object.__setattr__(self, "least_squares_options", dict(self.least_squares_options))
+
+    def _initial_for_measure(
+        self,
+        x: FloatArray,
+        y: FloatArray,
+        index: int,
+        measure_count: int,
+    ) -> FloatArray:
+        """Choose the explicit or inferred nonlinear-fit parameter seed for one output."""
+        if self.initial_parameters is None:
+            if self.model_function is not quadratic_response:
+                raise ValueError("custom nonlinear models require initial_parameters")
+            design = np.column_stack((np.ones(x.shape[0]), x))
+            linear = np.linalg.lstsq(design, y, rcond=None)[0]
+            scale = float(np.std(y)) / (float(np.max(np.std(x, axis=0))) ** 2 + np.finfo(float).eps)
+            return np.concatenate((linear, np.full(x.shape[1], 0.01 * scale)))
+        if isinstance(self.initial_parameters, np.ndarray):
+            return np.asarray(self.initial_parameters, dtype=np.float64).reshape(-1)
+        if len(self.initial_parameters) != measure_count:
+            raise ValueError("initial parameter sequence must have one entry per measure")
+        return np.asarray(self.initial_parameters[index], dtype=np.float64).reshape(-1)
+
+    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit one nonlinear least-squares model per output measure.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major training designs; nonfinite rows are discarded.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Responses paired with the training designs.
+
+        Returns
+        -------
+        Self
+            This model with one parameter vector per output and fallback flags.
+
+        Raises
+        ------
+        ValueError
+            If training shapes or initial parameters are invalid.
+        """
+        raw_x = np.asarray(design_samples, dtype=np.float64)
+        raw_y = np.asarray(measures, dtype=np.float64)
+        if raw_x.ndim != 2:
+            raise ValueError("design_samples must be a sample-major matrix")
+        if raw_y.ndim == 1:
+            raw_y = raw_y[:, None]
+        if raw_y.ndim != 2 or raw_y.shape[0] != raw_x.shape[0]:
+            raise ValueError("design_samples and measures must have matching rows")
+        valid = np.all(np.isfinite(raw_x), axis=1) & np.all(np.isfinite(raw_y), axis=1)
+        x, y = raw_x[valid], raw_y[valid]
+        if x.shape[0] == 0:
+            raise ValueError("no finite training samples are available")
+        parameters: list[FloatArray] = []
+        fallback: list[bool] = []
+        failures: list[str | None] = []
+        failure_kinds: list[FitFailureKind | None] = []
+        linear_design = np.column_stack((np.ones(x.shape[0]), x))
+        for index in range(y.shape[1]):
+            failure_kind: FitFailureKind | None
+            initial = self._initial_for_measure(x, y[:, index], index, y.shape[1])
+            if initial.size == 0 or np.any(~np.isfinite(initial)):
+                raise ValueError("initial parameters must be nonempty and finite")
+            try:
+                target = y[:, index].copy()
+
+                def residual(
+                    beta: FloatArray,
+                    target_measure: FloatArray = target,
+                ) -> FloatArray:
+                    """Return nonlinear least-squares residuals for one output.
+
+                    Parameters
+                    ----------
+                    beta : ndarray
+                        Candidate parameter vector for ``model_function``.
+                    target_measure : ndarray of shape (n_samples,)
+                        Captured training values for the current output.
+
+                    Returns
+                    -------
+                    ndarray of shape (n_samples,)
+                        Prediction minus target at each training design.
+                    """
+                    return (
+                        np.asarray(self.model_function(beta, x), dtype=np.float64).reshape(-1)
+                        - target_measure
+                    )
+
+                result = least_squares(
+                    residual,
+                    initial,
+                    **dict(self.least_squares_options),
+                )
+                if not result.success or np.any(~np.isfinite(result.x)):
+                    raise _OptimizerConvergenceError(
+                        f"nonlinear optimizer did not converge: {result.message}"
+                    )
+                fitted = np.asarray(result.x, dtype=np.float64)
+                used_fallback = False
+                failure = None
+                failure_kind = None
+            except (ArithmeticError, RuntimeError, TypeError, ValueError) as error:
+                if self.fit_failure_action == "error":
+                    raise
+                fitted = np.linalg.lstsq(linear_design, y[:, index], rcond=None)[0]
+                used_fallback = True
+                failure = f"{type(error).__name__}: {error}"
+                failure_kind = (
+                    "convergence" if isinstance(error, _OptimizerConvergenceError) else "numerical"
+                )
+            parameters.append(fitted)
+            fallback.append(used_fallback)
+            failures.append(failure)
+            failure_kinds.append(failure_kind)
+        self.design_samples = x.copy()
+        self.measures = y.copy()
+        self.parameters = tuple(parameters)
+        self.used_fallback = tuple(fallback)
+        self.fit_failures = tuple(failures)
+        self.fit_failure_kinds = tuple(failure_kinds)
+        return self
+
+    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append observations and refit every nonlinear output model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major designs matching the fitted input width.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New responses matching the fitted output width.
+
+        Returns
+        -------
+        Self
+            This refitted nonlinear surrogate.
+        """
+        if self.design_samples is None or self.measures is None:
+            return self.fit(design_samples, measures)
+        x = np.asarray(design_samples, dtype=np.float64)
+        y = np.asarray(measures, dtype=np.float64)
+        if y.ndim == 1:
+            y = y[:, None]
+        if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
+            raise ValueError("new data must be sample-major matrices with matching rows")
+        if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
+            raise ValueError("new data dimensions must match the fitted data")
+        return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Evaluate each fitted nonlinear or fallback response model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major query designs.
+
+        Returns
+        -------
+        Prediction
+            Means of shape ``(n_samples, n_measures)`` without uncertainty.
+
+        Raises
+        ------
+        RuntimeError
+            If the surrogate has not been fitted.
+        """
+        if self.design_samples is None or not self.parameters:
+            raise RuntimeError("the surrogate has not been fitted")
+        x = _matrix(design_samples, "design_samples")
+        if x.shape[1] != self.design_samples.shape[1]:
+            raise ValueError("design dimension does not match the fitted model")
+        columns: list[FloatArray] = []
+        linear_design = np.column_stack((np.ones(x.shape[0]), x))
+        for parameters, fallback in zip(self.parameters, self.used_fallback, strict=True):
+            predicted = (
+                linear_design @ parameters
+                if fallback
+                else np.asarray(self.model_function(parameters, x), dtype=np.float64).reshape(-1)
+            )
+            if predicted.shape != (x.shape[0],) or np.any(~np.isfinite(predicted)):
+                raise ValueError("model_function returned invalid predictions")
+            columns.append(predicted)
+        return Prediction(np.column_stack(columns))
+
+
+__all__ = ["NonlinearSurrogate", "quadratic_response"]

@@ -70,6 +70,8 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             initial_parameters=np.array([0.0]),
         ).fit(x, y)
         self.assertEqual(model.used_fallback, (True,))
+        self.assertIn("deliberate failure", model.fit_failures[0] or "")
+        self.assertEqual(model.fit_failure_kinds, ("numerical",))
         np.testing.assert_allclose(
             model.predict(np.array([[3.0]])).mean,
             [[7.0]],
@@ -335,21 +337,15 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             self.assertEqual(selected.standard_deviation.shape, (2, 1))
 
     def test_gaussian_process_fit_failure_policy_is_observable(self) -> None:
-        """Invalid optimizer configuration can fall back or raise explicitly."""
+        """Invalid optimizer configuration is rejected before fitting."""
 
-        x = np.arange(5, dtype=float)[:, None]
-        y = np.column_stack((1.0 + 2.0 * x[:, 0], 3.0 - x[:, 0]))
         self.assertEqual(GaussianProcessSurrogate().used_fallback, ())
         self.assertEqual(NonlinearSurrogate().used_fallback, ())
-        fallback = GaussianProcessSurrogate(optimizer_method="not-a-scipy-method").fit(x, y)
-        self.assertEqual(fallback.used_fallback, (True, True))
-        self.assertTrue(all(message for message in fallback.fit_failures))
-        self.assertTrue(np.all(np.isfinite(fallback.predict(x).mean)))
-        with self.assertRaisesRegex(RuntimeError, "Gaussian-process fitting failed"):
+        with self.assertRaisesRegex(ValueError, "optimizer_method"):
             GaussianProcessSurrogate(
                 optimizer_method="not-a-scipy-method",
                 fit_failure_action="error",
-            ).fit(x, y)
+            )
 
     def test_native_gaussian_process_searches_discrete_families(self) -> None:
         """Native GP search reports cross-validated kernel and basis selection."""

@@ -1,0 +1,227 @@
+"""Shared prediction values, model protocols, and boundary validation.
+
+This leaf module imports only core array contracts. Concrete surrogate model
+families depend on it and do not depend on one another.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol, Self, runtime_checkable
+
+import numpy as np
+
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
+
+type FitFailureKind = Literal["convergence", "numerical"]
+
+
+class _OptimizerConvergenceError(RuntimeError):
+    """Identify a completed optimizer run that did not converge successfully."""
+
+
+def _matrix(value: FloatArray, name: str) -> FloatArray:
+    """Normalize a finite vector or matrix to a sample-major two-dimensional array."""
+    array = np.asarray(value, dtype=np.float64)
+    if array.ndim == 1:
+        array = array[:, None]
+    if array.ndim != 2 or not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} must be a finite one- or two-dimensional array")
+    return array
+
+
+def _training_matrices(
+    design_samples: FloatArray,
+    measures: FloatArray,
+) -> tuple[FloatArray, FloatArray]:
+    """Filter paired design/measure matrices to rows finite in every column."""
+    x = np.asarray(design_samples, dtype=np.float64)
+    y = np.asarray(measures, dtype=np.float64)
+    if y.ndim == 1:
+        y = y[:, None]
+    if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
+        raise ValueError("training data must be sample-major matrices with matching rows")
+    valid = np.all(np.isfinite(x), axis=1) & np.all(np.isfinite(y), axis=1)
+    x, y = x[valid], y[valid]
+    if x.shape[0] == 0:
+        raise ValueError("no finite training samples are available")
+    return x, y
+
+
+@dataclass(frozen=True, slots=True)
+class Prediction(ImmutableArrayRecord):
+    """Mean predictions and optional marginal standard deviations."""
+
+    mean: FloatArray
+    standard_deviation: FloatArray | None = None
+
+    def __post_init__(self) -> None:
+        mean = _matrix(self.mean, "mean")
+        object.__setattr__(self, "mean", mean)
+        if self.standard_deviation is not None:
+            deviation = _matrix(self.standard_deviation, "standard_deviation")
+            if deviation.shape != mean.shape or np.any(deviation < 0):
+                raise ValueError("standard_deviation must be nonnegative and match mean")
+            object.__setattr__(self, "standard_deviation", deviation)
+        ImmutableArrayRecord.__post_init__(self)
+
+
+def select_prediction(
+    prediction: Prediction,
+    measure_index: int | Sequence[int] | IntArray | None = None,
+) -> Prediction:
+    """Select zero-based output measures from a prediction.
+
+    A caller can select output measures by an optional measure index.
+    Keeping selection as a shared function lets third-party Python surrogate
+    implementations retain the small ``predict(samples)`` protocol.
+
+    Parameters
+    ----------
+    prediction : Prediction
+        Sample-major predictive means and optional standard deviations.
+    measure_index : int or sequence of int, optional
+        Zero-based output columns to retain. ``None`` or an empty sequence
+        retains every output.
+
+    Returns
+    -------
+    Prediction
+        Prediction containing the selected columns in the requested order.
+
+    Raises
+    ------
+    IndexError
+        If any requested output index is outside the available range.
+    """
+
+    if measure_index is None:
+        return prediction
+    indices = np.asarray(measure_index, dtype=np.int64).reshape(-1)
+    if indices.size == 0:
+        return prediction
+    if np.any(indices < 0) or np.any(indices >= prediction.mean.shape[1]):
+        raise IndexError("measure_index contains an unavailable output column")
+    deviation = prediction.standard_deviation
+    return Prediction(
+        prediction.mean[:, indices],
+        None if deviation is None else deviation[:, indices],
+    )
+
+
+def predict_measures(
+    model: SurrogateModel,
+    design_samples: FloatArray,
+    measure_index: int | Sequence[int] | IntArray | None = None,
+) -> Prediction:
+    """Predict all or selected zero-based measures from any surrogate model.
+
+    Parameters
+    ----------
+    model : SurrogateModel
+        Fitted surrogate implementing the common prediction protocol.
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Sample-major query designs.
+    measure_index : int or sequence of int, optional
+        Zero-based output columns to retain. ``None`` selects all outputs.
+
+    Returns
+    -------
+    Prediction
+        Selected mean and optional standard-deviation columns, each with
+        ``n_samples`` rows.
+    """
+
+    return select_prediction(model.predict(design_samples), measure_index)
+
+
+@runtime_checkable
+class SurrogateModel(Protocol):
+    """Behavior shared by all fast-forward models."""
+
+    @property
+    def design_samples(self) -> FloatArray | None:
+        """Return fitted sample-major input designs, or ``None`` before fitting.
+
+        Returns
+        -------
+        ndarray of shape (n_training_samples, n_dimensions) or None
+            A copy or stored view of the accepted finite training designs.
+        """
+        ...
+
+    @property
+    def measures(self) -> FloatArray | None:
+        """Return fitted output measures, or ``None`` before fitting.
+
+        Returns
+        -------
+        ndarray of shape (n_training_samples, n_measures) or None
+            Finite measures paired with :attr:`design_samples`.
+        """
+        ...
+
+    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit the model from paired sample-major training data.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Training designs; rows containing nonfinite data may be discarded.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Training responses paired row-for-row with ``design_samples``.
+
+        Returns
+        -------
+        Self
+            The fitted model instance.
+        """
+        ...
+
+    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append compatible observations and refit the model.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_new_samples, n_dimensions)
+            New sample-major training designs.
+        measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
+            New responses matching the fitted input and output widths.
+
+        Returns
+        -------
+        Self
+            The refitted model instance.
+        """
+        ...
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Predict output means and optional marginal uncertainty.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Sample-major query designs matching the fitted input width.
+
+        Returns
+        -------
+        Prediction
+            Means and optional standard deviations of shape
+            ``(n_samples, n_measures)``.
+        """
+        ...
+
+
+def _positive_integer(value: int, name: str) -> int:
+    """Validate a non-Boolean positive integer resource limit."""
+
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+__all__ = ["Prediction", "SurrogateModel", "predict_measures", "select_prediction"]
