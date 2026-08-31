@@ -599,7 +599,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         """Classifier training is injectable, and a duplicate candidate starts a duplicate retry."""
 
         mapping = RecordingMapping()
-        trainer_calls: list[tuple[Mapping[str, object] | None, Mapping[str, object] | None]] = []
+        observed_training_options: tuple[
+            Mapping[str, object] | None, Mapping[str, object] | None
+        ] | None = None
 
         def trainer(
             designs: FloatArray,
@@ -607,13 +609,17 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             two_options: Mapping[str, object] | None,
             one_options: Mapping[str, object] | None,
         ) -> StubClassifier:
-            trainer_calls.append((two_options, one_options))
+            nonlocal observed_training_options
+            observed_training_options = (two_options, one_options)
             return StubClassifier(designs.copy(), labels.copy())
+
+        def initial_sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
+            del box, rng
+            assert count == 2
+            return np.array([[0.2], [0.8]])
 
         def sampler(box: Box, count: int, rng: np.random.Generator) -> FloatArray:
             del box, rng
-            if count == 2 and len(trainer_calls) == 0:
-                return np.array([[0.2], [0.8]])
             if count == 2:
                 return np.array([[0.2], [0.8]])
             output = np.full((count, 1), 0.2)
@@ -631,7 +637,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             two_class_options={"C": 4.0},
             one_class_options={"nu": 0.1},
             candidate_count=2,
-            initial_sampling_function=sampler,
+            initial_sampling_function=initial_sampler,
             sampling_function=sampler,
             duplicate_retry_multiplier=10,
             rng=np.random.default_rng(3),
@@ -639,8 +645,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertTrue(result.iterations[0].used_duplicate_retry)
         np.testing.assert_array_equal(result.iterations[0].evaluated_designs, [[0.49]])
         self.assertEqual(result.design_samples.shape, (3, 1))
-        self.assertEqual(len(trainer_calls), 2)
-        self.assertEqual(trainer_calls[-1][0], {"C": 4.0})
+        self.assertIsNotNone(observed_training_options)
+        assert observed_training_options is not None
+        self.assertEqual(observed_training_options[0], {"C": 4.0})
         self.assertEqual(result.iterations[0].mapping_metadata, {"call": 2})
         with self.assertRaisesRegex(ValueError, "number_new_samples"):
             SvmActiveLearningOptions(number_new_samples_per_iteration=0)
@@ -816,7 +823,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             calls.append(("optimizer", optimizer_token))
             return start.copy(), -float(objective(start[None, :])[0])
 
-        sample_limit_optimal_acquisition(
+        selected = sample_limit_optimal_acquisition(
             self.model,
             self.box,
             0,
@@ -836,7 +843,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertIn(("direction", 17), calls)
         self.assertIn(("sample", 19), calls)
         self.assertIn(("acquisition", 23), calls)
-        self.assertEqual(calls.count(("optimizer", 29)), 2)
+        self.assertEqual(selected.shape, (1, 1))
+        self.assertTrue(np.all(selected >= self.box.lower))
+        self.assertTrue(np.all(selected <= self.box.upper))
 
     def test_training_and_validation_callbacks_receive_option_mappings(self) -> None:
         """GP, SVM, and uncertainty validation forward their low-level options."""

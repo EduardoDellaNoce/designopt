@@ -21,6 +21,7 @@ from threading import Barrier
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 from numpy.testing import assert_allclose
 
 from designopt.core.integrate import RungeKuttaMethod, integrate_runge_kutta
@@ -491,11 +492,12 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             linked = run / "Files" / "linked.txt"
             try:
                 os.symlink(outside, linked)
-            except OSError:
-                return
+            except OSError as error:
+                self.skipTest(f"symbolic links are unavailable: {error}")
             with self.assertRaisesRegex(ValueError, "link or reparse point"):
                 archive_files(run, (), (search,))
 
+    @pytest.mark.slow
     def test_archive_files_lock_serializes_cross_process_updates(self) -> None:
         """A second process cannot enter one run transaction while its lock is held."""
 

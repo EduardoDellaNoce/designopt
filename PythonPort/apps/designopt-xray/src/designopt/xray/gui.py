@@ -459,6 +459,28 @@ class XRayController:
         self._set_status(f"Saved to {folder}")
         return folder
 
+    def save_safely(self, directory: str | Path | None = None) -> Path | None:
+        """Save outputs while retaining write failures as controller state.
+
+        Parameters
+        ----------
+        directory : str or pathlib.Path, optional
+            Parent output directory forwarded to :meth:`save`.
+
+        Returns
+        -------
+        pathlib.Path or None
+            The new output folder, or ``None`` when saving fails. A failure is
+            exposed through :attr:`last_error` and the controller status.
+        """
+
+        try:
+            return self.save(directory)
+        except Exception as error:
+            self.last_error = error
+            self._set_status(str(error), error=True)
+            return None
+
     def _estimate_save_bytes(self) -> int:
         """Conservatively estimate combined images and numeric/text exports."""
         dpi = 300
@@ -1020,11 +1042,7 @@ class XRayController:
     def _on_save(self, _event: Event) -> None:
         """Handle the save button while keeping write errors inside the GUI."""
 
-        try:
-            self.save(self.runtime.save_directory)
-        except Exception as error:
-            self.last_error = error
-            self._set_status(str(error), error=True)
+        self.save_safely(self.runtime.save_directory)
 
     def _on_mouse_press(self, event: MouseEvent) -> None:
         """Start a boundary drag or select the nearest projected design.

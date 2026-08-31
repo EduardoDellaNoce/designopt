@@ -180,9 +180,8 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
             optimize_hyperparameters=False,
             fit_failure_action="error",
         ).fit(x, y)
-        previous_designs = model.design_samples
-        previous_measures = model.measures
-        previous_factor = model._factor
+        previous_designs = model.design_samples.copy()
+        previous_measures = model.measures.copy()
         previous_prediction = model.predict(x).mean.copy()
         with (
             patch.object(
@@ -193,9 +192,8 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "Gaussian-process fitting failed"),
         ):
             model.fit(x + 0.1, y + 0.1)
-        self.assertIs(model.design_samples, previous_designs)
-        self.assertIs(model.measures, previous_measures)
-        self.assertIs(model._factor, previous_factor)
+        np.testing.assert_array_equal(model.design_samples, previous_designs)
+        np.testing.assert_array_equal(model.measures, previous_measures)
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction)
 
     def test_cascade_nonconvergence_does_not_commit_partial_state(self) -> None:

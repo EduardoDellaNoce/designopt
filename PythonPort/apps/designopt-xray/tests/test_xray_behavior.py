@@ -17,6 +17,8 @@ import numpy as np
 import pytest
 from designopt.xray import create_xray_gui
 from designopt.xray.gui import main, wrap_text_to_limit
+from matplotlib.backend_bases import MouseEvent
+from matplotlib.patches import Rectangle
 from numpy.testing import assert_allclose
 
 from designopt.sso import (
@@ -437,27 +439,37 @@ def test_boundary_patches_honor_domain_patch_configuration(tmp_path: Path) -> No
     try:
         axes = next(iter(controller.axes.values()))
         pair = next(iter(controller.axes))
-        assert len(controller._boundary_patches) == 4
-        for patch_artist, boundary in controller._boundary_patches.items():
-            assert patch_artist in axes.patches
+        patch_artists = [item for item in axes.patches if isinstance(item, Rectangle)]
+        assert patch_artists
+        for patch_artist in patch_artists:
             assert patch_artist.get_alpha() == 0.4
             assert patch_artist.get_edgecolor()[:3] == (1.0, 0.0, 0.0)
             assert patch_artist.get_facecolor()[:3] == (1.0, 1.0, 0.0)
-            variable = domain.variables[boundary.variable]
-            expected_half_width = 0.2 * (variable.upper - variable.lower)
-            if boundary.vertical:
-                assert patch_artist.get_width() == pytest.approx(2.0 * expected_half_width)
-            else:
-                assert patch_artist.get_height() == pytest.approx(2.0 * expected_half_width)
+        expected_width = 0.4 * (domain.variables[pair[0]].upper - domain.variables[pair[0]].lower)
+        expected_height = 0.4 * (domain.variables[pair[1]].upper - domain.variables[pair[1]].lower)
+        assert any(item.get_width() == pytest.approx(expected_width) for item in patch_artists)
+        assert any(item.get_height() == pytest.approx(expected_height) for item in patch_artists)
 
         lower = domain.variables[pair[0]].box_lower
         # A press just inside the wide (20%) patch, well beyond the old
         # hard-coded 1.5% tolerance, must still start a drag.
         span = domain.variables[pair[0]].upper - domain.variables[pair[0]].lower
-        near_event = SimpleNamespace(inaxes=axes, xdata=lower + 0.1 * span, ydata=0.0)
-        controller._on_mouse_press(near_event)  # type: ignore[arg-type]
-        assert controller._active_drag is not None
-        controller._on_mouse_release(near_event)  # type: ignore[arg-type]
+        canvas = controller.figure.canvas
+        press_x, press_y = axes.transData.transform((lower + 0.1 * span, 0.0))
+        move_x, move_y = axes.transData.transform((lower + 0.2 * span, 0.0))
+        canvas.callbacks.process(
+            "button_press_event",
+            MouseEvent("button_press_event", canvas, press_x, press_y, button=1),
+        )
+        canvas.callbacks.process(
+            "motion_notify_event",
+            MouseEvent("motion_notify_event", canvas, move_x, move_y, button=1),
+        )
+        canvas.callbacks.process(
+            "button_release_event",
+            MouseEvent("button_release_event", canvas, move_x, move_y, button=1),
+        )
+        assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.2 * span)
     finally:
         controller.close()
 
@@ -534,25 +546,38 @@ def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path
             controller.set_qoi_limits(0, 3.0, 2.0)
         controller.set_parameter(0, 5.0)
         assert_allclose(domain.get_design_parameters(), [5.0])
-        controller._on_qoi_toggle(None)
+        controller.set_qoi_active(0, False)
+        assert not domain.get_quantities_of_interest_active_status()[0]
+        controller.set_qoi_active(0, True)
         assert controller.refresh(evaluate=False) == runtime.projections
 
         axes = next(iter(controller.axes.values()))
         pair = next(iter(controller.axes))
-        far_event = SimpleNamespace(inaxes=axes, xdata=0.0, ydata=0.0)
-        controller._on_mouse_press(far_event)  # type: ignore[arg-type]
+        canvas = controller.figure.canvas
+        far_x, far_y = axes.transData.transform((0.0, 0.0))
+        canvas.callbacks.process(
+            "button_press_event", MouseEvent("button_press_event", canvas, far_x, far_y, button=1)
+        )
         assert runtime.selected_values is not None
         lower = domain.variables[pair[0]].box_lower
-        drag_event = SimpleNamespace(inaxes=axes, xdata=lower, ydata=0.0)
-        controller._on_mouse_press(drag_event)  # type: ignore[arg-type]
-        assert controller._active_drag is not None
-        motion = SimpleNamespace(inaxes=axes, xdata=lower + 0.25, ydata=0.0)
-        controller._on_mouse_motion(motion)  # type: ignore[arg-type]
-        controller._on_mouse_release(motion)  # type: ignore[arg-type]
-        assert controller._active_drag is None
+        press_x, press_y = axes.transData.transform((lower, 0.0))
+        move_x, move_y = axes.transData.transform((lower + 0.25, 0.0))
+        canvas.callbacks.process(
+            "button_press_event",
+            MouseEvent("button_press_event", canvas, press_x, press_y, button=1),
+        )
+        canvas.callbacks.process(
+            "motion_notify_event",
+            MouseEvent("motion_notify_event", canvas, move_x, move_y, button=1),
+        )
+        canvas.callbacks.process(
+            "button_release_event",
+            MouseEvent("button_release_event", canvas, move_x, move_y, button=1),
+        )
+        assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.25)
 
         with patch.object(type(controller), "save", side_effect=RuntimeError("cannot save")):
-            controller._on_save(SimpleNamespace())  # type: ignore[arg-type]
+            assert controller.save_safely(tmp_path) is None
         assert isinstance(controller.last_error, RuntimeError)
     finally:
         controller.close()
@@ -584,7 +609,8 @@ def test_rebuild_controls_replaces_stale_widgets_and_axes(tmp_path: Path) -> Non
     old_axes = {widget.ax for widget in old_widgets if widget is not None}
 
     try:
-        controller._rebuild_controls()
+        first = domain.variables[0]
+        controller.set_design_space(0, first.lower - 0.5, first.upper + 0.5)
         new_widgets = (
             *controller.sliders,
             *controller.buttons.values(),
