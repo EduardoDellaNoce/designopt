@@ -6,27 +6,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
 from types import ModuleType
 from unittest.mock import patch
 
 import pytest
 from designopt.xray._services import _filename_component, _import_evaluator
-
-
-def test_non_widget_services_do_not_import_matplotlib() -> None:
-    """Command and filename policies remain usable without GUI dependencies."""
-    source_path = Path(__import__("designopt.xray._services", fromlist=["x"]).__file__ or "")
-    tree = ast.parse(source_path.read_text(encoding="utf-8"))
-    imports = {
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    }
-    imports.update(node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom))
-    assert not any(name == "matplotlib" or name.startswith("matplotlib.") for name in imports)
 
 
 def test_filename_component_neutralizes_platform_metacharacters() -> None:

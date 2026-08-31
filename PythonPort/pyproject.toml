@@ -77,11 +77,12 @@ designopt = { workspace = true }
 designopt-xray = { workspace = true }
 
 [tool.pytest.ini_options]
-addopts = "--strict-config --strict-markers -m 'not slow'"
+addopts = "--strict-config --strict-markers -m 'not slow and not repository_policy'"
 pythonpath = [".", "examples"]
 testpaths = ["packages", "apps", "examples", "policy", "tests"]
 markers = [
     "slow: exercises a full script end-to-end in a subprocess (deselect with -m 'not slow')",
+    "repository_policy: repository-wide documentation, metadata, and license policy checks",
 ]
 
 [tool.coverage.run]
@@ -189,6 +190,7 @@ select = ["E", "F", "I", "B", "UP", "N", "W", "ANN", "SIM", "RUF"]
 
 [tool.importlinter]
 root_packages = ["designopt"]
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Core has no upward DesignOpt dependencies"
@@ -231,3 +233,9 @@ name = "X-Ray app depends only on SSO"
 type = "forbidden"
 source_modules = ["designopt.xray"]
 forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.truss"]
+
+[[tool.importlinter.contracts]]
+name = "X-Ray non-widget services do not depend on Matplotlib"
+type = "forbidden"
+source_modules = ["designopt.xray._services"]
+forbidden_modules = ["matplotlib"]

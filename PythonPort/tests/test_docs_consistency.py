@@ -14,6 +14,10 @@ from collections import defaultdict
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import pytest
+
+pytestmark = pytest.mark.repository_policy
+
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = PYTHON_ROOT.parent
 _INLINE_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")

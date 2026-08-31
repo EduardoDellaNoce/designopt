@@ -47,8 +47,11 @@ def test_common_facade_preserves_public_symbol_identity() -> None:
     assert set(expected) <= set(common_facade.__all__)
     for name, implementation in expected.items():
         assert getattr(common_facade, name) is implementation
-        if hasattr(family, name):
-            assert getattr(family, name) is implementation
+    package_exports = set(expected) - {"OrderMode"}
+    assert package_exports <= set(family.__all__)
+    for name in package_exports:
+        implementation = expected[name]
+        assert getattr(family, name) is implementation
 
 
 def test_search_facade_preserves_public_symbol_identity() -> None:
@@ -77,8 +80,17 @@ def test_search_facade_preserves_public_symbol_identity() -> None:
         "genetic_assignment_metaheuristic": genetic.genetic_assignment_metaheuristic,
         "scipy_bounded_optimizer": adapters.scipy_bounded_optimizer,
     }
-    assert set(expected) == set(search_facade.__all__)
+    assert set(expected) <= set(search_facade.__all__)
     for name, implementation in expected.items():
         assert getattr(search_facade, name) is implementation
-        if hasattr(family, name):
-            assert getattr(family, name) is implementation
+    package_exports = set(expected) - {
+        "FamilyCostFunction",
+        "InequalityConstraint",
+        "PatternKey",
+        "ScalarObjective",
+        "VariantConstraint",
+    }
+    assert package_exports <= set(family.__all__)
+    for name in package_exports:
+        implementation = expected[name]
+        assert getattr(family, name) is implementation

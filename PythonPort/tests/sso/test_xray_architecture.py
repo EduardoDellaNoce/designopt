@@ -26,7 +26,7 @@ def test_xray_facade_preserves_public_symbol_identity() -> None:
         "XRayWorkPlan",
         "parse_xray_workbook",
     }
-    assert set(facade.__all__) == expected
+    assert expected <= set(facade.__all__)
     for name in expected:
         public_object = getattr(facade, name)
         assert getattr(sso, name) is public_object

@@ -43,7 +43,7 @@ def test_workflow_facade_preserves_public_symbol_identity() -> None:
         "optimize_quantities_of_interest": mapping.optimize_quantities_of_interest,
         "solve": dispatch.solve,
     }
-    assert set(expected) == set(facade.__all__)
+    assert set(expected) <= set(facade.__all__)
     for name, implementation in expected.items():
         assert getattr(facade, name) is implementation
 

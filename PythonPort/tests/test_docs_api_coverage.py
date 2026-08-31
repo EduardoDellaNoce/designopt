@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.repository_policy
+
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 
 

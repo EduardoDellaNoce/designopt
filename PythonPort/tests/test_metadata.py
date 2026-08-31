@@ -9,6 +9,10 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.repository_policy
+
 
 def test_library_contains_every_internal_module_and_runtime_dependency() -> None:
     """The one library wheel owns all modules and their shared dependency set."""
