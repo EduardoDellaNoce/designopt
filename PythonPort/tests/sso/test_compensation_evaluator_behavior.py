@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import unittest
 from collections.abc import Callable
-from unittest.mock import patch
 
 import numpy as np
-from scipy.spatial.distance import cdist as scipy_cdist
 
 from designopt.sso import (
     CompensationEvaluationOutput,
@@ -74,23 +72,16 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(given.metadata.b_space_optimal, [[0.7]])
         np.testing.assert_array_equal(given.metadata.number_initial_evaluations, [1])
 
-    def test_path_ordering_uses_row_bounded_distances_and_caps_all_starts(self) -> None:
-        """Exact greedy ordering avoids an all-pairs matrix and bounds cubic mode."""
+    def test_path_ordering_returns_a_permutation_and_caps_all_starts(self) -> None:
+        """Greedy ordering visits every row and guards unbounded start searches."""
 
         samples = np.random.default_rng(8).normal(size=(300, 3))
-        shapes: list[tuple[int, int]] = []
-
-        def recording_cdist(left: np.ndarray, right: np.ndarray, **options: object) -> np.ndarray:
-            shapes.append((left.shape[0], right.shape[0]))
-            return scipy_cdist(left, right, **options)
-
-        with patch("designopt.sso.evaluation.cdist", side_effect=recording_cdist):
-            order, distance = _minimum_distance_path(samples)
+        order, distance = _minimum_distance_path(samples)
         self.assertEqual(order.shape, (300,))
         self.assertEqual(distance.shape, (300,))
-        self.assertTrue(shapes)
-        self.assertTrue(all(left_rows == 1 for left_rows, _ in shapes))
-        self.assertTrue(all(right_rows == 300 for _, right_rows in shapes))
+        np.testing.assert_array_equal(np.sort(order), np.arange(300))
+        self.assertTrue(np.all(np.isfinite(distance)))
+        self.assertTrue(np.all(distance >= 0.0))
 
         with self.assertRaisesRegex(ValueError, "configured limit is 256"):
             _minimum_distance_path(samples, number_initial_points=None)

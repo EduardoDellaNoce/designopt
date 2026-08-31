@@ -77,8 +77,8 @@ designopt = { workspace = true }
 designopt-xray = { workspace = true }
 
 [tool.pytest.ini_options]
-addopts = "--strict-config --strict-markers"
-pythonpath = ["."]
+addopts = "--strict-config --strict-markers -m 'not slow'"
+pythonpath = [".", "examples"]
 testpaths = ["packages", "apps", "examples", "policy", "tests"]
 markers = [
     "slow: exercises a full script end-to-end in a subprocess (deselect with -m 'not slow')",

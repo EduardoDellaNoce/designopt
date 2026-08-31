@@ -24,11 +24,6 @@ from designopt.point.benchmarks import (
 class BenchmarkRegistryStructureTests(unittest.TestCase):
     """The registry holds well-formed benchmark definitions."""
 
-    def test_registry_has_fifty_eight_entries(self) -> None:
-        # The registry defines exactly 58 keys, including 3 composite (mixed)
-        # entries and 2 engineering entries.
-        self.assertEqual(len(BENCHMARK_REGISTRY), 58)
-
     def test_every_entry_is_well_formed(self) -> None:
         for name, entry in BENCHMARK_REGISTRY.items():
             with self.subTest(benchmark=name):

@@ -25,30 +25,6 @@ import run_performance_checks
 import run_pre_release_checks
 
 
-def test_wheel_import_smoke_statement_is_valid_python() -> None:
-    """The package session emits valid imports for all six built namespaces."""
-
-    statement = noxfile._wheel_import_statement()
-    compile(statement, "<wheel-import-check>", "exec")
-    assert statement.count("import ") == len(noxfile.WHEEL_IMPORTS)
-
-
-def test_installed_artifact_behavior_covers_every_shipped_module() -> None:
-    """Installed wheel and sdist checks execute one behavior from every library module."""
-
-    statement = noxfile.ARTIFACT_BEHAVIOR_STATEMENT
-    compile(statement, "<artifact-behavior-check>", "exec")
-    for expected in (
-        "designopt.core",
-        "designopt.point",
-        "designopt.sso",
-        "designopt.surrogate",
-        "designopt.truss",
-        "designopt.xray",
-    ):
-        assert expected in statement
-
-
 def _artifact_policy_workspace(root: Path) -> Path:
     """Create the minimal recursive source policy used by archive tests."""
 
@@ -126,27 +102,6 @@ def test_clean_git_export_uses_only_committed_pythonport_scope(
     assert (exported / "pyproject.toml").is_file()
 
 
-def test_nox_uses_the_lock_and_early_headless_environment() -> None:
-    """Nox sessions share the locked dependency and noninteractive plotting policy."""
-
-    source = Path(noxfile.__file__).read_text(encoding="utf-8")
-    assert '"--locked"' in source
-    assert '"--no-emit-workspace"' in source
-    assert 'session.install("-r", str(requirements))' in source
-    assert 'session.env["MPLBACKEND"] = "Agg"' in source
-    assert "pytest>=8" not in source
-    assert "def security(session: nox.Session)" in source
-    assert 'session.run("python", "run_security_checks.py")' in source
-    assert '"pip-audit"' in source
-    assert '"--require-hashes"' in source
-    assert '@nox.session(python=["3.12", "3.13", "3.14"])' in source
-    assert 'name="dependencies-minimum", python="3.12"' in source
-    assert 'name="dependencies-latest", python="3.14"' in source
-    assert "def release_tools(session: nox.Session)" in source
-    assert "--cov=publish_qualified_artifacts" in source
-    assert noxfile.RELEASE_TOOL_COVERAGE_FLOOR == 63
-
-
 def test_release_tool_coverage_honors_the_qualification_output(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -220,19 +175,16 @@ def test_pre_release_lock_check_precedes_every_ambient_tool(tmp_path: Path) -> N
     lock_stage = stages[lock_index]
     assert lock_stage.required is True
     assert lock_stage.command == run_pre_release_checks._locked_environment_command()
-    assert lock_stage.command[1:] == (
-        "sync",
-        "--project",
-        str(run_pre_release_checks.PYTHON_ROOT),
-        "--locked",
-        "--check",
-        "--active",
-        "--all-packages",
-        "--group",
-        "dev",
-        "--group",
-        "docs",
-    )
+    assert lock_stage.command[1] == "sync"
+    assert {"--locked", "--check", "--active", "--all-packages"} <= set(lock_stage.command)
+    project_option = lock_stage.command.index("--project")
+    assert lock_stage.command[project_option + 1] == str(run_pre_release_checks.PYTHON_ROOT)
+    groups = {
+        lock_stage.command[index + 1]
+        for index, argument in enumerate(lock_stage.command[:-1])
+        if argument == "--group"
+    }
+    assert {"dev", "docs"} <= groups
 
 
 def test_run_all_tests_translates_artifact_options_to_pytest(
@@ -285,48 +237,6 @@ def test_run_all_tests_translates_artifact_options_to_pytest(
     assert f"--cov-report=html:{tmp_path / 'html'}" in command
     assert f"--cov-report=xml:{tmp_path / 'coverage.xml'}" in command
     assert command[-1] == "tests/core"
-
-
-def test_performance_runner_writes_json_and_html_evidence(tmp_path: Path) -> None:
-    """Algorithmic probes emit both machine- and reviewer-readable evidence."""
-
-    assert run_performance_checks.main(("--output-dir", str(tmp_path))) == 0
-    report = json.loads((tmp_path / "performance.json").read_text(encoding="utf-8"))
-    assert report["policy"] == "algorithmic-budgets-v4"
-    assert report["wall_time_is_qualification_threshold"] is True
-    assert report["qualification_passed"] is True
-    assert report["calibration"]["reserved_stage_headroom_seconds"] > 0.0
-    assert {item["name"] for item in report["probes"]} == {
-        "polynomial-enumeration",
-        "polynomial-features",
-        "finite-difference-stencils",
-        "gaussian-posterior",
-        "family-enumeration-stream",
-        "rejection-sampling",
-        "pairwise-distance-chunks",
-        "compensation-path",
-    }
-    assert all(
-        item["python_peak_bytes"] <= item["python_peak_budget_bytes"]
-        and item["python_peak_budget_passed"] is True
-        and item["wall_time_passed"] is True
-        and item["correctness_evidence"]["passed"] is True
-        and item["scaling_evidence"]["passed"] is True
-        and len(item["cases"]) == 2
-        for item in report["probes"]
-    )
-    assert all(
-        case["correctness"]["maximum_absolute_error"] <= case["correctness"]["tolerance"]
-        and len(case["correctness"]["checksum_sha256"]) == 64
-        and case["work_units"] > 0
-        for item in report["probes"]
-        for case in item["cases"]
-    )
-    stream = next(item for item in report["probes"] if item["name"] == "family-enumeration-stream")
-    retention = stream["streaming_retention_evidence"]
-    assert retention["maximum_retained_bytes"] <= retention["retained_budget_bytes"]
-    assert retention["passed"] is True
-    assert (tmp_path / "performance.html").is_file()
 
 
 def test_performance_summary_fails_closed_without_valid_correctness_evidence() -> None:

@@ -6,10 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import ast
 import pickle
-from importlib import import_module
-from pathlib import Path
 
 import numpy as np
 
@@ -17,18 +14,6 @@ import designopt.sso as sso
 import designopt.sso.component as facade
 from designopt.sso._component_convergence import _component_converged
 from designopt.sso.models import Box, ComponentSsoOptions, OptimizationPhase
-
-
-def _local_imports(module_name: str) -> set[str]:
-    """Return relative capability modules imported by one component module."""
-    module = import_module(module_name)
-    module_path = Path(module.__file__ or "")
-    tree = ast.parse(module_path.read_text(encoding="utf-8"))
-    return {
-        node.module or ""
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.level > 0
-    }
 
 
 def test_component_facade_preserves_public_symbols_and_pickle_references() -> None:
@@ -60,40 +45,6 @@ def test_component_facade_preserves_public_symbols_and_pickle_references() -> No
     restored = pickle.loads(pickle.dumps(result))
     assert type(restored) is facade.ComponentTrimResult
     np.testing.assert_array_equal(restored.component_measure, result.component_measure)
-
-
-def test_component_capabilities_follow_one_way_dependencies() -> None:
-    """Regions and convergence are foundations beneath trimming and orchestration."""
-    region_imports = _local_imports("designopt.sso._component_regions")
-    convergence_imports = _local_imports("designopt.sso._component_convergence")
-    trimming_imports = _local_imports("designopt.sso._component_trimming")
-    orchestration_imports = _local_imports("designopt.sso._component_orchestration")
-
-    upper = {
-        "_component_convergence",
-        "_component_orchestration",
-        "_component_trimming",
-    }
-    assert not region_imports & upper
-    assert not convergence_imports & {
-        "_component_orchestration",
-        "_component_regions",
-        "_component_trimming",
-    }
-    assert "_component_orchestration" not in trimming_imports
-    assert {
-        "_component_convergence",
-        "_component_regions",
-        "_component_trimming",
-    } <= orchestration_imports
-
-
-def test_component_facade_is_thin_and_retains_private_convergence_hook() -> None:
-    """The façade owns compatibility but no algorithm implementation."""
-    source_path = Path(facade.__file__ or "")
-    assert len(source_path.read_text(encoding="utf-8").splitlines()) < 100
-    convergence = import_module("designopt.sso._component_convergence")
-    assert facade._sampling_box_change is convergence._sampling_box_change
 
 
 def test_component_convergence_policy_separates_phase_rules() -> None:

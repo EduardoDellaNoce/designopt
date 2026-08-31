@@ -6,17 +6,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import numpy as np
 import pytest
 from matplotlib.figure import Figure
-
-EXAMPLES_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(EXAMPLES_ROOT))
-
-from visualize_benchmark_functions import (  # noqa: E402
+from visualize_benchmark_functions import (
     BenchmarkStatistics,
     compute_benchmark_statistics,
     plot_benchmark,

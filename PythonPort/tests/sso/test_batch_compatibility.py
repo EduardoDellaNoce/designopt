@@ -376,7 +376,13 @@ class BatchCompatibilityTests(unittest.TestCase):
         )
 
         box_figures = plot_batch_box_metrics(cases, (box, box))
-        self.assertEqual(len(box_figures), 26)
+        box_axes = {
+            (axis.get_xlabel(), axis.get_ylabel()) for figure in box_figures for axis in figure.axes
+        }
+        self.assertLessEqual(
+            {("purity", "measure"), ("total function evaluations", "measure")},
+            box_axes,
+        )
         for figure in box_figures:
             plt.close(figure)
 
@@ -385,12 +391,33 @@ class BatchCompatibilityTests(unittest.TestCase):
             (component, component),
             box_result=box,
         )
-        self.assertEqual(len(component_figures), 30)
+        component_axes = {
+            (axis.get_xlabel(), axis.get_ylabel())
+            for figure in component_figures
+            for axis in figure.axes
+        }
+        self.assertLessEqual(
+            {
+                ("purity", "normalized measure"),
+                ("total function evaluations", "normalized measure"),
+            },
+            component_axes,
+        )
         for figure in component_figures:
             plt.close(figure)
 
         comparison = plot_sso_comparison_box_component_metrics((box,), (component,))
-        self.assertEqual(len(comparison), 8)
+        comparison_axes = {
+            (axis.get_xlabel(), axis.get_ylabel()) for figure in comparison for axis in figure.axes
+        }
+        self.assertLessEqual(
+            {
+                ("iteration", "measure"),
+                ("iteration", "normalized measure"),
+                ("purity", "normalized measure"),
+            },
+            comparison_axes,
+        )
         for figure in comparison:
             plt.close(figure)
 

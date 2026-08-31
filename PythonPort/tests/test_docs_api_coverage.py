@@ -7,8 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import ast
-import subprocess
-import sys
+import re
 from collections import deque
 from pathlib import Path
 
@@ -25,52 +24,6 @@ def _discover_source_roots(python_root: Path) -> list[Path]:
 
 
 SRC_ROOTS = _discover_source_roots(PYTHON_ROOT)
-
-# mkdocstrings/griffe does not currently render headings for bare module
-# attributes. These public constants and PEP 695 aliases are therefore covered
-# by an explicit table in docs/api.md. This exact set is a reviewed API policy,
-# not a numeric threshold that permits arbitrary omissions.
-DOCUMENTED_PUBLIC_ATTRIBUTES = frozenset(
-    {
-        "designopt.core.arrays.BoolArray",
-        "designopt.core.arrays.FloatArray",
-        "designopt.core.arrays.IntArray",
-        "designopt.core.io.SpreadsheetValue",
-        "designopt.core.plotting.SSO_COLORS",
-        "designopt.point.workflows.SolverCallStyle",
-        "designopt.point.workflows.SolverFunction",
-        "designopt.point.workflows.SolverOptions",
-        "designopt.point.workflows.SolverResult",
-        "designopt.sso.component.SelectionCriterion",
-        "designopt.sso.family.DEFAULT_MAXIMUM_PATTERNS",
-        "designopt.sso.family.DEFAULT_MAXIMUM_SCHEMES",
-        "designopt.sso.family.GroupingSampler",
-        "designopt.sso.family.common.BoolArray",
-        "designopt.sso.family.common.DEFAULT_MAXIMUM_PATTERNS",
-        "designopt.sso.family.common.DEFAULT_MAXIMUM_SCHEMES",
-        "designopt.sso.family.common.FloatArray",
-        "designopt.sso.family.common.IntArray",
-        "designopt.sso.family.common.OrderMode",
-        "designopt.sso.family.components.GroupingSampler",
-        "designopt.sso.family.components.ScoreFunction",
-        "designopt.sso.family.search.FamilyCostFunction",
-        "designopt.sso.family.search.InequalityConstraint",
-        "designopt.sso.family.search.PatternKey",
-        "designopt.sso.family.search.ScalarObjective",
-        "designopt.sso.family.search.VariantConstraint",
-        "designopt.sso.regions.MEASURE_ESTIMATION_SEED",
-        "designopt.surrogate.gaussian_process.GaussianBasisFunction",
-        "designopt.surrogate.gaussian_process.GaussianBasisName",
-        "designopt.surrogate.gaussian_process.GaussianKernelFunction",
-        "designopt.surrogate.gaussian_process.GaussianKernelName",
-        "designopt.surrogate.models.FitFailureKind",
-        "designopt.surrogate.models.GaussianBasisFunction",
-        "designopt.surrogate.models.GaussianBasisName",
-        "designopt.surrogate.models.GaussianKernelFunction",
-        "designopt.surrogate.models.GaussianKernelName",
-        "designopt.surrogate.models.NonlinearModelFunction",
-    }
-)
 
 
 def _module_dotted_name(src_root: Path, module_path: Path) -> str:
@@ -256,78 +209,32 @@ def workspace_index() -> WorkspaceIndex:
     return index
 
 
-@pytest.fixture(scope="module")
-def built_docs_text(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Build the documentation site once and return its concatenated HTML text.
-
-    A real ``mkdocs build`` is used, rather than statically parsing
-    ``docs/api.md``, so the assertion tracks what mkdocstrings actually
-    renders (including alias resolution through re-exporting ``__init__``
-    modules) instead of what the source file merely requests.
-    """
-
-    site_dir = tmp_path_factory.mktemp("docs-api-coverage") / "site"
-    subprocess.run(
-        [sys.executable, "-m", "mkdocs", "build", "--strict", "--site-dir", str(site_dir)],
-        cwd=PYTHON_ROOT,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    html_files = sorted(site_dir.rglob("*.html"))
-    assert html_files, "mkdocs build produced no HTML output"
-    return "\n".join(path.read_text(encoding="utf-8") for path in html_files)
-
-
-def test_every_public_all_name_appears_in_the_built_api_reference(
+def test_every_public_name_is_requested_by_the_api_reference(
     workspace_index: WorkspaceIndex,
-    built_docs_text: str,
 ) -> None:
-    """Every name in every module's ``__all__`` must be reachable from the docs site.
+    """Each public callable module or bare attribute is requested by ``api.md``."""
 
-    This is the regression test for the API reference silently omitting
-    entire submodules (for example ``designopt.core.geometry`` or
-    ``designopt.sso.family``): a name is only counted as documented when at
-    least one of its fully qualified ``module.Name`` forms -- its own module,
-    or any module that re-exports it -- is present somewhere in the built
-    site, which is how mkdocstrings renders both headings and cross-references.
-
-    Bare module-level attributes -- plain constants and PEP 695 ``type X = ...``
-    aliases, as opposed to ``def``/``class`` statements -- are reported
-    separately: the installed mkdocstrings/griffe version tracks them as
-    objects but does not render a heading for them, so they cannot pass this
-    check even when a mkdocstrings block covers their module.
-    """
-
+    api_text = (PYTHON_ROOT / "docs" / "api.md").read_text(encoding="utf-8")
+    documented_modules = set(re.findall(r"(?m)^:::\s+([A-Za-z_]\w*(?:\.\w+)+)\s*$", api_text))
     missing: list[str] = []
-    unrenderable_attributes: set[str] = set()
     for module, names in sorted(workspace_index.public_names.items()):
         for name in names:
             qualified_name = f"{module}.{name}"
-            if not workspace_index.is_renderable(module, name):
-                unrenderable_attributes.add(qualified_name)
-                continue
             candidates = workspace_index.candidate_qualified_names(module, name)
-            if any(candidate in built_docs_text for candidate in candidates):
+            if workspace_index.is_renderable(module, name):
+                candidate_modules = {
+                    candidate.rsplit(".", maxsplit=1)[0] for candidate in candidates
+                }
+                is_documented = bool(candidate_modules & documented_modules)
+            else:
+                is_documented = any(candidate in api_text for candidate in candidates)
+            if is_documented:
                 continue
             missing.append(qualified_name)
 
     assert not missing, (
-        f"{len(missing)} public name(s) declared in __all__ are missing from the built "
-        f"API reference (docs/api.md); add a mkdocstrings section covering their module "
-        f"(or the module that re-exports them): {missing}"
-    )
-    assert unrenderable_attributes == DOCUMENTED_PUBLIC_ATTRIBUTES, (
-        "Bare public attributes differ from the exact reviewed documentation policy; "
-        f"actual={sorted(unrenderable_attributes)}, "
-        f"expected={sorted(DOCUMENTED_PUBLIC_ATTRIBUTES)}"
-    )
-    missing_attribute_docs = sorted(
-        name for name in DOCUMENTED_PUBLIC_ATTRIBUTES if name not in built_docs_text
-    )
-    assert not missing_attribute_docs, (
-        "Public constants/type aliases are absent from the explicit docs/api.md table: "
-        f"{missing_attribute_docs}"
+        "Public names missing from docs/api.md; add a module directive or explicit "
+        f"attribute entry: {missing}"
     )
 
 

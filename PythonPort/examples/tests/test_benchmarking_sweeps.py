@@ -6,19 +6,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
-
-EXAMPLES_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(EXAMPLES_ROOT))
-
-from benchmarking_solution_compensation_spaces import (  # noqa: E402
+from benchmarking_solution_compensation_spaces import (
     CompensationBenchmarkResult,
     run_compensation_sweep,
 )
-from benchmarking_surrogate import (  # noqa: E402
+from benchmarking_surrogate import (
     BenchmarkSurrogateResult,
     run_surrogate_sweep,
 )

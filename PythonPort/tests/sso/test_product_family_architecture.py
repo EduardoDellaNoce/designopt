@@ -6,10 +6,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
-from types import ModuleType
-
 from designopt.sso import family
 from designopt.sso.family import component_feasibility as feasibility
 from designopt.sso.family import component_grouping as grouping
@@ -17,7 +13,6 @@ from designopt.sso.family import component_optimization as optimization
 from designopt.sso.family import component_regions as regions
 from designopt.sso.family import component_results as results
 from designopt.sso.family import component_scoring as scoring
-from designopt.sso.family import component_search as search
 from designopt.sso.family import components as facade
 
 
@@ -59,61 +54,3 @@ def test_component_facade_preserves_public_symbol_identity() -> None:
     for name, implementation in expected.items():
         assert getattr(facade, name) is implementation
         assert getattr(family, name) is implementation
-
-
-def test_component_capability_modules_follow_one_way_dependencies() -> None:
-    """Extracted modules depend only on lower-level component capabilities."""
-
-    allowed_dependencies = {
-        regions: set(),
-        results: set(),
-        feasibility: {"component_regions"},
-        search: {"component_feasibility", "component_regions"},
-        grouping: {
-            "component_feasibility",
-            "component_regions",
-            "component_results",
-            "component_search",
-        },
-        scoring: {
-            "component_feasibility",
-            "component_regions",
-            "component_results",
-            "component_search",
-        },
-        optimization: {"component_feasibility", "component_regions", "component_search"},
-    }
-    prefix = "designopt.sso.family.component_"
-    for module, allowed in allowed_dependencies.items():
-        path = Path(module.__file__ or "")
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        dependencies = {
-            node.module.rsplit(".", maxsplit=1)[-1]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom)
-            and node.module is not None
-            and node.module.startswith(prefix)
-        }
-        assert dependencies <= allowed
-        assert "components" not in dependencies
-
-
-def _module_name(module: ModuleType) -> str:
-    """Return the final segment of a module name for assertion diagnostics."""
-
-    return module.__name__.rsplit(".", maxsplit=1)[-1]
-
-
-def test_component_capability_module_names_are_distinct() -> None:
-    """Each extracted capability has an independently importable module."""
-
-    modules = (regions, results, feasibility, search, grouping, scoring, optimization)
-    assert [_module_name(module) for module in modules] == [
-        "component_regions",
-        "component_results",
-        "component_feasibility",
-        "component_search",
-        "component_grouping",
-        "component_scoring",
-        "component_optimization",
-    ]

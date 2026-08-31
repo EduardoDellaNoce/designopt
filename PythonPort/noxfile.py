@@ -612,7 +612,14 @@ def examples(session: nox.Session) -> None:
         ("--package", "designopt-examples", "--no-dev"),
         (("--only-group", "dev"),),
     )
-    session.run("pytest", "-q", *_pytest_arguments(session, "examples"), "examples/tests")
+    session.run(
+        "pytest",
+        "-q",
+        "-o",
+        "addopts=--strict-config --strict-markers",
+        *_pytest_arguments(session, "examples"),
+        "examples/tests",
+    )
 
 
 @nox.session

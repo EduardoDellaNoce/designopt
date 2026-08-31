@@ -329,8 +329,8 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         anchor_index = 4
         self.assertTrue(included.definition.is_shape[anchor_index])
         self.assertFalse(excluded.definition.is_shape[anchor_index])
-        np.random.seed(31415)
         state_before = np.random.get_state()
+        self.addCleanup(np.random.set_state, state_before)
         self.assertGreater(included.measure or 0.0, 0.0)
         state_after = np.random.get_state()
         self.assertEqual(state_before[0], state_after[0])

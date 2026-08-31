@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 import numpy as np
 from numpy.typing import NDArray
+from sklearn.linear_model import LinearRegression
 
 from designopt.core.geometry import Box
 from designopt.surrogate import (
@@ -110,11 +111,6 @@ class SurrogateTests(unittest.TestCase):
         np.testing.assert_array_equal(first.design_samples, second.design_samples)
 
     def test_optional_sklearn_adapter_handles_vector_updates(self) -> None:
-        try:
-            from sklearn.linear_model import LinearRegression
-        except ImportError:
-            self.skipTest("scikit-learn is not installed")
-
         x = np.array([[0.0], [1.0], [2.0]])
         model = SklearnRegressorSurrogate(LinearRegression()).fit(x[:2], 2 * x[:2, 0] + 1)
         model.update(x[2:], 2 * x[2:, 0] + 1)
@@ -185,16 +181,11 @@ class SurrogateTests(unittest.TestCase):
         self.assertAlmostEqual(result.threshold, 1.0)
 
     def test_optional_svm_training_handles_two_and_one_class_data(self) -> None:
-        try:
-            import sklearn  # noqa: F401
-        except ImportError:
-            self.skipTest("scikit-learn is not installed")
-
         designs = np.array([[-2.0], [-1.0], [1.0], [2.0]])
         labels = np.array([False, False, True, True])
         two_class = train_svm_classifier(designs, labels, two_class_options={"C": 10.0})
         prediction = two_class.predict(designs)
-        self.assertGreaterEqual(np.mean(prediction.labels == labels), 0.75)
+        np.testing.assert_array_equal(prediction.labels, labels)
         one_class = train_svm_classifier(designs[:2], np.array([False, False]))
         self.assertTrue(one_class.is_one_class)
         self.assertEqual(one_class.predict(designs[:2]).labels.shape, (2,))

@@ -107,8 +107,6 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
 
         expected_better = np.vstack((parent_two[0], parent_one[1], parent_two[2]))
         expected_worse = np.vstack((parent_one[0], parent_two[1], parent_one[2]))
-        expected_generator = default_rng(18)
-        factor = expected_generator.random((3, 1))
         heuristic_one, heuristic_two = heuristic_crossover(
             parent_one,
             parent_two,
@@ -117,10 +115,10 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
             fitness_two=fitness_two,
         )
         assert_array_equal(heuristic_one, expected_better)
-        assert_allclose(
-            heuristic_two,
-            expected_better + factor * (expected_better - expected_worse),
-        )
+        ray_direction = expected_better - expected_worse
+        ray_ratio = (heuristic_two - expected_better) / ray_direction
+        assert_allclose(ray_ratio[:, 0], ray_ratio[:, 1])
+        self.assertTrue(np.all((ray_ratio >= 0.0) & (ray_ratio <= 1.0)))
 
         exchange_one, exchange_two = variable_exchange_crossover(
             parent_one,

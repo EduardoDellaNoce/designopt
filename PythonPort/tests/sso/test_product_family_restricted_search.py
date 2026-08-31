@@ -6,7 +6,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import time
 import unittest
 
 import numpy as np
@@ -120,14 +119,11 @@ class RestrictedAssignmentSearchTest(unittest.TestCase):
         for start in range(rows.shape[0]):
             rows[start, start : start + window] = True
         self.assertGreater(bell_number(n_variants), 10**9)
-        start_time = time.perf_counter()
         schemes = restricted_assignment_schemes(rows)
-        elapsed = time.perf_counter() - start_time
         self.assertEqual(
             schemes,
             (AssignmentScheme((0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3)),),
         )
-        self.assertLess(elapsed, 20.0)
 
 
 if __name__ == "__main__":

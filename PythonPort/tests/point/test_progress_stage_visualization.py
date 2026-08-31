@@ -298,8 +298,8 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         artists = controller.set_frame(0)
         self.assertGreater(len(artists), 0)
         self.assertEqual(len(controller.figure.axes) - (controller.slider is not None), 12)
-        self.assertIn("Differential Evolution Iteration 1", controller.figure._suptitle.get_text())
-        controller.animation._draw_was_started = True
+        self.assertIn("Differential Evolution Iteration 1", controller.figure.get_suptitle())
+        controller.figure.canvas.draw()
 
 
 class GeneticAlgorithmStageTest(unittest.TestCase):
@@ -455,13 +455,16 @@ class ParticleSwarmStageTest(unittest.TestCase):
             result, show_contour=False, number_of_rows=2, number_of_columns=3
         )
         assert not isinstance(plotted, AnimationController)
-        self.assertEqual(len(plotted.axes), 6)
+        requested_grid = plotted.axes[0].get_subplotspec().get_gridspec()
+        self.assertEqual((requested_grid.nrows, requested_grid.ncols), (2, 3))
         default_layout = plot_particle_swarm_progress(result, show_contour=False)
         assert not isinstance(default_layout, AnimationController)
-        self.assertEqual(len(default_layout.axes), 6)
+        default_grid = default_layout.axes[0].get_subplotspec().get_gridspec()
+        self.assertEqual((default_grid.nrows, default_grid.ncols), (2, 3))
         single_row = plot_particle_swarm_progress(result, show_contour=False, number_of_rows=1)
         assert not isinstance(single_row, AnimationController)
-        self.assertEqual(len(single_row.axes), 6)
+        row_grid = single_row.axes[0].get_subplotspec().get_gridspec()
+        self.assertEqual((row_grid.nrows, row_grid.ncols), (1, 6))
         with self.assertRaises(ValueError):
             plot_particle_swarm_progress(
                 result, show_contour=False, number_of_rows=1, number_of_columns=2
@@ -495,7 +498,7 @@ class ParticleSwarmStageTest(unittest.TestCase):
         np.testing.assert_allclose(
             _face_color(_scatters(axis)[1]), matplotlib.colors.to_rgb("brown")
         )
-        controller.animation._draw_was_started = True
+        controller.figure.canvas.draw()
 
 
 class PopulationStageDispatchTest(unittest.TestCase):

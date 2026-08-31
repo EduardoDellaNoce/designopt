@@ -58,4 +58,3 @@ def test_library_contains_every_internal_module_and_runtime_dependency() -> None
     ]
     assert "pytest>=9.0.3,<10" in metadata["dependency-groups"]["dev"]
     assert metadata["dependency-groups"]["build"] == ["hatchling>=1.27,<2"]
-    assert "pytest>=9.0.3,<10" in metadata["dependency-groups"]["dev"]

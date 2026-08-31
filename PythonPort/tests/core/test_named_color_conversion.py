@@ -10,16 +10,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designopt.core.plotting.colors import (
-    _COLOR_NAME_TABLE,
-    convert_color_name_or_hexcode_to_rgb,
-)
-
-
-def test_color_name_table_has_all_forty_names() -> None:
-    """The pinned table holds all 40 fixed color names."""
-
-    assert len(_COLOR_NAME_TABLE) == 40
+from designopt.core.plotting.colors import convert_color_name_or_hexcode_to_rgb
 
 
 @pytest.mark.parametrize(

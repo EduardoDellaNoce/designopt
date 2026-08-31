@@ -257,7 +257,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
                 ["iteration_00.png", "iteration_02.png"],
             )
             np.testing.assert_allclose(figure.get_size_inches(), [6.0, 4.0])
-            controller.animation._draw_was_started = True
+            controller.figure.canvas.draw()
 
     def test_population_progress_uses_all_ordered_pairs_and_style_overrides(self) -> None:
         """Three variables produce six current/next-population projections."""
@@ -356,7 +356,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         self.assertEqual(animated.current_frame, 0)
         animated.set_frame(2)
         self.assertEqual(animated.current_frame, 2)
-        animated.animation._draw_was_started = True
+        animated.figure.canvas.draw()
 
     def test_gradient_progress_supports_spatial_vectors_and_slider_updates(self) -> None:
         """Three-dimensional arrows and path lines retain their third coordinate."""
@@ -376,7 +376,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         animated.set_frame(1)
         self.assertIn("k = 2", spatial_axes[0].get_title())
         self.assertTrue(any(len(line.get_data_3d()[2]) == 2 for line in spatial_axes[1].lines))
-        animated.animation._draw_was_started = True
+        animated.figure.canvas.draw()
 
     def test_constraint_progress_plots_boundaries_path_and_animation_state(self) -> None:
         """Constraint boundaries and method titles update with the selected frame."""
@@ -404,8 +404,8 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         self.assertIsInstance(animated, AnimationController)
         assert isinstance(animated, AnimationController)
         animated.set_frame(2)
-        self.assertIn("Iteration 2", animated.figure._suptitle.get_text())
-        animated.animation._draw_was_started = True
+        self.assertIn("Iteration 2", animated.figure.get_suptitle())
+        self.assertIn("<script", animated.animation.to_jshtml())
 
     def test_line_search_converts_unavailable_objectives_and_exposes_trace_options(self) -> None:
         """Unavailable objective samples become NaN instead of object-typed plot data."""

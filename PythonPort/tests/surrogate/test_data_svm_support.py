@@ -192,6 +192,7 @@ class ClassifierPlotTests(unittest.TestCase):
         self.addCleanup(plt.close, "all")
         figure = plt.figure()
         axes = figure.add_subplot(projection="3d")
+        axes.view_init(elev=11.0, azim=23.0)
         surface = plot_classifier_decision_boundary_3d(
             axes,
             _PlanarClassifier(),

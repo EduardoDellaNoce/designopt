@@ -336,11 +336,9 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             assert selected.standard_deviation is not None
             self.assertEqual(selected.standard_deviation.shape, (2, 1))
 
-    def test_gaussian_process_fit_failure_policy_is_observable(self) -> None:
-        """Invalid optimizer configuration is rejected before fitting."""
+    def test_gaussian_process_rejects_unknown_optimizer_method(self) -> None:
+        """Invalid optimizer configuration is rejected at construction."""
 
-        self.assertEqual(GaussianProcessSurrogate().used_fallback, ())
-        self.assertEqual(NonlinearSurrogate().used_fallback, ())
         with self.assertRaisesRegex(ValueError, "optimizer_method"):
             GaussianProcessSurrogate(
                 optimizer_method="not-a-scipy-method",

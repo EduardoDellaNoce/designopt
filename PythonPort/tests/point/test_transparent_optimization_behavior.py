@@ -436,7 +436,7 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
         self.assertEqual(len(static.axes), 2)
         animation = plot_population_progress(population, animate=True)
         animation.set_frame(0)
-        animation.animation._draw_was_started = True
+        animation.figure.canvas.draw()
 
         pareto_problem = OptimizationProblem.from_bounds(
             lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
@@ -476,7 +476,7 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             controller.set_frame(2)
             self.assertEqual(controller.current_frame, 2)
             self.assertEqual(len(list(Path(folder).glob("frame_*.png"))), 3)
-            controller.animation._draw_was_started = True
+            controller.figure.canvas.draw()
 
     def test_public_wrapper_aliases_are_callable_end_to_end(self) -> None:
         """Wrapper names are exported functions, not only dispatch strings."""

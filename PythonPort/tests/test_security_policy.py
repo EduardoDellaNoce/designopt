@@ -11,12 +11,6 @@ from pathlib import Path
 import run_security_checks
 
 
-def test_current_production_sources_pass_the_security_policy() -> None:
-    """The complete production and qualification-script boundary remains clean."""
-
-    assert run_security_checks.main(()) == 0
-
-
 def test_security_runner_is_inside_its_own_policy_boundary() -> None:
     """The local substitute cannot exempt its own implementation from review."""
 

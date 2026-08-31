@@ -7,17 +7,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import csv
-import sys
 import tempfile
 import unittest
-from pathlib import Path
 
-import matplotlib
 import numpy as np
-
-matplotlib.use("Agg")
-
-sys.path.insert(0, str(Path(__file__).parents[1]))
 import xray_session as example
 
 

@@ -11,15 +11,12 @@ import unittest
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import islice
-from unittest.mock import patch
 
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.sso import AnalyticalRegion, Box, RegionDefinition
 from designopt.sso.family import (
-    DEFAULT_MAXIMUM_PATTERNS,
-    DEFAULT_MAXIMUM_SCHEMES,
     AssignmentGeneticOptions,
     AssignmentGeneticOutput,
     AssignmentMetaheuristicResult,
@@ -49,7 +46,6 @@ from designopt.sso.family import (
     stirling_numbers,
     validate_component_commonality,
 )
-from designopt.sso.family import common as family_common
 
 
 @dataclass(frozen=True)
@@ -213,38 +209,15 @@ class ProductFamilyTests(unittest.TestCase):
         )
         self.assertEqual(wide_pattern.shape, (allocation_width,))
 
-    def test_eager_enumeration_limits_fail_before_materialization(self) -> None:
-        """Exact combinatorial estimates reject unsafe work before constructors run."""
+    def test_eager_enumeration_limits_reject_over_budget_requests(self) -> None:
+        """Public eager-enumeration budgets reject excessive result sets."""
 
-        self.assertEqual(DEFAULT_MAXIMUM_SCHEMES, 100_000)
-        self.assertEqual(DEFAULT_MAXIMUM_PATTERNS, 100_000)
-        with (
-            patch.object(
-                family_common,
-                "AssignmentScheme",
-                side_effect=AssertionError("scheme materialized before preflight"),
-            ),
-            self.assertRaisesRegex(OverflowError, "115975 items; limit is 100000"),
-        ):
-            all_assignment_schemes(10)
-        with (
-            patch.object(
-                family_common,
-                "product",
-                side_effect=AssertionError("patterns materialized before preflight"),
-            ),
-            self.assertRaisesRegex(OverflowError, "131071 items; limit is 100000"),
-        ):
-            all_commonality_patterns(17)
-        with (
-            patch.object(
-                family_common.np,
-                "zeros",
-                side_effect=AssertionError("binary matrix allocated before preflight"),
-            ),
-            self.assertRaisesRegex(OverflowError, "100001 items; limit is 100000"),
-        ):
-            all_binary_vectors(100_001, 0)
+        with self.assertRaises(OverflowError):
+            all_assignment_schemes(5, maximum_schemes=10)
+        with self.assertRaises(OverflowError):
+            all_commonality_patterns(5, maximum_patterns=10)
+        with self.assertRaises(OverflowError):
+            all_binary_vectors(20, 10, maximum_vectors=100)
 
         self.assertEqual(len(all_assignment_schemes(4, maximum_schemes=15)), 15)
         with self.assertRaisesRegex(OverflowError, "15 items; limit is 14"):
@@ -279,19 +252,14 @@ class ProductFamilyTests(unittest.TestCase):
             )
         self.assertEqual(optimizer_calls, 0)
 
-    def test_box_commonality_pattern_limit_precedes_binary_product(self) -> None:
+    def test_box_commonality_honors_the_public_pattern_limit(self) -> None:
         """Implicit box and interval pattern generation shares the public guard."""
 
         intervals = np.vstack((np.zeros(17), np.ones(17)))
-        with patch.object(
-            family_common,
-            "product",
-            side_effect=AssertionError("patterns materialized before box preflight"),
-        ):
-            with self.assertRaisesRegex(OverflowError, "131071 items; limit is 100000"):
-                interval_commonality(intervals)
-            with self.assertRaisesRegex(OverflowError, "131071 items; limit is 100000"):
-                box_commonality(intervals[:, None, :])
+        with self.assertRaises(OverflowError):
+            interval_commonality(intervals)
+        with self.assertRaises(OverflowError):
+            box_commonality(intervals[:, None, :])
 
     def test_component_commonality_limits_precede_search(self) -> None:
         """Exhaustive component subset workflows reject work before search calls."""

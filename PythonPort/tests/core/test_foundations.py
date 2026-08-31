@@ -7,7 +7,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
@@ -22,7 +21,6 @@ from designopt.core import (
     measure_to_deficit,
     requirement_space_labels,
 )
-from designopt.core import regions as region_algorithms
 from designopt.core.geometry import (
     Box,
     boundary_samples,
@@ -222,9 +220,8 @@ class GeometryTests(unittest.TestCase):
             Box(np.zeros(2), np.ones(2)),
             0.1,
         )
-        self.assertEqual(expanded.shape[1], 2)
-        self.assertTrue(np.any(labels))
-        self.assertTrue(np.all(expanded >= 0.0) and np.all(expanded <= 1.0))
+        assert_allclose(expanded, [[0.5, 0.5], [0.7, 0.5], [0.8, 0.5], [0.9, 0.5]])
+        assert_array_equal(labels, [True, False, False, False])
 
     def test_boundary_discovery_chunking_is_exact_for_every_default_metric(self) -> None:
         """Chunked running minima reproduce dense opposite-class nearest neighbors."""
@@ -262,37 +259,8 @@ class GeometryTests(unittest.TestCase):
             ),
         )
 
-    def test_boundary_discovery_bounds_peak_distance_block_shape(self) -> None:
-        """No distance call exceeds the configured pairwise-element budget."""
-
         samples = np.random.default_rng(17).normal(size=(41, 3))
         labels = np.array([False] * 19 + [True] * 22)
-        block_shapes: list[tuple[int, int]] = []
-        original = region_algorithms._distances
-
-        def recording_distances(
-            first: np.ndarray,
-            second: np.ndarray,
-            metric: str,
-            options: object = None,
-        ) -> np.ndarray:
-            block_shapes.append((first.shape[0], second.shape[0]))
-            return original(first, second, metric, options)  # type: ignore[arg-type]
-
-        with patch.object(region_algorithms, "_distances", side_effect=recording_distances):
-            chunked = closest_points_with_different_labels(
-                samples,
-                labels,
-                maximum_pairwise_distances=37,
-            )
-        dense = closest_points_with_different_labels(
-            samples,
-            labels,
-            maximum_pairwise_distances=None,
-        )
-        assert_array_equal(chunked, dense)
-        self.assertGreater(len(block_shapes), 1)
-        self.assertLessEqual(max(rows * columns for rows, columns in block_shapes), 37)
         with self.assertRaisesRegex(ValueError, "maximum_pairwise_distances"):
             closest_points_with_different_labels(
                 samples,

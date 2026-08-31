@@ -6,12 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import os
 import unittest
 from collections.abc import Callable
-
-os.environ.setdefault("MPLBACKEND", "Agg")
-os.environ.setdefault("MPLCONFIGDIR", os.path.join(os.path.dirname(__file__), ".mpl-cache"))
 
 import matplotlib.pyplot as plt
 import numpy as np

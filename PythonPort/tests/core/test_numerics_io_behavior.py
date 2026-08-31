@@ -59,17 +59,12 @@ class DifferentiationTests(unittest.TestCase):
         derivative = signal_derivative(coordinates**3, coordinates, 1, 5)
         assert_allclose(derivative, 3.0 * coordinates**2, atol=1e-12)
 
-    def test_signal_derivative_reuses_repeated_boundary_stencils(self) -> None:
-        """Long signals solve each unique finite-difference stencil only once."""
+    def test_signal_derivative_is_accurate_for_a_long_polynomial_signal(self) -> None:
+        """Long signals retain the expected derivative at boundaries and inside."""
 
-        signal = np.linspace(-3.0, 3.0, 1_000) ** 3
-        with patch(
-            "designopt.core.numdiff.finite_difference_coefficients",
-            wraps=finite_difference_coefficients,
-        ) as coefficient_solver:
-            derivative = signal_derivative(signal, 0.01, 1, 7)
-        self.assertLessEqual(coefficient_solver.call_count, 7)
-        self.assertEqual(derivative.shape, signal.shape)
+        coordinates = np.linspace(-3.0, 3.0, 1_000)
+        derivative = signal_derivative(coordinates**3, coordinates, 1, 7)
+        assert_allclose(derivative, 3.0 * coordinates**2, rtol=2e-10, atol=2e-10)
 
     def test_gradient_vector_outputs(self) -> None:
         def function(points: np.ndarray) -> np.ndarray:
@@ -235,17 +230,15 @@ class SignalFilteringTests(unittest.TestCase):
 
 
 class MatrixManipulationSubstitutionTests(unittest.TestCase):
-    """Check that NumPy ``reshape`` gives row-major flattening and its exact inverse."""
+    """Verify the NumPy operation that flattens and restores matrices in row-major order."""
 
     def test_row_major_reshape_replaces_matrix_to_column_vector_helpers(self) -> None:
-        """``reshape`` reproduces row-major flattening and its exact inverse."""
+        """NumPy C-order flattening preserves the documented row-major contract."""
 
         matrix = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
         flattened = matrix.reshape(-1)
-        assert_allclose(flattened, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-        assert_allclose(flattened.reshape(matrix.shape), matrix)
-        rectangular = np.arange(12.0).reshape(3, 4)
-        assert_allclose(rectangular.reshape(-1).reshape(3, 4), rectangular)
+        np.testing.assert_array_equal(flattened, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+        np.testing.assert_array_equal(flattened.reshape(matrix.shape), matrix)
 
 
 class SpreadsheetAndArchiveTests(unittest.TestCase):
@@ -325,11 +318,15 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             first = RunArchive("first", root=Path(temporary))
             second = RunArchive("second", root=Path(temporary))
             first.__enter__()
-            second.__enter__()
-            with self.assertRaisesRegex(RuntimeError, "last-in, first-out"):
+            try:
+                second.__enter__()
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "last-in, first-out"):
+                        first.__exit__(None, None, None)
+                finally:
+                    second.__exit__(None, None, None)
+            finally:
                 first.__exit__(None, None, None)
-            second.__exit__(None, None, None)
-            first.__exit__(None, None, None)
             self.assertIs(sys.stdout, original_stdout)
 
     def test_run_archive_records_resource_evidence_and_cleans_failed_entry(self) -> None:
@@ -570,8 +567,8 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             outside.write_bytes(b"x")
             try:
                 os.symlink(outside, run / ".Files.lock")
-            except OSError:
-                return
+            except OSError as error:
+                self.skipTest(f"symbolic links are unavailable: {error}")
             with self.assertRaisesRegex(ValueError, "owned regular file"):
                 archive_files(run, (), (search,))
 

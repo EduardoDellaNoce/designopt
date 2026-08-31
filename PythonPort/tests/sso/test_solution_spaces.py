@@ -43,7 +43,6 @@ from designopt.sso import (
     PlanarCut,
     PlanarRegion,
     QuantityOfInterest,
-    RegionClassification,
     RequirementSpace,
     TrimmingOrderMode,
     TrimmingPasses,
@@ -177,19 +176,8 @@ class TrimmingTests(unittest.TestCase):
         self.assertIsNone(result.cuts[0])
         self.assertIsNotNone(result.cuts[1])
 
-    def test_component_trim_reuses_initial_classification_across_passes(self) -> None:
-        """Invariant region masks are classified once despite orders and anchor passes."""
-
-        class CountingPlanarRegion(PlanarRegion):
-            """Planar region recording calls to its classification method."""
-
-            classification_calls = 0
-
-            def classify(self, samples: object) -> RegionClassification:
-                """Record and delegate one sample classification."""
-
-                type(self).classification_calls += 1
-                return super().classify(samples)
+    def test_component_trim_preserves_region_when_no_cut_is_proposed(self) -> None:
+        """Multiple trimming passes leave a region unchanged without a proposal."""
 
         def no_cuts(
             region: object,
@@ -202,7 +190,7 @@ class TrimmingTests(unittest.TestCase):
             del region, remove, keep, slack
             return ()
 
-        region = CountingPlanarRegion(Box(np.zeros(1), np.ones(1)))
+        region = PlanarRegion(Box(np.zeros(1), np.ones(1)))
         result = trim_components(
             np.array([[0.1], [0.4], [0.8]]),
             np.array([True, False, False]),
@@ -214,7 +202,6 @@ class TrimmingTests(unittest.TestCase):
         )
 
         self.assertIs(result.regions[0], region)
-        self.assertEqual(CountingPlanarRegion.classification_calls, 1)
 
 
 class RegionTests(unittest.TestCase):

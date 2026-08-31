@@ -7,8 +7,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
-from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -115,7 +113,6 @@ def test_domain_mutation_access_and_option_aliases_are_complete() -> None:
     with pytest.raises(ValueError):
         domain.update_design_box_lower_bounds([9, 2])
     assert_allclose(domain.get_design_box(), before)
-    assert XRaySession is XRaySession
 
 
 def test_raw_function_mapping_receives_parameters_and_active_qoi_limits() -> None:
@@ -561,8 +558,8 @@ def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path
         controller.close()
 
 
-def test_rebuild_controls_disconnects_widgets_before_removing_axes(tmp_path: Path) -> None:
-    """A rebuild disconnects every stale widget before detaching its axes."""
+def test_rebuild_controls_replaces_stale_widgets_and_axes(tmp_path: Path) -> None:
+    """A rebuild leaves only fresh controls attached to the live figure."""
 
     plt.switch_backend("Agg")
     domain = XRayDomain(
@@ -584,44 +581,20 @@ def test_rebuild_controls_disconnects_widgets_before_removing_axes(tmp_path: Pat
         controller.qoi_checkboxes,
     )
     assert all(widget is not None for widget in old_widgets)
-    events: list[tuple[str, int]] = []
-
-    def _record(
-        index: int,
-        event: str,
-        callback: Callable[[], object],
-    ) -> Callable[[], object]:
-        def _wrapped() -> object:
-            events.append((event, index))
-            return callback()
-
-        return _wrapped
+    old_axes = {widget.ax for widget in old_widgets if widget is not None}
 
     try:
-        with ExitStack() as patches:
-            for index, widget in enumerate(old_widgets):
-                assert widget is not None
-                patches.enter_context(
-                    patch.object(
-                        widget,
-                        "disconnect_events",
-                        _record(index, "disconnect", widget.disconnect_events),
-                    )
-                )
-                patches.enter_context(
-                    patch.object(
-                        widget.ax,
-                        "remove",
-                        _record(index, "remove", widget.ax.remove),
-                    )
-                )
-            controller._rebuild_controls()
-
-        disconnect_positions = [
-            events.index(("disconnect", index)) for index in range(len(old_widgets))
-        ]
-        remove_positions = [events.index(("remove", index)) for index in range(len(old_widgets))]
-        assert max(disconnect_positions) < min(remove_positions)
+        controller._rebuild_controls()
+        new_widgets = (
+            *controller.sliders,
+            *controller.buttons.values(),
+            controller.qoi_checkboxes,
+        )
+        assert all(widget is not None for widget in new_widgets)
+        assert not old_axes.intersection(controller.figure.axes)
+        assert not {id(widget) for widget in old_widgets}.intersection(
+            id(widget) for widget in new_widgets
+        )
         controller.figure.canvas.draw()
     finally:
         controller.close()

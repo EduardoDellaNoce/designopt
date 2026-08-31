@@ -176,20 +176,21 @@ def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) 
     report = json.loads(report_file.read_text(encoding="utf-8"))
 
     assert report["mode"] == run_pre_release_checks.RELEASE_QUALIFICATION_MODE
+    expected_primary_outputs = {
+        output
+        for outputs in run_pre_release_checks.REQUIRED_STAGE_PRIMARY_OUTPUTS.values()
+        for output in outputs
+        if not any(character in output for character in "*?[")
+    }
+    expected_fresh_files = {
+        *(f"distributions/{path.name}" for path in artifacts),
+        *(f"logs/{stage_id}.log" for stage_id in run_pre_release_checks.REQUIRED_STAGE_IDS),
+        *expected_primary_outputs,
+    }
     assert report["evidence"]["qualification_transaction"] == {
         "all_required_outputs_fresh": True,
         "baseline_file_count": 0,
-        "fresh_files": sorted(
-            [
-                *(f"distributions/{path.name}" for path in artifacts),
-                *(f"logs/{stage_id}.log" for stage_id in run_pre_release_checks.REQUIRED_STAGE_IDS),
-                "coverage.xml",
-                "performance/performance.html",
-                "performance/performance.json",
-                "release-tools-coverage.xml",
-                "test-results.xml",
-            ]
-        ),
+        "fresh_files": sorted(expected_fresh_files),
     }
     assert publish_qualified_artifacts._verified_artifacts(report_file) == artifacts
 

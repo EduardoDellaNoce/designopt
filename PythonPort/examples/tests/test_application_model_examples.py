@@ -6,17 +6,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import sys
 import unittest
-from pathlib import Path
 
-import numpy as np
-
-sys.path.insert(0, str(Path(__file__).parents[1]))
-import designopt.truss.models as truss_examples
 import engineering_applications as analytical
+import numpy as np
 import point_optimization as point_examples
 import quadrotor_uav as quadrotor
+
+import designopt.truss.models as truss_examples
 
 
 class AnalyticalApplicationTests(unittest.TestCase):

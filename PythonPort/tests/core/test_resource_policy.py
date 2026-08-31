@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import replace
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -70,12 +71,11 @@ def test_workbook_zip_preflight_rejects_members_and_expansion(tmp_path: Path) ->
         _validate_workbook_archive(workbook, WorkbookReadLimits(maximum_archive_members=1))
 
     duplicate = tmp_path / "duplicate.xlsx"
-    with (
-        pytest.warns(UserWarning, match="Duplicate name"),
-        ZipFile(duplicate, "w", compression=ZIP_DEFLATED) as archive,
-    ):
-        archive.writestr("same.xml", "x")
-        archive.writestr("same.xml", "y")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        with ZipFile(duplicate, "w", compression=ZIP_DEFLATED) as archive:
+            archive.writestr("same.xml", "x")
+            archive.writestr("same.xml", "y")
     with pytest.raises(ValueError, match="duplicate archive members"):
         _validate_workbook_archive(duplicate, WorkbookReadLimits())
 
