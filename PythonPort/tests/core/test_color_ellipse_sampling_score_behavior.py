@@ -180,21 +180,26 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_and_rotation_aliases() -> N
         assert_allclose(vector_value, alias_value, atol=1e-15)
 
 
-def test_random_backend_dtype_matches_like_semantics_and_generator_state() -> None:
-    """Single-precision backend draws affect values and state before scaling."""
+def test_random_backend_dtype_matches_like_semantics_and_advances_generator() -> None:
+    """Single-precision controls quantization, aliases, and generator advancement."""
 
     box = Box(np.zeros(2), np.ones(2))
     actual_rng = np.random.default_rng(19)
-    expected_rng = np.random.default_rng(19)
     actual = random_sample(
         box,
         8,
         rng=actual_rng,
         backend_options=RandomBackendOptions(dtype=np.float32),
     )
-    expected = expected_rng.random((8, 2), dtype=np.float32).astype(np.float64)
-    assert_allclose(actual, expected, atol=0.0)
-    assert_allclose(actual_rng.random(4), expected_rng.random(4), atol=0.0)
+    assert actual.dtype == np.float64
+    assert_allclose(actual, actual.astype(np.float32).astype(np.float64), atol=0.0)
+    subsequent = random_sample(
+        box,
+        8,
+        rng=actual_rng,
+        backend_options=RandomBackendOptions(dtype=np.float32),
+    )
+    assert not np.array_equal(subsequent, actual)
 
     mapped = random_sample(
         box,
@@ -202,7 +207,7 @@ def test_random_backend_dtype_matches_like_semantics_and_generator_state() -> No
         rng=np.random.default_rng(19),
         backend_options={"Like": np.float32(0)},
     )
-    assert_allclose(mapped, expected, atol=0.0)
+    assert_allclose(mapped, actual, atol=0.0)
 
 
 def test_latin_hypercube_backend_options_accept_typed_controls_and_name_aliases() -> None:

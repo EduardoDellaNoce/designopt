@@ -209,8 +209,12 @@ class XRayJobService:
     cancellation discards its isolated result when the optimizer returns.
     """
 
-    def __init__(self) -> None:
-        """Create an idle service with a lazily started worker thread."""
+    def __init__(
+        self,
+        *,
+        timer_factory: Callable[..., Timer] = Timer,
+    ) -> None:
+        """Create an idle service with an injectable deadline scheduler."""
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xray-job")
         self._events: SimpleQueue[XRayJobEvent] = SimpleQueue()
         self._lock = Lock()
@@ -218,6 +222,7 @@ class XRayJobService:
         self._active: _JobState | None = None
         self._next_identifier = 1
         self._closed = False
+        self._timer_factory = timer_factory
 
     def submit_projection_evaluation(
         self,
@@ -372,6 +377,30 @@ class XRayJobService:
                 raise KeyError("unknown X-Ray job handle")
         return state.done.wait(timeout)
 
+    def wait_for_worker(self, handle: XRayJobHandle, timeout: float | None = None) -> bool:
+        """Wait until the worker callback itself has returned.
+
+        Unlike :meth:`wait`, this synchronization point remains false after a
+        supervisory timeout until the isolated callback has actually stopped.
+        """
+        with self._lock:
+            state = self._states.get(handle.identifier)
+            if state is None or state.handle != handle:
+                raise KeyError("unknown X-Ray job handle")
+        return state.worker_finished.wait(timeout)
+
+    def wait_for_cancellation(
+        self,
+        handle: XRayJobHandle,
+        timeout: float | None = None,
+    ) -> bool:
+        """Wait until cancellation has been requested for a submitted job."""
+        with self._lock:
+            state = self._states.get(handle.identifier)
+            if state is None or state.handle != handle:
+                raise KeyError("unknown X-Ray job handle")
+        return state.cancel_requested.wait(timeout)
+
     def is_running(self, handle: XRayJobHandle | None = None) -> bool:
         """Return whether the service or selected handle is still running.
 
@@ -462,7 +491,7 @@ class XRayJobService:
                 Event(),
                 timeout_seconds,
             )
-            timeout_timer = Timer(timeout_seconds, self._expire, (state,))
+            timeout_timer = self._timer_factory(timeout_seconds, self._expire, (state,))
             timeout_timer.daemon = True
             state.timeout_timer = timeout_timer
             self._states[handle.identifier] = state

@@ -43,7 +43,6 @@ from designopt.point.population import (
 from designopt.point.problem import OptimizationProblem
 from designopt.point.results import DifferentialEvolutionIteration, PopulationOptimizationResult
 
-matplotlib.use("Agg")
 
 
 def _quadratic_problem(dimension: int) -> OptimizationProblem:

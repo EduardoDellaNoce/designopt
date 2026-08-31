@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from threading import Event, Thread, get_ident
+from collections.abc import Callable
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
@@ -77,6 +78,37 @@ class _FailingEvaluator:
         raise RuntimeError("worker model failed")
 
 
+class _ControlledTimer:
+    """Deadline scheduler whose callback runs only when the test requests it."""
+
+    def __init__(
+        self,
+        interval: float,
+        callback: Callable[..., None],
+        args: tuple[object, ...],
+    ) -> None:
+        """Store one callback while retaining the Timer surface used by the service."""
+        self.interval = interval
+        self.callback = callback
+        self.args = args
+        self.daemon = False
+        self.started = False
+        self.cancelled = False
+
+    def start(self) -> None:
+        """Record that scheduling was armed."""
+        self.started = True
+
+    def cancel(self) -> None:
+        """Record that scheduling was cancelled."""
+        self.cancelled = True
+
+    def fire(self) -> None:
+        """Run the scheduled callback synchronously."""
+        assert self.started
+        self.callback(*self.args)
+
+
 def _session(
     evaluator: object,
     *,
@@ -101,23 +133,31 @@ def test_worker_deadline_releases_ownership_and_discards_late_result() -> None:
     """A supervising deadline emits once and a late isolated result stays hidden."""
 
     evaluator = _BlockingEvaluator()
-    session = _session(evaluator, dimensions=2, timeout_seconds=0.25)
-    service = XRayJobService()
+    session = _session(evaluator, dimensions=2, timeout_seconds=30.0)
+    timers: list[_ControlledTimer] = []
+
+    def _timer_factory(*args: object) -> _ControlledTimer:
+        timer = _ControlledTimer(*args)  # type: ignore[arg-type]
+        timers.append(timer)
+        return timer
+
+    service = XRayJobService(timer_factory=_timer_factory)  # type: ignore[arg-type]
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
         assert evaluator.started.wait(5)
+        assert len(timers) == 1
+        timers[0].fire()
         assert service.wait(handle, 5)
         events = service.poll_events()
         timeout = next(event for event in events if isinstance(event, XRayJobTimedOut))
         assert timeout.handle == handle
-        assert timeout.timeout_seconds == 0.25
+        assert timeout.timeout_seconds == 30.0
         assert not service.is_running(handle)
         with pytest.raises(RuntimeError, match="timed-out X-Ray callback"):
             service.submit_projection_evaluation(session, number_samples=2)
         evaluator.release.set()
         assert evaluator.finished.wait(5)
-        state = service._states[handle.identifier]
-        assert state.worker_finished.wait(5)
+        assert service.wait_for_worker(handle, 5)
         assert not any(isinstance(event, XRayJobCompleted) for event in service.poll_events())
         assert session.projections == ()
     finally:
@@ -274,7 +314,7 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
     try:
         prior = session.projections
         controller._on_update(SimpleNamespace())  # type: ignore[arg-type]
-        handle = controller._active_job
+        handle = controller.active_job
         assert handle is not None
         assert evaluator.started.wait(5)
         evaluator.release.set()
@@ -282,7 +322,7 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         assert session.projections is prior
         controller._poll_background_jobs()
         assert session.projections is not prior
-        assert controller._active_job is None
+        assert controller.active_job is None
 
         errors: list[Exception] = []
 
@@ -296,7 +336,6 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         thread = Thread(target=_wrong_thread_poll)
         thread.start()
         thread.join(5)
-        assert get_ident() == controller._ui_thread_identifier
         assert len(errors) == 1
         assert isinstance(errors[0], RuntimeError)
     finally:
@@ -317,17 +356,17 @@ def test_controller_optimization_handoff_chains_a_projection_job() -> None:
     controller = create_xray_gui(session.domain, session, show=False)
     try:
         controller._on_optimize(SimpleNamespace())  # type: ignore[arg-type]
-        optimization_handle = controller._active_job
+        optimization_handle = controller.active_job
         assert optimization_handle is not None
         assert controller.job_service.wait(optimization_handle, 10)
         controller._poll_background_jobs()
         assert session.optimization is not None
-        projection_handle = controller._active_job
+        projection_handle = controller.active_job
         assert projection_handle is not None
         assert projection_handle != optimization_handle
         assert controller.job_service.wait(projection_handle, 5)
         controller._poll_background_jobs()
-        assert controller._active_job is None
+        assert controller.active_job is None
         assert session.projections
     finally:
         controller.close()
@@ -340,14 +379,12 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
     session = _session(evaluator, dimensions=2)
     controller = create_xray_gui(session.domain, session, show=False)
     controller._on_update(SimpleNamespace())  # type: ignore[arg-type]
-    handle = controller._active_job
+    handle = controller.active_job
     assert handle is not None
     assert evaluator.started.wait(5)
-    state = controller.job_service._states[handle.identifier]
-
     def _release_after_cancel() -> None:
         """Release model work only after close has requested cancellation."""
-        assert state.cancel_requested.wait(5)
+        assert controller.job_service.wait_for_cancellation(handle, 5)
         evaluator.release.set()
 
     release = Thread(target=_release_after_cancel)
@@ -355,6 +392,6 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
     controller.close()
     release.join(5)
     assert not release.is_alive()
-    assert state.done.is_set()
+    assert controller.job_service.wait(handle, 0)
     assert not controller.job_service.is_running(handle)
     controller.close()

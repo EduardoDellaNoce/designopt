@@ -153,6 +153,12 @@ class XRayController:
         self._job_timer.start()
         self.refresh()
 
+    @property
+    def active_job(self) -> XRayJobHandle | None:
+        """Return the currently owned background job, if any."""
+
+        return self._active_job
+
     def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
         """Re-evaluate projections and redraw plots and box boundaries.
 

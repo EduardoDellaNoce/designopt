@@ -12,11 +12,9 @@ import unittest
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-import matplotlib
 import numpy as np
 from numpy.typing import NDArray
 
-matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from designopt.core.io import WorkbookReadLimits

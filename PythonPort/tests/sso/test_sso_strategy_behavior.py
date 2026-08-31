@@ -9,10 +9,8 @@ from __future__ import annotations
 import unittest
 from collections.abc import Sequence
 
-import matplotlib
 import numpy as np
 
-matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from designopt.sso import (

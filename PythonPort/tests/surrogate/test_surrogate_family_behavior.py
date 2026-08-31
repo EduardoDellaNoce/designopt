@@ -365,10 +365,6 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
     def test_sklearn_regression_factories_are_first_class(self) -> None:
         """Every sklearn-backed model family can be created and fitted."""
 
-        try:
-            import sklearn  # noqa: F401
-        except ImportError:
-            self.skipTest("scikit-learn is not installed")
         x = np.linspace(-1.0, 1.0, 20)[:, None]
         y = (x[:, 0] ** 2)[:, None]
         factories = (
@@ -391,10 +387,6 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
     def test_sklearn_factory_can_search_hyperparameters(self) -> None:
         """Factory-level cross-validation search tunes the hyperparameters."""
 
-        try:
-            import sklearn  # noqa: F401
-        except ImportError:
-            self.skipTest("scikit-learn is not installed")
         x = np.linspace(-1.0, 1.0, 18)[:, None]
         y = (x[:, 0] ** 2)[:, None]
         model = regression_tree_surrogate(

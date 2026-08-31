@@ -6,7 +6,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import sys
 import unittest
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -171,7 +170,7 @@ class ProductFamilyTests(unittest.TestCase):
     def test_lazy_prefixes_do_not_depend_on_python_recursion_depth(self) -> None:
         """Very wide family enumerations use explicit stacks in every search mode."""
 
-        width = sys.getrecursionlimit() + 5
+        width = 1_100
         for order in ("rgs", "by_groups"):
             scheme = next(iter_assignment_schemes(width, order=order, maximum_schemes=1))
             self.assertEqual(scheme.groups, (0,) * width)
