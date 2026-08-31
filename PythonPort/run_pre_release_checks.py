@@ -103,7 +103,7 @@ REQUIRED_METADATA_FILES: tuple[str, ...] = (
 
 
 @dataclass(frozen=True)
-class _StageResult:
+class StageResult:
     """Serializable outcome of one local pre-release stage."""
 
     name: str
@@ -177,7 +177,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _release_metadata_errors(python_root: Path) -> list[str]:
+def release_metadata_errors(python_root: Path) -> list[str]:
     """Return every tracked release-metadata inconsistency, or an empty list.
 
     Parameters
@@ -295,7 +295,7 @@ def _release_metadata_errors(python_root: Path) -> list[str]:
 def _run_metadata_check(python_root: Path) -> int:
     """Print and return the pass/fail outcome of the release-metadata stage."""
 
-    errors = _release_metadata_errors(python_root)
+    errors = release_metadata_errors(python_root)
     for error in errors:
         print(f"FAIL {error}", file=sys.stderr)
     if errors:
@@ -312,7 +312,7 @@ def _console_script(name: str) -> str:
     return str(candidate) if candidate.is_file() else name
 
 
-def _locked_environment_command() -> tuple[str, ...]:
+def locked_environment_command() -> tuple[str, ...]:
     """Return the authoritative active-environment lock consistency check.
 
     ``uv sync --check`` is read-only: it fails when either project metadata
@@ -338,7 +338,7 @@ def _locked_environment_command() -> tuple[str, ...]:
     )
 
 
-def _qualification_environment(
+def qualification_environment(
     artifact_root: Path,
     source: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
@@ -383,7 +383,7 @@ def _safe_stage_environment(environment: dict[str, str]) -> dict[str, str]:
     }
 
 
-def _run_stage(
+def run_stage(
     name: str,
     command: tuple[str, ...],
     environment: dict[str, str],
@@ -391,7 +391,7 @@ def _run_stage(
     timeout_seconds: int,
     log_file: Path,
     declared_outputs: tuple[str, ...] = (),
-) -> _StageResult:
+) -> StageResult:
     """Run one bounded gate stage and retain its complete log and concise tail."""
 
     print(f"\n--- {name} ---", flush=True)
@@ -426,7 +426,7 @@ def _run_stage(
         print("--- log tail ---", file=sys.stderr, flush=True)
         print("\n".join(log_tail), file=sys.stderr, flush=True)
     finished_at = _timestamp()
-    return _StageResult(
+    return StageResult(
         name=name,
         command=command,
         duration_seconds=round(time.perf_counter() - started, 3),
@@ -650,7 +650,7 @@ def _write_provenance(
     provenance_file: Path,
     *,
     repository: dict[str, str | bool | None],
-    stages: Sequence[_StageResult],
+    stages: Sequence[StageResult],
     artifacts: Sequence[dict[str, str | int]],
     finished_at: str | None,
 ) -> None:
@@ -704,9 +704,9 @@ def _write_provenance(
     provenance_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-def _retained_evidence_inventory(
+def retained_evidence_inventory(
     report_root: Path,
-    stages: Sequence[_StageResult],
+    stages: Sequence[StageResult],
 ) -> list[dict[str, str | int]]:
     """Return hashes and sizes for logs and primary qualification evidence."""
 
@@ -756,7 +756,7 @@ def _evidence_fingerprint(path: Path) -> _EvidenceFingerprint:
 
 def _declared_evidence_paths(
     report_root: Path,
-    stages: Sequence[_StageResult],
+    stages: Sequence[StageResult],
 ) -> tuple[Path, ...]:
     """Return existing files named by stage logs and declared-output patterns."""
 
@@ -774,9 +774,9 @@ def _declared_evidence_paths(
     return tuple(sorted(candidates))
 
 
-def _evidence_snapshot(
+def evidence_snapshot(
     report_root: Path,
-    stages: Sequence[_StageResult],
+    stages: Sequence[StageResult],
 ) -> dict[str, _EvidenceFingerprint]:
     """Fingerprint pre-existing declared evidence before a qualification transaction."""
 
@@ -811,9 +811,9 @@ def _is_fresh_evidence(
     return baseline.get(name) != _evidence_fingerprint(resolved)
 
 
-def _required_evidence_is_complete(
+def required_evidence_is_complete(
     report_root: Path,
-    stages: Sequence[_StageResult],
+    stages: Sequence[StageResult],
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
 ) -> bool:
     """Return whether every required output is contained and fresh for this run."""
@@ -862,7 +862,7 @@ def _required_evidence_is_complete(
 
 def _fresh_required_evidence_files(
     report_root: Path,
-    stages: Sequence[_StageResult],
+    stages: Sequence[StageResult],
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
 ) -> list[str]:
     """Return required file names proven fresh against the transaction baseline."""
@@ -888,13 +888,13 @@ def _fresh_required_evidence_files(
     return sorted(fresh)
 
 
-def _write_report(
+def write_report(
     report_file: Path,
     *,
     started_at: str,
     finished_at: str | None,
     mode: str,
-    stages: Sequence[_StageResult],
+    stages: Sequence[StageResult],
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
 ) -> None:
     """Persist stage evidence, deriving qualification from the complete manifest."""
@@ -904,19 +904,19 @@ def _write_report(
     sbom_file = report_file.parent / "qualification-sbom.cdx.json"
     provenance_file = report_file.parent / "qualification-provenance.intoto.json"
     _write_sbom(sbom_file)
-    retained_evidence = _retained_evidence_inventory(report_file.parent, stages)
+    retained_evidence = retained_evidence_inventory(report_file.parent, stages)
     fresh_required_files = _fresh_required_evidence_files(
         report_file.parent,
         stages,
         evidence_baseline,
     )
-    required_evidence_is_fresh = _required_evidence_is_complete(
+    required_evidence_is_fresh = required_evidence_is_complete(
         report_file.parent,
         stages,
         evidence_baseline,
     )
     release_qualified = (
-        _is_release_qualified(mode, stages, artifacts)
+        is_release_qualified(mode, stages, artifacts)
         and repository.get("commit") is not None
         and repository.get("dirty") is False
         and required_evidence_is_fresh
@@ -1010,9 +1010,9 @@ def _artifact_inventory(distribution_root: Path) -> list[dict[str, str | int]]:
     return inventory
 
 
-def _is_release_qualified(
+def is_release_qualified(
     mode: str,
-    stages: Sequence[_StageResult],
+    stages: Sequence[StageResult],
     artifacts: Sequence[dict[str, str | int]],
 ) -> bool:
     """Return whether all mandatory stages and exact publishable archives passed."""
@@ -1038,7 +1038,7 @@ def _is_release_qualified(
     )
 
 
-def _stage_commands(
+def stage_commands(
     artifact_root: Path,
     *,
     test_paths: Sequence[str] = (),
@@ -1081,7 +1081,7 @@ def _stage_commands(
         _StageDefinition(
             "lock",
             "Locked qualification environment",
-            _locked_environment_command(),
+            locked_environment_command(),
             timeout_seconds=120,
         ),
         _StageDefinition(
@@ -1234,7 +1234,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     artifact_root = options.artifact_root.resolve()
     report_file = artifact_root / "pre-release-report.json"
-    stage_environment = _qualification_environment(artifact_root)
+    stage_environment = qualification_environment(artifact_root)
     initial_repository = _repository_identity()
     if (
         isinstance(initial_repository.get("commit"), str)
@@ -1247,7 +1247,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("=== DesignOpt Python local pre-release checks ===", flush=True)
     print(f"Workspace: {PYTHON_ROOT}", flush=True)
     print(f"Started: {started_at}", flush=True)
-    all_stages = _stage_commands(
+    all_stages = stage_commands(
         artifact_root,
         test_paths=tuple(options.test_paths),
         fail_on_skips=options.fail_on_skips,
@@ -1256,7 +1256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         DIAGNOSTIC_MODE if skipped_stage_names or options.test_paths else RELEASE_QUALIFICATION_MODE
     )
     stages = [
-        _StageResult(
+        StageResult(
             name=stage.name,
             command=stage.command,
             duration_seconds=0.0,
@@ -1273,11 +1273,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for stage in all_stages
     ]
-    evidence_baseline = _evidence_snapshot(artifact_root, stages)
+    evidence_baseline = evidence_snapshot(artifact_root, stages)
     unknown_skips = skipped_stage_names - {stage.name for stage in all_stages}
     if unknown_skips:
         finished_at = _timestamp()
-        _write_report(
+        write_report(
             report_file,
             started_at=started_at,
             finished_at=finished_at,
@@ -1300,7 +1300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 started_at=skipped_at,
                 finished_at=skipped_at,
             )
-            _write_report(
+            write_report(
                 report_file,
                 started_at=started_at,
                 finished_at=None,
@@ -1309,7 +1309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 evidence_baseline=evidence_baseline,
             )
             continue
-        result = _run_stage(
+        result = run_stage(
             definition.name,
             definition.command,
             stage_environment,
@@ -1328,7 +1328,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ),
         )
         stages[index] = result
-        _write_report(
+        write_report(
             report_file,
             started_at=started_at,
             finished_at=None,
@@ -1338,7 +1338,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if result.return_code != 0:
             finished_at = _timestamp()
-            _write_report(
+            write_report(
                 report_file,
                 started_at=started_at,
                 finished_at=finished_at,
@@ -1354,7 +1354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return result.return_code if result.return_code is not None else 1
 
     finished_at = _timestamp()
-    _write_report(
+    write_report(
         report_file,
         started_at=started_at,
         finished_at=finished_at,

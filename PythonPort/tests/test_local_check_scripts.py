@@ -44,19 +44,19 @@ def test_exact_recursive_wheel_policy_rejects_nested_tampering(tmp_path: Path) -
 
     workspace = _artifact_policy_workspace(tmp_path / "workspace")
     wheel = tmp_path / "designopt-1.0-py3-none-any.whl"
-    expected = noxfile._expected_wheel_package_members(workspace, "designopt")
+    expected = noxfile.expected_wheel_package_members(workspace, "designopt")
     dist_info = "designopt-1.0.dist-info"
     with zipfile.ZipFile(wheel, "w") as archive:
         for member in sorted(expected):
             archive.writestr(member, b"source")
         for member in sorted(noxfile.WHEEL_DIST_INFO_ALLOWLISTS["designopt"]):
             archive.writestr(f"{dist_info}/{member}", b"metadata")
-    noxfile._validate_artifact_contents(wheel, workspace)
+    noxfile.validate_artifact_contents(wheel, workspace)
 
     with zipfile.ZipFile(wheel, "a") as archive:
         archive.writestr("designopt/nested/untracked.py", b"unexpected")
     with pytest.raises(ValueError, match=r"unexpected=.*untracked"):
-        noxfile._validate_artifact_contents(wheel, workspace)
+        noxfile.validate_artifact_contents(wheel, workspace)
 
 
 def test_exact_recursive_sdist_policy_rejects_missing_source(tmp_path: Path) -> None:
@@ -64,7 +64,7 @@ def test_exact_recursive_sdist_policy_rejects_missing_source(tmp_path: Path) -> 
 
     workspace = _artifact_policy_workspace(tmp_path / "workspace")
     sdist = tmp_path / "designopt-1.0.tar.gz"
-    expected = noxfile._expected_sdist_members(workspace, "designopt")
+    expected = noxfile.expected_sdist_members(workspace, "designopt")
     missing = "src/designopt/nested/module.py"
     with tarfile.open(sdist, "w:gz") as archive:
         for member in sorted(expected - {missing}):
@@ -73,7 +73,7 @@ def test_exact_recursive_sdist_policy_rejects_missing_source(tmp_path: Path) -> 
             info.size = len(content)
             archive.addfile(info, io.BytesIO(content))
     with pytest.raises(ValueError, match=r"missing=.*nested/module.py"):
-        noxfile._validate_artifact_contents(sdist, workspace)
+        noxfile.validate_artifact_contents(sdist, workspace)
 
 
 def test_clean_git_export_uses_only_committed_pythonport_scope(
@@ -96,7 +96,7 @@ def test_clean_git_export_uses_only_committed_pythonport_scope(
         return SimpleNamespace(stdout=buffer.getvalue())
 
     monkeypatch.setattr(noxfile.subprocess, "run", fake_run)
-    exported = noxfile._clean_git_export("HEAD", tmp_path / "export")
+    exported = noxfile.clean_git_export("HEAD", tmp_path / "export")
 
     assert exported == tmp_path / "export" / "PythonPort"
     assert (exported / "pyproject.toml").is_file()
@@ -138,7 +138,7 @@ def test_pre_release_lock_check_binds_and_sanitizes_the_active_environment(
     """Ambient Python and uv redirectors cannot move the authoritative lock check."""
 
     attacker = tmp_path / "attacker"
-    environment = run_pre_release_checks._qualification_environment(
+    environment = run_pre_release_checks.qualification_environment(
         tmp_path / "evidence",
         {
             "PYTHONHOME": str(attacker / "python-home"),
@@ -159,7 +159,7 @@ def test_pre_release_lock_check_binds_and_sanitizes_the_active_environment(
 def test_pre_release_lock_check_precedes_every_ambient_tool(tmp_path: Path) -> None:
     """One fail-closed uv check guards all direct qualification commands."""
 
-    stages = run_pre_release_checks._stage_commands(tmp_path)
+    stages = run_pre_release_checks.stage_commands(tmp_path)
     stage_ids = tuple(stage.stage_id for stage in stages)
     lock_index = stage_ids.index("lock")
     direct_stage_ids = (
@@ -174,7 +174,7 @@ def test_pre_release_lock_check_precedes_every_ambient_tool(tmp_path: Path) -> N
     assert all(lock_index < stage_ids.index(stage_id) for stage_id in direct_stage_ids)
     lock_stage = stages[lock_index]
     assert lock_stage.required is True
-    assert lock_stage.command == run_pre_release_checks._locked_environment_command()
+    assert lock_stage.command == run_pre_release_checks.locked_environment_command()
     assert lock_stage.command[1] == "sync"
     assert {"--locked", "--check", "--active", "--all-packages"} <= set(lock_stage.command)
     project_option = lock_stage.command.index("--project")
@@ -208,7 +208,7 @@ def test_run_all_tests_translates_artifact_options_to_pytest(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr("run_all_tests.subprocess.run", fake_run)
-    monkeypatch.setattr(run_all_tests, "_module_coverage_errors", lambda _path: [])
+    monkeypatch.setattr(run_all_tests, "module_coverage_errors", lambda _path: [])
     result = run_all_tests.main(
         (
             "tests/core",
@@ -263,7 +263,7 @@ def test_performance_summary_fails_closed_without_valid_correctness_evidence() -
             "case_measurement_passed": True,
         }
 
-    summary = run_performance_checks._summarize_probe(
+    summary = run_performance_checks.summarize_probe(
         "polynomial-enumeration",
         (case("small", 10), case("large", 20)),
     )
@@ -299,7 +299,7 @@ def test_performance_wall_ceiling_changes_main_qualification(
             "case_measurement_passed": True,
         }
 
-    failed = run_performance_checks._summarize_probe(
+    failed = run_performance_checks.summarize_probe(
         "polynomial-enumeration",
         (case("small", 0.01, 10), case("large", 6.0, 20)),
     )
@@ -337,7 +337,7 @@ def test_risk_module_coverage_ratchets_fail_on_missing_or_low_files(
         encoding="utf-8",
     )
 
-    assert run_all_tests._module_coverage_errors(report) == [
+    assert run_all_tests.module_coverage_errors(report) == [
         "src/designopt/core/validation.py line coverage 44.00% is below 45.0%",
         "missing.py is absent from the coverage report",
     ]
@@ -393,7 +393,7 @@ def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
         timeout_seconds: int,
         log_file: Path,
         declared_outputs: tuple[str, ...],
-    ) -> run_pre_release_checks._StageResult:
+    ) -> run_pre_release_checks.StageResult:
         """Fail the second stage while retaining the requested command."""
 
         calls.append(name)
@@ -403,7 +403,7 @@ def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
         assert declared_outputs[0].startswith("logs/")
         log_file.parent.mkdir(parents=True, exist_ok=True)
         log_file.write_text("stage output\n", encoding="utf-8")
-        return run_pre_release_checks._StageResult(
+        return run_pre_release_checks.StageResult(
             name=name,
             command=command,
             duration_seconds=0.01,
@@ -415,7 +415,7 @@ def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
             environment={"MPLBACKEND": environment["MPLBACKEND"]},
         )
 
-    monkeypatch.setattr(run_pre_release_checks, "_run_stage", fake_stage)
+    monkeypatch.setattr(run_pre_release_checks, "run_stage", fake_stage)
     result = run_pre_release_checks.main(("--artifact-root", str(tmp_path)))
 
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
@@ -469,7 +469,7 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
         "_terminate_process_tree",
         terminated.append,
     )
-    result = run_pre_release_checks._run_stage(
+    result = run_pre_release_checks.run_stage(
         "Hung stage",
         ("tool", "check"),
         {},
@@ -490,7 +490,7 @@ def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_pa
     """Required evidence must be complete and changed after the run baseline."""
 
     log_file = tmp_path / "logs" / "tests-coverage.log"
-    stage = run_pre_release_checks._StageResult(
+    stage = run_pre_release_checks.StageResult(
         name="Complete tests and branch coverage",
         command=("tool",),
         duration_seconds=0.1,
@@ -504,13 +504,13 @@ def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_pa
             "test-results.xml",
         ),
     )
-    baseline = run_pre_release_checks._evidence_snapshot(tmp_path, (stage,))
+    baseline = run_pre_release_checks.evidence_snapshot(tmp_path, (stage,))
     paths = (
         tmp_path / "coverage.xml",
         tmp_path / "test-results.xml",
         log_file,
     )
-    assert not run_pre_release_checks._required_evidence_is_complete(
+    assert not run_pre_release_checks.required_evidence_is_complete(
         tmp_path,
         (stage,),
         baseline,
@@ -518,25 +518,25 @@ def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_pa
     for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(path.name, encoding="utf-8")
-    assert run_pre_release_checks._required_evidence_is_complete(
+    assert run_pre_release_checks.required_evidence_is_complete(
         tmp_path,
         (stage,),
         baseline,
     )
-    stale_baseline = run_pre_release_checks._evidence_snapshot(tmp_path, (stage,))
-    assert not run_pre_release_checks._required_evidence_is_complete(
+    stale_baseline = run_pre_release_checks.evidence_snapshot(tmp_path, (stage,))
+    assert not run_pre_release_checks.required_evidence_is_complete(
         tmp_path,
         (stage,),
         stale_baseline,
     )
     for path in paths:
         path.write_text(f"fresh {path.name}", encoding="utf-8")
-    assert run_pre_release_checks._required_evidence_is_complete(
+    assert run_pre_release_checks.required_evidence_is_complete(
         tmp_path,
         (stage,),
         stale_baseline,
     )
-    retained = run_pre_release_checks._retained_evidence_inventory(tmp_path, (stage,))
+    retained = run_pre_release_checks.retained_evidence_inventory(tmp_path, (stage,))
     assert {item["file"] for item in retained} == {
         "coverage.xml",
         "logs/tests-coverage.log",
@@ -549,7 +549,7 @@ def test_pre_release_report_cannot_qualify_when_every_stage_is_skipped(
 ) -> None:
     """An all-skipped diagnostic records every omission and never passes release."""
 
-    stage_names = [stage.name for stage in run_pre_release_checks._stage_commands(tmp_path)]
+    stage_names = [stage.name for stage in run_pre_release_checks.stage_commands(tmp_path)]
     arguments: list[str] = ["--artifact-root", str(tmp_path)]
     for name in stage_names:
         arguments.extend(("--skip-stage", name))
@@ -578,7 +578,7 @@ def test_pre_release_report_cannot_qualify_when_every_stage_is_skipped(
 def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> None:
     """A caller cannot manufacture qualification from only a passed subset."""
 
-    partial_stage = run_pre_release_checks._StageResult(
+    partial_stage = run_pre_release_checks.StageResult(
         name="Release metadata consistency",
         command=("python",),
         duration_seconds=0.1,
@@ -594,7 +594,7 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
     ]
 
     complete_stages = [
-        run_pre_release_checks._StageResult(
+        run_pre_release_checks.StageResult(
             name=stage_id,
             command=("python",),
             duration_seconds=0.1,
@@ -605,22 +605,22 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
         for stage_id in run_pre_release_checks.REQUIRED_STAGE_IDS
     ]
 
-    assert not run_pre_release_checks._is_release_qualified(
+    assert not run_pre_release_checks.is_release_qualified(
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         [partial_stage],
         artifacts,
     )
-    assert not run_pre_release_checks._is_release_qualified(
+    assert not run_pre_release_checks.is_release_qualified(
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         complete_stages,
         artifacts[:-1],
     )
-    assert not run_pre_release_checks._is_release_qualified(
+    assert not run_pre_release_checks.is_release_qualified(
         run_pre_release_checks.DIAGNOSTIC_MODE,
         complete_stages,
         artifacts,
     )
-    assert run_pre_release_checks._is_release_qualified(
+    assert run_pre_release_checks.is_release_qualified(
         run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
         complete_stages,
         artifacts,

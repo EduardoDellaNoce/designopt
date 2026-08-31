@@ -307,7 +307,7 @@ def _project_source_root(workspace_root: Path, distribution: str) -> Path:
     )
 
 
-def _expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
+def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
     """Derive the exact recursive sdist member policy from its clean source."""
 
     project_root = _project_source_root(workspace_root, distribution)
@@ -317,7 +317,7 @@ def _expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]
     return expected
 
 
-def _expected_wheel_package_members(workspace_root: Path, distribution: str) -> set[str]:
+def expected_wheel_package_members(workspace_root: Path, distribution: str) -> set[str]:
     """Derive the exact recursive import-package policy from its clean source."""
 
     project_root = _project_source_root(workspace_root, distribution)
@@ -325,7 +325,7 @@ def _expected_wheel_package_members(workspace_root: Path, distribution: str) -> 
     return {name.removeprefix("src/") for name in source_members}
 
 
-def _validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -> None:
+def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -> None:
     """Enforce exact recursive member and package-boundary policy."""
 
     distribution = _artifact_distribution(path)
@@ -340,7 +340,7 @@ def _validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) 
 
     if path.name.endswith(".tar.gz"):
         actual = set(members)
-        expected = _expected_sdist_members(workspace_root, distribution)
+        expected = expected_sdist_members(workspace_root, distribution)
         if actual != expected:
             raise ValueError(
                 f"{path.name} sdist members differ from recursive policy; "
@@ -354,7 +354,7 @@ def _validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) 
         raise ValueError(f"{path.name} wheel roots differ from package policy: {sorted(roots)}")
     dist_info_root = next(iter(dist_info))
     actual_package = {name for name in members if not name.startswith(f"{dist_info_root}/")}
-    expected_package = _expected_wheel_package_members(workspace_root, distribution)
+    expected_package = expected_wheel_package_members(workspace_root, distribution)
     if actual_package != expected_package:
         raise ValueError(
             f"{path.name} wheel package members differ from recursive policy; "
@@ -375,7 +375,7 @@ def _validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) 
         )
 
 
-def _clean_git_export(commit: str, destination: Path) -> Path:
+def clean_git_export(commit: str, destination: Path) -> Path:
     """Materialize the committed Python workspace without ignored/local files."""
 
     repository_root = Path(__file__).resolve().parent.parent
@@ -734,7 +734,7 @@ def package(session: nox.Session) -> None:
     build_root = PYTHON_ROOT
     clean_commit = os.environ.get("DESIGNOPT_CLEAN_EXPORT_COMMIT")
     if clean_commit:
-        build_root = _clean_git_export(
+        build_root = clean_git_export(
             clean_commit,
             Path(session.create_tmp()) / "clean-export",
         )
@@ -773,7 +773,7 @@ def package(session: nox.Session) -> None:
             )
         for artifact in artifacts:
             try:
-                _validate_artifact_contents(artifact, build_root)
+                validate_artifact_contents(artifact, build_root)
             except ValueError as error:
                 session.error(str(error))
         _test_artifact_set(

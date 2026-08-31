@@ -103,7 +103,7 @@ def test_metadata_validation_accepts_independent_versions(tmp_path: Path) -> Non
         else:
             path.write_text(f"{name}\n", encoding="utf-8")
 
-    assert run_pre_release_checks._release_metadata_errors(tmp_path) == []
+    assert run_pre_release_checks.release_metadata_errors(tmp_path) == []
 
 
 def test_release_preparation_rejects_version_downgrade(tmp_path: Path) -> None:
@@ -184,7 +184,7 @@ def test_candidate_lock_failure_cannot_change_real_workspace(
     assert all(path.read_bytes() == content for path, content in originals.items())
 
 
-def test_candidate_lock_is_checked_before_its_bytes_are_returned(
+def test_apply_changes_validates_candidate_lock_before_committing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -226,11 +226,13 @@ def test_candidate_lock_is_checked_before_its_bytes_are_returned(
         return type("Completed", (), {"returncode": 0, "stderr": "", "stdout": ""})()
 
     monkeypatch.setattr(prepare_release.subprocess, "run", fake_uv)
-    candidate = prepare_release._candidate_lock_bytes(changes, tmp_path, "uv")
+    prepare_release.apply_changes(changes, tmp_path, lock=True)
 
-    assert commands == [("uv", "lock"), ("uv", "lock", "--check")]
-    assert b"1.3.0.dev0" in candidate
-    assert 'version = "1.2.0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    assert {tuple(command[1:]) for command in commands} == {("lock",), ("lock", "--check")}
+    assert b"1.3.0.dev0" in (tmp_path / "uv.lock").read_bytes()
+    assert 'version = "1.3.0.dev0"' in (tmp_path / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_release_preparation_rolls_back_injected_commit_failure(

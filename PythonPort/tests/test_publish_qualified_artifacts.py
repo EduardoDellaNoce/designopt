@@ -54,7 +54,7 @@ def _qualified_report(
 
     started = datetime(2026, 8, 23, tzinfo=UTC)
     finished = started + timedelta(minutes=1)
-    stages: list[run_pre_release_checks._StageResult] = []
+    stages: list[run_pre_release_checks.StageResult] = []
     for index, stage_id in enumerate(run_pre_release_checks.REQUIRED_STAGE_IDS):
         log = log_root / f"{stage_id}.log"
         log.write_text(f"{stage_id} passed\n", encoding="utf-8")
@@ -69,7 +69,7 @@ def _qualified_report(
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(f"{stage_id} evidence\n", encoding="utf-8")
         stages.append(
-            run_pre_release_checks._StageResult(
+            run_pre_release_checks.StageResult(
                 stage_id=stage_id,
                 name=stage_id,
                 command=("nox", "-s", stage_id),
@@ -91,10 +91,10 @@ def _qualified_report(
     }
     report_file = root / "pre-release-report.json"
     evidence_baseline = (
-        run_pre_release_checks._evidence_snapshot(root, stages) if stale_evidence else {}
+        run_pre_release_checks.evidence_snapshot(root, stages) if stale_evidence else {}
     )
     with patch.object(run_pre_release_checks, "_repository_identity", return_value=repository):
-        run_pre_release_checks._write_report(
+        run_pre_release_checks.write_report(
             report_file,
             started_at=started.isoformat(),
             finished_at=finished.isoformat(),
@@ -113,8 +113,8 @@ def _approved_attestation(
 ) -> Path:
     """Write a valid two-party attestation for a qualified fixture."""
 
-    release = publish_qualified_artifacts._verified_release(report_file)
-    attestation = publish_qualified_artifacts._attestation_template(release)
+    release = publish_qualified_artifacts.verify_release(report_file)
+    attestation = publish_qualified_artifacts.attestation_template(release)
     attestation["independent_review"] = {
         "reviewer": "release-reviewer@example.test",
         "independent": True,
@@ -137,12 +137,12 @@ def test_verification_accepts_only_exact_qualified_bytes(tmp_path: Path) -> None
     """Verification succeeds before tampering and rejects changed archive bytes."""
 
     report_file, artifacts = _qualified_report(tmp_path)
-    assert publish_qualified_artifacts._verified_artifacts(report_file) == artifacts
+    assert publish_qualified_artifacts.verified_artifacts(report_file) == artifacts
     assert publish_qualified_artifacts.main(("--report", str(report_file))) == 0
 
     artifacts[0].write_bytes(b"changed")
     with pytest.raises(ValueError, match="does not match"):
-        publish_qualified_artifacts._verified_artifacts(report_file)
+        publish_qualified_artifacts.verified_artifacts(report_file)
 
 
 @pytest.mark.parametrize(
@@ -166,7 +166,7 @@ def test_publisher_rejects_contradictory_passed_stage_outcomes(
     report_file.write_text(json.dumps(report), encoding="utf-8")
 
     with pytest.raises(ValueError, match="required stage is not passed"):
-        publish_qualified_artifacts._verified_release(report_file)
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) -> None:
@@ -192,7 +192,7 @@ def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) 
         "baseline_file_count": 0,
         "fresh_files": sorted(expected_fresh_files),
     }
-    assert publish_qualified_artifacts._verified_artifacts(report_file) == artifacts
+    assert publish_qualified_artifacts.verified_artifacts(report_file) == artifacts
 
 
 def test_stale_runner_evidence_cannot_cross_the_publication_boundary(tmp_path: Path) -> None:
@@ -204,7 +204,7 @@ def test_stale_runner_evidence_cannot_cross_the_publication_boundary(tmp_path: P
     assert report["release_qualified"] is False
     assert report["evidence"]["qualification_transaction"]["all_required_outputs_fresh"] is False
     with pytest.raises(ValueError, match="not release-qualified"):
-        publish_qualified_artifacts._verified_artifacts(report_file)
+        publish_qualified_artifacts.verified_artifacts(report_file)
 
 
 def test_publisher_rejects_report_without_freshness_binding(tmp_path: Path) -> None:
@@ -216,7 +216,7 @@ def test_publisher_rejects_report_without_freshness_binding(tmp_path: Path) -> N
     report_file.write_text(json.dumps(report), encoding="utf-8")
 
     with pytest.raises(ValueError, match="qualification transaction"):
-        publish_qualified_artifacts._verified_release(report_file)
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 def test_publisher_rejects_freshness_claim_not_bound_to_every_hash(tmp_path: Path) -> None:
@@ -228,7 +228,7 @@ def test_publisher_rejects_freshness_claim_not_bound_to_every_hash(tmp_path: Pat
     report_file.write_text(json.dumps(report), encoding="utf-8")
 
     with pytest.raises(ValueError, match="hash-bound release evidence"):
-        publish_qualified_artifacts._verified_release(report_file)
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 @pytest.mark.parametrize(
@@ -245,7 +245,7 @@ def test_verification_rejects_tampered_evidence(tmp_path: Path, relative: str) -
     report_file, _ = _qualified_report(tmp_path)
     (tmp_path / relative).write_bytes(b"tampered")
     with pytest.raises(ValueError, match="does not match"):
-        publish_qualified_artifacts._verified_release(report_file)
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 def test_rehashed_sbom_tampering_still_fails_structural_validation(tmp_path: Path) -> None:
@@ -261,7 +261,7 @@ def test_rehashed_sbom_tampering_still_fails_structural_validation(tmp_path: Pat
     report_file.write_text(json.dumps(report), encoding="utf-8")
 
     with pytest.raises(ValueError, match=r"not bound to the qualified uv\.lock"):
-        publish_qualified_artifacts._verified_release(report_file)
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 def test_rehashed_provenance_tampering_still_fails_subject_binding(tmp_path: Path) -> None:
@@ -277,7 +277,7 @@ def test_rehashed_provenance_tampering_still_fails_subject_binding(tmp_path: Pat
     report_file.write_text(json.dumps(report), encoding="utf-8")
 
     with pytest.raises(ValueError, match="subjects do not match"):
-        publish_qualified_artifacts._verified_release(report_file)
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 def test_declared_output_and_safe_environment_contracts_fail_closed(tmp_path: Path) -> None:
@@ -288,7 +288,7 @@ def test_declared_output_and_safe_environment_contracts_fail_closed(tmp_path: Pa
     report["stages"][0]["environment"]["TOKEN"] = "secret"
     report_file.write_text(json.dumps(report), encoding="utf-8")
     with pytest.raises(ValueError, match="unsafe environment"):
-        publish_qualified_artifacts._verified_release(report_file)
+        publish_qualified_artifacts.verify_release(report_file)
 
     report_file, _ = _qualified_report(tmp_path / "second")
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -302,7 +302,7 @@ def test_declared_output_and_safe_environment_contracts_fail_closed(tmp_path: Pa
     report["evidence"]["provenance"] = _record(provenance)
     report_file.write_text(json.dumps(report), encoding="utf-8")
     with pytest.raises(ValueError, match="does not declare the required evidence"):
-        publish_qualified_artifacts._verified_release(report_file)
+        publish_qualified_artifacts.verify_release(report_file)
 
 
 def test_publish_requires_a_structured_attestation(
@@ -377,7 +377,7 @@ def test_publication_rechecks_bytes_after_attestation(
 
     monkeypatch.setattr(
         publish_qualified_artifacts,
-        "_verify_attestation",
+        "verify_attestation",
         mutate_after_verification,
     )
     monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", forbidden_run)
@@ -400,19 +400,19 @@ def test_attestation_must_remain_bound_and_independent(tmp_path: Path) -> None:
 
     report_file, _ = _qualified_report(tmp_path)
     path = _approved_attestation(report_file, tmp_path / "approval.json")
-    release = publish_qualified_artifacts._verified_release(report_file)
+    release = publish_qualified_artifacts.verify_release(report_file)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["qualification"]["report_sha256"] = "0" * 64
     path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="exact qualified release"):
-        publish_qualified_artifacts._verify_attestation(path, release, None)
+        publish_qualified_artifacts.verify_attestation(path, release, None)
 
     path = _approved_attestation(report_file, path)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["publication_owner"]["owner"] = payload["independent_review"]["reviewer"]
     path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="distinct identities"):
-        publish_qualified_artifacts._verify_attestation(path, release, None)
+        publish_qualified_artifacts.verify_attestation(path, release, None)
 
 
 def test_attestation_approvals_must_follow_qualification(tmp_path: Path) -> None:
@@ -420,13 +420,13 @@ def test_attestation_approvals_must_follow_qualification(tmp_path: Path) -> None
 
     report_file, _ = _qualified_report(tmp_path)
     path = _approved_attestation(report_file, tmp_path / "approval.json")
-    release = publish_qualified_artifacts._verified_release(report_file)
+    release = publish_qualified_artifacts.verify_release(report_file)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["independent_review"]["reviewed_at"] = release.report["finished_at"]
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match="later than technical qualification"):
-        publish_qualified_artifacts._verify_attestation(path, release, None)
+        publish_qualified_artifacts.verify_attestation(path, release, None)
 
 
 def test_template_is_bound_but_cannot_authorize_publication(tmp_path: Path) -> None:

@@ -196,7 +196,7 @@ def _measure_case(
     }
 
 
-def _summarize_probe(name: str, cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def summarize_probe(name: str, cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Qualify paired cases against scaling, memory, wall, and evidence policy."""
 
     budget = _PROBE_BUDGETS[name]
@@ -325,7 +325,7 @@ def _measure_probe(
     """Measure and summarize the small and large cases of one probe."""
 
     measured = [_measure_case(name, label, function) for label, function in cases]
-    return _summarize_probe(name, measured)
+    return summarize_probe(name, measured)
 
 
 def _probes() -> list[dict[str, Any]]:

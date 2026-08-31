@@ -31,7 +31,7 @@ ATTESTATION_SCHEMA = "https://designopt.dev/release-attestation/v1"
 
 
 @dataclass(frozen=True)
-class _VerifiedRelease:
+class VerifiedRelease:
     """Exact qualified release inputs accepted at the publication boundary."""
 
     report: Mapping[str, Any]
@@ -285,7 +285,7 @@ def _verify_provenance(
         raise ValueError("provenance run details do not match qualification")
 
 
-def _verified_release(report_file: Path) -> _VerifiedRelease:
+def verify_release(report_file: Path) -> VerifiedRelease:
     """Validate complete retained technical qualification evidence, fail closed."""
 
     report_path = report_file.resolve(strict=True)
@@ -396,7 +396,7 @@ def _verified_release(report_file: Path) -> _VerifiedRelease:
         raise ValueError("fresh evidence paths do not match the hash-bound release evidence")
     _verify_sbom(sbom_path, lock_digest)
     _verify_provenance(provenance_path, report, stages, artifact_digests)
-    return _VerifiedRelease(
+    return VerifiedRelease(
         report=report,
         report_path=report_path,
         report_sha256=_sha256(report_path),
@@ -410,13 +410,13 @@ def _verified_release(report_file: Path) -> _VerifiedRelease:
     )
 
 
-def _verified_artifacts(report_file: Path) -> tuple[Path, ...]:
+def verified_artifacts(report_file: Path) -> tuple[Path, ...]:
     """Return exact archives after complete fail-closed validation."""
 
-    return _verified_release(report_file).artifacts
+    return verify_release(report_file).artifacts
 
 
-def _attestation_template(release: _VerifiedRelease) -> dict[str, object]:
+def attestation_template(release: VerifiedRelease) -> dict[str, object]:
     """Return a structured template bound to exact verified release bytes."""
 
     environment = _object(release.report["environment"], "environment")
@@ -446,7 +446,7 @@ def _attestation_template(release: _VerifiedRelease) -> dict[str, object]:
     }
 
 
-def _verify_attestation(path: Path, release: _VerifiedRelease, publish_url: str | None) -> None:
+def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | None) -> None:
     """Require independent review and separate publication-owner approval."""
 
     payload = _object(
@@ -455,7 +455,7 @@ def _verify_attestation(path: Path, release: _VerifiedRelease, publish_url: str 
     )
     if payload.get("schema") != ATTESTATION_SCHEMA:
         raise ValueError("attestation uses an unsupported schema")
-    if payload.get("qualification") != _attestation_template(release)["qualification"]:
+    if payload.get("qualification") != attestation_template(release)["qualification"]:
         raise ValueError("attestation is not bound to the exact qualified release")
     review = _object(payload.get("independent_review"), "independent_review")
     owner = _object(payload.get("publication_owner"), "publication_owner")
@@ -500,18 +500,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Artifact verification failed: --publish-url requires --publish", file=sys.stderr)
         return 2
     try:
-        release = _verified_release(options.report)
+        release = verify_release(options.report)
         if options.write_attestation_template is not None:
             template_path = options.write_attestation_template.resolve()
             template_path.parent.mkdir(parents=True, exist_ok=True)
             template_path.write_text(
-                json.dumps(_attestation_template(release), indent=2) + "\n",
+                json.dumps(attestation_template(release), indent=2) + "\n",
                 encoding="utf-8",
             )
         if options.publish:
             if options.attestation is None:
                 raise ValueError("--publish requires --attestation")
-            _verify_attestation(options.attestation, release, options.publish_url)
+            verify_attestation(options.attestation, release, options.publish_url)
     except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError) as error:
         print(f"Artifact verification failed: {error}", file=sys.stderr)
         return 2

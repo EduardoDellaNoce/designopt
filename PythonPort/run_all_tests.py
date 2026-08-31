@@ -234,7 +234,7 @@ def _branch_coverage_percent(coverage_json_file: Path) -> float | None:
     return 100.0 * float(totals.get("covered_branches", 0)) / num_branches
 
 
-def _module_coverage_errors(coverage_json_file: Path) -> list[str]:
+def module_coverage_errors(coverage_json_file: Path) -> list[str]:
     """Return missing or regressed risk-module line-coverage diagnostics."""
 
     policy = _module_line_fail_under()
@@ -307,7 +307,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 1
-            module_errors = _module_coverage_errors(coverage_json)
+            module_errors = module_coverage_errors(coverage_json)
             if module_errors:
                 for error in module_errors:
                     print(f"FAIL {error}", file=sys.stderr)
