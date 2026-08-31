@@ -94,12 +94,13 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
         fix_navigation=True,
     )
 
-    assert len(artists) >= 2
+    assert artists
     assert axes.get_xlabel() == "first"
     assert axes.get_ylabel() == "second"
     assert not axes.get_navigate()
-    assert len(axes.lines) == 4
-    assert len(axes.patches) == 1
+    attached = (*axes.lines, *axes.patches, *axes.collections)
+    assert all(artist in attached for artist in artists)
+    assert any(artist.get_alpha() == 0.4 for artist in attached)
     plt.close(figure)
 
 

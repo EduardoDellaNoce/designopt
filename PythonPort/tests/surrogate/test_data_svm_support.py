@@ -12,8 +12,6 @@ from collections.abc import Iterable, Sequence
 from types import ModuleType
 from unittest.mock import patch
 
-import matplotlib
-
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.collections import Collection
@@ -237,7 +235,10 @@ class ClassifierPlotTests(unittest.TestCase):
             labels,
             support_vectors=samples_2d[[2]],
         )
-        self.assertEqual(len(artists_2d), 3)
+        plotted_2d = np.concatenate(
+            [np.asarray(artist.get_xdata(), dtype=float) for artist in artists_2d]
+        )
+        assert_allclose(np.sort(plotted_2d), [0.0, 0.4, 0.4, 1.0])
 
         samples_3d = np.column_stack((samples_2d, [0.0, 1.0, 0.5]))
         figure = plt.figure()
@@ -249,7 +250,10 @@ class ClassifierPlotTests(unittest.TestCase):
             labels,
             support_vectors=samples_3d[[2]],
         )
-        self.assertEqual(len(artists_3d), 3)
+        plotted_3d = np.concatenate(
+            [np.asarray(artist.get_data_3d()[0], dtype=float) for artist in artists_3d]
+        )
+        assert_allclose(np.sort(plotted_3d), [0.0, 0.4, 0.4, 1.0])
 
     def test_training_plot_option_precedence_and_support_coordinates(self) -> None:
         """Per-series styles override overall styles without moving support vectors."""

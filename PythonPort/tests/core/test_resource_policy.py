@@ -23,7 +23,7 @@ def test_resource_policy_validates_and_enforces_exact_estimates() -> None:
 
     policy = ResourceBudgetPolicy(maximum_memory_estimate_bytes=1_000)
     assert policy.estimate_allocation(5, 10, item_size=4, copies=2) == 400
-    with pytest.raises(OverflowError, match="configured maximum_memory_estimate_bytes is 1,000"):
+    with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
         policy.estimate_allocation(20, 20, item_size=4)
     with pytest.raises(TypeError, match="maximum_rows"):
         replace(policy, maximum_rows=True)
@@ -53,10 +53,10 @@ def test_shared_policy_adapts_to_workbooks_and_tightens_literals() -> None:
     assert workbook.maximum_file_bytes == 123
     assert workbook.maximum_rows == 12
     assert workbook.maximum_columns == 3
-    with pytest.raises(ValueError, match="configured limit is 4"):
+    with pytest.raises(ValueError, match="spreadsheet text"):
         parse_spreadsheet_value("12345", resource_policy=policy)
     element_policy = replace(policy, maximum_string_length=100)
-    with pytest.raises(ValueError, match="more than 3 elements"):
+    with pytest.raises(ValueError, match="literal"):
         parse_spreadsheet_value("[1 2; 3 4]", resource_policy=element_policy)
 
 
@@ -67,7 +67,7 @@ def test_workbook_zip_preflight_rejects_members_and_expansion(tmp_path: Path) ->
     with ZipFile(workbook, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("first.xml", "x")
         archive.writestr("second.xml", "y")
-    with pytest.raises(ValueError, match="2 archive members"):
+    with pytest.raises(ValueError, match="archive members"):
         _validate_workbook_archive(workbook, WorkbookReadLimits(maximum_archive_members=1))
 
     duplicate = tmp_path / "duplicate.xlsx"

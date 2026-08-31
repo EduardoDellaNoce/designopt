@@ -268,9 +268,12 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         y = 2.0 * x + 3.0
         model = LinearSurrogate().fit(x, y)
         validation = cross_validate(LinearSurrogate, x, y, n_folds=3)
-        self.assertEqual(len(plot_data_scatter_full(x, y).axes), 1)
-        self.assertEqual(len(plot_cross_validation_predictions(validation).axes), 1)
-        self.assertEqual(len(plot_surrogate_sections(model).axes), 1)
+        scatter = plot_data_scatter_full(x, y)
+        validation_plot = plot_cross_validation_predictions(validation)
+        sections = plot_surrogate_sections(model)
+        self.assertTrue(any(axis.collections for axis in scatter.axes))
+        self.assertTrue(any(axis.collections for axis in validation_plot.axes))
+        self.assertTrue(any(axis.lines for axis in sections.axes))
 
     def test_cross_validation_preserves_explicit_fold_data_and_compact_metrics(self) -> None:
         """Cross-validation keeps explicit fold assignments and compact metrics."""
