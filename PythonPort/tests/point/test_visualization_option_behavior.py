@@ -257,7 +257,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
                 ["iteration_00.png", "iteration_02.png"],
             )
             np.testing.assert_allclose(figure.get_size_inches(), [6.0, 4.0])
-            controller.figure.canvas.draw()
+            self.assertIn("<script", controller.animation.to_jshtml())
 
     def test_population_progress_uses_all_ordered_pairs_and_style_overrides(self) -> None:
         """Three variables produce six current/next-population projections."""
