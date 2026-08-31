@@ -8,9 +8,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import run_security_checks
 
 
+@pytest.mark.repository_policy
 def test_security_runner_is_inside_its_own_policy_boundary() -> None:
     """The local substitute cannot exempt its own implementation from review."""
 

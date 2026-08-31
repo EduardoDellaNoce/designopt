@@ -11,6 +11,8 @@ import sys
 
 import pytest
 
+pytestmark = pytest.mark.slow
+
 _CORE_FACADES = (
     "designopt.core",
     "designopt.core.arrays",
