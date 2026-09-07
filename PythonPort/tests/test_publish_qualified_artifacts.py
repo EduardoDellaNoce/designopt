@@ -55,12 +55,13 @@ def _qualified_report(
     started = datetime(2026, 8, 23, tzinfo=UTC)
     finished = started + timedelta(minutes=1)
     stages: list[run_pre_release_checks.StageResult] = []
-    for index, stage_id in enumerate(run_pre_release_checks.REQUIRED_STAGE_IDS):
+    for index, definition in enumerate(run_pre_release_checks.stage_commands(root)):
+        stage_id = definition.stage_id
         log = log_root / f"{stage_id}.log"
         log.write_text(f"{stage_id} passed\n", encoding="utf-8")
         declared_outputs = (
             f"logs/{stage_id}.log",
-            *run_pre_release_checks.REQUIRED_STAGE_PRIMARY_OUTPUTS[stage_id],
+            *definition.declared_outputs,
         )
         for declared in declared_outputs:
             if declared.startswith("logs/") or any(character in declared for character in "*?["):
@@ -101,6 +102,12 @@ def _qualified_report(
             mode=run_pre_release_checks.RELEASE_QUALIFICATION_MODE,
             stages=stages,
             evidence_baseline=evidence_baseline,
+            initial_source={
+                **repository,
+                "uv_lock_sha256": hashlib.sha256(
+                    (run_pre_release_checks.PYTHON_ROOT / "uv.lock").read_bytes()
+                ).hexdigest(),
+            },
         )
     return report_file, tuple(artifacts)
 

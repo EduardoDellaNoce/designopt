@@ -230,9 +230,7 @@ def test_apply_changes_validates_candidate_lock_before_committing(
 
     assert {tuple(command[1:]) for command in commands} == {("lock",), ("lock", "--check")}
     assert b"1.3.0.dev0" in (tmp_path / "uv.lock").read_bytes()
-    assert 'version = "1.3.0.dev0"' in (tmp_path / "pyproject.toml").read_text(
-        encoding="utf-8"
-    )
+    assert 'version = "1.3.0.dev0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_release_preparation_rolls_back_injected_commit_failure(

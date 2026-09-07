@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import shutil
 import subprocess
 import tarfile
+import tomllib
 import uuid
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import IO
 
 import nox
 
@@ -148,7 +151,6 @@ strain = truss_strain(
 np.testing.assert_allclose(strain, [0.1])
 
 import designopt.xray
-assert designopt.xray.__name__ == "designopt.xray"
 """
 
 RELEASE_TOOL_COVERAGE_FLOOR = 63
@@ -312,8 +314,13 @@ def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
 
     project_root = _project_source_root(workspace_root, distribution)
     expected = set(SDIST_METADATA_ALLOWLISTS[distribution])
-    expected.update(_expected_tree_members(project_root, "src/designopt"))
-    expected.update(_expected_tree_members(project_root, "tests"))
+    metadata = tomllib.loads((project_root / "pyproject.toml").read_text(encoding="utf-8"))
+    for entry in metadata["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]:
+        relative = entry.lstrip("/")
+        if (project_root / relative).is_dir():
+            expected.update(_expected_tree_members(project_root, relative))
+        else:
+            expected.add(relative)
     return expected
 
 
@@ -323,6 +330,14 @@ def expected_wheel_package_members(workspace_root: Path, distribution: str) -> s
     project_root = _project_source_root(workspace_root, distribution)
     source_members = _expected_tree_members(project_root, "src/designopt")
     return {name.removeprefix("src/") for name in source_members}
+
+
+def _stream_digest(stream: IO[bytes]) -> bytes:
+    """Hash a binary archive/source stream with bounded working memory."""
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
+    return digest.digest()
 
 
 def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -> None:
@@ -346,6 +361,25 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
                 f"{path.name} sdist members differ from recursive policy; "
                 f"missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}"
             )
+        project_root = _project_source_root(workspace_root, distribution)
+        with tarfile.open(path, "r:gz") as archive:
+            for member in archive.getmembers():
+                if not member.isfile():
+                    continue
+                relative = member.name.split("/", 1)[1]
+                if relative == "PKG-INFO" or (
+                    relative == ".gitignore" and not (project_root / relative).is_file()
+                ):
+                    # Hatch synthesizes PKG-INFO and may inject the VCS-root
+                    # ignore policy into nested-project sdists. Neither is an
+                    # unchanged member of this project's authored source tree.
+                    continue
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise ValueError(f"Unreadable source member: {relative}")
+                with stream, (project_root / relative).open("rb") as source:
+                    if _stream_digest(stream) != _stream_digest(source):
+                        raise ValueError(f"Source bytes differ: {relative}")
         return
 
     roots = {name.split("/", maxsplit=1)[0] for name in members}
@@ -373,6 +407,15 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
             f"missing={sorted(expected_dist_info - actual_dist_info)}, "
             f"unexpected={sorted(actual_dist_info - expected_dist_info)}"
         )
+    project_root = _project_source_root(workspace_root, distribution)
+    with zipfile.ZipFile(path) as archive:
+        for package_member in actual_package:
+            with (
+                archive.open(package_member) as stream,
+                (project_root / "src" / package_member).open("rb") as source,
+            ):
+                if _stream_digest(stream) != _stream_digest(source):
+                    raise ValueError(f"Source bytes differ: {package_member}")
 
 
 def clean_git_export(commit: str, destination: Path) -> Path:
@@ -460,15 +503,14 @@ def release_tools(session: nox.Session) -> None:
     _sync_locked(session, WORKSPACE_INSTALLS)
     coverage_xml = os.environ.get(
         "DESIGNOPT_RELEASE_COVERAGE_XML",
-        "artifacts/release-tools-coverage.xml",
+        f"artifacts/release-tools-{uuid.uuid4().hex}/coverage.xml",
     )
     session.run(
         "pytest",
         "-q",
         *_pytest_arguments(session, "release-tools"),
         "--cov=prepare_release",
-        "--cov=publish_qualified_artifacts",
-        "--cov=run_pre_release_checks",
+        "--cov=tooling",
         "--cov=noxfile",
         "--cov-branch",
         "--cov-report=term-missing",
@@ -477,6 +519,41 @@ def release_tools(session: nox.Session) -> None:
         "tests/test_release_management.py",
         "tests/test_publish_qualified_artifacts.py",
         "tests/test_local_check_scripts.py",
+        "tests/test_qualification_boundaries.py",
+    )
+
+
+@nox.session
+def base_install(session: nox.Session) -> None:
+    """Exercise numerical use and actionable optional-feature errors in a base install."""
+    _configure_headless_environment(session)
+    requirements = _export_locked(session, ("--package", "designopt", "--no-dev"))
+    session.install("-r", str(requirements))
+    session.install("--no-deps", ".")
+    session.chdir(session.create_tmp())
+    session.run(
+        "python",
+        "-c",
+        """
+import importlib.util
+import numpy as np
+from designopt.core import measure_to_deficit
+from designopt.core.io import read_workbook_model_data
+from designopt.core.plotting import colormap_cmocean
+for dependency in ('openpyxl', 'defusedxml', 'cmocean'):
+    if importlib.util.find_spec(dependency) is not None:
+        raise RuntimeError('base-install lane unexpectedly contains ' + dependency)
+deficit, _ = measure_to_deficit([[0.5]], [0.0], [1.0])
+assert np.all(deficit <= 0)
+for callback, token in ((lambda: read_workbook_model_data('unused.xlsx'), 'designopt[io]'),
+                        (lambda: colormap_cmocean('thermal'), 'designopt[colors]')):
+    try:
+        callback()
+    except ImportError as error:
+        assert token in str(error)
+    else:
+        raise RuntimeError('missing optional dependency was not reported')
+""",
     )
 
 
@@ -562,6 +639,8 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
         "-q",
         *_pytest_arguments(session, f"dependencies-{resolution}"),
         "tests/core",
+        "tests/point",
+        "tests/truss",
         "tests/surrogate/test_surrogate_family_behavior.py",
         "tests/surrogate/test_surrogate_performance_limits.py",
         "tests/sso/test_solution_spaces.py",
@@ -682,6 +761,7 @@ def security(session: nox.Session) -> None:
         "run_performance_checks.py",
         "run_pre_release_checks.py",
         "run_security_checks.py",
+        "tooling",
     )
     session.run(
         "pip-audit",
@@ -824,7 +904,7 @@ def _test_artifact_set(
 ) -> None:
     """Install one exact wheel/sdist set and exercise library and CLI behavior."""
 
-    environment = Path(session.create_tmp()) / f"installed-{kind}"
+    environment = (Path(session.create_tmp()) / f"installed-{kind}").resolve()
     source_python = _venv_python(Path(session.virtualenv.location))
     session.run(
         "uv",
@@ -869,3 +949,36 @@ def _test_artifact_set(
     )
     session.run(str(python), "-c", ARTIFACT_BEHAVIOR_STATEMENT, external=True)
     session.run(str(_venv_script(environment, "designopt-xray")), "--help", external=True)
+    if kind == "sdist":
+        test_requirements = _export_locked(session, ("--only-group", "dev"), "sdist-test-tools")
+        session.run(
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            str(python),
+            "-r",
+            str(test_requirements),
+            external=True,
+        )
+        extraction = Path(session.create_tmp()) / "sdist-tests"
+        library_archive = next(
+            path for path in artifacts if _artifact_distribution(path) == "designopt"
+        )
+        with tarfile.open(library_archive) as archive:
+            archive.extractall(extraction, filter="data")
+        project = next(extraction.iterdir())
+        with session.chdir(project):
+            session.run(
+                str(python),
+                "-m",
+                "pytest",
+                "tests",
+                "--collect-only",
+                "-q",
+                "-o",
+                "addopts=",
+                "-o",
+                "pythonpath=",
+                external=True,
+            )

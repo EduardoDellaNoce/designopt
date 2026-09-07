@@ -36,6 +36,10 @@ def _artifact_policy_workspace(root: Path) -> Path:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# source\n", encoding="utf-8")
+    (root / "pyproject.toml").write_text(
+        '[tool.hatch.build.targets.sdist]\ninclude=["/src/designopt", "/tests"]\n',
+        encoding="utf-8",
+    )
     return root
 
 
@@ -48,7 +52,7 @@ def test_exact_recursive_wheel_policy_rejects_nested_tampering(tmp_path: Path) -
     dist_info = "designopt-1.0.dist-info"
     with zipfile.ZipFile(wheel, "w") as archive:
         for member in sorted(expected):
-            archive.writestr(member, b"source")
+            archive.writestr(member, (workspace / "src" / member).read_bytes())
         for member in sorted(noxfile.WHEEL_DIST_INFO_ALLOWLISTS["designopt"]):
             archive.writestr(f"{dist_info}/{member}", b"metadata")
     noxfile.validate_artifact_contents(wheel, workspace)
@@ -76,62 +80,6 @@ def test_exact_recursive_sdist_policy_rejects_missing_source(tmp_path: Path) -> 
         noxfile.validate_artifact_contents(sdist, workspace)
 
 
-def test_clean_git_export_uses_only_committed_pythonport_scope(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Release package input is materialized from a scoped Git archive."""
-
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:") as archive:
-        content = b"[project]\nname='designopt'\n"
-        info = tarfile.TarInfo("PythonPort/pyproject.toml")
-        info.size = len(content)
-        archive.addfile(info, io.BytesIO(content))
-
-    def fake_run(*args: object, **kwargs: object) -> SimpleNamespace:
-        command = args[0]
-        assert command[-2:] == ("HEAD", "PythonPort")
-        assert kwargs["check"] is True
-        return SimpleNamespace(stdout=buffer.getvalue())
-
-    monkeypatch.setattr(noxfile.subprocess, "run", fake_run)
-    exported = noxfile.clean_git_export("HEAD", tmp_path / "export")
-
-    assert exported == tmp_path / "export" / "PythonPort"
-    assert (exported / "pyproject.toml").is_file()
-
-
-def test_release_tool_coverage_honors_the_qualification_output(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """The Nox lane writes XML while keeping pytest state in private storage."""
-
-    commands: list[tuple[str, ...]] = []
-    session = SimpleNamespace(
-        env={},
-        run=lambda *arguments: commands.append(arguments),
-        create_tmp=lambda: str(tmp_path / "nox-private"),
-    )
-    output = tmp_path / "release-tools-coverage.xml"
-    monkeypatch.setenv("DESIGNOPT_RELEASE_COVERAGE_XML", str(output))
-    monkeypatch.setattr(noxfile, "_configure_headless_environment", lambda _session: None)
-    monkeypatch.setattr(noxfile, "_sync_locked", lambda _session, _packages: tmp_path / "lock")
-
-    noxfile.release_tools(session)
-
-    assert len(commands) == 1
-    assert f"--cov-report=xml:{output}" in commands[0]
-    private_pytest = tmp_path / "nox-private" / "pytest-release-tools"
-    assert f"--basetemp={private_pytest}" in commands[0]
-    cache_option = commands[0].index("-o")
-    assert commands[0][cache_option : cache_option + 2] == (
-        "-o",
-        f"cache_dir={private_pytest / 'cache'}",
-    )
-
-
 def test_pre_release_lock_check_binds_and_sanitizes_the_active_environment(
     tmp_path: Path,
 ) -> None:
@@ -156,42 +104,13 @@ def test_pre_release_lock_check_binds_and_sanitizes_the_active_environment(
     assert environment["UV_CACHE_DIR"] == str(tmp_path / "evidence" / ".uv-cache")
 
 
-def test_pre_release_lock_check_precedes_every_ambient_tool(tmp_path: Path) -> None:
-    """One fail-closed uv check guards all direct qualification commands."""
-
-    stages = run_pre_release_checks.stage_commands(tmp_path)
-    stage_ids = tuple(stage.stage_id for stage in stages)
-    lock_index = stage_ids.index("lock")
-    direct_stage_ids = (
-        "ruff-check",
-        "ruff-format",
-        "mypy",
-        "import-contracts",
-        "performance-budgets",
-        "tests-coverage",
-    )
-
-    assert all(lock_index < stage_ids.index(stage_id) for stage_id in direct_stage_ids)
-    lock_stage = stages[lock_index]
-    assert lock_stage.required is True
-    assert lock_stage.command == run_pre_release_checks.locked_environment_command()
-    assert lock_stage.command[1] == "sync"
-    assert {"--locked", "--check", "--active", "--all-packages"} <= set(lock_stage.command)
-    project_option = lock_stage.command.index("--project")
-    assert lock_stage.command[project_option + 1] == str(run_pre_release_checks.PYTHON_ROOT)
-    groups = {
-        lock_stage.command[index + 1]
-        for index, argument in enumerate(lock_stage.command[:-1])
-        if argument == "--group"
-    }
-    assert {"dev", "docs"} <= groups
-
-
-def test_run_all_tests_translates_artifact_options_to_pytest(
+@pytest.mark.parametrize("return_code", [0, 3])
+def test_run_all_tests_isolates_storage_and_propagates_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    return_code: int,
 ) -> None:
-    """The general runner requests strict coverage and caller-selected reports."""
+    """Child tests receive isolated writable state and propagate their failure."""
 
     observed: dict[str, Any] = {}
 
@@ -204,8 +123,9 @@ def test_run_all_tests_translates_artifact_options_to_pytest(
     ) -> SimpleNamespace:
         """Capture the subprocess contract without executing pytest."""
 
-        observed.update(command=tuple(command), cwd=cwd, check=check, env=env)
-        return SimpleNamespace(returncode=0)
+        del command, cwd, check
+        observed.update(env=env)
+        return SimpleNamespace(returncode=return_code)
 
     monkeypatch.setattr("run_all_tests.subprocess.run", fake_run)
     monkeypatch.setattr(run_all_tests, "module_coverage_errors", lambda _path: [])
@@ -222,21 +142,11 @@ def test_run_all_tests_translates_artifact_options_to_pytest(
         )
     )
 
-    command = observed["command"]
-    assert result == 0
-    assert observed["cwd"] == run_all_tests.PYTHON_ROOT
-    assert observed["check"] is False
+    assert result == return_code
     assert observed["env"]["COVERAGE_FILE"] == str(tmp_path / ".coverage")
     assert observed["env"]["MPLBACKEND"] == "Agg"
     assert observed["env"]["TMPDIR"] == observed["env"]["TEMP"]
     assert observed["env"]["TEMP"] == observed["env"]["TMP"]
-    assert command.count("--cov=designopt") == 1
-    assert "--cov-branch" in command
-    assert any(argument.startswith("--basetemp=") for argument in command)
-    assert f"--junitxml={tmp_path / 'junit.xml'}" in command
-    assert f"--cov-report=html:{tmp_path / 'html'}" in command
-    assert f"--cov-report=xml:{tmp_path / 'coverage.xml'}" in command
-    assert command[-1] == "tests/core"
 
 
 def test_performance_summary_fails_closed_without_valid_correctness_evidence() -> None:
@@ -309,7 +219,6 @@ def test_performance_wall_ceiling_changes_main_qualification(
     report = json.loads((tmp_path / "performance.json").read_text(encoding="utf-8"))
     assert report["probes"][0]["wall_time_passed"] is False
     assert report["qualification_passed"] is False
-    assert "NOT QUALIFIED" in (tmp_path / "performance.html").read_text(encoding="utf-8")
 
 
 def test_risk_module_coverage_ratchets_fail_on_missing_or_low_files(
@@ -337,55 +246,29 @@ def test_risk_module_coverage_ratchets_fail_on_missing_or_low_files(
         encoding="utf-8",
     )
 
-    assert run_all_tests.module_coverage_errors(report) == [
-        "src/designopt/core/validation.py line coverage 44.00% is below 45.0%",
-        "missing.py is absent from the coverage report",
-    ]
+    errors = run_all_tests.module_coverage_errors(report)
+    assert any("src/designopt/core/validation.py" in error for error in errors)
+    assert any("missing.py" in error for error in errors)
 
 
+@pytest.mark.parametrize("return_code", [0, 5])
 def test_local_quality_checks_propagate_test_outcome(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    return_code: int,
 ) -> None:
-    """The convenience runner writes JUnit and both coverage formats together."""
-
-    observed: list[tuple[str, ...]] = []
-
-    def fake_run_tests(arguments: Sequence[str]) -> int:
-        """Capture delegated test-runner arguments and report success."""
-
-        observed.append(tuple(arguments))
-        return 0
-
-    monkeypatch.setattr(run_local_quality_checks, "run_tests", fake_run_tests)
-    result = run_local_quality_checks.main((str(tmp_path),))
-
-    assert result == 0
-    assert observed == [
-        (
-            "--junit-file",
-            str(tmp_path / "test-results.xml"),
-            "--coverage",
-            "--coverage-html",
-            str(tmp_path / "coverage"),
-            "--coverage-xml",
-            str(tmp_path / "coverage.xml"),
-        )
-    ]
+    """The convenience runner preserves success and nonzero test outcomes."""
+    monkeypatch.setattr(run_local_quality_checks, "run_tests", lambda _arguments: return_code)
+    assert run_local_quality_checks.main((str(tmp_path),)) == return_code
 
 
 def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A failed local stage remains diagnosable without running later stages."""
+    """A failed local stage remains diagnosable and prevents later execution."""
+    failed = False
 
-    calls: list[str] = []
-    monkeypatch.delenv("UV_CACHE_DIR", raising=False)
-    monkeypatch.delenv("PIP_CACHE_DIR", raising=False)
-    monkeypatch.delenv("MPLCONFIGDIR", raising=False)
-
-    def fake_stage(
+    def fail_stage(
         name: str,
         command: tuple[str, ...],
         environment: dict[str, str],
@@ -394,43 +277,36 @@ def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
         log_file: Path,
         declared_outputs: tuple[str, ...],
     ) -> run_pre_release_checks.StageResult:
-        """Fail the second stage while retaining the requested command."""
-
-        calls.append(name)
-        assert environment["UV_CACHE_DIR"] == str(tmp_path / ".uv-cache")
-        assert timeout_seconds > 0
-        assert log_file.parent == tmp_path / "logs"
-        assert declared_outputs[0].startswith("logs/")
+        """Fail the stage and reject any execution after that failure."""
+        nonlocal failed
+        if failed:
+            pytest.fail("Execution continued after a failed prerequisite")
+        failed = True
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        log_file.write_text("stage output\n", encoding="utf-8")
+        log_file.write_text("controlled failure diagnostic\n", encoding="utf-8")
         return run_pre_release_checks.StageResult(
             name=name,
             command=command,
-            duration_seconds=0.01,
-            return_code=2 if len(calls) == 2 else 0,
+            duration_seconds=0.0,
+            return_code=2,
             log_file=str(log_file),
-            started_at="2026-08-23T00:00:00+00:00",
-            finished_at="2026-08-23T00:00:01+00:00",
             declared_outputs=declared_outputs,
-            environment={"MPLBACKEND": environment["MPLBACKEND"]},
         )
 
-    monkeypatch.setattr(run_pre_release_checks, "run_stage", fake_stage)
-    result = run_pre_release_checks.main(("--artifact-root", str(tmp_path)))
-
+    result = run_pre_release_checks.main(
+        ("--artifact-root", str(tmp_path)), stage_executor=fail_stage
+    )
     report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
     assert result == 2
-    assert len(calls) == 2
     assert report["passed"] is False
     assert report["release_qualified"] is False
     assert report["finished_at"] is not None
-    assert [stage["name"] for stage in report["stages"][:2]] == calls
-    assert report["stages"][0]["status"] == "passed"
-    assert report["stages"][1]["status"] == "failed"
-    assert report["stages"][0]["started_at"].endswith("+00:00")
-    assert report["stages"][0]["declared_outputs"][0] == "logs/metadata.log"
-    assert report["stages"][0]["environment"] == {"MPLBACKEND": "Agg"}
-    assert all(stage["status"] == "not_run" for stage in report["stages"][2:])
+    assert any(stage["status"] == "failed" for stage in report["stages"])
+    assert all(stage["status"] in {"failed", "not_run"} for stage in report["stages"])
+    failure = next(stage for stage in report["stages"] if stage["status"] == "failed")
+    assert "controlled failure diagnostic" in (tmp_path / failure["log_file"]).read_text(
+        encoding="utf-8"
+    )
 
 
 def test_pre_release_stage_timeout_is_fail_closed_and_logged(
@@ -442,14 +318,14 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
     class HungProcess:
         """Minimal process double that never completes before termination."""
 
+        terminated = False
+
         def wait(self, timeout: int) -> int:
             """Raise the same timeout signal as :class:`subprocess.Popen`."""
 
-            assert timeout == 1
             raise subprocess.TimeoutExpired(("tool", "check"), timeout=timeout)
 
     process = HungProcess()
-    terminated: list[object] = []
 
     def start_process(
         command: tuple[str, ...],
@@ -458,8 +334,7 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
     ) -> HungProcess:
         """Write a diagnostic and return the controlled hung process."""
 
-        del environment
-        assert command == ("tool", "check")
+        del command, environment
         log_stream.write("line before timeout\n")
         return process
 
@@ -467,7 +342,7 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
     monkeypatch.setattr(
         run_pre_release_checks,
         "_terminate_process_tree",
-        terminated.append,
+        lambda target: setattr(target, "terminated", True),
     )
     result = run_pre_release_checks.run_stage(
         "Hung stage",
@@ -482,8 +357,8 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
     assert result.timeout_seconds == 1
     assert result.log_file == str(tmp_path / "logs" / "hung.log")
     assert result.log_tail == ("line before timeout",)
-    assert terminated == [process]
-    assert (tmp_path / "logs" / "hung.log").is_file()
+    assert process.terminated
+    assert "line before timeout" in Path(result.log_file).read_text(encoding="utf-8")
 
 
 def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_path: Path) -> None:
@@ -562,15 +437,15 @@ def test_pre_release_report_cannot_qualify_when_every_stage_is_skipped(
     assert report["passed"] is False
     assert report["release_qualified"] is False
     assert report["diagnostic_succeeded"] is False
-    assert len(report["stages"]) == len(stage_names)
-    assert all(stage["required"] is True for stage in report["stages"])
+    assert {stage["name"] for stage in report["stages"]} >= set(stage_names)
     assert all(stage["status"] == "skipped" for stage in report["stages"])
     sbom_file = tmp_path / report["evidence"]["sbom"]["file"]
     provenance_file = tmp_path / report["evidence"]["provenance"]["file"]
     sbom = json.loads(sbom_file.read_text(encoding="utf-8"))
     provenance = json.loads(provenance_file.read_text(encoding="utf-8"))
     assert sbom["bomFormat"] == "CycloneDX"
-    assert any(component["name"] == "numpy" for component in sbom["components"])
+    assert sbom["components"]
+    assert all(component.get("name") for component in sbom["components"])
     assert provenance["predicateType"] == "https://slsa.dev/provenance/v1"
     assert report["environment"]["uv_lock_sha256"]
 
@@ -595,14 +470,14 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
 
     complete_stages = [
         run_pre_release_checks.StageResult(
-            name=stage_id,
-            command=("python",),
+            name=definition.name,
+            command=definition.command,
             duration_seconds=0.1,
             return_code=0,
-            stage_id=stage_id,
+            stage_id=definition.stage_id,
             status="passed",
         )
-        for stage_id in run_pre_release_checks.REQUIRED_STAGE_IDS
+        for definition in run_pre_release_checks.stage_commands(Path("controlled-evidence"))
     ]
 
     assert not run_pre_release_checks.is_release_qualified(

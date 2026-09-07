@@ -57,7 +57,11 @@ packages = ["src/designopt"]
 [tool.hatch.build.targets.sdist]
 include = [
     "/src/designopt",
-    "/tests",
+    "/tests/core",
+    "/tests/point",
+    "/tests/surrogate",
+    "/tests/sso",
+    "/tests/truss",
     "/README.md",
     "/LICENSE-MIT", "/LICENSE-APACHE",
     "/NOTICE",
@@ -139,6 +143,7 @@ files = [
     "examples/*.py",
     "examples/tutorials/*.py",
     "noxfile.py",
+    "tooling",
     "prepare_release.py",
     "publish_qualified_artifacts.py",
     "run_all_tests.py",
@@ -184,7 +189,7 @@ line-ending = "lf"
 # violations on top of the existing selection and is enabled below. "D"
 # (pydocstyle) was evaluated too: with `convention = "numpy"` it raises 1463
 # findings across the workspace (docstring style is instead enforced, more
-# precisely, by policy/tests/test_project_quality.py), so it is left
+# through focused review and the static policy lane), so it is left
 # unselected rather than merged in as a mass unreviewed auto-fix.
 select = ["E", "F", "I", "B", "UP", "N", "W", "ANN", "SIM", "RUF"]
 

@@ -51,8 +51,9 @@ not behind a frozen dataclass annotation.
 Archive requests are relative, non-traversing paths resolved within an
 explicit search root. Symlink and junction resolution may not escape that
 root. A multi-file archive or release update is a unit of work: validate and
-stage the complete change, commit atomically, and restore byte-identical prior
-state after an injected failure. Collisions never overwrite silently.
+stage the complete change and restore byte-identical prior state after a handled
+failure. Replacements are atomic per file; release preparation requires exclusive
+invocation and does not promise crash-atomic multi-file updates. Collisions never overwrite silently.
 
 ### Public API and release boundary
 
@@ -127,3 +128,6 @@ public-contract redesign, or cross-package extraction. The resulting audit date,
 scope, deviations, and accepted budget changes belong in retained engineering
 evidence. A missed quarterly review blocks a public release until the review is
 completed; it does not silently extend the prior evidence window.
+
+The [release guide](releasing.md) is the normative qualification and publication
+policy. Attestation validates assertions and hashes, not authenticated identity.

@@ -1,0 +1,149 @@
+"""Behavioral regressions for source and environment qualification boundaries.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import noxfile
+import run_pre_release_checks as checks
+from tests.test_publish_qualified_artifacts import _qualified_report
+
+
+def test_qualification_does_not_inherit_test_selection(tmp_path: Path) -> None:
+    """An ambient selector cannot hide a failing controlled test from qualification."""
+    (tmp_path / "test_controlled.py").write_text(
+        "def test_selected(): pass\ndef test_required(): assert False\n", encoding="utf-8"
+    )
+    environment = checks.qualification_environment(tmp_path)
+    environment = checks.qualification_environment(
+        tmp_path, {**environment, "PYTEST_ADDOPTS": "-k selected"}
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:cacheprovider",
+            str(tmp_path / "test_controlled.py"),
+        ],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+
+
+def test_publisher_accepts_relocated_evidence(tmp_path: Path) -> None:
+    """Retained reports and their logs remain verifiable after moving the bundle."""
+    from publish_qualified_artifacts import verified_artifacts
+
+    report, artifacts = _qualified_report(tmp_path / "original")
+    shutil.copytree(report.parent, tmp_path / "relocated")
+    relocated = verified_artifacts(tmp_path / "relocated" / report.name)
+    assert {path.name for path in relocated} == {path.name for path in artifacts}
+
+
+def test_source_drift_cannot_qualify(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clean final commit cannot erase the identity captured at startup."""
+    report, _ = _qualified_report(tmp_path)
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    stages = [checks.StageResult(**stage) for stage in payload["stages"]]
+    monkeypatch.setattr(checks, "_repository_identity", lambda: {"commit": "new", "dirty": False})
+    checks.write_report(
+        report,
+        started_at=payload["started_at"],
+        finished_at=payload["finished_at"],
+        mode="release",
+        stages=stages,
+        evidence_baseline={},
+        initial_source=payload["environment"]["initial_source"],
+    )
+    changed = json.loads(report.read_text(encoding="utf-8"))
+    assert changed["release_qualified"] is False
+    assert changed["environment"]["initial_source"]["commit"] == "abc123"
+
+
+def test_wheel_source_bytes_must_match_export(tmp_path: Path) -> None:
+    """Matching member names cannot conceal changed implementation bytes."""
+    source = tmp_path / "src" / "designopt"
+    source.mkdir(parents=True)
+    (source / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
+    wheel = tmp_path / "designopt-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("designopt/__init__.py", "VALUE = 999\n")
+        for member in noxfile.WHEEL_DIST_INFO_ALLOWLISTS["designopt"]:
+            archive.writestr("designopt-1.0.dist-info/" + member, "metadata")
+    with pytest.raises(ValueError, match="Source bytes"):
+        noxfile.validate_artifact_contents(wheel, tmp_path)
+
+
+def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real composed graph accepts complete successful evidence from its executor."""
+    monkeypatch.setattr(
+        checks, "_repository_identity", lambda: {"commit": "controlled", "dirty": False}
+    )
+
+    def execute(
+        name: str,
+        command: tuple[str, ...],
+        environment: dict[str, str],
+        *,
+        timeout_seconds: int,
+        log_file: Path,
+        declared_outputs: tuple[str, ...] = (),
+    ) -> checks.StageResult:
+        """Retain controlled outputs while exercising the actual orchestration graph."""
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("Controlled stage completed.\n", encoding="utf-8")
+        for output in declared_outputs:
+            if "*" in output:
+                suffix = ".whl" if output.endswith("*.whl") else ".tar.gz"
+                for package in ("designopt", "designopt_xray"):
+                    path = tmp_path / "distributions" / (package + "-1.0" + suffix)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"controlled artifact bytes")
+            else:
+                path = tmp_path / output
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("controlled evidence", encoding="utf-8")
+        return checks.StageResult(
+            name=name,
+            command=command,
+            duration_seconds=0.0,
+            return_code=0,
+            log_file=str(log_file),
+            declared_outputs=declared_outputs,
+        )
+
+    assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=execute) == 0
+    report = json.loads((tmp_path / "pre-release-report.json").read_text(encoding="utf-8"))
+    assert report["release_qualified"] is True
+
+
+def test_completed_evidence_is_not_overwritten(tmp_path: Path) -> None:
+    """An attempted artifact-root reuse preserves the existing completed report bytes."""
+    report = tmp_path / "pre-release-report.json"
+    original = b'{"finished_at": "2026-09-07T00:00:00Z", "evidence": "retained"}'
+    report.write_bytes(original)
+    assert checks.main(["--artifact-root", str(tmp_path)]) == 2
+    assert report.read_bytes() == original

@@ -56,6 +56,10 @@ def _parser() -> argparse.ArgumentParser:
         help="Write a Cobertura coverage report to this path.",
     )
     parser.add_argument(
+        "--markers",
+        help="Explicit marker expression for a dedicated integration or diagnostic lane.",
+    )
+    parser.add_argument(
         "--fail-on-skips",
         action="store_true",
         help=(
@@ -93,6 +97,9 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
     """Build a headless subprocess environment rooted in one private temp tree."""
 
     environment = os.environ.copy()
+    if environment.get("DESIGNOPT_QUALIFICATION") == "1":
+        for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"):
+            environment.pop(key, None)
     environment["MPLBACKEND"] = "Agg"
     environment["MPLCONFIGDIR"] = str(base_temp / "matplotlib")
     environment["TMPDIR"] = str(base_temp)
@@ -165,6 +172,8 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
     ]
     if options.junit_file is not None or options.fail_on_skips:
         command.append(f"--junitxml={_junit_file(options, base_temp)}")
+    if options.markers is not None:
+        command.extend(("-o", "addopts=--strict-config --strict-markers", "-m", options.markers))
 
     if _coverage_requested(options):
         command.extend(

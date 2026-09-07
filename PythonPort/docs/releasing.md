@@ -198,9 +198,13 @@ Use `designopt-xray` as the first argument for an app release. The command:
    candidate before changing the checkout;
 5. changes only the selected distribution's version, cuts its dated notes, and
    updates `CITATION.cff` only when the library is selected;
-6. commits the already-validated metadata and lock bytes atomically, rolling
-   every touched file back byte-for-byte if a replacement fails; and
+6. replaces validated metadata and lock bytes atomically per file, rolling
+   touched files back byte-for-byte on handled replacement failures; and
 7. reports that it did not build, tag, push, or publish anything.
+
+Release preparation requires exclusive invocation. It is rollback-safe for
+handled failures, but is not a crash-atomic multi-file transaction: interruption
+or power loss can leave a partial update. Review the checkout before retrying.
 
 Development versions leave notes under `Unreleased`. `--date YYYY-MM-DD`
 overrides the release date. `--skip-lock` is accepted only with `--dry-run` and
@@ -230,13 +234,13 @@ plus the X-Ray CLI against clean installs of each exact artifact set. Every
 stage has a timeout and records start/end timestamps, its declared outputs, a
 small allowlist of non-secret environment fields, and its retained log. The
 performance stage writes JSON and HTML evidence. Its v4 policy fails closed
-unless every numerical probe supplies two increasing work sizes, deterministic
-operation counts, an acceptable time-scaling ratio, reference/tolerance checks,
+unless every numerical probe supplies two increasing work sizes, deterministic estimated
+work units, an acceptable time-scaling ratio, reference/tolerance checks,
 SHA-256 output checksums, and Python-memory plus wall-time measurements. The
 streaming family-enumeration probe additionally measures retained traced bytes
 after disposing its generator; no fixed materialization count is accepted as
 retention evidence. Large-case wall ceilings are calibrated from the measured
-small case and operation-count ratio, bounded by conservative absolute probe
+small case and estimated-work ratio, bounded by conservative absolute probe
 ceilings whose total retains headroom inside the 300-second stage timeout.
 The tested archives are retained under
 `artifacts/pre-release/distributions`, and their SHA-256 hashes are recorded in
@@ -299,7 +303,7 @@ nor template generation authorizes publication automatically.
 The local gate records platform/interpreter details, commit identity, dirty
 state, stage results, artifact hashes, and a lock-derived SBOM. It is the
 auditable substitute for the Python workspace's intentionally absent hosted
-CI job. The repository-level GitLab pipeline has no Python stage; it
+CI job. Both language implementations use their dedicated local QA runners; the Python gate
 does not qualify or publish the Python distributions, and the local Python
 gate cannot enforce branch protection by itself. A release reviewer must reject
 dirty-source reports, diagnostic reports, missing/failed/skipped stages, and
@@ -329,3 +333,32 @@ Registry ownership and the repository's broader publication boundary remain
 release-owner decisions. Technical qualification does not authorize publishing
 unreviewed repository content. See [Security](security.md) for the private
 reporting process and trust boundaries.
+
+## Qualification source and completeness policy
+
+The executed stage specification is authoritative for the runner and publisher.
+Qualification rejects skipped tests, including collection skips. On Windows,
+the archive link-defense tests require symlink capability; an unavailable
+prerequisite fails qualification and remains visible in JUnit. Ordinary local
+test runs may retain explicit skips for diagnostics.
+
+Required integration runs select slow scenarios explicitly. Qualification clears
+ambient pytest selectors and plugin controls, and retains resolved commands in
+stage evidence. A starting commit and lock digest are retained alongside final
+identity; dirty starts and any detected identity drift prevent qualification.
+The live-checkout checks detect drift at stage boundaries, so maintainers must
+still run qualification exclusively without concurrent source edits.
+
+Default runs use a timestamped artifact directory. Pass that report explicitly
+to `publish_qualified_artifacts.py --report PATH`; do not reuse a completed bundle.
+Stage log paths are relative to the bundle, and JSON reports are replaced
+atomically per file. Archive validation compares copied source/data bytes with
+the export, excluding backend-generated metadata. Library sdists include only
+the self-contained domain tests: after installing `.[all]` plus pytest, run
+`python -m pytest tests -o addopts= --collect-only` in the extracted sdist, or
+omit `--collect-only` to execute them. Checkout release-tool tests are not shipped.
+
+Source-policy scanning recognizes literal dotted calls; Bandit complements it.
+Neither scan proves absence of all vulnerable dynamic behavior. Attestation
+checks distinct strings and release hashes; the release owner must authenticate
+reviewers and establish independence from the implementation author externally.

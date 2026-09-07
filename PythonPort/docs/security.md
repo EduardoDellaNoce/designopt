@@ -60,3 +60,10 @@ set require security review. The same session is a required, bounded
 pre-release stage with a retained log. A pass is time-bounded evidence from the
 rules and advisory data available when it ran, not a guarantee that the code
 or dependency graph is free of vulnerabilities.
+
+The custom source scan recognizes literal dotted call spellings; aliases and
+runtime-selected targets are outside that scanner's guarantees. Bandit provides
+a complementary alias-aware analysis. Release attestations bind hashes and
+require distinct reviewer/owner labels, but do not authenticate people or prove
+independence from the implementation author; that remains an external review
+responsibility described in [the release policy](releasing.md).

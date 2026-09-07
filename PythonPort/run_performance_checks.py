@@ -12,6 +12,9 @@ import hashlib
 import html
 import json
 import math
+import os
+import platform
+import sys
 import time
 import tracemalloc
 from collections.abc import Callable, Sequence
@@ -26,6 +29,8 @@ from designopt.core.geometry import Box
 from designopt.core.numdiff import signal_derivative
 from designopt.core.regions import closest_points_with_different_labels
 from designopt.core.sampling import random_sample
+from designopt.point import Bounds, DifferentialEvolutionOptions, OptimizationProblem, solve
+from designopt.sso import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 from designopt.sso.evaluation import _minimum_distance_path
 from designopt.sso.family import iter_assignment_schemes
 from designopt.surrogate.models import (
@@ -49,10 +54,10 @@ class _ProbeBudget:
     streaming_retained_bytes: int | None = None
 
 
-# The absolute ceilings total 220 seconds, retaining 80 seconds of process and
+# The absolute ceilings total 240 seconds, retaining 60 seconds of process and
 # report-writing headroom inside the enclosing 300-second release stage. The
 # large-case ceiling is calibrated again during each run from the small-case
-# timing and declared operation-count ratio. These deliberately generous limits
+# timing and declared estimated-work ratio. These deliberately generous limits
 # detect hangs and gross regressions without pretending to be stable
 # microbenchmark thresholds across supported CPython and dependency versions.
 _PROBE_BUDGETS: dict[str, _ProbeBudget] = {
@@ -69,6 +74,8 @@ _PROBE_BUDGETS: dict[str, _ProbeBudget] = {
     "rejection-sampling": _ProbeBudget(16 * 1024**2, 30.0, 4.0),
     "pairwise-distance-chunks": _ProbeBudget(16 * 1024**2, 35.0, 5.0),
     "compensation-path": _ProbeBudget(16 * 1024**2, 60.0, 8.0),
+    "point-full-history": _ProbeBudget(16 * 1024**2, 10.0, 2.0),
+    "xray-projection": _ProbeBudget(16 * 1024**2, 10.0, 2.0),
 }
 
 
@@ -407,10 +414,14 @@ def _probes() -> list[dict[str, Any]]:
 
     def gaussian_posterior(training_count: int, query_count: int) -> dict[str, Any]:
         training = np.linspace(-2.0, 2.0, training_count)[:, None]
-        response = np.sin(training)
+        response = np.full(training.shape, 5.0)
         query = np.linspace(-2.5, 2.5, query_count)[:, None]
+        fit_started = time.perf_counter()
         model = GaussianProcessSurrogate(optimize_hyperparameters=False).fit(training, response)
+        fit_seconds = time.perf_counter() - fit_started
+        prediction_started = time.perf_counter()
         prediction = model.predict(query)
+        prediction_seconds = time.perf_counter() - prediction_started
         split = query_count // 2
         first = model.predict(query[:split])
         second = model.predict(query[split:])
@@ -426,6 +437,7 @@ def _probes() -> list[dict[str, Any]]:
             max(
                 np.max(np.abs(prediction.mean - reference_mean)),
                 np.max(np.abs(prediction.standard_deviation - reference_deviation)),
+                np.max(np.abs(prediction.mean - 5.0)),
             )
         )
         return {
@@ -433,10 +445,17 @@ def _probes() -> list[dict[str, Any]]:
                 "training_samples": training_count,
                 "query_samples": query_count,
             },
-            "outputs": {"mean_shape": list(prediction.mean.shape)},
+            "outputs": {
+                "mean_shape": list(prediction.mean.shape),
+                "fit_seconds": fit_seconds,
+                "prediction_seconds": prediction_seconds,
+            },
             "work_units": training_count**3 + query_count * training_count**2,
             "correctness": _correctness(
-                reference="one-batch posterior equals the concatenated two-batch posterior",
+                reference=(
+                    "constant response predicts its analytic value 5; "
+                    "uncertainty is batch-invariant"
+                ),
                 maximum_absolute_error=error,
                 tolerance=5.0e-11,
                 checksum_sha256=_checksum(
@@ -464,7 +483,12 @@ def _probes() -> list[dict[str, Any]]:
         canonical = True
         for scheme in islice(stream, consume):
             digest.update(bytes(scheme.groups))
-            canonical = canonical and len(scheme.groups) == variants
+            labels = scheme.groups
+            canonical = canonical and len(labels) == variants and labels[0] == 0
+            largest = 0
+            for label in labels[1:]:
+                canonical = canonical and 0 <= label <= largest + 1
+                largest = max(largest, label)
             consumed += 1
         if consumed:
             del scheme
@@ -600,7 +624,90 @@ def _probes() -> list[dict[str, Any]]:
             ),
         }
 
+    def point_history(iterations: int) -> dict[str, Any]:
+        """Measure real objective rows while retaining full population histories."""
+        measured_rows = 0
+
+        def objective(points: np.ndarray) -> np.ndarray:
+            nonlocal measured_rows
+            measured_rows += len(points)
+            return np.sum(points**2, axis=1)
+
+        problem = OptimizationProblem(
+            objective, np.array([[0.5, 0.5]]), Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
+        )
+        result = solve(
+            problem,
+            "differential-evolution",
+            options=DifferentialEvolutionOptions(
+                population_size=20,
+                max_iterations=iterations,
+                population_tolerance=0.0,
+                generator=np.random.default_rng(7),
+            ),
+        )
+        return {
+            "inputs": {"iterations": iterations},
+            "outputs": {"retained_iterations": len(result.history)},
+            "work_units": measured_rows,
+            "correctness": _correctness(
+                reference="nonnegative sphere objective; final best improves the initial design",
+                maximum_absolute_error=max(float(np.sum(result.x**2) - 0.5), 0.0),
+                tolerance=1e-10,
+                checksum_sha256=_checksum(result.x),
+                conditions_passed=bool(np.all(np.abs(result.x) <= 1.0) and result.fun >= 0.0),
+            ),
+        }
+
+    def xray_projection(samples: int) -> dict[str, Any]:
+        """Measure callback work and retained headless projection results."""
+        measured_rows = 0
+
+        def objective(points: np.ndarray) -> np.ndarray:
+            nonlocal measured_rows
+            measured_rows += len(points)
+            return np.sum(points**2, axis=1)[:, None]
+
+        domain = XRayDomain(
+            objective,
+            tuple(DesignVariable(f"x{i}", 0.0, 1.0, 0.25, 0.75) for i in range(3)),
+            (QuantityOfInterest("radius", upper=1.0),),
+            desired_pairs=((0, 1), (1, 2)),
+            number_samples_per_plot=samples,
+        )
+        session = XRaySession(domain)
+        projections = session.evaluate_projections(rng=np.random.default_rng(7))
+        return {
+            "inputs": {"samples_per_projection": samples},
+            "outputs": {"callback_rows": measured_rows},
+            "work_units": measured_rows,
+            "correctness": _correctness(
+                reference="unit-sphere performance labels and unit-box projection containment",
+                maximum_absolute_error=0.0,
+                tolerance=0.0,
+                checksum_sha256=_checksum(*(projection.samples for projection in projections)),
+                conditions_passed=bool(projections)
+                and all(
+                    np.all(projection.samples >= 0.0)
+                    and np.all(projection.samples <= 1.0)
+                    and np.array_equal(
+                        projection.is_good, np.linalg.norm(projection.samples, axis=1) <= 1.0
+                    )
+                    and np.all(projection.is_feasible)
+                    for projection in projections
+                ),
+            ),
+        }
+
     return [
+        _measure_probe(
+            "point-full-history",
+            (("small", lambda: point_history(8)), ("large", lambda: point_history(16))),
+        ),
+        _measure_probe(
+            "xray-projection",
+            (("small", lambda: xray_projection(32)), ("large", lambda: xray_projection(64))),
+        ),
         _measure_probe(
             "polynomial-enumeration",
             (
@@ -706,7 +813,7 @@ def _write_html(path: Path, report: dict[str, Any]) -> None:
         "reference/tolerance/checksum, Python-memory, and wall-time evidence. "
         "The stream probe additionally qualifies measured retained bytes.</p>"
         "<p>The large-case wall ceiling is calibrated from the small case and "
-        "operation-count ratio, then bounded by a conservative absolute ceiling.</p>"
+        "estimated-work ratio, then bounded by a conservative absolute ceiling.</p>"
         "<table><thead><tr><th>Probe</th><th>Result</th><th>Seconds / ceiling</th>"
         "<th>Work ratio / time ratio</th><th>Peak bytes / ceiling</th>"
         "<th>Correctness</th><th>Retained bytes / ceiling</th><th>Cases</th>"
@@ -727,11 +834,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     ceiling_total = sum(budget.absolute_wall_seconds for budget in _PROBE_BUDGETS.values())
     report: dict[str, Any] = {
         "policy": "algorithmic-budgets-v4",
+        "environment": {
+            "python": sys.version,
+            "platform": platform.platform(),
+            "numpy": np.__version__,
+            "thread_settings": {
+                name: os.environ.get(name)
+                for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+            },
+        },
+        "methodology": {
+            "work_units": "Estimated arithmetic work except explicitly measured callback rows",
+            "timing": "One measured small and large case; no warmup or historical trend claim",
+            "memory": "tracemalloc Python allocations; not complete native RSS",
+            "fit_and_prediction": "Gaussian fit and first prediction timings recorded separately",
+        },
         "wall_time_is_qualification_threshold": True,
         "calibration": {
             "method": (
                 "paired small/large cases; the large-case ceiling is the greater of "
-                "a conservative floor and small-case time times the allowed operation "
+                "a conservative floor and small-case time times the allowed estimated-work "
                 "scaling ratio, bounded by an absolute per-probe ceiling"
             ),
             "enclosing_stage_timeout_seconds": _ENCLOSING_STAGE_TIMEOUT_SECONDS,
@@ -741,7 +863,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
         "required_evidence": [
             "paired_sizes",
-            "deterministic_operation_counts",
+            "deterministic_estimated_work_units",
             "scaling_ratio",
             "reference_check",
             "numeric_tolerance",
