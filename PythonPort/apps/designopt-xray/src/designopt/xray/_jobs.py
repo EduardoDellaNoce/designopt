@@ -459,7 +459,11 @@ class XRayJobService:
         for state in states:
             if not state.done.is_set():
                 state.cancel_requested.set()
-        should_wait = not any(state.timed_out for state in states) if wait is None else wait
+        should_wait = (
+            not any(state.timed_out and not state.worker_finished.is_set() for state in states)
+            if wait is None
+            else wait
+        )
         self._executor.shutdown(wait=should_wait, cancel_futures=True)
 
     def _submit(
@@ -483,6 +487,13 @@ class XRayJobService:
                     "a timed-out X-Ray callback is still running in the worker; "
                     "new work is rejected until it returns"
                 )
+            completed = [
+                identifier
+                for identifier, previous in self._states.items()
+                if previous.worker_finished.is_set()
+            ]
+            for identifier in completed[:-64]:
+                del self._states[identifier]
             handle = XRayJobHandle(self._next_identifier, kind)
             self._next_identifier += 1
             state = _JobState(

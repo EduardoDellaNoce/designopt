@@ -501,6 +501,8 @@ class DesignParameter:
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _nonempty_name(self.name, "design-parameter")
+        if not np.isfinite(self.value):
+            raise ValueError("design-parameter value must be finite")
         object.__setattr__(self, "value", float(self.value))
         if not self.display_name:
             object.__setattr__(self, "display_name", self.name)

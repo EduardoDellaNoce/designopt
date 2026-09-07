@@ -378,6 +378,7 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
     handle = controller.active_job
     assert handle is not None
     assert evaluator.started.wait(5)
+
     def _release_after_cancel() -> None:
         """Release model work only after close has requested cancellation."""
         assert controller.job_service.wait_for_cancellation(handle, 5)

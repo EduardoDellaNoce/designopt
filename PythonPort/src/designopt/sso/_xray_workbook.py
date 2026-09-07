@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from colorsys import hls_to_rgb, rgb_to_hls
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from itertools import islice
 from numbers import Real
 from pathlib import Path
@@ -96,17 +96,30 @@ def parse_xray_workbook(
     raw_pairs = _pairs_from_rows(sheets["Desired Plots"])
     options = _options_from_rows(sheets["Other Options"], resource_limits)
 
-    if domain_configuration is None:
-        parsed = XRayDomain(evaluator=evaluator, resource_limits=resource_limits)
-    else:
-        parsed = replace(domain_configuration)
-        if evaluator is not None:
-            parsed.evaluator = evaluator
-    parsed.set_design_variables(variables)
-    parsed.set_quantities_of_interest(quantities)
-    parsed.set_system_parameters(parameters)
-    parsed.set_plot_desired_pairs(raw_pairs)
-    parsed.configure(options)
+    from dataclasses import fields
+
+    from ._xray_domain import _option_name
+
+    values = (
+        {}
+        if domain_configuration is None
+        else {
+            item.name: getattr(domain_configuration, item.name)
+            for item in fields(domain_configuration)
+            if item.init
+        }
+    )
+    values.update({_option_name(name): value for name, value in options.items()})
+    values.update(
+        variables=variables,
+        quantities_of_interest=quantities,
+        parameters=parameters,
+        desired_pairs=raw_pairs,
+        resource_limits=resource_limits,
+    )
+    if evaluator is not None or domain_configuration is None:
+        values["evaluator"] = evaluator
+    parsed = XRayDomain(**values)
 
     if domain_configuration is None:
         domain = parsed
@@ -413,6 +426,9 @@ def _worksheet_rows(
     if not rows:
         return _WorksheetData(frozenset(), (), theme_colors)
     headers = [_canonical_header(cell.value) for cell in rows[0]]
+    named_headers = [header for header in headers if header]
+    if len(set(named_headers)) != len(named_headers):
+        raise ValueError("worksheet canonical headers must be unique")
     output: list[_WorkbookRow] = []
     for cells in rows[1:]:
         values = {
@@ -568,6 +584,15 @@ def _options_from_rows(
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
     resource_limits = XRayResourceLimits() if limits is None else limits
+    from ._xray_domain import _option_name
+
+    names = [
+        _option_name(_text(row.get("description")))
+        for row, _ in data.rows
+        if _text(row.get("description"))
+    ]
+    if len(set(names)) != len(names):
+        raise ValueError("workbook canonical option names must be unique")
     return {
         _text(row.get("description")): parse_spreadsheet_value(
             row.get("value"),

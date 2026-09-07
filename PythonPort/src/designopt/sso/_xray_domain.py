@@ -16,6 +16,7 @@ from typing import Any, cast
 import numpy as np
 
 from designopt.core import CallableMapping
+from designopt.core.arrays import _immutable_array_value
 
 from ._xray_types import (
     DesignParameter,
@@ -96,7 +97,7 @@ class XRayDomain:
     sampling_options : Mapping[str, object]
         Keyword arguments forwarded only to the projection sampler.
     number_samples_per_plot : int | None
-        Projection sample count per plot; ``None`` requires a call-time value.
+        Projection sample count per plot; ``None`` uses 3,000 unless overridden.
     marker_colors_criterion : object | None
         Which criterion selects the quantity of interest that drives sample
         marker coloring: ``"random"``, ``"worst"``, or ``None`` to disable
@@ -155,6 +156,29 @@ class XRayDomain:
     patch_alpha: float = 0.01
     patch_options: PlotOptions = field(default_factory=dict)
     resource_limits: XRayResourceLimits = field(default_factory=XRayResourceLimits)
+
+    _revision: int = field(default=0, init=False, repr=False)
+
+    @property
+    def revision(self) -> int:
+        """Monotone revision of configuration assigned through domain fields."""
+        return self._revision
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Track replacements while retaining callback objects as shared state."""
+        object.__setattr__(self, name, value)
+        if name in {
+            "evaluator",
+            "variables",
+            "quantities_of_interest",
+            "parameters",
+            "desired_pairs",
+            "sampling_method",
+            "sampling_options",
+            "number_samples_per_plot",
+            "optimization_options",
+        } and hasattr(self, "_revision"):
+            object.__setattr__(self, "_revision", self._revision + 1)
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -526,6 +550,8 @@ class XRayDomain:
             Zero-based indices.
         """
 
+        if hasattr(self.evaluator, "evaluate"):
+            raise ValueError("measure limits are unavailable for normalized-deficit evaluators")
         selected = _indices(indices, len(self.quantities_of_interest), "quantity")
         updates = _numeric_updates(values, len(selected), finite=False)
         quantities = list(self.quantities_of_interest)
@@ -548,6 +574,8 @@ class XRayDomain:
             Zero-based indices.
         """
 
+        if hasattr(self.evaluator, "evaluate"):
+            raise ValueError("measure limits are unavailable for normalized-deficit evaluators")
         selected = _indices(indices, len(self.quantities_of_interest), "quantity")
         updates = _numeric_updates(values, len(selected), finite=False)
         quantities = list(self.quantities_of_interest)
@@ -916,7 +944,11 @@ class XRayDomain:
         if self.evaluator is None:
             raise RuntimeError("Box X-Ray requires a configured system evaluator")
         if hasattr(self.evaluator, "evaluate"):
-            return self.evaluator
+            from ._xray_evaluator import QoiMaskEvaluator
+
+            return QoiMaskEvaluator(
+                cast(Any, self.evaluator), self.get_quantities_of_interest_active_status()
+            )
         limits = self.active_qoi_limits
         lower: float | FloatArray = -np.inf if limits.shape[1] == 0 else limits[0]
         upper: float | FloatArray = np.inf if limits.shape[1] == 0 else limits[1]
@@ -1142,7 +1174,8 @@ class XRayDomain:
     def _copy_from(self, other: XRayDomain) -> None:
         """Copy all validated mutable configuration from another X-Ray domain."""
         for item in fields(self):
-            setattr(self, item.name, getattr(other, item.name))
+            if item.init:
+                setattr(self, item.name, getattr(other, item.name))
 
 
 def _normalize_variables(
@@ -1394,7 +1427,7 @@ def _optional_text(value: object) -> str | None:
 def _name_value_mapping(value: object, name: str) -> dict[str, object]:
     """Normalize a workbook option payload to a string-keyed mapping."""
     if isinstance(value, Mapping):
-        return {str(key): item for key, item in value.items()}
+        return {str(key): _immutable_array_value(item) for key, item in value.items()}
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         sequence = tuple(value)
         if all(
@@ -1417,6 +1450,10 @@ def _python_keyword(name: str) -> str:
 
 
 _MATPLOTLIB_OPTION_ALIASES = {
+    "fontsize": "fontsize",
+    "fontweight": "fontweight",
+    "fontfamily": "fontfamily",
+    "fontstyle": "fontstyle",
     "color": "color",
     "edgecolor": "edgecolor",
     "facecolor": "facecolor",

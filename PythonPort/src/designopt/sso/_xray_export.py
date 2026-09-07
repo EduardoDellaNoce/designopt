@@ -17,7 +17,7 @@ import numpy as np
 
 from ._xray_domain import XRayDomain
 from ._xray_types import _spreadsheet_safe_text
-from .models import BoxOptimizationResult
+from .models import BoxOptimizationResult, DesignEvaluation
 from .plotting import ProjectionEvaluation
 
 
@@ -28,6 +28,8 @@ class _ExportSession(Protocol):
     projections: tuple[ProjectionEvaluation, ...]
     evaluation_data: tuple[object, ...]
     optimization: BoxOptimizationResult | None
+    projection_revision: int | None
+    optimization_revision: int | None
 
 
 def _export_npz(session: _ExportSession, filename: str | Path) -> Path:
@@ -146,6 +148,13 @@ def _projection_row_count(session: _ExportSession) -> int:
 
 def _validate_export_rows(session: _ExportSession, operation: str) -> int:
     """Reject oversized exports before opening a destination file."""
+    if session.projections and session.projection_revision != session.domain.revision:
+        raise ValueError("stale projection results: refresh before export")
+    if (
+        session.optimization is not None
+        and session.optimization_revision != session.domain.revision
+    ):
+        raise ValueError("stale optimization results: optimize again before export")
     rows = _projection_row_count(session)
     maximum = session.domain.resource_limits.maximum_output_rows
     if rows > maximum:
@@ -170,10 +179,24 @@ def _csv_header(session: _ExportSession) -> list[str]:
     """Build safe CSV headings after row-count preflight."""
     variable_names = session.domain.get_design_variable_names()
     quantity_names = session.domain.get_quantities_of_interest_names()
+    widths = {
+        np.asarray(cast(DesignEvaluation, item).performance_deficit).shape[1]
+        for item in session.evaluation_data
+    }
+    if len(widths) > 1:
+        raise ValueError("retained evaluator schema must remain consistent across projections")
+    width = next(iter(widths), len(quantity_names))
+    if not quantity_names:
+        quantity_names = tuple(f"performance_{index}" for index in range(width))
+    elif len(quantity_names) != width:
+        raise ValueError("QOI schema must match retained performance deficits")
     return [
         *variable_names,
         *(f"deficit_{name}" for name in quantity_names),
         "classification",
+        "is_good_performance",
+        "is_physically_feasible",
+        "is_good_and_feasible",
     ]
 
 
@@ -194,6 +217,9 @@ def _iter_csv_rows(session: _ExportSession) -> Iterator[list[object]]:
                 *projection.samples[row_index].tolist(),
                 *deficit_array[row_index].tolist(),
                 classification,
+                bool(projection.is_good[row_index]),
+                bool(projection.is_feasible[row_index]),
+                bool(projection.is_good[row_index] and projection.is_feasible[row_index]),
             ]
 
 

@@ -17,7 +17,7 @@ _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 def _filename_component(name: str) -> str:
     """Return a cross-platform-safe filename component for a variable name."""
     component = _INVALID_FILENAME_CHARACTERS.sub("_", name).strip(" .")
-    return component or "variable"
+    return component[:80] or "variable"
 
 
 def _import_evaluator(reference: str) -> Callable[..., Any]:
@@ -30,6 +30,10 @@ def _import_evaluator(reference: str) -> Callable[..., Any]:
         evaluator = getattr(module, attribute)
     except AttributeError as error:
         raise ValueError(f"{module_name} does not define {attribute}") from error
-    if not callable(evaluator) and not hasattr(evaluator, "evaluate"):
+    if (
+        not callable(evaluator)
+        and not hasattr(evaluator, "evaluate")
+        and not hasattr(evaluator, "response")
+    ):
         raise ValueError(f"{reference} is neither callable nor an evaluator object")
     return cast(Callable[..., Any], evaluator)

@@ -18,7 +18,7 @@ import argparse
 import shutil
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from math import ceil
@@ -136,9 +136,11 @@ class XRayController:
     _slider_callback_enabled: bool = field(init=False, default=True)
     _job_timer: TimerBase = field(init=False)
     _active_job: XRayJobHandle | None = field(init=False, default=None)
-    _active_job_signature: str | None = field(init=False, default=None)
+    _active_job_signature: int | None = field(init=False, default=None)
     _ui_thread_identifier: int = field(init=False)
     _closed: bool = field(init=False, default=False)
+
+    synchronous_initial: bool = True
 
     def __post_init__(self) -> None:
         """Validate domain state, build controls, and evaluate projections."""
@@ -147,11 +149,17 @@ class XRayController:
             raise ValueError("Box X-Ray GUI requires at least one design variable")
         self._ui_thread_identifier = get_ident()
         self.runtime.domain = self.domain
-        self._build_figure()
-        self._job_timer = self.figure.canvas.new_timer(interval=50)
-        self._job_timer.add_callback(self._poll_background_jobs)
-        self._job_timer.start()
-        self.refresh()
+        try:
+            self._build_figure()
+            self._job_timer = self.figure.canvas.new_timer(interval=50)
+            self._job_timer.add_callback(self._poll_background_jobs)
+            self._job_timer.start()
+            self.refresh(evaluate=self.synchronous_initial)
+            if not self.synchronous_initial:
+                self._start_projection_job()
+        except Exception:
+            self.close()
+            raise
 
     @property
     def active_job(self) -> XRayJobHandle | None:
@@ -213,7 +221,10 @@ class XRayController:
             index: tuple(lines) for index, lines in horizontal.items()
         }
         if self.last_error is None:
-            self._set_status(f"{len(projections)} projections ready")
+            if projections and self.runtime.projection_revision != self.domain.revision:
+                self._set_status("Cached projections are stale; refresh before saving")
+            else:
+                self._set_status(f"{len(projections)} projections ready")
         else:
             self._set_status(str(self.last_error), error=True)
         self.figure.canvas.draw_idle()
@@ -286,8 +297,9 @@ class XRayController:
         current = self.domain.variables[variable]
         if lower > current.box_lower or upper < current.box_upper:
             raise ValueError("new design space must continue to contain the solution box")
-        self.domain.update_design_space_lower_bounds(lower, variable)
-        self.domain.update_design_space_upper_bounds(upper, variable)
+        variables = list(self.domain.variables)
+        variables[variable] = replace(current, lower=lower, upper=upper)
+        self.domain.set_design_variables(variables)
         self._rebuild_controls()
         self.refresh()
 
@@ -311,14 +323,11 @@ class XRayController:
         """
 
         current = self.domain.quantities_of_interest[quantity]
-        if lower > upper:
-            raise ValueError("QOI lower limit must not exceed its upper limit")
-        if lower <= current.upper:
-            self.domain.update_quantities_of_interest_lower_limits(lower, quantity)
-            self.domain.update_quantities_of_interest_upper_limits(upper, quantity)
-        else:
-            self.domain.update_quantities_of_interest_upper_limits(upper, quantity)
-            self.domain.update_quantities_of_interest_lower_limits(lower, quantity)
+        if hasattr(self.domain.evaluator, "evaluate"):
+            raise ValueError("measure limits are unavailable for normalized-deficit evaluators")
+        quantities = list(self.domain.quantities_of_interest)
+        quantities[quantity] = replace(current, lower=lower, upper=upper)
+        self.domain.set_quantities_of_interest(quantities)
         self.refresh()
 
     def set_qoi_active(self, quantity: int, active: bool) -> None:
@@ -539,7 +548,7 @@ class XRayController:
 
         plt.show(block=block)
 
-    def close(self) -> None:
+    def close(self, *, wait: bool | None = None) -> None:
         """Cancel work, join ordinary jobs, and close the owned figure.
 
         A worker already released by its supervising deadline is not joined;
@@ -548,11 +557,17 @@ class XRayController:
         if self._closed:
             return
         self._closed = True
-        self._job_timer.stop()
-        self.job_service.shutdown()
+        if hasattr(self, "_job_timer"):
+            self._job_timer.stop()
+        self.job_service.shutdown(wait=wait)
         self._active_job = None
         self._active_job_signature = None
-        plt.close(self.figure)
+        if hasattr(self, "figure"):
+            plt.close(self.figure)
+
+    def _on_close_event(self, _event: Event) -> None:
+        """Release an already-closing window without waiting on user callbacks."""
+        self.close(wait=False)
 
     def cancel_background_job(self) -> bool:
         """Request cancellation of the active projection or optimization job.
@@ -590,7 +605,7 @@ class XRayController:
             self._set_status(str(error), error=True)
             return
         self._active_job = handle
-        self._active_job_signature = repr(self.domain)
+        self._active_job_signature = self.domain.revision
         self._set_background_controls(False)
         self._set_status("Evaluating projections…")
         self.figure.canvas.draw_idle()
@@ -610,7 +625,7 @@ class XRayController:
             self._set_status(str(error), error=True)
             return
         self._active_job = handle
-        self._active_job_signature = repr(self.domain)
+        self._active_job_signature = self.domain.revision
         self._set_background_controls(False)
         self._set_status("Optimizing…")
         self.figure.canvas.draw_idle()
@@ -645,7 +660,7 @@ class XRayController:
                 self.last_error = event.error
                 self._set_status(str(event.error), error=True)
             elif isinstance(event, XRayJobCompleted):
-                if signature != repr(self.domain):
+                if signature != self.domain.revision:
                     self._set_status("Discarded stale background result")
                 else:
                     self._apply_background_result(event.result)
@@ -660,11 +675,13 @@ class XRayController:
             self.runtime.projections = result.projections
             self.runtime.evaluation_data = result.evaluation_data
             self.runtime.last_work_plan = result.work_plan
+            self.runtime.projection_revision = self.domain.revision
             self.refresh(evaluate=False)
             return
         self.runtime.optimization = result.optimization
         self.runtime.last_optimization_work_plan = result.work_plan
         self.domain.set_solution_box(result.solution_box)
+        self.runtime.optimization_revision = self.domain.revision
         self._sync_sliders()
         self.refresh(evaluate=False)
         self._start_projection_job()
@@ -673,8 +690,8 @@ class XRayController:
         """Enable or disable model-affecting widgets during isolated work."""
         for slider in self.sliders:
             slider.set_active(active)
-        for button in self.buttons.values():
-            button.set_active(active)
+        for name, button in self.buttons.items():
+            button.set_active(not active if name == "cancel" else active)
         if self.qoi_checkboxes is not None:
             self.qoi_checkboxes.active = active
 
@@ -721,6 +738,7 @@ class XRayController:
         self._status_artist = self.figure.text(0.70, 0.025, "", fontsize=9, va="bottom")
         self._build_controls(control_height)
         self.figure.canvas.mpl_connect("button_press_event", self._on_mouse_press)
+        self.figure.canvas.mpl_connect("close_event", self._on_close_event)
         self.figure.canvas.mpl_connect("motion_notify_event", self._on_mouse_motion)
         self.figure.canvas.mpl_connect("button_release_event", self._on_mouse_release)
 
@@ -780,9 +798,10 @@ class XRayController:
                 ("update", "Update plot", self._on_update),
                 ("optimize", "Optimize", self._on_optimize),
                 ("save", "Save", self._on_save),
+                ("cancel", "Cancel", lambda event: self.cancel_background_job()),
             )
         ):
-            axes = self.figure.add_axes((0.63 + index * 0.115, button_y, 0.105, 0.04))
+            axes = self.figure.add_axes((0.60 + index * 0.095, button_y, 0.085, 0.04))
             button = Button(axes, label)
             button.on_clicked(callback)
             self.buttons[name] = button
@@ -851,6 +870,8 @@ class XRayController:
         )
         for mask, defaults, configured in base_styles:
             style = cast(dict[str, Any], {**defaults, **dict(configured)})
+            if "color" in style:
+                style.pop("c", None)
             axes.scatter(projection.samples[mask, x], projection.samples[mask, y], **style)
         requirement = self._bad_requirement_indices(projection)
         represented = np.unique(requirement[bad])
@@ -868,6 +889,8 @@ class XRayController:
                 dict[str, Any],
                 {**defaults, **dict(self.domain.plot_options_bad)},
             )
+            if "color" in style:
+                style.pop("c", None)
             axes.scatter(projection.samples[mask, x], projection.samples[mask, y], **style)
         axes.legend(**dict(self.domain.legend_options))
 
@@ -904,7 +927,9 @@ class XRayController:
         active = self.domain.get_quantities_of_interest_active_status()
         violations = (deficit > 0) & active
         bad_rows = np.flatnonzero(np.any(violations, axis=1))
-        criterion = self.domain.marker_colors_criterion or "worst"
+        criterion = self.domain.marker_colors_criterion
+        if criterion is None:
+            return fallback
         if criterion == "worst":
             active_deficit = np.where(active, deficit, -np.inf)
             fallback[bad_rows] = np.argmax(active_deficit[bad_rows], axis=1)
@@ -921,8 +946,14 @@ class XRayController:
         variables = self.domain.variables
         axes.set_xlim(variables[x].lower, variables[x].upper)
         axes.set_ylim(variables[y].lower, variables[y].upper)
-        axes.set_xlabel(_variable_label(variables[x].display_name, variables[x].unit))
-        axes.set_ylabel(_variable_label(variables[y].display_name, variables[y].unit))
+        axes.set_xlabel(
+            _variable_label(variables[x].display_name, variables[x].unit),
+            **cast(dict[str, Any], dict(self.domain.axis_labels_options)),
+        )
+        axes.set_ylabel(
+            _variable_label(variables[y].display_name, variables[y].unit),
+            **cast(dict[str, Any], dict(self.domain.axis_labels_options)),
+        )
         axes.set_box_aspect(1)
 
     def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> tuple[Line2D, ...]:
@@ -946,6 +977,8 @@ class XRayController:
                 "color": self.domain.draggable_lines_color,
                 "linestyle": "--",
                 "linewidth": 1.2,
+                **dict(self.domain.plot_options_box),
+                **dict(self.domain.plot_options_intervals),
                 **dict(self.domain.draggable_line_options),
             },
         )
@@ -1023,10 +1056,14 @@ class XRayController:
 
         if label is None or self._active_job is not None:
             return
-        labels = self.domain.get_quantities_of_interest_display_names()
-        index = labels.index(label)
-        active = bool(self.qoi_checkboxes.get_status()[index]) if self.qoi_checkboxes else True
-        self.domain.update_quantities_of_interest_active_status(active, index)
+        if self.qoi_checkboxes is None:
+            return
+        active = tuple(bool(value) for value in self.qoi_checkboxes.get_status())
+        quantities = tuple(
+            replace(quantity, active=status)
+            for quantity, status in zip(self.domain.quantities_of_interest, active, strict=True)
+        )
+        self.domain.set_quantities_of_interest(quantities)
         self._start_projection_job()
 
     def _on_update(self, _event: Event) -> None:
@@ -1160,6 +1197,7 @@ def create_xray_gui(
     show: bool = True,
     block: bool | None = None,
     rng: np.random.Generator | None = None,
+    synchronous_initial: bool | None = None,
 ) -> XRayController:
     """Create a validated Box X-Ray GUI controller.
 
@@ -1207,6 +1245,7 @@ def create_xray_gui(
         domain_configuration,
         runtime,
         np.random.default_rng() if rng is None else rng,
+        synchronous_initial=not show if synchronous_initial is None else synchronous_initial,
     )
     if show:
         controller.show(block=block)
@@ -1257,13 +1296,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     evaluator = _import_evaluator(arguments.evaluator)
     domain, session = parse_xray_workbook(arguments.workbook, evaluator=evaluator)
-    create_xray_gui(
+    controller = create_xray_gui(
         domain,
         session,
-        show=True,
-        block=True,
+        show=False,
         rng=np.random.default_rng(arguments.seed),
+        synchronous_initial=False,
     )
+    try:
+        controller.show(block=True)
+    finally:
+        controller.close(wait=False)
     return 0
 
 

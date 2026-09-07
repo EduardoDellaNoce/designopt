@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -81,6 +81,9 @@ class XRaySession:
     last_work_plan: XRayWorkPlan | None = None
     last_optimization_work_plan: XRayOptimizationWorkPlan | None = None
 
+    projection_revision: int | None = None
+    optimization_revision: int | None = None
+
     def reset_for_new_domain(self, domain: XRayDomain | None = None) -> None:
         """Clear domain-dependent state while retaining the save directory.
 
@@ -150,6 +153,7 @@ class XRaySession:
         solution_box = self.domain.solution_box
         design_space = self.domain.design_space
         total_pairs = len(self.domain.desired_pairs)
+        deficit_widths: tuple[int, int] | None = None
         for pair_index, pair in enumerate(self.domain.desired_pairs):
             if cancel_requested is not None and cancel_requested():
                 raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
@@ -161,6 +165,23 @@ class XRaySession:
             sampling_box = Box(lower, upper)
             samples = self._sample(sampling_box, count, generator)
             evaluation = evaluate(evaluator, samples)
+            widths = (
+                evaluation.performance_deficit.shape[1],
+                evaluation.physical_feasibility_deficit.shape[1],
+            )
+            if deficit_widths is None:
+                deficit_widths = widths
+                extra_columns = max(0, sum(widths) - len(self.domain.quantities_of_interest))
+                work_plan = replace(
+                    work_plan,
+                    memory_estimate_bytes=work_plan.memory_estimate_bytes
+                    + extra_columns * (16 * work_plan.sample_count + 64 * total_pairs),
+                    export_byte_estimate=work_plan.export_byte_estimate
+                    + extra_columns * 40 * work_plan.sample_count,
+                )
+                work_plan.validate(self.domain.resource_limits)
+            elif widths != deficit_widths:
+                raise ValueError("evaluator deficit columns must be consistent across projections")
             if cancel_requested is not None and cancel_requested():
                 raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
             labels = label_evaluation(evaluation, requirement_space)
@@ -188,6 +209,7 @@ class XRaySession:
         self.projections = tuple(output)
         self.evaluation_data = tuple(evaluations)
         self.last_work_plan = work_plan
+        self.projection_revision = self.domain.revision
         return self.projections
 
     def plan_projection_evaluation(
@@ -243,6 +265,7 @@ class XRaySession:
         self.domain.set_solution_box(optimization.candidate_box)
         self.optimization = optimization
         self.last_optimization_work_plan = work_plan
+        self.optimization_revision = self.domain.revision
         return optimization
 
     def plan_optimization(

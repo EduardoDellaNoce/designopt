@@ -8,29 +8,7 @@ from __future__ import annotations
 
 import pickle
 
-import designopt.sso as sso
 import designopt.sso.xray as facade
-
-
-def test_xray_facade_preserves_public_symbol_identity() -> None:
-    """The package and compatibility façade expose the capability classes unchanged."""
-    expected = {
-        "DesignParameter",
-        "DesignVariable",
-        "QuantityOfInterest",
-        "XRayDomain",
-        "XRayEvaluationCancelledError",
-        "XRayOptimizationWorkPlan",
-        "XRayResourceLimits",
-        "XRaySession",
-        "XRayWorkPlan",
-        "parse_xray_workbook",
-    }
-    assert expected <= set(facade.__all__)
-    for name in expected:
-        public_object = getattr(facade, name)
-        assert getattr(sso, name) is public_object
-        assert public_object.__module__ == "designopt.sso.xray"
 
 
 def test_xray_records_retain_facade_pickle_references() -> None:

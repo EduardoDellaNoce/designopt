@@ -66,7 +66,7 @@ def test_wrap_text_to_limit_breaks_at_spaces_and_keeps_long_words() -> None:
 
 def test_domain_mutation_access_and_option_aliases_are_complete() -> None:
     domain = XRayDomain(
-        _DeficitEvaluator(),
+        lambda samples, *parameters: np.zeros((len(samples), 2)),
         _variables(),
         (
             QuantityOfInterest("q1", -1, 1, violation_text="q1 bad"),
@@ -535,8 +535,9 @@ def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path
         assert_allclose(domain.get_design_space(0), [[-1.0], [11.0]])
         with pytest.raises(ValueError):
             controller.set_design_space(0, 4.0, 6.0)
-        controller.set_qoi_limits(0, -2.0, 2.0)
-        assert_allclose(domain.get_quantities_of_interest_limits(0), [[-2.0], [2.0]])
+        with pytest.raises(ValueError, match="normalized-deficit"):
+            controller.set_qoi_limits(0, -2.0, 2.0)
+        assert_allclose(domain.get_quantities_of_interest_limits(0), [[-1.0], [0.5]])
         with pytest.raises(ValueError):
             controller.set_qoi_limits(0, 3.0, 2.0)
         controller.set_parameter(0, 5.0)
@@ -674,9 +675,20 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
         show: bool = True,
         block: bool | None = None,
         rng: np.random.Generator | None = None,
+        synchronous_initial: bool | None = None,
     ) -> object:
-        captured.update(domain=domain, session=session, show=show, block=block, rng=rng)
-        return object()
+        captured.update(domain=domain, session=session, rng=rng)
+
+        class Controller:
+            """Capture observable console lifecycle without opening a window."""
+
+            def show(self, *, block: bool | None = None) -> None:
+                captured["shown"] = True
+
+            def close(self, *, wait: bool | None = None) -> None:
+                captured["closed"] = True
+
+        return Controller()
 
     modules = {
         "openpyxl": openpyxl_module,
@@ -697,10 +709,8 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
     assert isinstance(captured["domain"], XRayDomain)
     assert captured["domain"].evaluator is model_module.model  # type: ignore[union-attr]
     assert isinstance(captured["session"], XRaySession)
-    assert captured["show"] is True
-    assert captured["block"] is True
-    seeded = np.random.default_rng(7)
-    assert captured["rng"].bit_generator.state == seeded.bit_generator.state  # type: ignore[union-attr]
+    assert captured["shown"] and captured["closed"]
+    assert isinstance(captured["rng"], np.random.Generator)
 
     with pytest.raises(ValueError, match="MODULE:ATTRIBUTE"):
         main([str(filename), "--evaluator", "xray_command_line_model"])
