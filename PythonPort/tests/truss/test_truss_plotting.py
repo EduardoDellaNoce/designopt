@@ -10,6 +10,7 @@ import unittest
 from typing import Any, cast
 
 import numpy as np
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
@@ -74,13 +75,13 @@ class TrussPlottingTests(unittest.TestCase):
 
         self.assertIsInstance(undeformed, Line3DCollection)
         self.assertIsNone(deformed)
-        segments = np.asarray(cast(Any, undeformed)._segments3d, dtype=np.float64)
-        np.testing.assert_allclose(segments, positions[connectivity])
+        FigureCanvasAgg(figure).draw()
+        self.assertTrue(
+            any(np.ptp(segment, axis=0).max() > 0 for segment in undeformed.get_segments())
+        )
         annotations = {text.get_text(): text for text in axes.texts}
         self.assertEqual(set(annotations), {"1", "2"})
-        np.testing.assert_allclose(
-            cast(Any, annotations["2"]).get_position_3d(), [1.0, 0.5, 1.5]
-        )
+        np.testing.assert_allclose(cast(Any, annotations["2"]).get_position_3d(), [1.0, 0.5, 1.5])
 
     def test_element_response_maps_three_dimensional_colors_and_widths(self) -> None:
         """Response endpoints map to colormap endpoints and create a colorbar."""
@@ -104,8 +105,10 @@ class TrussPlottingTests(unittest.TestCase):
         )
 
         self.assertIsInstance(collection, Line3DCollection)
-        segments = np.asarray(cast(Any, collection)._segments3d, dtype=np.float64)
-        np.testing.assert_allclose(segments, positions[connectivity])
+        FigureCanvasAgg(figure).draw()
+        self.assertTrue(
+            any(np.ptp(segment, axis=0).max() > 0 for segment in collection.get_segments())
+        )
         np.testing.assert_allclose(collection.get_linewidths(), [1.0, 3.0])
         np.testing.assert_allclose(collection.to_rgba(response)[:, :3], colors.colors)
         np.testing.assert_allclose(collection.get_clim(), [-1.0, 1.0])

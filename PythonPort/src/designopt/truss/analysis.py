@@ -77,11 +77,11 @@ class TrussModel(ImmutableArrayRecord):
             prescribed = np.asarray(prescribed_raw, dtype=np.float64)
             if np.any(np.isinf(prescribed)):
                 raise ValueError("prescribed displacements must be finite or NaN for free DOFs")
-        object.__setattr__(self, "node_positions", positions.copy())
-        object.__setattr__(self, "connectivity", indices.copy())
+        object.__setattr__(self, "node_positions", positions)
+        object.__setattr__(self, "connectivity", indices)
         object.__setattr__(self, "cross_section_areas", areas)
         object.__setattr__(self, "young_moduli", moduli)
-        object.__setattr__(self, "node_forces", forces.copy())
+        object.__setattr__(self, "node_forces", forces)
         object.__setattr__(self, "prescribed_displacements", prescribed)
         ImmutableArrayRecord.__post_init__(self)
 
@@ -97,7 +97,9 @@ class TrussResult(ImmutableArrayRecord):
     axial_forces : ndarray, shape (n_element, 2)
         Local equal-and-opposite element-end forces.
     strain, stress : ndarray, shape (n_element,)
-        Engineering axial strain and tensile-positive stress.
+        Infinitesimal axial strain and tensile-positive stress, satisfying
+        ``stress = young_moduli * strain``. Geometric extension at the returned
+        displacement is available separately from :func:`truss_strain`.
     """
 
     displacements: FloatArray
@@ -107,13 +109,55 @@ class TrussResult(ImmutableArrayRecord):
     stress: FloatArray
 
 
-def analyze_truss(model: TrussModel) -> TrussResult:
+@dataclass(frozen=True, slots=True)
+class TrussGeometry(ImmutableArrayRecord):
+    """Reusable validated geometry and sparse assembly coordinates.
+
+    Construct with :func:`prepare_truss_geometry`. Material stiffness and its
+    numerical factorization are recomputed for every analysis; geometry reuse
+    never reuses a stale stiffness when areas or moduli change.
+    """
+
+    node_positions: FloatArray
+    connectivity: IntArray
+    lengths: FloatArray
+    directions: FloatArray
+    element_dofs: IntArray
+    rows: IntArray
+    columns: IntArray
+
+
+def prepare_truss_geometry(model: TrussModel) -> TrussGeometry:
+    """Precompute direction projections and sparse indices for a validated model.
+
+    The returned defensive snapshot can be reused with identical coordinates
+    and connectivity across material designs and load cases.
+    """
+    positions = model.node_positions
+    connectivity = model.connectivity
+    dimension = positions.shape[1]
+    differences = positions[connectivity[:, 1]] - positions[connectivity[:, 0]]
+    lengths = np.linalg.norm(differences, axis=1)
+    position_scale = max(1.0, float(np.max(np.abs(positions))))
+    if np.any(lengths <= np.spacing(position_scale) * max(1, dimension)):
+        raise ValueError("every truss element must exceed the numerical length tolerance")
+    directions = differences / lengths[:, None]
+    dofs = (connectivity[:, :, None] * dimension + np.arange(dimension)).reshape(-1, 2 * dimension)
+    rows = np.repeat(dofs, 2 * dimension, axis=1).reshape(-1)
+    columns = np.tile(dofs, (1, 2 * dimension)).reshape(-1)
+    return TrussGeometry(positions, connectivity, lengths, directions, dofs, rows, columns)
+
+
+def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -> TrussResult:
     """Solve a pin-jointed truss with sparse direct stiffness.
 
     Parameters
     ----------
     model : TrussModel
         Validated coordinates, connectivity, bar data, load, and supports.
+    geometry : TrussGeometry, optional
+        Precomputed geometry from ``prepare_truss_geometry``. Coordinates and
+        connectivity must match the model exactly.
 
     Returns
     -------
@@ -131,47 +175,26 @@ def analyze_truss(model: TrussModel) -> TrussResult:
     -----
     The implementation assembles ``K = sum(T.T @ k @ T)``, partitions free
     and prescribed DOFs, then solves the sparse free equilibrium system.
+    This is a small-displacement linear model; it does not solve geometric
+    nonlinear equilibrium. ``TrussResult.strain`` is the linear constitutive
+    strain (previous releases returned geometric extension in that field).
     """
 
     positions = model.node_positions
     connectivity = model.connectivity
     n_node, dimension = positions.shape
     n_dof = n_node * dimension
-    differences = positions[connectivity[:, 1]] - positions[connectivity[:, 0]]
-    lengths = np.linalg.norm(differences, axis=1)
-    position_scale = max(1.0, float(np.max(np.abs(positions))))
-    tolerance = np.spacing(position_scale) * max(1, dimension)
-    if np.any(lengths <= tolerance):
-        raise ValueError("every truss element must exceed the numerical length tolerance")
-    rows: list[int] = []
-    columns: list[int] = []
-    values: list[float] = []
-    element_dofs: list[IntArray] = []
-    local_stiffnesses: list[FloatArray] = []
-    transformations: list[FloatArray] = []
-    for index, nodes in enumerate(connectivity):
-        direction = differences[index] / lengths[index]
-        local_stiffness = (
-            model.young_moduli[index] * model.cross_section_areas[index] / lengths[index]
-        ) * np.array([[1.0, -1.0], [-1.0, 1.0]])
-        transformation = np.zeros((2, 2 * dimension), dtype=np.float64)
-        transformation[0, :dimension] = direction
-        transformation[1, dimension:] = direction
-        global_element = transformation.T @ local_stiffness @ transformation
-        dofs = np.concatenate(
-            (
-                nodes[0] * dimension + np.arange(dimension),
-                nodes[1] * dimension + np.arange(dimension),
-            )
-        ).astype(np.int64)
-        row_grid, column_grid = np.meshgrid(dofs, dofs, indexing="ij")
-        rows.extend(row_grid.reshape(-1).tolist())
-        columns.extend(column_grid.reshape(-1).tolist())
-        values.extend(global_element.reshape(-1).tolist())
-        element_dofs.append(dofs)
-        local_stiffnesses.append(local_stiffness)
-        transformations.append(transformation)
-    stiffness = coo_matrix((values, (rows, columns)), shape=(n_dof, n_dof)).tocsr()
+    prepared = prepare_truss_geometry(model) if geometry is None else geometry
+    if not np.array_equal(prepared.node_positions, positions) or not np.array_equal(
+        prepared.connectivity, connectivity
+    ):
+        raise ValueError("geometry must match model positions and connectivity")
+    stiffness_factors = model.young_moduli * model.cross_section_areas / prepared.lengths
+    projections = np.concatenate((-prepared.directions, prepared.directions), axis=1)
+    values = stiffness_factors[:, None, None] * projections[:, :, None] * projections[:, None, :]
+    stiffness = coo_matrix(
+        (values.reshape(-1), (prepared.rows, prepared.columns)), shape=(n_dof, n_dof)
+    ).tocsr()
     prescribed = np.asarray(model.prescribed_displacements, dtype=np.float64).reshape(-1)
     fixed = ~np.isnan(prescribed)
     free = ~fixed
@@ -196,13 +219,12 @@ def analyze_truss(model: TrussModel) -> TrussResult:
         displacement[free] = solved
     reaction = np.zeros(n_dof, dtype=np.float64)
     reaction[fixed] = stiffness[fixed] @ displacement - force[fixed]
-    axial = np.empty((connectivity.shape[0], 2), dtype=np.float64)
-    for index, dofs in enumerate(element_dofs):
-        local_displacement = transformations[index] @ displacement[dofs]
-        axial[index] = local_stiffnesses[index] @ local_displacement
+    extension = np.einsum("ed,ed->e", projections, displacement[prepared.element_dofs])
+    tensile_force = stiffness_factors * extension
+    axial = np.column_stack((-tensile_force, tensile_force))
     displacement_matrix = displacement.reshape(n_node, dimension)
-    strain = truss_strain(positions, displacement_matrix, connectivity)
     stress = truss_stress(axial, model.cross_section_areas)
+    strain = stress / model.young_moduli
     return TrussResult(
         displacement_matrix, reaction.reshape(n_node, dimension), axial, strain, stress
     )

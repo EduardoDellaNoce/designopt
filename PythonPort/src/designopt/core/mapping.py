@@ -391,7 +391,10 @@ def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
             array = array.reshape(1, -1)
         else:
             raise ValueError(f"{name} must contain one row per design sample")
-    return as_samples(array, name=name)
+    result = as_samples(array, name=name)
+    if result.shape[0] != n_sample:
+        raise ValueError(f"{name} must contain one row per design sample")
+    return result
 
 
 class Predictor(Protocol):
@@ -730,6 +733,8 @@ def _index_vector(value: object, name: str) -> IntArray:
         or array.ndim > 1
         or np.any(~np.isfinite(array))
         or np.any(array != np.trunc(array))
+        or np.any(array < 0)
+        or np.any(array >= 2**63)
     ):
         raise ValueError(f"{name} must contain finite integer indices")
     return np.asarray(array, dtype=np.int64).reshape(-1)
@@ -800,9 +805,12 @@ class ContinuousVariableMapping:
         if len(self.fixed_points) != len(points):
             raise ValueError("fixed_points must contain one pair per continuous variable")
         validated_fixed: list[tuple[FloatArray, FloatArray]] = []
-        for fixed_x, fixed_y in self.fixed_points:
+        for free_x, (fixed_x, fixed_y) in zip(points, self.fixed_points, strict=True):
             x = as_vector(fixed_x, name="fixed_x")
             y = as_vector(fixed_y, name="fixed_y", size=x.size)
+            combined = np.concatenate((free_x, x))
+            if np.unique(combined).size != combined.size:
+                raise ValueError("fixed and variable interpolation points must be unique")
             validated_fixed.append((x, y))
         self.fixed_points = tuple(validated_fixed)
         self.interpolation_options = dict(self.interpolation_options)
@@ -875,11 +883,13 @@ class ContinuousVariableMapping:
                     raise TypeError("interpolator_factory must return a callable")
                 functions.append(_wrap_interpolator(interpolator))
             functional_samples.append(tuple(functions))
+        raw: object
         if hasattr(self.system_function, "response"):
-            return cast(BottomUpMapping, self.system_function).response(
+            raw = cast(BottomUpMapping, self.system_function).response(
                 cast(FloatArray, functional_samples)
             )
-        raw = self.system_function(functional_samples)
+        else:
+            raw = self.system_function(functional_samples)
         return _coerce_mapping_result(raw, samples.shape[0])
 
     @classmethod
@@ -937,7 +947,11 @@ class ContinuousVariableMapping:
             raise ValueError("base-variable and functional bounds must have equal shapes")
         if np.any(~np.isfinite(base_bounds)) or np.any(base_bounds[0] >= base_bounds[1]):
             raise ValueError("base-variable bounds must be finite and strictly ordered")
+        if np.any(np.isnan(value_bounds)) or np.any(value_bounds[0] > value_bounds[1]):
+            raise ValueError("functional_bounds must be ordered and contain no NaN")
         initial = as_vector(initial_design, name="initial_design", size=base_bounds.shape[1])
+        if np.any(initial < value_bounds[0]) or np.any(initial > value_bounds[1]):
+            raise ValueError("initial_design must lie within functional_bounds")
         if number_of_free_interpolation_nodes is not None and number_of_stencils is not None:
             raise ValueError(
                 "specify either number_of_free_interpolation_nodes or its "
@@ -981,7 +995,7 @@ class ContinuousVariableMapping:
         offsets = np.concatenate(([0], np.cumsum(free_node_count)))
         expanded_components: list[IntArray] = []
         for component in component_indices:
-            indices = np.asarray(component, dtype=np.int64).reshape(-1)
+            indices = _index_vector(component, "component_indices")
             if np.any(indices < 0) or np.any(indices >= base_bounds.shape[1]):
                 raise ValueError("component indices are outside the functional design dimension")
             converted = (
@@ -1028,6 +1042,8 @@ def _wrap_interpolator(
 
 def _as_two_by_n(value: object, name: str) -> FloatArray:
     """Validate a nonempty numeric matrix with two bound rows."""
+    if np.iscomplexobj(np.asarray(value)):
+        raise ValueError(f"{name} must contain real values")
     array = np.asarray(value, dtype=np.float64)
     if array.ndim != 2 or array.shape[0] != 2 or array.shape[1] == 0:
         raise ValueError(f"{name} must have shape (2, n_variables)")

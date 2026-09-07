@@ -17,6 +17,7 @@ from scipy.stats import qmc
 
 from designopt.core.arrays import BoolArray, FloatArray, as_vector
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
+from designopt.core.resources import ResourceBudgetPolicy
 
 RegionCriterion = Callable[[FloatArray], object]
 
@@ -191,6 +192,7 @@ def latin_hypercube_sample(
     criterion: str | None = None,
     iterations: int | None = None,
     backend_options: LatinHypercubeBackendOptions | Mapping[str, object] | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Generate Latin-hypercube batches and retain feasible rows.
 
@@ -241,6 +243,11 @@ def latin_hypercube_sample(
     _validate_count(n_sample, allow_zero=True)
     _validate_iterations(max_iterations)
     backend = _latin_hypercube_backend_options(backend_options)
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(n_sample, "maximum_samples", "Latin-hypercube sampling")
+    policy.estimate_allocation(
+        n_sample, design_box.dimension, copies=3, operation="Latin-hypercube sampling"
+    )
     scramble_value = backend.scramble if scramble is None else scramble
     strength_value = backend.strength if strength is None else strength
     criterion_value = backend.criterion if criterion is None else criterion
@@ -253,18 +260,22 @@ def latin_hypercube_sample(
         criterion=criterion_value,  # type: ignore[arg-type]
         iterations=iterations_value,
     )
+    if resolved.criterion == "maximin":
+        policy.estimate_allocation(
+            n_sample * (n_sample - 1) // 2, operation="Latin maximin pairwise distances"
+        )
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
     if n_sample == 0:
         return result
     generated = 0
+    free = design_box.lengths > 0.0
     for _ in range(max_iterations):
-        normalized = _best_latin_hypercube(
-            design_box.dimension,
-            n_sample,
-            rng,
-            resolved,
-        )
-        candidates = qmc.scale(normalized, design_box.lower, design_box.upper)
+        candidates = np.tile(design_box.lower, (n_sample, 1))
+        if np.any(free):
+            normalized = _best_latin_hypercube(int(np.count_nonzero(free)), n_sample, rng, resolved)
+            candidates[:, free] = qmc.scale(
+                normalized, design_box.lower[free], design_box.upper[free]
+            )
         accepted = candidates[_is_feasible(candidates, design_box, region_criterion)]
         use = min(accepted.shape[0], n_sample - generated)
         result[generated : generated + use] = accepted[:use]
@@ -493,7 +504,10 @@ class HitAndRunOptions:
             radii[0] <= radii[1] <= radii[2]
         ):
             raise ValueError("radius factors must be positive and minimum <= initial <= maximum")
-        if self.ball_walk_radius_update_factor <= 1.0:
+        if (
+            not np.isfinite(self.ball_walk_radius_update_factor)
+            or self.ball_walk_radius_update_factor <= 1.0
+        ):
             raise ValueError("ball_walk_radius_update_factor must exceed one")
         if not isinstance(self.ball_walk_ensure_in_box, bool):
             raise ValueError("ball_walk_ensure_in_box must be boolean")
@@ -546,6 +560,9 @@ def point_hit_and_run_sample(
         return np.empty((0, design_box.dimension), dtype=np.float64)
     config = options or HitAndRunOptions()
     current = _initial_point(design_box, region_criterion, rng, config)
+    free = design_box.lengths > 0.0
+    if not np.any(free):
+        return np.tile(current, (n_sample, 1))
     radius = config.ball_walk_initial_radius_factor * design_box.lengths
     minimum_radius = config.ball_walk_minimum_radius_factor * design_box.lengths
     maximum_radius = config.ball_walk_maximum_radius_factor * design_box.lengths
@@ -560,7 +577,8 @@ def point_hit_and_run_sample(
         for step_index in range(step_count):
             if rng.random() < config.ball_walk_probability:
                 proposal_count += 1
-                direction = _unit_directions(rng, 1, design_box.dimension)[0]
+                direction = np.zeros(design_box.dimension)
+                direction[free] = _unit_directions(rng, 1, int(np.count_nonzero(free)))[0]
                 displacement = radius * direction
                 proposal = current + displacement
                 if config.ball_walk_ensure_in_box:
@@ -589,7 +607,8 @@ def point_hit_and_run_sample(
                     radius = np.minimum(np.maximum(radius, minimum_radius), maximum_radius)
                     proposal_count = accepted_count = 0
             else:
-                direction = _unit_directions(rng, 1, design_box.dimension)[0]
+                direction = np.zeros(design_box.dimension)
+                direction[free] = _unit_directions(rng, 1, int(np.count_nonzero(free)))[0]
                 limits, _ = region_limit_line_search(
                     region_criterion,
                     np.vstack((current, current)),

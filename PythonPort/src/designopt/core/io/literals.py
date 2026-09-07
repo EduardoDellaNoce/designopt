@@ -64,6 +64,9 @@ def parse_spreadsheet_value(
     The parser never calls ``eval``. Numeric matrices use whitespace or commas
     between columns and semicolons between rows. Cell arrays use commas and
     semicolons at top-level nesting depth.
+    ``maximum_elements`` counts scalar values, not container nodes or live
+    bytes. Empty nested containers therefore consume text/depth limits but no
+    scalar-element allowance; these limits are not a peak-memory guarantee.
     """
 
     if resource_policy is not None:

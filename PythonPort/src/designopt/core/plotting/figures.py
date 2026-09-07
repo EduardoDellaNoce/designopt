@@ -20,6 +20,8 @@ from matplotlib.legend import Legend
 from matplotlib.text import Text
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designopt.core.resources import ResourceBudgetPolicy
+
 
 def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axes:
     """Format one axes without changing Matplotlib global defaults.
@@ -45,7 +47,7 @@ def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axe
     axes.xaxis.label.set_fontsize(font_size)
     axes.yaxis.label.set_fontsize(font_size)
     axes.title.set_fontsize(font_size + 1)
-    axes.grid(grid, alpha=0.25)
+    axes.grid(True, alpha=0.25) if grid else axes.grid(False)
     legend = axes.get_legend()
     if legend is not None:
         for text in legend.get_texts():
@@ -150,7 +152,11 @@ def format_figure_text(
     for text in figure.findobj(match=Text):
         apply(text, text_font_size)
     for axes in figure.axes:
-        axes.tick_params(labelsize=axes_font_size)
+        if not use_minimum_font_size:
+            axes.tick_params(labelsize=axes_font_size)
+        for axis in (axes.xaxis, axes.yaxis, *([axes.zaxis] if hasattr(axes, "zaxis") else [])):
+            for label in axis.get_ticklabels(which="both"):
+                apply(label, axes_font_size)
         apply(axes.xaxis.label, label_font_size)
         apply(axes.yaxis.label, label_font_size)
         if hasattr(axes, "zaxis"):
@@ -326,14 +332,14 @@ def save_figure(
     options = dict(savefig_options or {})
     for format_name in normalized:
         output = destination.with_suffix(f".{format_name}")
-        figure.savefig(
-            output,
-            format=format_name,
-            dpi=dpi,
-            transparent=transparent,
-            bbox_inches="tight",
-            **options,
-        )
+        merged = {
+            "format": format_name,
+            "dpi": dpi,
+            "transparent": transparent,
+            "bbox_inches": "tight",
+        }
+        merged.update(options)
+        figure.savefig(output, **cast(dict[str, Any], merged))
         created.append(output)
     return tuple(created)
 
@@ -373,7 +379,7 @@ def save_print_figure(
     size : sequence of float, optional
         Two positive physical figure dimensions.
     position : sequence of float, optional
-        Four-value physical GUI-window position.
+        Two-value physical GUI-window origin.
     color : color-like, default="white"
         Figure background color applied before export.
     renderer : {"auto", "agg", "opengl", "painters"}, optional
@@ -408,8 +414,9 @@ def save_print_figure(
 
     Notes
     -----
-    Paper, renderer, and EPS choices are validated even when a Matplotlib
-    backend has no corresponding mutable figure property. Native formats are
+    Renderer, content_type, page_layout, paper_position_mode, eps_level,
+    eps_preview and eps_color_space are compatibility-only metadata: they do
+    not select a renderer, convert colors, or implement page layout. Native formats are
     used; reopenable figure files and EMF serialization are intentionally not created.
     """
 
@@ -465,6 +472,8 @@ def save_print_figure(
     if invalid:
         raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
     requested = tuple(dict.fromkeys(requested))
+    if "eps-b&w" in requested:
+        raise ValueError("eps-b&w is unsupported; supply grayscale artist colors and request eps")
     if normalized_layout != "figure" and "pdf" not in requested:
         raise ValueError("page_layout bestfit and fillpage require PDF output")
     has_eps = bool({"eps", "eps-b&w"}.intersection(requested))
@@ -494,7 +503,11 @@ def save_print_figure(
         )
         output_format = "eps" if requested_format == "eps-b&w" else output_format
         suffix = ".tif" if requested_format in {"tif", "tif-compressed"} else f".{output_format}"
-        output = destination.with_suffix(suffix)
+        output = (
+            destination.with_name(destination.stem + "-compressed").with_suffix(suffix)
+            if requested_format == "tif-compressed"
+            else destination.with_suffix(suffix)
+        )
         save_options: dict[str, object] = {
             "format": output_format,
             "dpi": dpi,
@@ -520,6 +533,7 @@ def save_gif_video_3d_azimuth_rotation(
     duration: float = 5.0,
     frames_per_second: float = 30.0,
     maximum_frame_count: int = 10_000,
+    resource_policy: ResourceBudgetPolicy | None = None,
     elevation: float | None = None,
     save_gif: bool = True,
     gif_writer_options: Mapping[str, object] | Sequence[object] | None = None,
@@ -582,8 +596,10 @@ def save_gif_video_3d_azimuth_rotation(
     ):
         raise ValueError("duration, frame rate, and maximum frame count must be positive")
     requested_frames = duration * frames_per_second
+    if not np.isfinite(requested_frames):
+        raise ValueError("frame count must be finite")
     frame_count = round(requested_frames)
-    if not np.isfinite(requested_frames) or not 1 <= frame_count <= maximum_frame_count:
+    if not 1 <= frame_count <= maximum_frame_count:
         raise ValueError("rounded frame count must be between one and maximum_frame_count")
     for value, name in ((initial_azimuth, "initial_azimuth"), (elevation, "elevation")):
         if value is not None and not np.isfinite(value):
@@ -595,7 +611,16 @@ def save_gif_video_3d_azimuth_rotation(
         selected = next((item for item in figure.axes if isinstance(item, Axes3D)), None)
     if selected is None:
         raise ValueError("figure does not contain a 3-D axes")
-    original_elevation, original_azimuth = selected.elev, selected.azim
+    if selected.figure is not figure:
+        raise ValueError("axes must belong to figure")
+    original_elevation, original_azimuth, original_roll = (
+        selected.elev,
+        selected.azim,
+        selected.roll,
+    )
+    # Matplotlib exposes vertical_axis only as a view_init argument; preserve
+    # the stored selection because there is currently no corresponding getter.
+    vertical_axis = ("x", "y", "z")[getattr(selected, "_vertical_axis", 2)]
     start_azimuth = original_azimuth if initial_azimuth is None else initial_azimuth
     target_elevation = original_elevation if elevation is None else elevation
     if camera_position is not None:
@@ -620,9 +645,64 @@ def save_gif_video_3d_azimuth_rotation(
         tuple
             Empty artist tuple because the animation does not use blitting.
         """
-        selected.view_init(target_elevation, start_azimuth + 360 * frame / frame_count)
+        selected.view_init(
+            target_elevation,
+            start_azimuth + 360 * frame / frame_count,
+            roll=original_roll,
+            vertical_axis=vertical_axis,
+        )
         return ()
 
+    policy = resource_policy or ResourceBudgetPolicy()
+    width, height = figure.canvas.get_width_height()
+    if save_gif:
+        policy.estimate_allocation(
+            frame_count, width, height, item_size=4, copies=2, operation="GIF frame storage"
+        )
+    if save_video and not writers.is_available("ffmpeg"):
+        raise RuntimeError("video export requires an FFmpeg executable available to Matplotlib")
+    if save_gif:
+        pillow_options = {str(name).casefold(): value for name, value in gif_options.items()}
+        loop_value = pillow_options.pop("loopcount", pillow_options.pop("loop", 0))
+        if loop_value == np.inf:
+            loop_value = 0
+        if not isinstance(loop_value, (int, float, np.integer, np.floating)):
+            raise TypeError("GIF loop count must be numeric")
+        delay_seconds = pillow_options.pop("delaytime", None)
+        delay = pillow_options.pop("duration", round(1000 / frames_per_second))
+        if delay_seconds is not None:
+            delay = float(cast(Any, delay_seconds)) * 1000
+        if not isinstance(delay, (int, float, np.integer, np.floating)):
+            raise TypeError("GIF frame delay must be numeric")
+        if not np.isfinite(delay) or delay <= 0:
+            raise ValueError("GIF delay must be positive and finite")
+    if save_video:
+        profiles = {
+            "mpeg-4": (".mp4", "h264"),
+            "motion jpeg avi": (".avi", "mjpeg"),
+            "motion jpeg 2000": (".mj2", "jpeg2000"),
+            "uncompressed avi": (".avi", "rawvideo"),
+            "archival": (".avi", "ffv1"),
+        }
+        profile = video_writer_profile.casefold()
+        if profile not in profiles:
+            raise ValueError(f"unsupported video_writer_profile {video_writer_profile!r}")
+        extension, default_codec = profiles[profile]
+        codec = str(video_options.pop("codec", default_codec))
+        bitrate_value = video_options.pop("bitrate", -1)
+        if not isinstance(bitrate_value, (int, np.integer)):
+            raise TypeError("video bitrate must be an integer")
+        bitrate = int(bitrate_value)
+        metadata = cast(dict[str, str] | None, video_options.pop("metadata", None))
+        extra_args = cast(list[str] | None, video_options.pop("extra_args", None))
+        dpi_value = video_options.pop("dpi", None)
+        if dpi_value is not None and not isinstance(
+            dpi_value, (int, float, np.integer, np.floating)
+        ):
+            raise TypeError("video dpi must be numeric or None")
+        dpi = None if dpi_value is None else float(dpi_value)
+        if video_options:
+            raise ValueError(f"unsupported video_writer_options: {sorted(video_options)}")
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
     animation = FuncAnimation(figure, update, frames=frame_count, blit=False)
@@ -636,27 +716,18 @@ def save_gif_video_3d_azimuth_rotation(
                 update(frame)
                 figure.canvas.draw()
                 canvas = cast(Any, figure.canvas)
-                frames.append(Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()))
+                frames.append(
+                    Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()).convert(
+                        "P", palette=Image.Palette.ADAPTIVE
+                    )
+                )
             output = destination.with_suffix(".gif")
-            pillow_options = {str(name).casefold(): value for name, value in gif_options.items()}
-            loop_value = pillow_options.pop("loopcount", pillow_options.pop("loop", 0))
-            if loop_value == np.inf:
-                loop_value = 0
-            if not isinstance(loop_value, (int, float, np.integer, np.floating)):
-                raise TypeError("GIF loop count must be numeric")
-            delay = pillow_options.pop(
-                "delaytime", pillow_options.pop("duration", round(1000 / frames_per_second))
-            )
-            if not isinstance(delay, (int, float, np.integer, np.floating)):
-                raise TypeError("GIF frame delay must be numeric")
-            if isinstance(delay, float) and delay <= 10:
-                delay = round(delay * 1000)
             frames[0].save(
                 output,
                 save_all=True,
                 append_images=frames[1:],
                 duration=delay,
-                loop=int(loop_value),
+                loop=int(cast(Any, loop_value)),
                 **cast(dict[str, Any], pillow_options),
             )
             created.append(output)
@@ -665,32 +736,6 @@ def save_gif_video_3d_azimuth_rotation(
                 raise RuntimeError(
                     "video export requires an FFmpeg executable available to Matplotlib"
                 )
-            profiles = {
-                "mpeg-4": (".mp4", "h264"),
-                "motion jpeg avi": (".avi", "mjpeg"),
-                "motion jpeg 2000": (".mj2", "jpeg2000"),
-                "uncompressed avi": (".avi", "rawvideo"),
-                "archival": (".avi", "ffv1"),
-            }
-            profile = video_writer_profile.casefold()
-            if profile not in profiles:
-                raise ValueError(f"unsupported video_writer_profile {video_writer_profile!r}")
-            extension, default_codec = profiles[profile]
-            codec = str(video_options.pop("codec", default_codec))
-            bitrate_value = video_options.pop("bitrate", -1)
-            if not isinstance(bitrate_value, (int, np.integer)):
-                raise TypeError("video bitrate must be an integer")
-            bitrate = int(bitrate_value)
-            metadata = cast(dict[str, str] | None, video_options.pop("metadata", None))
-            extra_args = cast(list[str] | None, video_options.pop("extra_args", None))
-            dpi_value = video_options.pop("dpi", None)
-            if dpi_value is not None and not isinstance(
-                dpi_value, (int, float, np.integer, np.floating)
-            ):
-                raise TypeError("video dpi must be numeric or None")
-            dpi = None if dpi_value is None else float(dpi_value)
-            if video_options:
-                raise ValueError(f"unsupported video_writer_options: {sorted(video_options)}")
             video_output = destination.with_suffix(extension)
             writer = FFMpegWriter(
                 fps=round(frames_per_second),
@@ -702,7 +747,9 @@ def save_gif_video_3d_azimuth_rotation(
             animation.save(video_output, writer=writer, dpi=dpi)
             created.append(video_output)
     finally:
-        selected.view_init(original_elevation, original_azimuth)
+        selected.view_init(
+            original_elevation, original_azimuth, roll=original_roll, vertical_axis=vertical_axis
+        )
     return created[0] if len(created) == 1 else tuple(created)
 
 

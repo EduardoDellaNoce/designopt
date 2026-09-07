@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from math import prod
 
 import numpy as np
 from scipy.spatial.distance import cdist
@@ -15,6 +16,7 @@ from scipy.spatial.distance import cdist
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_samples
 from designopt.core.evaluation import measure_normalization_factor
 from designopt.core.geometry.box import Box
+from designopt.core.resources import ResourceBudgetPolicy
 
 RegionCriterion = Callable[[FloatArray], object]
 
@@ -55,6 +57,7 @@ def compute_design_space_grid_value(
     is_constraint_function: bool = False,
     objective_options: Mapping[str, object] | None = None,
     constraint_options: Mapping[str, object] | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
     """Evaluate a callable on a structured one-, two-, or three-dimensional grid.
 
@@ -74,6 +77,9 @@ def compute_design_space_grid_value(
         Interpret tuple outputs using the corresponding toolbox convention.
     objective_options, constraint_options : mapping, optional
         Keyword arguments expanded into the selected callback type.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds grid evaluations and deterministic live-array estimates before
+        grid allocation or any callback. Defaults to the standard policy.
 
     Returns
     -------
@@ -116,6 +122,15 @@ def compute_design_space_grid_value(
         counts = np.asarray(number_points, dtype=np.int64).reshape(-1)
     if counts.shape != (free.size,) or np.any(counts < 1):
         raise ValueError("number_points must be positive and match the free dimensions")
+    policy = resource_policy or ResourceBudgetPolicy()
+    total = prod(int(count) for count in counts)
+    policy.require_at_most(total, "maximum_evaluations", "design-space grid")
+    policy.estimate_allocation(
+        total,
+        design_space.dimension + 2 * int(free.size) + 2,
+        copies=2,
+        operation="design-space grid",
+    )
     intervals = [
         np.linspace(design_space.lower[index], design_space.upper[index], counts[position])
         for position, index in enumerate(free)
@@ -415,6 +430,7 @@ def select_max_distance(
     normalize_dimensions: bool = True,
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> IntArray:
     """Greedily select query rows farthest from references and prior selections.
 
@@ -444,6 +460,8 @@ def select_max_distance(
     reference_points = as_samples(reference)
     if reference_points.shape[1] != query_points.shape[1]:
         raise ValueError("reference and query widths must match")
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(int(query_points.shape[0]), "maximum_samples", "distance selection")
     count = query_points.shape[0] if n_select is None else n_select
     if count < 0 or count > query_points.shape[0]:
         raise ValueError("n_select must be between zero and the query row count")
@@ -451,7 +469,7 @@ def select_max_distance(
         return np.empty(0, dtype=np.int64)
     if normalize_dimensions:
         combined = np.vstack((reference_points, query_points))
-        factor = measure_normalization_factor(combined)
+        factor = measure_normalization_factor(combined, normalize_with_measure=True)
         origin = np.min(combined, axis=0)
         query_points = (query_points - origin) / factor
         reference_points = (reference_points - origin) / factor
@@ -463,8 +481,8 @@ def select_max_distance(
     if reference_points.shape[0] == 0:
         distance = np.full(query_points.shape[0], np.inf)
     else:
-        distance = np.min(
-            _distances(query_points, reference_points, metric, fixed_distance_options), axis=1
+        distance = _nearest_distances(
+            query_points, reference_points, metric, fixed_distance_options, policy
         )
     selected = np.empty(count, dtype=np.int64)
     for index in range(count):
@@ -488,6 +506,7 @@ def sort_min_distance(
     normalize_dimensions: bool = True,
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[IntArray, FloatArray]:
     """Find a greedy nearest-neighbor path with a small worst segment.
 
@@ -518,9 +537,16 @@ def sort_min_distance(
     if n_sample == 1:
         return np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.float64)
     if normalize_dimensions:
-        factor = measure_normalization_factor(points)
+        factor = measure_normalization_factor(points, normalize_with_measure=True)
         points = (points - np.min(points, axis=0)) / factor
     n_initial = n_sample if n_initial_points is None else min(max(n_initial_points, 1), n_sample)
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.estimate_allocation(n_sample, n_sample, operation="nearest-neighbor path distances")
+    policy.require_at_most(
+        n_initial * n_sample * n_sample,
+        "maximum_evaluations",
+        "nearest-neighbor path comparisons; reduce n_initial_points",
+    )
     distances = _distances(points, points, metric, distance_options)
     best_max = np.inf
     best_order = np.empty(0, dtype=np.int64)
@@ -667,6 +693,7 @@ def grow_positive_label_region(
     growth_rate: float,
     *,
     metric: str = "euclidean",
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[FloatArray, BoolArray]:
     """Grow and shrink labeled samples radially around the positive centroid.
 
@@ -721,9 +748,42 @@ def grow_positive_label_region(
     )
     normalization = design_space.lengths.copy()
     normalization[normalization == 0.0] = 1.0
-    distances = _distances(expanded / normalization, positive / normalization, metric)
-    expanded_labels = np.min(distances, axis=1) <= growth_rate
+    normalized = expanded / normalization
+    normalized_positive = positive / normalization
+    options = _fixed_metric_options(np.vstack((normalized, normalized_positive)), metric, None)
+    distances = _nearest_distances(
+        normalized, normalized_positive, metric, options, resource_policy or ResourceBudgetPolicy()
+    )
+    expanded_labels = distances <= growth_rate
     return expanded, np.asarray(expanded_labels, dtype=np.bool_)
+
+
+def _nearest_distances(
+    query: FloatArray,
+    reference: FloatArray,
+    metric: str,
+    options: Mapping[str, object] | None,
+    policy: ResourceBudgetPolicy,
+) -> FloatArray:
+    """Compute exact nearest distances in blocks with a fixed metric population.
+
+    The policy bounds each pairwise block, not opaque metric callback storage.
+    Running minima retain one value per query and preserve dense tie behavior.
+    """
+    policy.estimate_allocation(int(query.shape[0]), operation="nearest-distance minima")
+    block = max(1, min(1024, int((policy.maximum_memory_estimate_bytes // 8) ** 0.5)))
+    result = np.full(query.shape[0], np.inf)
+    for start in range(0, query.shape[0], block):
+        stop = min(start + block, query.shape[0])
+        for reference_start in range(0, reference.shape[0], block):
+            distances = _distances(
+                query[start:stop],
+                reference[reference_start : reference_start + block],
+                metric,
+                options,
+            )
+            result[start:stop] = np.minimum(result[start:stop], np.min(distances, axis=1))
+    return result
 
 
 def _labels(value: object, size: int) -> BoolArray:

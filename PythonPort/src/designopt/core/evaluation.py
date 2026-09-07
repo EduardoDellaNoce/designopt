@@ -306,7 +306,7 @@ def measure_to_deficit(
     n_measure = values.shape[1]
     lower = expand_row(lower_limit, n_measure, name="lower_limit")
     upper = expand_row(upper_limit, n_measure, name="upper_limit")
-    factor = expand_row(normalization_factor, n_measure, name="normalization_factor")
+    factor = expand_row(normalization_factor, n_measure, name="normalization_factor").copy()
     lower_weight = expand_row(
         weight if weight_lower_limit is None else weight_lower_limit,
         n_measure,

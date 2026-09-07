@@ -11,19 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
-
-
-def _is_binary_array(array: np.ndarray) -> bool:
-    """Return whether an array contains only Boolean or finite 0/1 labels."""
-    return bool(
-        array.dtype == np.bool_
-        or (
-            np.issubdtype(array.dtype, np.number)
-            and not np.iscomplexobj(array)
-            and np.all(np.isfinite(array))
-            and np.all((array == 0) | (array == 1))
-        )
-    )
+from designopt.core.validation import is_binary_label_array as _is_binary_array
 
 
 def _labels(value: object, name: str) -> BoolArray:

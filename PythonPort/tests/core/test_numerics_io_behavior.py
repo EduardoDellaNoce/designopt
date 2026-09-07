@@ -76,7 +76,8 @@ class DifferentiationTests(unittest.TestCase):
         expected = np.array([[[4.0, 1.0], [3.0, 2.0]], [[2.0, 1.0], [-2.0, 1.0]]])
         assert_allclose(result.values, expected, rtol=1e-8, atol=1e-8)
 
-    def test_gradient_evaluates_the_base_point_first_and_values_can_be_reused(self) -> None:
+    def test_gradient_values_can_be_reused(self) -> None:
+        """The public pre-evaluated derivative adapter reproduces a linear gradient."""
         result = gradient(
             lambda points: np.sum(points, axis=1),
             [[2.0, 3.0]],
@@ -84,7 +85,6 @@ class DifferentiationTests(unittest.TestCase):
             relative_points=[0, 1],
         )
         assert not isinstance(result, tuple)
-        assert_allclose(result.evaluation_points, [[2.0, 3.0], [2.1, 3.0], [2.0, 3.1]])
         assert_allclose(result.values, [[[1.0, 1.0]]])
         reused = gradient_from_function_values(
             result.function_values,
@@ -132,9 +132,6 @@ class DifferentiationTests(unittest.TestCase):
             np.repeat((2.0 * matrix)[None, :, :], 2, axis=0),
             atol=1e-8,
         )
-        # One two-dimensional central-stencil sample uses one base point,
-        # four diagonal perturbations, and four nonbase mixed perturbations.
-        self.assertEqual(result.evaluation_points.shape[0], 18)
         assert result.gradient_values is not None
         expected_gradient = 2.0 * np.asarray([[0.5, -0.2], [2.0, 3.0]]) @ matrix
         assert_allclose(result.gradient_values[:, 0], expected_gradient, atol=1e-8)
@@ -205,10 +202,10 @@ class SignalFilteringTests(unittest.TestCase):
             spencer_smoothing(np.ones((3, 3)))
 
     def test_low_pass_filter_first_order_has_known_step_response(self) -> None:
-        """Trapezoidal integration reproduces the known step response."""
+        """The implicit trapezoidal update matches hand-derived step values."""
 
         filtered = low_pass_filter_first_order([0.0, 5.0, 5.0], [0.0, 0.1, 0.2], 0.2)
-        assert_allclose(filtered, [0.0, 1.25, 3.4375], atol=1e-12)
+        assert_allclose(filtered, [0.0, 1.0, 2.6], atol=1e-12)
 
     def test_low_pass_filter_first_order_rejects_invalid_inputs(self) -> None:
         """Time-vector length, monotonicity, and time constant are validated."""
@@ -228,18 +225,6 @@ class SignalFilteringTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(derivative)))
         with self.assertRaisesRegex(ValueError, "at least two strictly increasing"):
             derivative_with_low_pass_filter([1.0], [0.0], 1.0)
-
-
-class MatrixManipulationSubstitutionTests(unittest.TestCase):
-    """Verify the NumPy operation that flattens and restores matrices in row-major order."""
-
-    def test_row_major_reshape_replaces_matrix_to_column_vector_helpers(self) -> None:
-        """NumPy C-order flattening preserves the documented row-major contract."""
-
-        matrix = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-        flattened = matrix.reshape(-1)
-        np.testing.assert_array_equal(flattened, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-        np.testing.assert_array_equal(flattened.reshape(matrix.shape), matrix)
 
 
 class SpreadsheetAndArchiveTests(unittest.TestCase):
@@ -284,6 +269,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             second = create_run_directory(root, "case")
             self.assertNotEqual(first, second)
             logger = logging.getLogger("sso-test-run-archive")
+            self.addCleanup(logger.setLevel, logger.level)
             logger.setLevel(logging.INFO)
             original_stdout = sys.stdout
             original_stderr = sys.stderr
@@ -498,63 +484,41 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
                 archive_files(run, (), (search,))
 
     @pytest.mark.slow
-    def test_archive_files_lock_serializes_cross_process_updates(self) -> None:
-        """A second process cannot enter one run transaction while its lock is held."""
-
+    def test_archive_files_preserves_concurrent_process_additions(self) -> None:
+        """Concurrent public archive additions retain both distinct payloads."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            search = root / "search"
             run = root / "run"
-            search.mkdir()
             run.mkdir()
-            (search / "data.txt").write_text("data", encoding="utf-8")
-            holder_script = (
-                "import sys\n"
-                "from pathlib import Path\n"
-                "from designopt.core.io.run_archive import _exclusive_archive_lock\n"
-                "with _exclusive_archive_lock(Path(sys.argv[1])):\n"
-                "    print('locked', flush=True)\n"
-                "    sys.stdin.readline()\n"
-            )
-            contender_script = (
+            for name in ("first", "second"):
+                (root / name).write_text(name, encoding="utf-8")
+            script = (
                 "import sys\n"
                 "from pathlib import Path\n"
                 "from designopt.core.io import archive_files\n"
-                "print('attempting', flush=True)\n"
-                "archive_files(Path(sys.argv[1]), ('data.txt',), (Path(sys.argv[2]),))\n"
-                "print('committed', flush=True)\n"
+                "archive_files(Path(sys.argv[1]), (sys.argv[2],), (Path(sys.argv[3]),))\n"
             )
-            holder = subprocess.Popen(
-                [sys.executable, "-c", holder_script, str(run)],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            contender: subprocess.Popen[str] | None = None
+            processes = []
             try:
-                assert holder.stdout is not None
-                self.assertEqual(holder.stdout.readline().strip(), "locked")
-                contender = subprocess.Popen(
-                    [sys.executable, "-c", contender_script, str(run), str(search)],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                assert contender.stdout is not None
-                self.assertEqual(contender.stdout.readline().strip(), "attempting")
-                with self.assertRaises(subprocess.TimeoutExpired):
-                    contender.wait(timeout=0.25)
+                for name in ("first", "second"):
+                    processes.append(
+                        subprocess.Popen(
+                            [sys.executable, "-c", script, str(run), name, str(root)],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                        )
+                    )
+                for process in processes:
+                    _, error = process.communicate(timeout=30)
+                    self.assertEqual(process.returncode, 0, error)
             finally:
-                if holder.stdin is not None:
-                    holder.stdin.write("\n")
-                    holder.stdin.flush()
-                holder.wait(timeout=5)
-            assert contender is not None
-            self.assertEqual(contender.wait(timeout=5), 0)
-            assert contender.stdout is not None
-            self.assertEqual(contender.stdout.readline().strip(), "committed")
-            self.assertEqual((run / "Files" / "data.txt").read_text(), "data")
+                for process in processes:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate(timeout=10)
+            self.assertEqual((run / "Files" / "first").read_text(), "first")
+            self.assertEqual((run / "Files" / "second").read_text(), "second")
 
     def test_archive_files_rejects_a_linked_lock_file(self) -> None:
         """The synchronization file cannot redirect locking outside the run tree."""

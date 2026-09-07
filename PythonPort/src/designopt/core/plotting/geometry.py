@@ -22,7 +22,18 @@ from designopt.core.geometry.ellipsoid import Ellipsoid, ellipsoid_3d
 
 def _indices(value: object, dimension: int) -> IntArray:
     """Coerce hull indices to a matrix with one vertex per dimension."""
-    indices = np.asarray(value, dtype=np.int64)
+    raw = np.asarray(value)
+    if (
+        raw.dtype == np.bool_
+        or np.iscomplexobj(raw)
+        or not np.issubdtype(raw.dtype, np.number)
+        or np.any(~np.isfinite(raw))
+        or np.any(raw < 0)
+        or np.any(raw >= 2**63)
+        or np.any(raw != np.trunc(raw))
+    ):
+        raise ValueError("hull indices must contain nonnegative integers")
+    indices = np.asarray(raw, dtype=np.int64)
     if indices.ndim == 1:
         indices = indices[:, None]
     if indices.ndim != 2 or indices.shape[1] != dimension:
@@ -232,6 +243,8 @@ def plot_ellipse_2d(
         if raw_axes.ndim == 0
         else as_vector(semi_axes, name="semi_axes", size=2)
     )
+    if np.any(~np.isfinite(axes_value)):
+        raise ValueError("semi_axes must be finite")
     options = dict(patch_options)
     alias_rotation = options.pop("RotationAngle", None)
     alias_points = options.pop("NumberPoints", None)

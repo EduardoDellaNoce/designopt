@@ -65,17 +65,6 @@ def _geometry(
     return positions, indices, np.asarray(positions[indices], dtype=np.float64)
 
 
-def _segments(node_positions: object, connectivity: object) -> FloatArray:
-    """Return validated element endpoint coordinates.
-
-    This private compatibility helper is retained because downstream tests and
-    integrations may import it even though the public plotters use
-    :func:`_geometry` to avoid validating the same input twice.
-    """
-
-    return _geometry(node_positions, connectivity)[2]
-
-
 def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
     """Require ordinary axes for 2-D geometry and ``Axes3D`` for 3-D geometry."""
     if dimension == 3 and not isinstance(axes, Axes3D):
@@ -360,6 +349,11 @@ def plot_truss_deformation(
     if not np.isfinite(scale):
         raise ValueError("deformation_scale must be finite")
     positions, indices, segments = _geometry(node_positions, connectivity)
+    displacement = None
+    if node_displacements is not None:
+        displacement = as_samples(node_displacements, name="node_displacements")
+        if displacement.shape != positions.shape:
+            raise ValueError("node_displacements must match node_positions")
     _validate_axes_dimension(axes, positions.shape[1])
     linewidths = _line_widths(
         cross_section_areas,
@@ -380,10 +374,7 @@ def plot_truss_deformation(
 
     deformed: TrussLineCollection | None = None
     all_positions = positions
-    if node_displacements is not None:
-        displacement = as_samples(node_displacements, name="node_displacements")
-        if displacement.shape != positions.shape:
-            raise ValueError("node_displacements must match node_positions")
+    if displacement is not None:
         displaced = positions + scale * displacement
         displaced_segments = np.asarray(displaced[indices], dtype=np.float64)
         deformed_plot_options = _merge_options(

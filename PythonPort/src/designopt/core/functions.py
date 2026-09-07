@@ -51,7 +51,7 @@ def evaluate_samples(
     A scalar result is accepted only when exactly one sample is evaluated.
     """
 
-    points = as_samples(samples, name="samples")
+    points = as_samples(np.atleast_2d(np.asarray(samples)), name="samples")
     if vectorized:
         values = np.asarray(function(points), dtype=np.float64)
     else:
@@ -61,9 +61,12 @@ def evaluate_samples(
             raise ValueError("a scalar result is valid only for one input sample")
         values = values.reshape(1, 1)
     elif values.ndim == 1:
-        if values.size != points.shape[0]:
+        if points.shape[0] == 1:
+            values = values.reshape(1, -1)
+        elif values.size != points.shape[0]:
             raise ValueError("function must return one row per input sample")
-        values = values[:, None]
+        else:
+            values = values[:, None]
     elif values.shape[0] != points.shape[0]:
         raise ValueError("function must return one row per input sample")
     if np.any(~np.isfinite(values)):

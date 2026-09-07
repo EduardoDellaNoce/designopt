@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from functools import lru_cache
+from importlib.resources import files
 from pathlib import Path
 from typing import Final, Literal
 
@@ -421,7 +423,7 @@ def _palette(
             selected.append(colors[names[choice]])
         else:
             raise ValueError("palette indices must be valid zero-based integers or names")
-    return np.asarray(selected, dtype=np.float64) / 255.0
+    return np.asarray(selected, dtype=np.float64).reshape(-1, 3) / 255.0
 
 
 def color_palette_ibm(
@@ -593,7 +595,7 @@ def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
         result.append(
             tuple(int(text[index * width : (index + 1) * width], 16) / scale for index in range(3))
         )
-    return np.asarray(result, dtype=np.float64)
+    return np.asarray(result, dtype=np.float64).reshape(-1, 3)
 
 
 def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArray[np.float64]:
@@ -618,9 +620,18 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
 
     if number_digits < 1:
         raise ValueError("number_digits must be positive")
-    packed = np.asarray(value, dtype=np.int64)
-    if np.any(packed < 0) or np.any(packed != np.floor(packed)):
+    raw = np.asarray(value)
+    if (
+        raw.dtype == np.bool_
+        or np.iscomplexobj(raw)
+        or not np.issubdtype(raw.dtype, np.number)
+        or np.any(~np.isfinite(raw))
+        or np.any(raw < 0)
+        or np.any(raw >= 2**63)
+        or np.any(raw != np.trunc(raw))
+    ):
         raise ValueError("packed colors must be nonnegative integers")
+    packed = np.asarray(raw, dtype=np.int64)
     base = 16**number_digits
     red = packed % base
     quotient = packed // base
@@ -718,7 +729,7 @@ def convert_color_name_or_hexcode_to_rgb(
             result.append(np.asarray(table_rgb))
         else:
             result.append(np.asarray(to_rgb(entry)))
-    return np.asarray(result, dtype=np.float64)
+    return np.asarray(result, dtype=np.float64).reshape(-1, 3)
 
 
 def colormap_viridis(
@@ -753,6 +764,17 @@ def colormap_viridis(
     """
 
     normalized_name = map_name.casefold()
+    if normalized_name not in {
+        "viridis",
+        "plasma",
+        "magma",
+        "inferno",
+        "cividis",
+        "turbo",
+        "rocket",
+        "mako",
+    }:
+        raise ValueError("unknown viridis-family colormap")
     base = _load_first_party_colormap("viridis-rgb", f"{normalized_name}-rgb.csv")
     if base is None:
         base = _matplotlib_viridis_base(normalized_name, map_name)
@@ -786,33 +808,31 @@ def colormap_cmocean(
 
     Notes
     -----
-    Packaged first-party RGB data are used when present. Otherwise the
-    optional cmocean package and its bundled RGB files supply the data when
-    available.
+    Both source checkouts and installed distributions use the optional cmocean
+    package public colormap interface. Bundled first-party tables are read from
+    package resources; no parent-directory data search is performed.
     """
 
     if not isinstance(invert, bool):
         raise TypeError("invert must be bool")
     normalized_name = map_name.casefold()
-    suffix = "_i-rgb.txt" if invert else "-rgb.txt"
-    base = _load_first_party_colormap("cmocean-rgb", f"{normalized_name}{suffix}")
-    if base is None:
-        base = _load_cmocean_package_data(f"{normalized_name}{suffix}")
-    if base is not None:
-        return _resample_colormap(base, number_levels, interpolation_options)
     try:
         import cmocean.cm as cmocean_colormaps
     except ImportError as error:
         raise ImportError(
             "cmocean palettes require the optional dependency: pip install 'designopt[colors]'"
         ) from error
-    name = f"{normalized_name}_r" if invert else normalized_name
-    try:
-        colormap = getattr(cmocean_colormaps, name)
-    except AttributeError as error:
-        raise ValueError(f"unknown cmocean colormap {map_name!r}") from error
-    levels = 256 if number_levels is None else _positive_level_count(number_levels)
-    return np.asarray(colormap(np.linspace(0.0, 1.0, levels))[:, :3], dtype=np.float64)
+    if normalized_name not in cmocean_colormaps.cmapnames:
+        raise ValueError("unknown cmocean colormap")
+    folder = files("cmocean").joinpath("rgb")
+    resource = (
+        folder.joinpath("inverted", f"{normalized_name}_i-rgb.txt")
+        if invert
+        else folder.joinpath(f"{normalized_name}-rgb.txt")
+    )
+    with resource.open("r", encoding="utf-8") as stream:
+        base = np.loadtxt(stream)
+    return _resample_colormap(base, number_levels, interpolation_options)
 
 
 def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArray[np.float64]:
@@ -834,31 +854,23 @@ def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArra
 
 
 def _load_first_party_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
-    """Read packaged palette data, or return None when the file is absent."""
-
-    packaged = Path(__file__).resolve().parent / "_color_data" / folder / filename
-    if packaged.is_file():
-        return _read_colormap_file(packaged)
-    return None
+    """Return a writable copy of packaged palette data, independent of checkout layout."""
+    base = _cached_colormap(folder, filename)
+    return None if base is None else base.copy()
 
 
-def _load_cmocean_package_data(filename: str) -> NDArray[np.float64] | None:
-    """Read upstream RGB data from the optional cmocean installation."""
-
-    try:
-        import cmocean
-    except ImportError:
+@lru_cache(maxsize=16)
+def _cached_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
+    """Read and cache a defensive read-only palette through package resources."""
+    resource = files("designopt.core.plotting").joinpath("_color_data", folder, filename)
+    if not resource.is_file():
         return None
-    package_root = Path(cmocean.__file__).resolve().parent
-    candidates = (
-        package_root / "rgb" / filename,
-        package_root / "data" / "rgb" / filename,
-    )
-    for candidate in candidates:
-        if candidate.is_file():
-            return _read_colormap_file(candidate)
-    located = next(package_root.rglob(filename), None)
-    return None if located is None else _read_colormap_file(located)
+    with resource.open("r", encoding="utf-8") as stream:
+        data = np.loadtxt(stream, delimiter=",", skiprows=1)
+    if data.ndim != 2 or data.shape[1] != 3 or np.any(~np.isfinite(data)):
+        raise ValueError("invalid packaged colormap data")
+    data.setflags(write=False)
+    return data
 
 
 def _read_colormap_file(path: Path) -> NDArray[np.float64]:

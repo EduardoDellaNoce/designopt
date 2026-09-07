@@ -125,6 +125,8 @@ def integrate_runge_kutta(
     The method uses exactly the intervals in ``time_values``; it performs no
     error estimation or adaptive refinement. External inputs are held at the
     previous output-time value during all internal stages of an interval.
+    A single-time trajectory still validates the initial derivative. Numerical
+    overflow or divergence raises ``ValueError`` instead of returning infinity.
     """
 
     times = as_vector(time_values, name="time_values")
@@ -148,6 +150,10 @@ def integrate_runge_kutta(
     a, b, c = _tableau(RungeKuttaMethod.parse(method))
     states = np.empty((times.size, initial.size), dtype=np.float64)
     states[0] = initial
+    if times.size == 1:
+        _derivative(
+            ode_function, initial, None if inputs is None else inputs[0], times[0], initial.size
+        )
     for time_index in range(1, times.size):
         previous_index = time_index - 1
         step = times[time_index] - times[previous_index]
@@ -156,11 +162,15 @@ def integrate_runge_kutta(
         held_input = None if inputs is None else inputs[previous_index]
         for stage_index in range(b.size):
             temporary = previous + step * (a[stage_index, :stage_index] @ stages[:stage_index])
+            if not np.all(np.isfinite(temporary)):
+                raise ValueError("ODE state overflow or divergence during integration")
             temporary_time = times[previous_index] + step * c[stage_index]
             stages[stage_index] = _derivative(
                 ode_function, temporary, held_input, temporary_time, initial.size
             )
         states[time_index] = previous + step * (b @ stages)
+        if not np.all(np.isfinite(states[time_index])):
+            raise ValueError("ODE state overflow or divergence during integration")
     outputs = _auxiliary_trajectory(ode_function, states, inputs, times)
     return OdeResult(times.copy(), states, outputs)
 

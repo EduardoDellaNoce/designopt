@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_samples, as_vector
+from designopt.core.resources import ResourceBudgetPolicy
 
 BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
@@ -269,6 +270,8 @@ def hessian(
     use_relative_step_size: bool = False,
     relative_points: object = (-1, 0, 1),
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
+    retain_evaluation_trace: bool = True,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Compute sample-first Hessians with tensor-product mixed stencils.
 
@@ -290,6 +293,11 @@ def hessian(
     evaluation_adapter : callable, optional
         Called as ``adapter(function, evaluation_points)`` instead of invoking
         ``function`` directly.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds stencil rows and deterministic array allocation before callbacks.
+    retain_evaluation_trace : bool, default=True
+        Retain stencil input/output arrays. False returns empty trace matrices
+        while retaining derivatives, steps, and stencil metadata.
 
     Returns
     -------
@@ -328,6 +336,16 @@ def hessian(
         second = np.concatenate((second[[base_index]], second[perturbation_mask]))
     else:
         perturbation_points = active_points
+    policy = resource_policy or ResourceBudgetPolicy()
+    dimension = samples.shape[1]
+    perturbations = int(perturbation_points.size)
+    total = samples.shape[0] * (
+        int(has_base)
+        + dimension * perturbations
+        + dimension * (dimension - 1) // 2 * perturbations**2
+    )
+    policy.require_at_most(total, "maximum_evaluations", "Hessian stencil")
+    policy.estimate_allocation(total, dimension, copies=3, operation="Hessian stencil")
     evaluation: list[FloatArray] = []
     for sample_index, sample in enumerate(samples):
         if has_base:
@@ -411,8 +429,8 @@ def hessian(
         results.append(
             DerivativeResult(
                 values,
-                evaluation_points,
-                function_values,
+                evaluation_points if retain_evaluation_trace else np.empty((0, dimension)),
+                function_values if retain_evaluation_trace else np.empty((0, n_output)),
                 stencil,
                 steps,
                 gradient_values,

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, TextIO
+from weakref import WeakValueDictionary
 
 import numpy as np
 
@@ -34,7 +35,7 @@ _DIAGNOSTIC_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z]\w*(?::[A-Za-z]\w*)+$")
 _STREAM_REDIRECTION_LOCK = threading.RLock()
 _STREAM_ARCHIVE_STACK: list[int] = []
 _ARCHIVE_LOCKS_GUARD = threading.Lock()
-_ARCHIVE_LOCKS: dict[Path, threading.RLock] = {}
+_ARCHIVE_LOCKS: WeakValueDictionary[Path, threading.RLock] = WeakValueDictionary()
 
 
 class _TeeTextIO:
@@ -357,6 +358,11 @@ class RunArchive:
         Logger whose records are written to ``Console Output.txt``.
     start_logging : bool, default=True
         Tee standard output/error and attach the file handler while active.
+    capture_console : bool, default=True
+        Capture process-wide stdout/stderr as well as the selected logger.
+        Such contexts serialize and also capture unrelated threads' printing.
+        Set false for logger-only capture with a task-specific logger when
+        running concurrent work.
     resource_policy : ResourceBudgetPolicy | None, optional
         Effective resource policy recorded as run evidence on entry.
     work_estimates : mapping of str to number, optional
@@ -366,6 +372,11 @@ class RunArchive:
     ----------
     path : pathlib.Path or None
         Created run directory after entering the context.
+
+    Notes
+    -----
+    File additions transactionally copy the prior archive for recovery. Batch
+    related additions in one call to avoid quadratic cumulative copying.
     """
 
     folder_name: str
@@ -376,6 +387,7 @@ class RunArchive:
     start_logging: bool = True
     resource_policy: ResourceBudgetPolicy | None = None
     work_estimates: Mapping[str, int | float] = field(default_factory=dict)
+    capture_console: bool = True
     path: Path | None = field(init=False, default=None)
     _handler: logging.FileHandler | None = field(init=False, default=None, repr=False)
     _console_stream: TextIO | None = field(init=False, default=None, repr=False)
@@ -396,19 +408,21 @@ class RunArchive:
                 temporary_path.write_text(resource_evidence, encoding="utf-8")
                 temporary_path.replace(evidence_path)
             if self.start_logging:
-                _STREAM_REDIRECTION_LOCK.acquire()
-                self._owns_stream_lock = True
+                if self.capture_console:
+                    _STREAM_REDIRECTION_LOCK.acquire()
+                    self._owns_stream_lock = True
                 console_path = self.path / "Console Output.txt"
                 handler = logging.FileHandler(console_path, encoding="utf-8")
                 handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
                 self.logger.addHandler(handler)
                 self._handler = handler
-                self._console_stream = console_path.open("a", encoding="utf-8", buffering=1)
-                self._stdout_previous = sys.stdout
-                self._stderr_previous = sys.stderr
-                sys.stdout = _TeeTextIO(sys.stdout, self._console_stream)
-                sys.stderr = _TeeTextIO(sys.stderr, self._console_stream)
-                _STREAM_ARCHIVE_STACK.append(id(self))
+                if self.capture_console:
+                    self._console_stream = console_path.open("a", encoding="utf-8", buffering=1)
+                    self._stdout_previous = sys.stdout
+                    self._stderr_previous = sys.stderr
+                    sys.stdout = _TeeTextIO(sys.stdout, self._console_stream)
+                    sys.stderr = _TeeTextIO(sys.stderr, self._console_stream)
+                    _STREAM_ARCHIVE_STACK.append(id(self))
         except BaseException:
             self._close_logging_resources()
             self._release_stream_lock()

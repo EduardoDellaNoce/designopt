@@ -1,0 +1,306 @@
+"""Behavioral regressions for the September 2026 core and truss audit.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+import logging
+import sys
+from collections.abc import Callable
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose, assert_array_equal
+from openpyxl import Workbook
+
+from designopt.core.evaluation import measure_to_deficit
+from designopt.core.functions import evaluate_samples
+from designopt.core.geometry import Box, ConvexPolytope
+from designopt.core.integrate import integrate_runge_kutta
+from designopt.core.io import RunArchive, read_workbook_model_data
+from designopt.core.mapping import (
+    CallableMapping,
+    ContinuousVariableMapping,
+    MappingResult,
+    SurrogateMapping,
+)
+from designopt.core.numdiff import hessian
+from designopt.core.regions import (
+    compute_design_space_grid_value,
+    select_max_distance,
+    sort_min_distance,
+)
+from designopt.core.resources import ResourceBudgetPolicy
+from designopt.core.sampling import (
+    HitAndRunOptions,
+    latin_hypercube_sample,
+    point_hit_and_run_sample,
+)
+from designopt.core.signal import derivative_with_low_pass_filter, low_pass_filter_first_order
+from designopt.truss import (
+    TrussModel,
+    analyze_truss,
+    evaluate_movable_node_truss,
+    evaluate_truss_bar_properties,
+    evaluate_truss_bar_properties_dependent_material,
+    evaluate_truss_bar_properties_fixed_material,
+    prepare_truss_geometry,
+    truss_performance_names,
+    two_bar_definition,
+)
+
+
+def test_filter_preserves_constants_and_additive_offsets() -> None:
+    """Unity gain and a retained initial state preserve a constant offset."""
+    times = [0, 0.1, 0.2]
+    assert_allclose(low_pass_filter_first_order([5, 5, 5], times, 0.2), [5, 5, 5], atol=1e-12)
+    assert_allclose(low_pass_filter_first_order([7, 12, 12], times, 0.2), [7, 8, 9.6], atol=1e-12)
+
+
+def test_derivative_filter_preserves_affine_irregular_signal() -> None:
+    """An irregular-time affine input has its exact derivative throughout."""
+    assert_allclose(derivative_with_low_pass_filter([7, 9, 13, 19], [0, 1, 3, 6]), 2, atol=1e-12)
+
+
+def test_distance_ordering_is_invariant_to_coordinate_units() -> None:
+    """Enabled normalization preserves selections and segment lengths across units."""
+    points = np.array([[0.9, 0, 3], [0.5, 0.8, 3], [0.1, 0.4, 3]])
+    reference = np.array([[0, 0, 3]])
+    scale = [1000, 0.01, 5]
+    assert_array_equal(
+        select_max_distance(reference, points),
+        select_max_distance(reference * scale, points * scale),
+    )
+    order, length = sort_min_distance(points)
+    changed_order, changed_length = sort_min_distance(points * scale)
+    assert_array_equal(order, changed_order)
+    assert_allclose(length, changed_length, atol=1e-12)
+
+
+def test_automatic_normalization_does_not_mutate_readonly_template() -> None:
+    """Reusing an automatic template computes new factors for each request."""
+    factor = np.array([np.nan, 2.0])
+    factor.setflags(write=False)
+    _, first = measure_to_deficit([[1.0, 2.0]], upper_limit=[4.0, 4.0], normalization_factor=factor)
+    _, second = measure_to_deficit(
+        [[1.0, 2.0]], upper_limit=[8.0, 4.0], normalization_factor=factor
+    )
+    assert np.isnan(factor[0])
+    assert_allclose(first, [4, 2])
+    assert_allclose(second, [8, 2])
+
+
+@pytest.mark.parametrize("prediction", [42, [42], [[42]]])
+@pytest.mark.parametrize("channel", ["performance_model", "feasibility_model"])
+def test_surrogate_mapping_rejects_missing_result_rows(prediction: object, channel: str) -> None:
+    """Each predictive channel must return one row per requested design."""
+    mapping = SurrogateMapping(**{channel: lambda _: prediction})
+    with pytest.raises(ValueError, match="sample"):
+        mapping.response(np.array([[0.0], [1.0]]))
+
+
+def test_continuous_mapping_checks_structured_collaborator_rows() -> None:
+    """Object-backed functional mappings enforce the same cardinality boundary."""
+
+    class InvalidMapping:
+        def response(self, samples: np.ndarray) -> object:
+            return MappingResult(np.array([[42.0]]))
+
+    mapping = ContinuousVariableMapping(InvalidMapping(), (np.array([0.0, 1.0]),))
+    with pytest.raises(ValueError, match="row"):
+        mapping.response(np.array([[0.0, 1.0], [2.0, 3.0]]))
+
+
+@pytest.mark.parametrize("sampler", [latin_hypercube_sample, point_hit_and_run_sample])
+@pytest.mark.parametrize("fixed", [False, True])
+def test_samplers_support_fixed_coordinate_subspaces(
+    sampler: Callable[..., np.ndarray], fixed: bool
+) -> None:
+    """Mixed boxes vary freely and all-fixed boxes return the unique feasible design."""
+    box = Box([0.0, 2.0], [0.0 if fixed else 1.0, 2.0])
+    options = (
+        {"options": HitAndRunOptions(ball_walk_probability=0)}
+        if sampler is point_hit_and_run_sample
+        else {}
+    )
+    samples = sampler(box, 8, rng=np.random.default_rng(12), **options)
+    assert box.classify(samples)[0].all()
+    assert_allclose(samples[:, 1], 2)
+    if not fixed:
+        assert np.ptp(samples[:, 0]) > 0.01
+    else:
+        assert_allclose(samples[:, 0], 0)
+
+
+@pytest.mark.parametrize("indices", [[0.9], [True], [2**64]])
+def test_functional_setup_rejects_invalid_component_indices(indices: object) -> None:
+    """Fractional, logical and oversized component indices cannot select other variables."""
+    with pytest.raises(ValueError, match="indices"):
+        ContinuousVariableMapping.from_design_spaces(
+            lambda _: 0, [[0], [1]], [[0], [2]], [1], component_indices=[indices]
+        )
+
+
+@pytest.mark.parametrize("bounds", [[[2], [1]], [[np.nan], [1]], [[0j], [1j]]])
+def test_functional_setup_rejects_invalid_value_bounds(bounds: object) -> None:
+    """Functional values require ordered real non-NaN bounds."""
+    with pytest.raises(ValueError, match="functional_bounds"):
+        ContinuousVariableMapping.from_design_spaces(lambda _: 0, [[0], [1]], bounds, [1])
+
+
+@pytest.mark.parametrize(
+    "facets,equations",
+    [
+        ([[0.5], [1]], [[-1, 0], [1, -1]]),
+        ([[0], [2]], [[-1, 0], [1, -1]]),
+        ([[0], [1]], [[np.nan, 0], [1, -1]]),
+        ([[0], [1]], [[0, 0], [1, -1]]),
+        ([[0], [1]], [[-1, 1], [1, -1]]),
+        (np.empty((0, 1)), np.empty((0, 2))),
+    ],
+)
+def test_direct_polytope_rejects_invalid_facets(facets: object, equations: object) -> None:
+    """Direct construction cannot commit invalid classification geometry."""
+    with pytest.raises(ValueError):
+        ConvexPolytope(np.array([[0.0], [1.0]]), facets, equations, 1)
+
+
+def test_workbook_rejects_unpaired_design_and_measure_rows(tmp_path: Path) -> None:
+    """A missing response row in a real two-sheet workbook cannot silently misalign training."""
+    workbook = Workbook()
+    workbook.active.append(["design"])
+    workbook.active.append([1])
+    workbook.active.append([2])
+    response = workbook.create_sheet("response")
+    response.append(["measure"])
+    response.append([3])
+    path = tmp_path / "unpaired.xlsx"
+    workbook.save(path)
+    workbook.close()
+    with pytest.raises(ValueError, match="row"):
+        read_workbook_model_data(path)
+
+
+@pytest.mark.parametrize("vectorized", [True, False])
+def test_single_sample_adapter_accepts_vector_outputs(vectorized: bool) -> None:
+    """A vector input is one multidimensional sample with multiple output channels."""
+    assert_allclose(
+        evaluate_samples(lambda x: np.asarray(x) * 2, [1, 2], vectorized=vectorized), [[2, 4]]
+    )
+
+
+def test_ode_rejects_overflow_and_single_time_invalid_derivative() -> None:
+    """Finite derivatives cannot silently overflow states; a single time validates its callback."""
+    with np.errstate(over="ignore"), pytest.raises(ValueError, match="ODE state"):
+        integrate_runge_kutta(lambda x, t: [1e308], [0, 2], [0])
+    with pytest.raises(ValueError, match="derivative"):
+        integrate_runge_kutta(lambda x, t: [np.nan], [0], [0])
+
+
+def test_dimensionless_box_contains_its_unique_empty_design() -> None:
+    """The unconstrained zero-dimensional product has no violating bound."""
+    labels, scores = Box([], []).classify(np.empty((2, 0)))
+    assert labels.all()
+    assert np.isneginf(scores).all()
+
+
+def test_hit_and_run_rejects_nan_radius_factor() -> None:
+    """A nonfinite radius update cannot disable adaptation validation."""
+    with pytest.raises(ValueError, match="ball_walk_radius_update_factor"):
+        HitAndRunOptions(ball_walk_radius_update_factor=np.nan)
+
+
+@pytest.mark.parametrize("operation", ["grid", "hessian"])
+def test_numerical_budgets_reject_before_callbacks(operation: str) -> None:
+    """Oversized work is rejected before invoking an expensive collaborator."""
+
+    def forbidden(_: object) -> None:
+        pytest.fail("callback evaluated beyond resource policy")
+
+    policy = ResourceBudgetPolicy(maximum_evaluations=1)
+    with pytest.raises(OverflowError, match="maximum_evaluations"):
+        if operation == "grid":
+            compute_design_space_grid_value(
+                forbidden, Box([0], [1]), number_points=2, resource_policy=policy
+            )
+        else:
+            hessian(forbidden, [[1]], resource_policy=policy)
+
+
+def test_hessian_can_omit_trace_without_changing_derivatives() -> None:
+    """Trace retention is independent of numerical Hessian and gradient values."""
+    result = hessian(lambda x: np.sum(x * x, axis=1), [[1.0, 2.0]], retain_evaluation_trace=False)
+    assert_allclose(result.values[0, 0], [[2, 0], [0, 2]], atol=1e-6)
+    assert_allclose(result.gradient_values[0, 0], [2, 4], atol=1e-8)
+    assert result.evaluation_points.size == 0
+
+
+def test_logger_only_archive_does_not_redirect_console(tmp_path: Path) -> None:
+    """Concurrent users can capture a selected logger without process-wide stream mutation."""
+    logger = logging.Logger("audit-logger-only", level=logging.INFO)
+    stdout = sys.stdout
+    with RunArchive("logger", root=tmp_path, logger=logger, capture_console=False) as archive:
+        assert sys.stdout is stdout
+        logger.info("saved marker")
+        path = archive.path
+    assert "saved marker" in (path / "Console Output.txt").read_text()
+
+
+@pytest.mark.parametrize("load", [0.0, -1.0])
+@pytest.mark.parametrize("extra_load", [0.0, 0.3])
+def test_application_trusses_support_each_loaded_degree(load: float, extra_load: float) -> None:
+    """Material wrappers and finite movable adapters handle zero, one and multiple loaded DOFs."""
+    definition = two_bar_definition(load=load)
+    forces = definition.node_forces.copy()
+    forces[2, 0] = extra_load
+    forces[0, 0] = 0.2  # A prescribed DOF is still a requested loaded displacement.
+    definition = replace(definition, node_forces=forces)
+    basic = np.array([[0.1, 0.02, 100.0, 0.1, 0.02, 100.0]])
+    fixed = evaluate_truss_bar_properties_fixed_material(
+        basic, definition, density=1.0, yield_strength=10.0
+    )
+    dependent = evaluate_truss_bar_properties_dependent_material(
+        basic,
+        definition,
+        density_estimator=lambda _: np.array(1.0),
+        yield_strength_estimator=lambda _: np.array(10.0),
+    )
+    full = evaluate_truss_bar_properties(
+        [[0.1, 0.02, 100.0, 1.0, 10.0, 0.1, 0.02, 100.0, 1.0, 10.0]], definition
+    )
+    assert_allclose(fixed.performance, dependent.performance)
+    assert_allclose(fixed.performance, full.performance)
+    assert fixed.performance.shape[1] == len(truss_performance_names(definition))
+    mapped = CallableMapping(lambda _: fixed.to_mapping_result()).response(np.array([[0.0]]))
+    assert np.isfinite(mapped.performance).all()
+    movable = partial(
+        evaluate_movable_node_truss,
+        definition=definition,
+        cross_section_areas=1.0,
+        young_moduli=100.0,
+        available_measures_only=True,
+    )
+    assert np.isfinite(
+        SurrogateMapping(performance_model=movable).response(np.empty((1, 0))).performance
+    ).all()
+
+
+def test_linear_truss_strain_and_reused_geometry_follow_changed_materials() -> None:
+    """Reused geometry preserves constitutive consistency without reusing stale stiffness."""
+    model = TrussModel(
+        [[0.0, 0.0], [1.0, 1.0]],
+        [[0, 1]],
+        [1.0],
+        [1.0],
+        [[0.0, 0.0], [1.0, 0.0]],
+        [[True, True], [False, True]],
+    )
+    geometry = prepare_truss_geometry(model)
+    result = analyze_truss(model, geometry=geometry)
+    assert_allclose(result.strain, result.stress, atol=1e-12)
+    stiffened = analyze_truss(replace(model, young_moduli=np.array([2.0])), geometry=geometry)
+    assert_allclose(stiffened.displacements, result.displacements / 2, atol=1e-12)
+    assert_allclose(stiffened.stress, result.stress, atol=1e-12)

@@ -66,12 +66,39 @@ class ConvexPolytope(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate and copy points, facets, equations, and measure."""
         points = as_samples(self.points)
-        facets = np.asarray(self.facets, dtype=np.int64)
-        equations = np.asarray(self.equations, dtype=np.float64)
+        raw_facets = np.asarray(self.facets)
+        if (
+            np.iscomplexobj(raw_facets)
+            or raw_facets.dtype == np.bool_
+            or not np.issubdtype(raw_facets.dtype, np.number)
+            or np.any(~np.isfinite(raw_facets))
+            or np.any(raw_facets != np.trunc(raw_facets))
+            or np.any(raw_facets < 0)
+            or np.any(raw_facets >= points.shape[0])
+        ):
+            raise ValueError("facets must contain valid integer vertex indices")
+        facets = np.asarray(raw_facets, dtype=np.int64)
+        equations = as_samples(self.equations, name="equations")
         if facets.ndim != 2 or equations.ndim != 2:
             raise ValueError("facets and equations must be matrices")
         if equations.shape[1] != points.shape[1] + 1 or facets.shape[0] != equations.shape[0]:
             raise ValueError("facet arrays are inconsistent with hull dimension")
+        if points.shape[1] == 0 or facets.shape[0] == 0 or facets.shape[1] != points.shape[1]:
+            raise ValueError("facets must be nonempty simplices matching hull dimension")
+        normals = equations[:, :-1]
+        if np.any(np.max(np.abs(normals), axis=1) == 0.0):
+            raise ValueError("equations must have nonzero facet normals")
+        references = points[facets]
+        residuals = np.einsum("fvd,fd->fv", references, normals) + equations[:, -1, None]
+        scale = np.einsum("fvd,fd->fv", np.abs(references), np.abs(normals))
+        tolerance = 64.0 * np.finfo(float).eps * np.maximum(scale, np.abs(equations[:, -1, None]))
+        if np.any(np.abs(residuals) > tolerance):
+            raise ValueError("equations must agree with their facet vertices")
+        projection, tolerance = _local_facet_projections(
+            points, references[:, 0], normals, np.ptp(points, axis=0)
+        )
+        if np.any(projection > tolerance):
+            raise ValueError("equations must orient every hull point inward")
         if not np.isfinite(self.measure) or self.measure < 0.0:
             raise ValueError("measure must be nonnegative and finite")
         object.__setattr__(self, "points", points)

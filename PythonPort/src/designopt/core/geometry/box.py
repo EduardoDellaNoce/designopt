@@ -158,6 +158,8 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
     points = as_samples(samples)
     if points.shape[1] != box.dimension:
         raise ValueError("sample width must match box dimension")
+    if box.dimension == 0:
+        return np.ones(points.shape[0], dtype=np.bool_), np.full(points.shape[0], -np.inf)
     inside = np.all(points >= box.lower, axis=1) & np.all(points <= box.upper, axis=1)
     scale = box.lengths.copy()
     scale[scale == 0.0] = 1.0

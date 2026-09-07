@@ -149,6 +149,11 @@ class WorkbookModelData(ImmutableArrayRecord):
         measure = np.asarray(self.measure_samples, dtype=np.float64)
         if design.ndim != 2 or measure.ndim != 2:
             raise ValueError("workbook samples must be two-dimensional")
+        if design.shape[0] != measure.shape[0]:
+            raise ValueError(
+                "workbook design and measure row counts must match: "
+                f"{design.shape[0]} design rows, {measure.shape[0]} measure rows"
+            )
         if len(self.design_variable_names) != design.shape[1]:
             raise ValueError("design names must match the design column count")
         if len(self.measure_names) != measure.shape[1]:
@@ -370,9 +375,13 @@ def _read_numeric_sheet(
             f"worksheet declares {declared_rows * declared_columns:,} cells; the configured "
             f"limit is {limits.maximum_cells:,}"
         )
-    rows = [
-        tuple(row) for row in islice(worksheet.iter_rows(values_only=True), limits.maximum_rows + 1)
-    ]
+    rows: list[tuple[object, ...]] = []
+    width = 0
+    for row in islice(worksheet.iter_rows(values_only=True), limits.maximum_rows + 1):
+        width = max(width, len(row))
+        if width > limits.maximum_columns or (len(rows) + 1) * width > limits.maximum_cells:
+            raise ValueError("worksheet exceeds configured column or cell limits")
+        rows.append(tuple(row))
     if len(rows) > limits.maximum_rows:
         raise ValueError(f"worksheet exceeds the configured {limits.maximum_rows:,}-row limit")
     while rows and all(value is None for value in rows[-1]):
@@ -390,9 +399,8 @@ def _read_numeric_sheet(
             f"worksheet contains {len(rows) * width:,} cells; the configured limit is "
             f"{limits.maximum_cells:,}"
         )
-    rectangular = [row + (None,) * (width - len(row)) for row in rows]
     if has_header:
-        for value in rectangular[0]:
+        for value in rows[0]:
             if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
                 raise ValueError(
                     f"workbook cell contains {len(value):,} characters; the configured limit "
@@ -400,12 +408,12 @@ def _read_numeric_sheet(
                 )
         names = tuple(
             str(value) if value is not None and str(value) else f"Column{index + 1}"
-            for index, value in enumerate(rectangular[0])
+            for index, value in enumerate(rows[0] + (None,) * (width - len(rows[0])))
         )
-        data_rows = rectangular[1:]
+        data_rows = rows[1:]
     else:
         names = tuple(f"Column{index + 1}" for index in range(width))
-        data_rows = rectangular
+        data_rows = rows
     data = np.full((len(data_rows), width), np.nan, dtype=np.float64)
     for row_index, row in enumerate(data_rows):
         for column_index, value in enumerate(row):

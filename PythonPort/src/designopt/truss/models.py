@@ -1,4 +1,4 @@
-"""Application-level truss design models with variable materials and geometry.
+"""Application-level truss designs with variable materials and geometry.
 
 The module consolidates continuous stiffness, variable tube/material
 properties, and movable-node models. Each geometry is data supplied to these
@@ -18,7 +18,8 @@ from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
-from designopt.truss.analysis import TrussModel, analyze_truss
+from designopt.core.mapping import MappingResult
+from designopt.truss.analysis import TrussModel, analyze_truss, prepare_truss_geometry
 
 type MaterialEstimator = Callable[[FloatArray], FloatArray]
 type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArray]
@@ -62,6 +63,11 @@ class TrussBarEvaluation(ImmutableArrayRecord):
 
     performance: FloatArray
     physical_feasibility: FloatArray
+    performance_names: tuple[str, ...] = ()
+
+    def to_mapping_result(self) -> MappingResult:
+        """Return finite measures and column metadata for core evaluators."""
+        return MappingResult(self.performance, self.physical_feasibility, self.performance_names)
 
 
 def two_bar_continuous_stiffness(
@@ -191,11 +197,13 @@ def evaluate_truss_bar_properties(
     if samples.shape[1] != 5 * number_elements:
         raise ValueError("designs must contain five consecutive properties per element")
     number_samples = samples.shape[0]
-    performance = np.empty((number_samples, 2 + 2 * number_elements), dtype=np.float64)
+    names = truss_performance_names(definition)
+    performance = np.empty((number_samples, len(names)), dtype=np.float64)
     feasibility_columns = number_elements * (2 if material_feasibility_estimator else 1)
     feasibility = np.empty((number_samples, feasibility_columns), dtype=np.float64)
     lengths = _element_lengths(definition)
     tip_mask = np.asarray(definition.node_forces) != 0.0
+    geometry = None
     for index, sample in enumerate(samples):
         properties = sample.reshape(number_elements, 5)
         radius, thickness, modulus, density, yield_strength = properties.T
@@ -203,7 +211,10 @@ def evaluate_truss_bar_properties(
         moment = (np.pi / 4.0) * (radius**4 - (radius - thickness) ** 4)
         if np.any(area <= 0.0) or np.any(moment <= 0.0):
             raise ValueError("tube thickness must produce positive area and inertia")
-        result = analyze_truss(_model(definition, area, modulus))
+        model = _model(definition, area, modulus)
+        if geometry is None:
+            geometry = prepare_truss_geometry(model)
+        result = analyze_truss(model, geometry=geometry)
         total_mass = float(np.sum(density * area * lengths))
         critical_load = np.pi**2 * modulus * moment / lengths**2
         stress_ratio = np.abs(result.stress) / yield_strength
@@ -222,7 +233,7 @@ def evaluate_truss_bar_properties(
                     "material_feasibility_estimator must return one finite score per element"
                 )
             feasibility[index, number_elements:] = material_score
-    return TrussBarEvaluation(performance, feasibility)
+    return TrussBarEvaluation(performance, feasibility, names)
 
 
 def evaluate_truss_bar_properties_fixed_material(
@@ -313,6 +324,7 @@ def evaluate_movable_node_truss(
     young_moduli: object,
     density: object | None = None,
     moments_of_inertia: object | None = None,
+    available_measures_only: bool = False,
 ) -> FloatArray:
     """Evaluate displacement, mass, stress, and buckling for movable nodes.
 
@@ -326,11 +338,17 @@ def evaluate_movable_node_truss(
         Positive scalar or one value per element.
     density, moments_of_inertia : array_like, optional
         Positive scalar or per-element values used for mass and Euler buckling.
+    available_measures_only : bool, default=False
+        Omit unavailable mass and buckling columns, producing finite measures
+        suitable for ``CallableMapping`` and ``SurrogateMapping``. Use
+        :func:`truss_performance_names` with the same availability flags for
+        column metadata. The default preserves explicit ``-inf`` sentinels.
 
     Returns
     -------
-    ndarray of shape (n_samples, 2 + 2 * n_elements)
-        Negative loaded-degree displacements, total mass, absolute stresses,
+    ndarray of shape (n_samples, n_measures)
+        Negative displacements at every nonzero loaded DOF in row-major order
+        (including prescribed DOFs), total mass, absolute stresses,
         and signed axial-force/buckling-load ratios. Mass is ``-inf`` when
         density is absent; every buckling value is ``-inf`` when inertia is absent.
     """
@@ -357,8 +375,11 @@ def evaluate_movable_node_truss(
         if moments_of_inertia is None
         else _single_element_property(moments_of_inertia, number_elements, "moments_of_inertia")
     )
-    output = np.empty((samples.shape[0], 2 + 2 * number_elements), dtype=np.float64)
     tip_mask = np.asarray(definition.node_forces) != 0.0
+    output = np.empty(
+        (samples.shape[0], int(np.count_nonzero(tip_mask)) + 1 + 2 * number_elements),
+        dtype=np.float64,
+    )
     for index, sample in enumerate(samples):
         positions = base.copy()
         positions[variable_mask] = sample
@@ -381,7 +402,38 @@ def evaluate_movable_node_truss(
         output[index] = np.concatenate(
             (-result.displacements[tip_mask], [total_mass], np.abs(result.stress), buckling)
         )
+    if available_measures_only:
+        loaded_count = int(np.count_nonzero(tip_mask))
+        keep = np.ones(output.shape[1], dtype=np.bool_)
+        keep[loaded_count] = density is not None
+        keep[loaded_count + 1 + number_elements :] = moments_of_inertia is not None
+        return output[:, keep]
     return output
+
+
+def truss_performance_names(
+    definition: TrussApplicationDefinition,
+    *,
+    include_mass: bool = True,
+    include_buckling: bool = True,
+) -> tuple[str, ...]:
+    """Describe ordered application output columns using zero-based indices.
+
+    Loaded DOFs include prescribed coordinates with nonzero applied forces.
+    Disable mass/buckling names when requesting only available movable-truss
+    measures and their corresponding optional properties are absent. Material
+    models normalize stress by yield strength; movable models return stress.
+    """
+    names = [
+        f"negative_displacement[{node},{axis}]"
+        for node, axis in np.argwhere(np.asarray(definition.node_forces) != 0.0)
+    ]
+    if include_mass:
+        names.append("mass")
+    names.extend(f"stress[{index}]" for index in range(_number_elements(definition)))
+    if include_buckling:
+        names.extend(f"buckling_ratio[{index}]" for index in range(_number_elements(definition)))
+    return tuple(names)
 
 
 def two_bar_definition(*, load: float = -60_000.0) -> TrussApplicationDefinition:
@@ -505,14 +557,3 @@ def _element_property(value: object, rows: int, columns: int, name: str) -> Floa
     if array.shape != (rows, columns) or np.any(~np.isfinite(array)) or np.any(array <= 0.0):
         raise ValueError(f"{name} must be scalar, element-sized, or sample-by-element")
     return array
-
-
-if __name__ == "__main__":
-    print(
-        two_bar_continuous_area_stiffness(
-            np.array([[0.1, 0.2]]),
-            lengths=(1.0, 1.0),
-            young_moduli=(45e9, 45e9),
-            interpolation_points=1000,
-        )
-    )

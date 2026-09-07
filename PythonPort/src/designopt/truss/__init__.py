@@ -5,9 +5,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.truss.analysis import (
+    TrussGeometry,
     TrussModel,
     TrussResult,
     analyze_truss,
+    prepare_truss_geometry,
     truss_strain,
     truss_stress,
 )
@@ -18,6 +20,7 @@ from designopt.truss.models import (
     evaluate_truss_bar_properties,
     evaluate_truss_bar_properties_dependent_material,
     evaluate_truss_bar_properties_fixed_material,
+    truss_performance_names,
     two_bar_continuous_area_stiffness,
     two_bar_continuous_stiffness,
     two_bar_definition,
@@ -26,6 +29,7 @@ from designopt.truss.models import (
 __all__: list[str] = [
     "TrussApplicationDefinition",
     "TrussBarEvaluation",
+    "TrussGeometry",
     "TrussModel",
     "TrussResult",
     "analyze_truss",
@@ -33,6 +37,8 @@ __all__: list[str] = [
     "evaluate_truss_bar_properties",
     "evaluate_truss_bar_properties_dependent_material",
     "evaluate_truss_bar_properties_fixed_material",
+    "prepare_truss_geometry",
+    "truss_performance_names",
     "truss_strain",
     "truss_stress",
     "two_bar_continuous_area_stiffness",

@@ -175,6 +175,8 @@ def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray
 
     The input is always copied, optionally converted to ``dtype``, and marked
     non-writeable so later mutation of the original cannot affect the result.
+    This is defensive snapshotting: a caller can deliberately re-enable the
+    write flag on an owning array; it is not a tamper-proof security boundary.
     """
 
     result = np.array(value, dtype=dtype, copy=True)
@@ -295,6 +297,8 @@ def expand_row(value: object, size: int, *, name: str) -> FloatArray:
     Scalars and single-entry arrays are repeated ``size`` times. Otherwise a
     one- or two-dimensional value must contain exactly ``size`` entries and is
     flattened in NumPy's default row-major order.
+    The returned vector may share storage with the input; callers that modify
+    it must first make a copy.
     """
 
     array = as_float_array(value, name=name)

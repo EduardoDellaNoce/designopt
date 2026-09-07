@@ -9,7 +9,6 @@ from __future__ import annotations
 import numpy as np
 
 from designopt.core.arrays import FloatArray, as_vector
-from designopt.core.numdiff import finite_difference_coefficients
 
 
 def low_pass_filter_first_order(
@@ -35,7 +34,8 @@ def low_pass_filter_first_order(
     Notes
     -----
     For numerical stability, the effective time constant is at least the
-    largest sample interval.
+    largest sample interval. The implicit trapezoidal recurrence solves
+    ``tau * y' + y = signal``, initialized with ``y[0] = signal[0]``.
     """
 
     signal, times = _signal_and_times(signal_values, time_values)
@@ -44,13 +44,12 @@ def low_pass_filter_first_order(
     time_constant = max(filter_time_constant, float(np.max(np.diff(times))))
     filtered = np.zeros_like(signal)
     filtered[0] = signal[0]
-    signal_integral = 0.0
-    filtered_integral = 0.0
     for index in range(1, signal.size):
         step = times[index] - times[index - 1]
-        signal_integral += (signal[index] + signal[index - 1]) * step / 2.0
-        filtered[index] = (signal_integral - filtered_integral) / time_constant
-        filtered_integral += (filtered[index] + filtered[index - 1]) * step / 2.0
+        ratio = step / (2.0 * time_constant)
+        filtered[index] = (
+            (1.0 - ratio) * filtered[index - 1] + ratio * (signal[index] + signal[index - 1])
+        ) / (1.0 + ratio)
     return filtered
 
 
@@ -77,6 +76,13 @@ def derivative_with_low_pass_filter(
     -------
     numpy.ndarray
         Filtered derivative estimate at every supplied time.
+
+    Notes
+    -----
+    The initial derivative uses the actual initial interpolation coordinates.
+    Subsequent values solve ``tau * d' + d = function'`` with an implicit
+    trapezoidal recurrence and piecewise-linear function increments. Thus an
+    affine signal has its exact constant derivative even on irregular grids.
     """
 
     signal, times = _signal_and_times(function_values, time_values)
@@ -87,16 +93,18 @@ def derivative_with_low_pass_filter(
     time_constant = max(filter_time_constant, float(np.max(np.diff(times))))
     order = min(first_value_approximation_order, signal.size - 1)
     start_values = signal[: order + 1]
-    start_step = float(np.mean(np.diff(times[: order + 1])))
-    coefficients = finite_difference_coefficients(np.arange(order + 1), 1)
+    start_step = float(times[order] - times[0])
+    coordinates = (times[: order + 1] - times[0]) / start_step
+    derivative = np.zeros(order + 1)
+    derivative[1] = 1.0
+    coefficients = np.linalg.solve(np.vander(coordinates, increasing=True).T, derivative)
     result = np.zeros_like(signal)
     result[0] = coefficients @ start_values / start_step
-    filtered_signal = float(np.mean(start_values))
     for index in range(1, signal.size):
-        result[index] = (signal[index] - filtered_signal) / time_constant
-        filtered_signal += (
-            (result[index] + result[index - 1]) * (times[index] - times[index - 1]) / 2.0
-        )
+        step = times[index] - times[index - 1]
+        result[index] = (
+            (time_constant - step / 2.0) * result[index - 1] + signal[index] - signal[index - 1]
+        ) / (time_constant + step / 2.0)
     return result
 
 
