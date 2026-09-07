@@ -106,9 +106,7 @@ def plot_box(
         line = axes.plot(
             values[:, 0],
             np.full(2, float(y_value.item())),
-            color=selected_color,
-            linewidth=line_width,
-            **style,
+            **{"color": style.pop("c", selected_color), "linewidth": line_width, **style},
         )[0]
         return (line,)
     if dimension == 2:

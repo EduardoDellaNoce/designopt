@@ -16,10 +16,10 @@ from numbers import Real
 from pathlib import Path
 from typing import Any, cast
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
+from ._figure_export import _retain_figure
 from .batch import BatchCase
 from .box import postprocess_box
 from .component import postprocess_components
@@ -51,38 +51,6 @@ def _plot_options(
 ) -> dict[str, object]:
     """Resolve supplied per-case plotting options over fixed defaults."""
     return {**defaults, **({} if supplied is None else supplied)}
-
-
-def _retain_figure(
-    figures: list[Figure],
-    figure: Figure,
-    save_folder: Path | None,
-    relative_name: str,
-    close_after_saving: bool,
-    save_options: PlotOptions,
-) -> None:
-    """Retain, optionally save, and optionally close one figure.
-
-    ``save_options`` may carry a ``"formats"`` entry (an iterable of format
-    suffixes, or a single suffix string) requesting more than one saved
-    file per figure. It defaults
-    to ``("png",)`` and is not forwarded to :meth:`Figure.savefig`.
-    """
-    figures.append(figure)
-    if save_folder is None:
-        return
-    remaining = dict(save_options)
-    formats = remaining.pop("formats", "png")
-    format_values = (formats,) if isinstance(formats, str) else tuple(formats)
-    if not format_values:
-        raise ValueError("at least one save format is required")
-    save_folder.mkdir(parents=True, exist_ok=True)
-    for format_name in format_values:
-        suffix = str(format_name).lower().lstrip(".")
-        output = save_folder / f"{relative_name}.{suffix}"
-        figure.savefig(output, **remaining)
-    if close_after_saving:
-        plt.close(figure)
 
 
 def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> None:

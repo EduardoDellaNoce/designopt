@@ -24,6 +24,7 @@ from typing import Any, Protocol, cast
 
 import numpy as np
 
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.io import WorkbookReadLimits, parse_spreadsheet_value
 from designopt.core.io.workbooks import _validate_workbook_archive
 from designopt.core.resources import ResourceBudgetPolicy
@@ -64,7 +65,7 @@ from .regions import ComponentLayout, PlanarRegion, sample_individual_feasible
 
 
 @dataclass(frozen=True, slots=True)
-class BatchCase:
+class BatchCase(ImmutableArrayRecord):
     """One named batch-analysis row and its case-specific options.
 
     ``reference_id`` links a test case to a reference for comparison plots; an
@@ -95,6 +96,7 @@ class BatchCase:
             raise TypeError("batch case options must be a mapping")
         if any(not isinstance(name, str) for name in self.options):
             raise TypeError("batch case option names must be strings")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 class ZeroArgumentEvaluatorFactory(Protocol):
@@ -204,6 +206,10 @@ def _csv_rows(
             if index > limits.maximum_rows:
                 raise ValueError(
                     f"batch CSV exceeds the configured {limits.maximum_rows:,}-row limit"
+                )
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(
+                    f"batch CSV row {index + 1} has a different width from its headers"
                 )
             values = cast(dict[str, object], row)
             for value in values.values():
@@ -350,6 +356,8 @@ def read_batch_cases(
         headers, rows = _workbook_rows(path, resource_limits)
     else:
         raise ValueError("batch tables must be CSV, XLSX, or XLSM files")
+    if len(set(headers)) != len(headers):
+        raise ValueError("batch table headers must be unique")
     required = {"ID", "ReferenceID"}
     if not required.issubset(headers):
         raise ValueError("batch table must contain exact ID and ReferenceID columns")
@@ -373,6 +381,11 @@ def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
     for index, case in enumerate(processed):
         if not isinstance(case, BatchCase):
             raise TypeError(f"cases[{index}] must be a BatchCase instance")
+    identifiers = [case.id for case in processed]
+    if len(set(identifiers)) != len(identifiers):
+        raise ValueError("cases must have unique IDs")
+    if any(case.reference_id and case.reference_id not in identifiers for case in processed):
+        raise ValueError("case reference_id must identify an existing case")
     return processed
 
 
@@ -438,13 +451,14 @@ def run_batch(
 
     processed = _validate_batch_cases(cases)
     fixed = {} if fixed_options is None else dict(fixed_options)
+    baseline = np.random.default_rng(seed)
     runs: list[BatchRun] = []
     for case in processed:
         options = {**fixed, **case.options}
         evaluator = (
             None if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
         )
-        result = runner(evaluator=evaluator, rng=np.random.default_rng(seed), **options)
+        result = runner(evaluator=evaluator, rng=_batch_generator(None, baseline), **options)
         runs.append(BatchRun(case, result))
     return BatchResult(tuple(runs))
 
@@ -845,6 +859,11 @@ def _configure_callback(
         raise TypeError("callback options require a callable callback")
     configured_callback = cast(Callable[..., object], callback)
 
+    try:
+        parameters = tuple(inspect.signature(configured_callback).parameters.values())
+    except (TypeError, ValueError):
+        parameters = ()
+
     def invoke(
         args: tuple[object, ...],
         kwargs: dict[str, object],
@@ -870,10 +889,6 @@ def _configure_callback(
         """
         merged = {**kwargs, **configured}
         positional = list(args)
-        try:
-            parameters = tuple(inspect.signature(configured_callback).parameters.values())
-        except (TypeError, ValueError):
-            parameters = ()
         for index, parameter in enumerate(parameters[: len(positional)]):
             if parameter.name in merged and parameter.kind in {
                 inspect.Parameter.POSITIONAL_ONLY,
@@ -1069,13 +1084,25 @@ def batch_sso_stochastic_analysis(
     solutions: list[object] = []
     metrics: list[SsoMetrics] = []
     optimization_results: list[SsoResult] = []
-    for case in processed:
+    processed = _validate_batch_cases(processed)
+    prepared_options = tuple(
+        (
+            _build_options(BoxSsoOptions, fixed, case.options)
+            if component_layout is None
+            else _build_options(ComponentSsoOptions, fixed, case.options)
+        )
+        for case in processed
+    )
+    baseline = np.random.default_rng(seed)
+    for case, prepared in zip(processed, prepared_options, strict=True):
         current_evaluator = (
             evaluator if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
         )
         if component_layout is None:
-            box_options = _build_options(BoxSsoOptions, fixed, case.options)
-            generator = _batch_generator(seed, box_options.random_state)
+            box_options = cast(BoxSsoOptions, prepared)
+            generator = _batch_generator(
+                seed, baseline if box_options.random_state is None else box_options.random_state
+            )
             box_result = box_optimizer(
                 current_evaluator,
                 initial_design,
@@ -1087,8 +1114,13 @@ def batch_sso_stochastic_analysis(
             metrics.append(box_postprocessor(box_result))
             optimization_results.append(box_result)
         else:
-            component_options = _build_options(ComponentSsoOptions, fixed, case.options)
-            generator = _batch_generator(seed, component_options.random_state)
+            component_options = cast(ComponentSsoOptions, prepared)
+            generator = _batch_generator(
+                seed,
+                baseline
+                if component_options.random_state is None
+                else component_options.random_state,
+            )
             component_result = component_optimizer(
                 current_evaluator,
                 initial_design,

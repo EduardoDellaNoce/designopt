@@ -29,7 +29,7 @@ from designopt.core.arrays import ImmutableArrayRecord
 from designopt.sso.box_plotting import plot_box as plot_box
 from designopt.sso.box_plotting import plot_intervals as plot_intervals
 
-from .batch_plotting import _retain_figure
+from ._figure_export import _retain_figure
 from .box import postprocess_box
 from .component import postprocess_components
 from .evaluation import (
@@ -45,6 +45,7 @@ from .models import (
     BoxRunMetrics,
     ComponentOptimizationResult,
     ComponentRunMetrics,
+    DesignEvaluation,
     FloatArray,
     OptimizationPhase,
     RequirementSpace,
@@ -56,6 +57,7 @@ def _slice_coordinates(
     region: CandidateRegion,
     plot_dimension: int,
     fixed_variables: object | None,
+    dimensions: tuple[int, ...] | None = None,
 ) -> tuple[tuple[int, ...], FloatArray]:
     """Build free-coordinate indices and fixed values for a region slice."""
     dimension = region.bounds.dimension
@@ -77,6 +79,10 @@ def _slice_coordinates(
         | (fixed[fixed_indices] > region.bounds.upper[fixed_indices])
     ):
         raise ValueError("fixed variable values must be finite and inside region bounds")
+    if dimensions is not None:
+        if len(set(dimensions)) != len(dimensions) or set(dimensions) != set(free):
+            raise ValueError("dimensions must match the free coordinates in fixed_variables")
+        free = tuple(dimensions)
     return free, fixed
 
 
@@ -84,6 +90,8 @@ def _grid_axis(lower: float, upper: float, step_size: float) -> FloatArray:
     """Return an inclusive regular grid over an interval."""
     if not np.isfinite(step_size) or step_size <= 0:
         raise ValueError("step_size must be finite and positive")
+    if 1.0 / step_size > 1_000_000:
+        raise ValueError("step_size exceeds the plotting grid budget")
     segments = max(1, int(np.ceil(1.0 / step_size)))
     return np.linspace(lower, upper, segments + 1)
 
@@ -119,7 +127,7 @@ def plot_candidate_space_1d(
     region : CandidateRegion
         Candidate region to query or update.
     step_size : float
-        Nonnegative count controlling step size.
+        Positive fractional grid spacing relative to each coordinate span.
     fixed_variables : object | None
         Values held fixed for dimensions not shown on the one-dimensional axes.
     y_value : float
@@ -134,7 +142,9 @@ def plot_candidate_space_1d(
         Matplotlib artists representing the region and its retained evidence.
     """
 
-    free, fixed = _slice_coordinates(region, 1, fixed_variables)
+    free, fixed = _slice_coordinates(
+        region, 1, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
+    )
     index = free[0]
     values = _grid_axis(region.bounds.lower[index], region.bounds.upper[index], step_size)
     points = _complete_slice((values,), free, fixed)
@@ -170,7 +180,7 @@ def plot_candidate_space_2d(
     region : CandidateRegion
         Candidate region to query or update.
     step_size : float
-        Nonnegative count controlling step size.
+        Positive fractional grid spacing relative to each coordinate span.
     fixed_variables : object | None
         Values held fixed for dimensions not shown on the two-dimensional axes.
     **kwargs : object
@@ -180,12 +190,16 @@ def plot_candidate_space_2d(
     Returns
     -------
     object
-        Axes containing the two-dimensional candidate-region rendering.
+        A contour set, or box artists when the entire slice is inside.
     """
 
-    free, fixed = _slice_coordinates(region, 2, fixed_variables)
+    free, fixed = _slice_coordinates(
+        region, 2, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
+    )
     x = _grid_axis(region.bounds.lower[free[0]], region.bounds.upper[free[0]], step_size)
     y = _grid_axis(region.bounds.lower[free[1]], region.bounds.upper[free[1]], step_size)
+    if x.size * y.size * (region.bounds.dimension + 8) * 8 > 256 * 1024**2:
+        raise ValueError("step_size exceeds the plotting grid budget")
     x_grid, y_grid = np.meshgrid(x, y)
     points = _complete_slice((x_grid.ravel(), y_grid.ravel()), free, fixed)
     inside = region.classify(points).is_inside.reshape(x_grid.shape)
@@ -219,7 +233,7 @@ def plot_candidate_space_3d(
     region : CandidateRegion
         Candidate region to query or update.
     step_size : float
-        Nonnegative count controlling step size.
+        Positive fractional grid spacing relative to each coordinate span.
     fixed_variables : object | None
         Values held fixed for dimensions not shown on the three-dimensional axes.
     **kwargs : object
@@ -232,12 +246,16 @@ def plot_candidate_space_3d(
         Matplotlib artists representing the three-dimensional region and evidence.
     """
 
-    free, fixed = _slice_coordinates(region, 3, fixed_variables)
+    free, fixed = _slice_coordinates(
+        region, 3, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
+    )
     axes_values = tuple(
         _grid_axis(region.bounds.lower[index], region.bounds.upper[index], step_size)
         for index in free
     )
     centers = tuple((values[:-1] + values[1:]) / 2 for values in axes_values)
+    if np.prod([axis.size for axis in centers]) > 1_100_000:
+        raise ValueError("step_size exceeds the plotting cell budget")
     grids = np.meshgrid(*centers, indexing="ij")
     points = _complete_slice(tuple(grid.ravel() for grid in grids), free, fixed)
     inside = region.classify(points).is_inside.reshape(grids[0].shape)
@@ -273,11 +291,11 @@ def plot_region(
     region : CandidateRegion
         Candidate region to query or update.
     dimensions : tuple[int, ...] | None
-        Nonnegative count controlling dimensions.
+        Ordered unique zero-based coordinates shown on the axes.
     fixed_variables : object | None
         Values held fixed for dimensions omitted from the selected projection.
     step_size : float | None
-        Nonnegative count controlling step size.
+        Positive fractional grid spacing relative to each coordinate span.
     **kwargs : object
         Artist properties forwarded unchanged to the selected one-, two-, or
         three-dimensional candidate-space renderer.
@@ -289,6 +307,19 @@ def plot_region(
     """
 
     if dimensions is not None:
+        if (
+            not dimensions
+            or len(set(dimensions)) != len(dimensions)
+            or any(
+                isinstance(index, bool)
+                or not isinstance(index, int)
+                or index < 0
+                or index >= region.bounds.dimension
+                for index in dimensions
+            )
+        ):
+            raise ValueError("dimensions must contain unique valid integer indices")
+        kwargs["_dimensions"] = dimensions
         fixed = np.full(region.bounds.dimension, np.nan)
         fixed_indices = sorted(set(range(region.bounds.dimension)) - set(dimensions))
         if fixed_variables is None and fixed_indices:
@@ -350,7 +381,7 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     Attributes
     ----------
     dimensions : tuple[int, int]
-        Nonnegative count controlling dimensions.
+        Ordered unique zero-based coordinates shown on the axes.
     samples : FloatArray
         Sample-major values; rows index designs or observations.
     score : FloatArray
@@ -386,7 +417,7 @@ class ProjectionEvaluation(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True)
-class SelectiveProjectionPlotResult:
+class SelectiveProjectionPlotResult(ImmutableArrayRecord):
     """Composed projection figure plus reproducibility and layout metadata.
 
     The regular plotting return remains the backward-compatible
@@ -468,6 +499,12 @@ def evaluate_selective_projection(
     """
 
     generator = np.random.default_rng() if rng is None else rng
+    if (
+        solution_box.dimension != design_space.dimension
+        or np.any(solution_box.lower < design_space.lower)
+        or np.any(solution_box.upper > design_space.upper)
+    ):
+        raise ValueError("solution_box must be contained within design_space")
     pairs = (
         tuple(combinations(range(design_space.dimension), 2))
         if desired_pairs is None
@@ -521,8 +558,9 @@ def evaluate_selective_projection(
             ~np.isfinite(samples)
         ):
             raise ValueError("sampling_method must return the requested finite sample-major array")
+        if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
+            raise ValueError("sampling_method samples must lie within projection bounds")
         evaluation = evaluate(effective_evaluator, samples)
-        labels = label_evaluation(evaluation, requirement_space)
         performance = np.asarray(evaluation.performance_deficit, dtype=np.float64)
         physical = np.asarray(evaluation.physical_feasibility_deficit, dtype=np.float64)
         performance_mask = _active_requirement_mask(
@@ -539,6 +577,9 @@ def evaluate_selective_projection(
         active_performance[:, ~performance_mask] = 0.0
         active_physical = physical.copy()
         active_physical[:, ~physical_mask] = 0.0
+        labels = label_evaluation(
+            DesignEvaluation(active_performance, active_physical), requirement_space
+        )
         is_good = np.all(active_performance <= 0.0, axis=1)
         is_feasible = np.all(active_physical <= 0.0, axis=1)
         requirement_violated = np.zeros(number_samples, dtype=np.int64)
@@ -836,25 +877,12 @@ def plot_selective_projection(
 
     generator = np.random.default_rng() if rng is None else rng
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
-    projections = evaluate_selective_projection(
-        evaluator,
-        solution_box,
-        design_space,
-        desired_pairs=desired_pairs,
-        number_samples=number_samples,
-        requirement_space=requirement_space,
-        rng=generator,
-        sampling_method=sampling_method,
-        sampling_options=sampling_options,
-        marker_colors_criterion=marker_colors_criterion,
-        performance_active=performance_active,
-        physical_feasibility_active=physical_feasibility_active,
-        performance_measure_lower_limit=performance_measure_lower_limit,
-        performance_measure_upper_limit=performance_measure_upper_limit,
-        physical_feasibility_lower_limit=physical_feasibility_lower_limit,
-        physical_feasibility_upper_limit=physical_feasibility_upper_limit,
+    pair_count = len(
+        tuple(combinations(range(design_space.dimension), 2))
+        if desired_pairs is None
+        else desired_pairs
     )
-    if not projections:
+    if not pair_count:
         raise ValueError("at least one projection pair is required")
     if figure is not None and axes is not None:
         raise ValueError("figure and axes are mutually exclusive")
@@ -865,7 +893,7 @@ def plot_selective_projection(
     if plot_grid is None:
         if not isinstance(columns, int) or isinstance(columns, bool) or columns <= 0:
             raise ValueError("columns must be a positive integer")
-        rows = int(np.ceil(len(projections) / columns))
+        rows = int(np.ceil(pair_count / columns))
         grid_columns = columns
     else:
         if len(plot_grid) != 2 or any(
@@ -874,7 +902,7 @@ def plot_selective_projection(
         ):
             raise ValueError("plot_grid must contain positive integer rows and columns")
         rows, grid_columns = plot_grid
-        if rows * grid_columns < len(projections):
+        if rows * grid_columns < pair_count:
             raise ValueError("plot_grid does not have room for every projection")
 
     remove_unused_axes = axes is None
@@ -883,9 +911,7 @@ def plot_selective_projection(
             axes_flat = (axes,)
         else:
             axes_flat = tuple(np.asarray(axes, dtype=object).reshape(-1))
-        if len(axes_flat) < len(projections) or not all(
-            isinstance(item, Axes) for item in axes_flat
-        ):
+        if len(axes_flat) < pair_count or not all(isinstance(item, Axes) for item in axes_flat):
             raise ValueError("axes must provide one Matplotlib Axes per projection")
         target_figure = cast(Figure, axes_flat[0].figure)
         if any(item.figure is not target_figure for item in axes_flat):
@@ -907,6 +933,28 @@ def plot_selective_projection(
         axes_flat = tuple(axes_array.flat)
     projection_kwargs = dict({} if projection_options is None else projection_options)
     shared_axes_labels = projection_kwargs.pop("axes_labels", None)
+    if axes_labels is not None and len(axes_labels) != design_space.dimension:
+        raise ValueError("axes_labels must contain one label per design variable")
+    if shared_axes_labels is not None and len(shared_axes_labels) != 2:
+        raise ValueError("projection axes_labels must contain two labels")
+    projections = evaluate_selective_projection(
+        evaluator,
+        solution_box,
+        design_space,
+        desired_pairs=desired_pairs,
+        number_samples=number_samples,
+        requirement_space=requirement_space,
+        rng=generator,
+        sampling_method=sampling_method,
+        sampling_options=sampling_options,
+        marker_colors_criterion=marker_colors_criterion,
+        performance_active=performance_active,
+        physical_feasibility_active=physical_feasibility_active,
+        performance_measure_lower_limit=performance_measure_lower_limit,
+        performance_measure_upper_limit=performance_measure_upper_limit,
+        physical_feasibility_lower_limit=physical_feasibility_lower_limit,
+        physical_feasibility_upper_limit=physical_feasibility_upper_limit,
+    )
     for subplot, projection in zip(axes_flat, projections, strict=False):
         first, second = projection.dimensions
         if axes_labels is not None:
@@ -949,6 +997,10 @@ def plot_selective_projection(
         "marker_colors_criterion": marker_colors_criterion,
         "performance_active": performance_active,
         "physical_feasibility_active": physical_feasibility_active,
+        "performance_measure_lower_limit": performance_measure_lower_limit,
+        "performance_measure_upper_limit": performance_measure_upper_limit,
+        "physical_feasibility_lower_limit": physical_feasibility_lower_limit,
+        "physical_feasibility_upper_limit": physical_feasibility_upper_limit,
     }
     plot_provenance: dict[str, object] = {
         "plot_grid": (rows, grid_columns),
@@ -1519,7 +1571,7 @@ def plot_component_evolution(
     iteration_indices : Sequence[int] | None
         Zero-based selector into the corresponding array or component sequence.
     grid_style : str
-        Matplotlib line-style specification applied to the axes grid.
+        Grid selection: ``"major"``, ``"minor"``, or ``"both"``.
     plot_title : bool
         Add component index, optimization phase, and iteration number to each
         axes title.
@@ -1539,11 +1591,11 @@ def plot_component_evolution(
     scatter_options : Mapping[str, Any] | None
         Matplotlib keyword options applied to scatter artists.
     initial_options : Mapping[str, Any] | None
-        Scatter style for the iteration's initial sample rows.
+        Candidate-region artist properties for the initial region.
     grown_options : Mapping[str, Any] | None
-        Scatter style for rows added during candidate-region growth.
+        Candidate-region artist properties for the grown region.
     trimmed_options : Mapping[str, Any] | None
-        Scatter style for rows removed during trimming.
+        Candidate-region artist properties for the trimmed region.
     save_folder : str | Path | None
         Directory in which figures are saved; ``None`` disables saving.
     close_after_saving : bool
@@ -1559,7 +1611,8 @@ def plot_component_evolution(
     Returns
     -------
     tuple[Figure, ...]
-        One figure per selected iteration, in chronological order.
+        One figure per selected component and iteration, ordered first by
+        component and then by iteration.
     """
 
     if grid_style not in {"major", "minor", "both"}:
