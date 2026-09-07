@@ -380,13 +380,14 @@ def corner_removal_candidates(
         )
     ):
         raise TypeError("corner trimming switches must be bool")
-    del use_vectorized_operations  # NumPy's vectorized path is always canonical.
 
     remove = points[remove_index]
     mode = corners_to_test.casefold().replace("_", "-")
     if mode == "all":
         from .regions import all_corner_directions
 
+        if 2 ** points.shape[1] * points.shape[0] * max(points.shape[1], 2) * 8 > 256 * 1024**2:
+            raise ValueError("corners_to_test='all' exceeds the 256 MiB work budget; use 'away'")
         directions = np.asarray(all_corner_directions(points.shape[1]), dtype=bool)
     elif mode == "away":
         directions = (remove >= np.mean(points[keep], axis=0))[None, :]
@@ -412,6 +413,14 @@ def corner_removal_candidates(
         tuple[FloatArray, np.ndarray]
             Per-sample/cut distances and limiting-dimension indices.
         """
+        if not use_vectorized_operations:
+            distances_by_cut = []
+            dimensions_by_cut = []
+            for anchor, cut_sign in zip(current_anchors, sign, strict=True):
+                per_cut = (points - anchor) * cut_sign / scale
+                distances_by_cut.append(np.max(per_cut, axis=1))
+                dimensions_by_cut.append(np.argmax(per_cut, axis=1))
+            return np.column_stack(distances_by_cut), np.column_stack(dimensions_by_cut)
         per_dimension = (
             (points[:, None, :] - current_anchors[None, :, :])
             * sign[None, :, :]
@@ -515,7 +524,7 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
 
 
 def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
-    """Return numeric component measures, mapping unknown values to zero."""
+    """Return numeric component measures, using sampling-box measure when unavailable."""
     return np.asarray([_numeric_region_measure(region) for region in regions], dtype=float)
 
 
@@ -582,7 +591,7 @@ def sample_component_shapes(
             layout,
             points.shape[0],
             rng,
-            maximum_padding=None,
+            maximum_padding=0,
         ).samples.copy()
         complements[:, indices] = points
         rows.append(complements)
@@ -633,6 +642,15 @@ def _initial_component_regions(
     if len(regions) != len(layout.indices):
         raise ValueError("initial regions and component count differ")
     for region, indices in zip(regions, layout.indices, strict=True):
+        if not isinstance(region, (PlanarRegion, CornerRemovalRegion)):
+            raise ValueError(
+                "component trimming requires PlanarRegion or CornerRemovalRegion "
+                "update capabilities"
+            )
         if region.bounds.dimension != indices.size:
             raise ValueError("candidate-region and component dimensions differ")
+        if np.any(region.bounds.lower < design_space.lower[indices]) or np.any(
+            region.bounds.upper > design_space.upper[indices]
+        ):
+            raise ValueError("initial regions must lie within the design space")
     return regions, initial

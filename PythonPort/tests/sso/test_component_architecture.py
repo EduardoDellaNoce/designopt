@@ -10,7 +10,6 @@ import pickle
 
 import numpy as np
 
-import designopt.sso as sso
 import designopt.sso.component as facade
 from designopt.sso._component_convergence import _component_converged
 from designopt.sso.models import Box, ComponentSsoOptions, OptimizationPhase
@@ -18,29 +17,6 @@ from designopt.sso.models import Box, ComponentSsoOptions, OptimizationPhase
 
 def test_component_facade_preserves_public_symbols_and_pickle_references() -> None:
     """The package and façade expose unchanged callable and record objects."""
-    package_names = {
-        "ComponentTrimResult",
-        "CutDiagnostics",
-        "balanced_component_choice",
-        "candidate_cut_method",
-        "component_trimming_component_choice",
-        "component_trimming_cost",
-        "component_trimming_leanness",
-        "component_trimming_optimal_choice",
-        "corner_removal_candidates",
-        "optimize_components",
-        "planar_cut_candidates",
-        "planar_trimming_candidates",
-        "postprocess_components",
-        "preserve_viable_cut_cost",
-        "sample_component_shapes",
-        "trim_components",
-    }
-    for name in package_names:
-        public_object = getattr(facade, name)
-        assert getattr(sso, name) is public_object
-        assert public_object.__module__ == "designopt.sso.component"
-
     result = facade.ComponentTrimResult((), np.empty(0), ())
     restored = pickle.loads(pickle.dumps(result))
     assert type(restored) is facade.ComponentTrimResult

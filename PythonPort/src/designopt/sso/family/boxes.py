@@ -177,7 +177,11 @@ def group_intervals(intervals: FloatArray) -> IntervalGrouping:
         remaining = remaining[~selected]
         current += 1
     assignment = canonicalize_assignment(groups)
-    return IntervalGrouping(assignment, np.asarray(bounds, dtype=np.float64).T)
+    group_order = tuple(dict.fromkeys(groups.tolist()))
+    return IntervalGrouping(
+        assignment,
+        np.asarray([bounds[index] for index in group_order], dtype=np.float64).reshape(-1, 2).T,
+    )
 
 
 def group_boxes(
@@ -417,6 +421,15 @@ def optimize_box_product_family_exhaustive(
                         "prepared assignment bounds must be finite ordered vectors "
                         "matching the assignment design width"
                     )
+                actual_bounds = _box_assignment_bounds(values, component, assignment)
+                if (
+                    actual_bounds is None
+                    or np.any(lower < actual_bounds[0])
+                    or np.any(upper > actual_bounds[1])
+                ):
+                    raise ValueError(
+                        "prepared assignment bounds must restrict the variant box intersections"
+                    )
                 bounds = lower, upper
             if bounds is None:
                 optimization = OptimizationResult(None, np.inf)
@@ -468,6 +481,18 @@ def optimize_box_product_family_exhaustive(
                     upper,
                     constraint,
                 )
+                if optimization.design is not None:
+                    optimization = OptimizationResult(
+                        optimization.design, objective(optimization.design), optimization.output
+                    )
+                if constraint is None or np.all(constraint(initial) <= 0):
+                    initial_cost = objective(initial)
+                    if np.isfinite(initial_cost) and (
+                        optimization.design is None or initial_cost < optimization.cost
+                    ):
+                        optimization = OptimizationResult(
+                            initial, initial_cost, optimization.output
+                        )
             candidates.append(FamilyOptimizationCandidate(assignment, optimization))
         component_results.append(ExhaustiveFamilyResult(tuple(candidates), diagnostics.snapshot()))
     return BoxExhaustiveResult(tuple(component_results))
@@ -549,7 +574,9 @@ def _validate_box_optimization(
     if design.size != lower_bounds.size:
         raise ValueError("optimizer design width does not match the box subproblem")
     feasible = bool(
-        np.all(design >= lower_bounds - 1e-10)
+        np.isfinite(result.cost)
+        and np.all(np.isfinite(design))
+        and np.all(design >= lower_bounds - 1e-10)
         and np.all(design <= upper_bounds + 1e-10)
         and (constraint is None or np.all(constraint(design) <= 1e-8))
     )

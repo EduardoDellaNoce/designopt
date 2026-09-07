@@ -41,6 +41,7 @@ from .models import (
     LeannessPolicy,
     OptimizationPhase,
     SsoIterationRecord,
+    SsoTerminationReason,
     TrimmingOrderMode,
     TrimmingPasses,
     coerce_box,
@@ -274,8 +275,16 @@ def trim_box(
     """
 
     points = np.asarray(samples, dtype=float)
-    viable = np.asarray(is_viable, dtype=bool)
-    removal = np.asarray(order, dtype=int)
+    raw_viable = np.asarray(is_viable)
+    raw_order = np.asarray(order)
+    if not np.all(np.isfinite(points)):
+        raise ValueError("samples must be finite")
+    if not np.all(np.isin(raw_viable, [False, True])):
+        raise ValueError("is_viable must contain Boolean or binary entries")
+    if raw_order.size and raw_order.dtype.kind not in "iu":
+        raise ValueError("order must contain integer sample indices")
+    viable = np.asarray(raw_viable, dtype=bool)
+    removal = np.asarray(raw_order, dtype=int)
     if points.ndim != 2 or viable.shape != (points.shape[0],):
         raise ValueError("samples and is_viable have incompatible shapes")
     if not 0 <= slack <= 1:
@@ -681,6 +690,15 @@ def _trim_box_candidate(
         slack=options.trimming_slack,
         passes=options.trimming_passes,
     )
+    if (
+        not isinstance(after, Box)
+        or after.dimension != before.dimension
+        or np.any(after.lower < before.lower)
+        or np.any(after.upper > before.upper)
+    ):
+        raise ValueError("trimmer candidate must be contained within the input box")
+    if not np.isfinite(measure_after) or measure_after < 0:
+        raise ValueError("trimmer measure must be finite and nonnegative")
     if options.apply_leanness is not LeannessPolicy.ALWAYS:
         return after, float(measure_after)
     lean_order = orderer(
@@ -821,6 +839,7 @@ def optimize_box(
     previous_purity = 1.0
     previous_grown_measure = current_measure
     records: list[BoxIterationRecord] = []
+    termination_reason = SsoTerminationReason.ITERATION_LIMIT
     total_evaluations = 0
     last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
     invalid_consolidation_sample = False
@@ -855,12 +874,15 @@ def optimize_box(
             if config.maximum_function_evaluations is not None:
                 remaining = config.maximum_function_evaluations - total_evaluations
                 if requested > remaining:
+                    termination_reason = SsoTerminationReason.EVALUATION_LIMIT
                     break
             start = perf_counter()
             samples = np.asarray(sampler(before, requested, generator), dtype=float)
             generate_time = perf_counter() - start
             if samples.shape != (requested, before.dimension) or np.any(~np.isfinite(samples)):
                 raise ValueError("sampler returned invalid samples")
+            if np.any(samples < before.lower) or np.any(samples > before.upper):
+                raise ValueError("sampler samples must lie within candidate bounds")
             start = perf_counter()
             evaluation_data = evaluate(evaluator, samples)
             evaluate_time = perf_counter() - start
@@ -966,7 +988,7 @@ def optimize_box(
                     phase.value,
                     iteration + 1,
                     purity,
-                    current_measure,
+                    measure_after,
                 )
             previous_purity = purity
             previous_grown_measure = measure_before
@@ -975,9 +997,21 @@ def optimize_box(
             elif phase is OptimizationPhase.CONSOLIDATION:
                 invalid_consolidation_sample = True
             if converged:
+                termination_reason = SsoTerminationReason.CONVERGED
                 break
             if invalid_consolidation_sample:
+                termination_reason = SsoTerminationReason.INVALID_SAMPLE
                 break
+    if (
+        termination_reason is SsoTerminationReason.ITERATION_LIMIT
+        and config.maximum_function_evaluations is not None
+    ):
+        remaining = config.maximum_function_evaluations - total_evaluations
+        if remaining < min(
+            config.sample_count(OptimizationPhase.EXPLORATION, exploration_iterations),
+            config.sample_count(OptimizationPhase.CONSOLIDATION, consolidation_iterations),
+        ):
+            termination_reason = SsoTerminationReason.EVALUATION_LIMIT
     current = _end_box_leanness(
         current,
         last_leanness_data,
@@ -993,6 +1027,8 @@ def optimize_box(
         initial_rng_state=initial_state,
         iterations=tuple(records),
         candidate_box=current,
+        termination_reason=termination_reason,
+        final_measure=float(measure_fn(current, 1.0)),
     )
 
 

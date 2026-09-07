@@ -7,7 +7,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from math import comb
 
 import numpy as np
 from scipy.optimize import linprog
@@ -128,7 +129,11 @@ def prune_planar_cuts(
         Nonzero, nondominated cuts in stable input-derived order.
     """
 
-    if parallel_tolerance < 0 or redundancy_tolerance < 0:
+    if (
+        not np.all(np.isfinite([parallel_tolerance, redundancy_tolerance]))
+        or parallel_tolerance < 0
+        or redundancy_tolerance < 0
+    ):
         raise ValueError("redundancy tolerances must be nonnegative")
     selected: list[PlanarCut] = []
     normalized: list[tuple[FloatArray, float]] = []
@@ -165,7 +170,7 @@ def prune_planar_cuts(
 
     keep = np.ones(len(selected), dtype=bool)
     for index, (unit, threshold) in enumerate(normalized):
-        other_indices = [other for other in range(len(selected)) if other != index]
+        other_indices = [other for other in range(len(selected)) if other != index and keep[other]]
         if not other_indices:
             continue
         a_ub = -np.stack([normalized[other][0] for other in other_indices])
@@ -204,26 +209,12 @@ def _detailed_planar_prune(
     use_only_anchors: bool,
     batch_size: int,
 ) -> tuple[PlanarCut, ...]:
-    """Run the batched point-to-plane redundancy projection check."""
+    """Prune only cuts certified redundant over the bounded region."""
 
-    selected = tuple(cuts)
-    if len(selected) <= 1:
-        return selected
-    points_to_move = np.vstack([cut.anchor for cut in selected]) if use_only_anchors else evidence
-    if points_to_move.size == 0:
-        return selected
-    redundant = np.zeros(len(selected), dtype=bool)
-    for start in range(0, len(selected), batch_size):
-        for index in range(start, min(start + batch_size, len(selected))):
-            cut = selected[index]
-            delta = (cut.anchor - points_to_move) / cut.normalization
-            projection = np.sum(delta * cut.inward_normal, axis=1)
-            candidates = (
-                points_to_move + (cut.normalization * cut.inward_normal) * projection[:, None]
-            )
-            if not np.any(_classify_planar_geometry(selected, bounds, candidates)):
-                redundant[index] = True
-    return tuple(cut for cut, remove in zip(selected, redundant, strict=True) if not remove)
+    # Finite evidence cannot certify geometric redundancy. Keep these legacy
+    # arguments for compatibility while checking the bounded half-spaces.
+    del evidence, use_only_anchors, batch_size
+    return prune_planar_cuts(cuts, bounds, detailed=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +300,8 @@ class PlanarRegion:
     compute_variant_score: bool = False
     redundancy_batch_size: int = 64
     redundancy_check_count: int = 0
+
+    _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -409,6 +402,8 @@ class PlanarRegion:
         querying the property is repeatable and free of side effects on any
         caller-supplied generator.
         """
+        if self._measure_cache is not None:
+            return self._measure_cache
         if self.definition is None:
             return None
         rng = np.random.default_rng(MEASURE_ESTIMATION_SEED)
@@ -424,7 +419,9 @@ class PlanarRegion:
             sampling_box.upper,
             (number_samples, self.bounds.dimension),
         )
-        return float(sampling_box.measure * np.mean(self.classify(points).is_inside))
+        value = float(sampling_box.measure * np.mean(self.classify(points).is_inside))
+        object.__setattr__(self, "_measure_cache", value)
+        return value
 
     def classify(
         self,
@@ -488,7 +485,9 @@ class PlanarRegion:
             else _definition_boxes(self.definition, self.bounds)[0]
         )
         if not self.cuts:
-            inside, score = definition_box.classify(points)
+            inside, score = (definition_box if include_bounding_box else self.bounds).classify(
+                points
+            )
             return RegionClassification(inside, score)
         distances = np.column_stack(
             [
@@ -634,7 +633,7 @@ class PlanarRegion:
             if definition is None
             else definition.samples
         )
-        if self.definition is None or not self.cuts:
+        if self.definition is None:
             return self.generated(new_points, cuts)
         evidence = np.vstack(
             (
@@ -694,7 +693,7 @@ class PlanarRegion:
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
-        if self.definition is None:
+        if self.definition is None or growth_rate == 0:
             return self
         active = self.active_design
         center = (
@@ -739,7 +738,10 @@ class PlanarRegion:
         grown = tuple(
             cut
             for cut in grown_all
-            if not np.all((cut.anchor <= self.bounds.lower) | (cut.anchor >= self.bounds.upper))
+            if float(
+                np.where(cut.direction >= 0, self.bounds.lower, self.bounds.upper) @ cut.direction
+            )
+            < cut.threshold
         )
         if self.check_redundant_trimming_growth:
             grown = prune_planar_cuts(
@@ -792,6 +794,8 @@ class PlanarRegion:
         self,
         tolerance: float = 1e-9,
         fixed_variables: object | None = None,
+        *,
+        maximum_candidates: int | None = 100_000,
     ) -> tuple[FloatArray, IntArray, float | None]:
         """Reconstruct the clipped convex region, optionally at a fixed slice.
 
@@ -801,6 +805,8 @@ class PlanarRegion:
             Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
         fixed_variables : object | None
             Optional variable values used to lift a lower-dimensional hull.
+        maximum_candidates : int | None
+            Limit on plane intersections examined; ``None`` disables the guard.
 
         Returns
         -------
@@ -829,12 +835,13 @@ class PlanarRegion:
         ):
             raise ValueError("fixed variables must lie inside candidate-region bounds")
         free = np.flatnonzero(~fixed_mask)
+        effective_bounds = _definition_boxes(self.definition, self.bounds)[0]
         normals = [cut.direction for cut in self.cuts]
         thresholds = [cut.threshold for cut in self.cuts]
         normals.extend(np.eye(self.bounds.dimension))
-        thresholds.extend(self.bounds.lower)
+        thresholds.extend(effective_bounds.lower)
         normals.extend(-np.eye(self.bounds.dimension))
-        thresholds.extend(-self.bounds.upper)
+        thresholds.extend(-effective_bounds.upper)
         matrix = np.asarray(normals, dtype=float)
         values = np.asarray(thresholds, dtype=float)
         if np.any(fixed_mask):
@@ -847,6 +854,15 @@ class PlanarRegion:
         vertices: list[FloatArray] = []
         from itertools import combinations
 
+        if maximum_candidates is not None:
+            if (
+                isinstance(maximum_candidates, bool)
+                or not isinstance(maximum_candidates, int)
+                or maximum_candidates < 1
+            ):
+                raise ValueError("maximum_candidates must be a positive integer or None")
+            if comb(reduced.shape[0], free.size) > maximum_candidates:
+                raise ValueError("convex hull exceeds maximum_candidates")
         for selected in combinations(range(reduced.shape[0]), free.size):
             equality = reduced[np.asarray(selected)]
             if np.linalg.matrix_rank(equality, tol=tolerance) < free.size:
@@ -860,17 +876,21 @@ class PlanarRegion:
                 np.empty((0, free.size), dtype=int),
                 0.0,
             )
-        points = np.unique(np.round(np.vstack(vertices), 14), axis=0)
+        points = np.unique(np.vstack(vertices), axis=0)
         if free.size == 1:
             points = np.sort(points, axis=0)
             index = np.arange(points.shape[0], dtype=int).reshape(-1, 1)
             return points, index, float(points[-1, 0] - points[0, 0])
-        hull = ConvexHull(points)
+        span = np.ptp(points, axis=0)
+        scaled = (points - points[0]) / np.where(span > 0, span, 1.0)
+        if points.shape[0] <= free.size or np.linalg.matrix_rank(scaled) < free.size:
+            return points, np.empty((0, free.size), dtype=int), 0.0
+        hull = ConvexHull(scaled)
         used = np.unique(hull.simplices)
         hull_points = points[used]
         remap = np.empty(points.shape[0], dtype=int)
         remap[used] = np.arange(used.size)
-        return hull_points, remap[hull.simplices], float(hull.volume)
+        return hull_points, remap[hull.simplices], float(hull.volume * np.prod(span))
 
     def get_convex_hull(
         self,

@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import product
 
 import numpy as np
@@ -277,6 +277,8 @@ class CornerRemovalRegion:
     compute_variant_score: bool = False
     redundancy_check_count: int = 0
 
+    _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
+
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
@@ -376,6 +378,8 @@ class CornerRemovalRegion:
         querying the property is repeatable and free of side effects on any
         caller-supplied generator.
         """
+        if self._measure_cache is not None:
+            return self._measure_cache
         if self.definition is None:
             return None
         rng = np.random.default_rng(MEASURE_ESTIMATION_SEED)
@@ -391,7 +395,9 @@ class CornerRemovalRegion:
             sampling_box.upper,
             (number_samples, self.bounds.dimension),
         )
-        return float(sampling_box.measure * np.mean(self.classify(points).is_inside))
+        value = float(sampling_box.measure * np.mean(self.classify(points).is_inside))
+        object.__setattr__(self, "_measure_cache", value)
+        return value
 
     def classify(
         self,
@@ -426,7 +432,9 @@ class CornerRemovalRegion:
             else _definition_boxes(self.definition, self.bounds)[0]
         )
         if not self.cuts:
-            inside, score = definition_box.classify(points)
+            inside, score = (definition_box if include_bounding_box else self.bounds).classify(
+                points
+            )
             return RegionClassification(inside, score)
         if self.use_3d_operations:
             anchors = np.stack([cut.anchor for cut in self.cuts])
@@ -584,7 +592,7 @@ class CornerRemovalRegion:
             if definition is None
             else definition.samples
         )
-        if self.definition is None or not self.cuts:
+        if self.definition is None:
             return self.generated(new_points, cuts)
         evidence = np.vstack(
             (
@@ -649,7 +657,7 @@ class CornerRemovalRegion:
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
-        if self.definition is None:
+        if self.definition is None or growth_rate == 0:
             return self
         scale = (
             np.where(self.bounds.lengths > np.finfo(float).eps, self.bounds.lengths, 1.0)
@@ -686,11 +694,14 @@ class CornerRemovalRegion:
                 self.bounds.lower,
                 self.bounds.upper,
             )
-            is_corner = np.all(
-                (anchor <= self.bounds.lower + self.detach_tolerance)
-                | (anchor >= self.bounds.upper - self.detach_tolerance)
+            removes_interior = np.all(
+                np.where(
+                    cut.corner_direction,
+                    anchor < self.bounds.upper,
+                    anchor > self.bounds.lower,
+                )
             )
-            if not is_corner:
+            if removes_interior:
                 grown.append(CornerCut(anchor, cut.corner_direction))
         anchors = tuple(grown)
         if self.check_redundant_trimming_growth:

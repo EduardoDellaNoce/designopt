@@ -209,7 +209,8 @@ def exhaustive_score_compatible_groups(
                     break
             if selected is not None:
                 break
-        assert selected is not None and common is not None and common.design is not None
+        if selected is None or common is None or common.design is None:
+            raise ValueError("common_design search could not establish a feasible cover")
         group = len(designs)
         groups[list(selected)] = group
         designs.append(common.design)
@@ -306,13 +307,7 @@ def worst_incompatible_score_groups(
             if common.feasible and common.design is not None:
                 break
             if len(selected) == 1:
-                lower, upper = _region_bounds(regions[selected[0]])
-                design = (
-                    common.design.copy() if common.design is not None else (lower + upper) / 2.0
-                )
-                common = CommonDesignResult(True, design, 0.0, common.evaluations, lower, upper)
-                working_cache.diagnostics.singleton_fallbacks += 1
-                break
+                raise ValueError("common_design search could not establish a feasible singleton")
             if common.design is None:
                 lower, upper = all_inclusive_bounds([regions[index] for index in selected])
                 best_design = (lower + upper) / 2.0
@@ -434,6 +429,8 @@ def validate_component_commonality(
             if not result.feasible or result.design is None:
                 if result.certified_infeasible:
                     failed_patterns.append(pattern.copy())
+                else:
+                    level_valid.append(pattern.copy())
                 continue
             lower, upper = _result_bounds(result, [regions[index] for index in members])
             valid_patterns.append(pattern.copy())

@@ -69,7 +69,12 @@ def _sample_from_method(
 ) -> FloatArray:
     """Invoke and normalize one injected sampling method."""
 
-    return np.asarray(sampler(box, number_samples, rng, **options), dtype=float)
+    points = np.asarray(sampler(box, number_samples, rng, **options), dtype=float)
+    if points.shape != (number_samples, box.dimension) or not np.all(np.isfinite(points)):
+        raise ValueError("sampler must return finite samples with the requested shape")
+    if np.any(points < box.lower) or np.any(points > box.upper):
+        raise ValueError("sampler samples must lie within the proposal box")
+    return points
 
 
 def sample_all_feasible(
@@ -336,6 +341,13 @@ def sample_individual_feasible(
     padding_count = max((item.shape[0] for item in padding_components), default=0)
     if maximum_padding is not None:
         padding_count = min(padding_count, maximum_padding)
+    if (
+        padding_count * layout.dimension * np.dtype(float).itemsize * 3 + retained_padding_bytes
+        > _MAXIMUM_UNBOUNDED_PADDING_BYTES
+    ):
+        raise RuntimeError(
+            "padding assembly exceeds the 256 MiB safety limit; reduce maximum_padding"
+        )
     padding = np.full((padding_count, layout.dimension), np.nan, dtype=float)
     for component_padding, region, indices in zip(
         padding_components, regions, layout.indices, strict=True
@@ -681,6 +693,10 @@ def _region_chord(
     refinement_steps: int,
 ) -> tuple[float, float]:
     """Return normalized chord data for a candidate region."""
+    if not np.any(direction) or np.any(~np.isfinite(direction)):
+        raise ValueError("direction must be finite and nonzero")
+    if np.any(current < box.lower) or np.any(current > box.upper):
+        raise ValueError("current must lie within the chord box")
     with np.errstate(divide="ignore", invalid="ignore"):
         lower_t = np.where(
             direction > 0,
@@ -692,8 +708,8 @@ def _region_chord(
             (box.upper - current) / direction,
             (box.lower - current) / direction,
         )
-    chord_lower = float(np.max(lower_t))
-    chord_upper = float(np.min(upper_t))
+    chord_lower = float(np.max(np.where(direction == 0, -np.inf, lower_t)))
+    chord_upper = float(np.min(np.where(direction == 0, np.inf, upper_t)))
 
     def inside_limit(limit: float) -> float:
         """Return the signed scalar limit used by a region chord search.

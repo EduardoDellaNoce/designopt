@@ -559,8 +559,8 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
                 auto_depth_level_maximum_variants=8,
             )
 
-    def test_clique_auto_thresholds_and_infeasible_singleton_fallback(self) -> None:
-        """All automatic method branches and finite singleton fallback are retained."""
+    def test_clique_auto_thresholds_and_unresolved_singleton_errors(self) -> None:
+        """Automatic methods report unresolved singleton search without fabricated designs."""
 
         options = CliqueSearchOptions()
         self.assertEqual(options.resolve(8), CliqueSelectionMethod.REPEAT_SEARCH)
@@ -579,15 +579,12 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             CliqueSelectionMethod.DEPTH_LEVEL,
             CliqueSelectionMethod.REPEAT_SEARCH,
         ):
-            result = clique_compatible_groups(
-                (region, region),
-                common_design_finder=infeasible_finder,
-                options=CliqueSearchOptions(method=method),
-            )
-            self.assertEqual(result.assignment.groups, (0, 1))
-            np.testing.assert_allclose(result.designs, [[2.5], [2.5]])
-            np.testing.assert_allclose(result.bounds[0], [[2.0], [3.0]])
-            self.assertEqual(result.diagnostics.singleton_fallbacks, 2)
+            with self.assertRaisesRegex(ValueError, "common_design"):
+                clique_compatible_groups(
+                    (region, region),
+                    common_design_finder=infeasible_finder,
+                    options=CliqueSearchOptions(method=method),
+                )
 
     def test_clique_auto_selection_is_exercised_for_every_method(self) -> None:
         """Automatic thresholds drive the actual clique algorithm, not just resolution."""

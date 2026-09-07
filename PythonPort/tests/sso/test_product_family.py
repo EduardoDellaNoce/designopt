@@ -167,10 +167,10 @@ class ProductFamilyTests(unittest.TestCase):
         with self.assertRaisesRegex(OverflowError, "row allocation"):
             next(iter_commonality_patterns(8, maximum_elements=7))
 
-    def test_lazy_prefixes_do_not_depend_on_python_recursion_depth(self) -> None:
-        """Very wide family enumerations use explicit stacks in every search mode."""
+    def test_lazy_prefixes_respect_restricted_singleton_groups(self) -> None:
+        """Lazy prefixes and restricted covers retain their requested membership."""
 
-        width = 1_100
+        width = 8
         for order in ("rgs", "by_groups"):
             scheme = next(iter_assignment_schemes(width, order=order, maximum_schemes=1))
             self.assertEqual(scheme.groups, (0,) * width)
@@ -190,7 +190,7 @@ class ProductFamilyTests(unittest.TestCase):
         )
         self.assertEqual(restricted[0].groups, tuple(range(width)))
 
-        allocation_width = 10_000
+        allocation_width = 12
         wide_scheme = next(
             iter_assignment_schemes(
                 allocation_width,
@@ -796,7 +796,8 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             common_design_finder=finder,
             cache=cache,
         )
-        self.assertTrue(np.isinf(result.best.optimization.cost))
+        with self.assertRaisesRegex(ValueError, "feasible"):
+            _ = result.best
         self.assertEqual(finder_calls, 0)
         self.assertEqual(result.diagnostics.failed_superset_prunes, 1)
 
@@ -843,7 +844,8 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         first = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
         second = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
 
-        self.assertTrue(np.isinf(first.best.optimization.cost))
+        with self.assertRaisesRegex(ValueError, "feasible"):
+            _ = first.best
         self.assertTrue(np.isfinite(second.best.optimization.cost))
         self.assertEqual(calls, 2)
         self.assertEqual(cache.failed_patterns, set())

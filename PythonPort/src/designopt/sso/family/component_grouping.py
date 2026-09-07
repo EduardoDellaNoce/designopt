@@ -25,7 +25,6 @@ from designopt.sso.family.component_feasibility import (
 )
 from designopt.sso.family.component_regions import (
     CandidateRegion,
-    _region_bounds,
     _region_classification,
     _validate_regions,
     all_inclusive_bounds,
@@ -299,10 +298,7 @@ def clique_compatible_groups(
                 [regions[index] for index in members],
             )
         else:
-            member = members[0]
-            common_lower, common_upper = _region_bounds(regions[member])
-            design = np.asarray((common_lower + common_upper) / 2.0, dtype=np.float64)
-            working_cache.diagnostics.singleton_fallbacks += 1
+            raise ValueError("common_design search could not establish a feasible singleton")
         group_index = len(designs)
         groups[list(members)] = group_index
         designs.append(design)

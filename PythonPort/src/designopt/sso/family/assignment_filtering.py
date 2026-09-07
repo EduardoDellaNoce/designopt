@@ -325,10 +325,7 @@ def _assignment_schemes_from_commonality_single(
         """
         for pattern in minimal_invalid:
             indices = np.flatnonzero(pattern)
-            if indices.size <= 1:
-                if scheme.number_of_groups == len(scheme.groups):
-                    return False
-            elif len({scheme.groups[index] for index in indices}) == 1:
+            if indices.size <= 1 or len({scheme.groups[index] for index in indices}) == 1:
                 return False
         return True
 

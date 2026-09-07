@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -18,6 +18,21 @@ from designopt.sso.family.assignment_models import AssignmentScheme
 type FamilyCostFunction = Callable[[FloatArray, AssignmentScheme], float]
 type VariantConstraint = Callable[..., object]
 type PatternKey = tuple[int, ...]
+
+
+def _configuration_key(value: object) -> object:
+    """Snapshot configuration contents without abbreviated array rendering.
+
+    Callback identity is retained by the cache owner; callback-internal state
+    requires an explicit cache reset after mutation.
+    """
+    if isinstance(value, np.ndarray):
+        return value.dtype.str, value.shape, value.tobytes()
+    if isinstance(value, Mapping):
+        return tuple((key, _configuration_key(item)) for key, item in value.items())
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return tuple(_configuration_key(item) for item in value)
+    return id(value) if callable(value) else value
 
 
 class SearchOutcome(Enum):
@@ -166,6 +181,8 @@ class OptimizationResult(ImmutableArrayRecord):
         if np.isnan(self.cost):
             raise ValueError("optimization cost must not be NaN")
         object.__setattr__(self, "design", design)
+        if design is None:
+            object.__setattr__(self, "cost", np.inf)
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -270,6 +287,28 @@ class SearchCache:
     )
     failed_patterns: set[PatternKey] = field(default_factory=set)
     diagnostics: SearchDiagnostics = field(default_factory=SearchDiagnostics)
+    _problem: tuple[object, ...] | None = field(default=None, init=False, repr=False)
+    _problem_owners: tuple[object, ...] = field(default=(), init=False, repr=False)
+
+    def bind_problem(self, problem: tuple[object, ...]) -> None:
+        """Invalidate retained answers when the solver problem or policy changes.
+
+        Successful answers are final only for the same problem and solver
+        budget. Call ``reset`` after changing state captured by a callback.
+        Callback objects themselves remain caller-owned.
+        """
+        if self._problem is not None and self._problem != problem:
+            self.reset()
+        self._problem = problem
+
+    def reset(self) -> None:
+        """Discard cached solutions and proofs while preserving diagnostics."""
+        self.common_designs.clear()
+        self.subproblem_optimizations.clear()
+        self.failed_patterns.clear()
+        self.diagnostics.cache_entries = 0
+        self._problem = None
+        self._problem_owners = ()
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -438,7 +477,15 @@ class ExhaustiveFamilyResult:
 
         if not self.candidates:
             raise ValueError("an empty exhaustive result has no best candidate")
-        return min(self.candidates, key=lambda candidate: candidate.optimization.cost)
+        valid = [
+            candidate
+            for candidate in self.candidates
+            if candidate.optimization.design is not None
+            and np.isfinite(candidate.optimization.cost)
+        ]
+        if not valid:
+            raise ValueError("exhaustive result has no feasible best candidate")
+        return min(valid, key=lambda candidate: candidate.optimization.cost)
 
 
 @dataclass(frozen=True, slots=True)

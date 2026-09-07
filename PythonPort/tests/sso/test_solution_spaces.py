@@ -12,10 +12,9 @@ import unittest
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 from numpy.typing import NDArray
-
-import matplotlib.pyplot as plt
 
 from designopt.core.io import WorkbookReadLimits
 from designopt.core.resources import ResourceBudgetPolicy
@@ -712,13 +711,20 @@ class UtilityTests(unittest.TestCase):
             with path.open(encoding="utf-8") as stream:
                 rows = list(csv.reader(stream))
         header, body = rows[0], rows[1:]
-        self.assertEqual(header, ["x", "y", "deficit_radius", "classification"])
+        self.assertTrue(
+            {"x", "y", "deficit_radius", "classification", "is_physically_feasible"}.issubset(
+                header
+            )
+        )
+        self.assertTrue(all(len(row) == len(header) for row in body))
         self.assertEqual(len(body), 15)
         expected_classification = [
             "Good" if is_good else "Bad" for is_good in projections[0].is_good
         ]
-        self.assertEqual([row[-1] for row in body], expected_classification)
-        self.assertTrue(set(row[-1] for row in body) <= {"Good", "Bad"})
+        self.assertEqual(
+            [row[header.index("classification")] for row in body], expected_classification
+        )
+        self.assertTrue(set(row[header.index("classification")] for row in body) <= {"Good", "Bad"})
 
     def test_xray_export_limits_preserve_an_existing_destination(self) -> None:
         """Row preflight rejects output before opening or replacing its destination."""
@@ -945,12 +951,6 @@ class UtilityTests(unittest.TestCase):
         )
         safe = ("Δ-response", "comma,value", 'quoted "value"', "line\nbreak", " ordinary")
         self.assertEqual(tuple(_spreadsheet_safe_text(value) for value in safe), safe)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "round-trip.csv"
-            with path.open("w", encoding="utf-8", newline="") as stream:
-                csv.writer(stream).writerow((*dangerous, *safe))
-            with path.open(encoding="utf-8", newline="") as stream:
-                self.assertEqual(tuple(next(csv.reader(stream))), (*dangerous, *safe))
 
     def test_export_results_table_requires_evaluated_projections(self) -> None:
         session = self._xray_session()

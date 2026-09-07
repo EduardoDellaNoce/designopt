@@ -480,11 +480,18 @@ def optimize_components(
                 if requested > remaining:
                     break
             start = perf_counter()
+            minimum_padding, maximum_padding = config.padding_limits(iteration)
+            retention_options = (
+                {"maximum_padding": maximum_padding if config.use_padding else 0}
+                if config.candidate_sampler is None
+                else {}
+            )
             sampled: SamplingResult = candidate_sampler(
                 before_regions,
                 component_layout,
                 requested,
                 generator,
+                **retention_options,
             )
             samples = np.asarray(sampled.samples, dtype=float)
             raw_padding = np.asarray(sampled.padding_samples, dtype=float)
@@ -498,6 +505,13 @@ def optimize_components(
                 or np.any(~np.isfinite(raw_padding))
             ):
                 raise ValueError("candidate_sampler returned invalid padding samples")
+            if (
+                np.any(samples < design_space.lower)
+                or np.any(samples > design_space.upper)
+                or np.any(raw_padding < design_space.lower)
+                or np.any(raw_padding > design_space.upper)
+            ):
+                raise ValueError("candidate_sampler samples must lie within design_space")
             sampling_box_before = _combined_sampling_box(before_regions, component_layout)
             minimum_padding, maximum_padding = config.padding_limits(iteration)
             padding = _adjust_padding(

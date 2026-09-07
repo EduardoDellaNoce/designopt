@@ -36,6 +36,7 @@ from designopt.sso.family.component_feasibility import (
 from designopt.sso.family.component_regions import (
     CandidateRegion,
     _candidate_vector,
+    _constraint_values,
     _region_bounds,
     _validate_regions,
 )
@@ -55,6 +56,7 @@ from designopt.sso.family.search_state import (
     OptimizationResult,
     SearchCache,
     VariantConstraint,
+    _configuration_key,
 )
 
 
@@ -114,11 +116,7 @@ def component_product_family_constraints(
         )
         if constraint_function is not None:
             extra_rows = [
-                np.asarray(
-                    constraint_function(row, **constraint_kwargs),
-                    dtype=np.float64,
-                ).reshape(-1)
-                for row in block
+                _constraint_values(constraint_function(row, **constraint_kwargs)) for row in block
             ]
             if extra_rows:
                 size = extra_rows[0].size
@@ -516,6 +514,29 @@ def _optimize_component_assignment(
     """Optimize the internal component assignment subproblem."""
     if len(assignment.groups) != len(regions):
         raise ValueError("assignment width must match the number of product variants")
+    cache.bind_problem(
+        (
+            tuple(id(region) for region in regions),
+            id(cost_function),
+            id(optimizer),
+            id(constraint_function),
+            id(common_design_finder),
+            use_variant_score,
+            _configuration_key(optimizer_options),
+            _configuration_key(constraint_options),
+            None
+            if precomputed_bounds is None
+            else tuple(np.asarray(value).tobytes() for value in precomputed_bounds),
+            None if precomputed_initial is None else np.asarray(precomputed_initial).tobytes(),
+        )
+    )
+    cache._problem_owners = (
+        tuple(regions),
+        cost_function,
+        optimizer,
+        constraint_function,
+        common_design_finder,
+    )
     cached = cache.get_subproblem(assignment)
     if cached is not None:
         return cached
@@ -602,7 +623,15 @@ def _optimize_component_assignment(
         optimizer_options,
     )
     result = _validated_optimization_result(result, lower_bounds, upper_bounds, constraint)
-    cache.store_subproblem(assignment, result)
+    if result.design is not None:
+        result = OptimizationResult(result.design, objective(result.design), result.output)
+    if np.all(constraint(initial_design) <= 0):
+        initial_cost = objective(initial_design)
+        if np.isfinite(initial_cost) and (result.design is None or initial_cost < result.cost):
+            result = OptimizationResult(initial_design, initial_cost, result.output)
+
+    if result.design is not None:
+        cache.store_subproblem(assignment, result)
     return result
 
 
@@ -643,10 +672,7 @@ def _component_constraint(
             )
             violations.append(float(score[0]))
             if constraint_function is not None:
-                extra = np.asarray(
-                    constraint_function(block, **constraint_kwargs),
-                    dtype=np.float64,
-                ).reshape(-1)
+                extra = _constraint_values(constraint_function(block, **constraint_kwargs))
                 violations.extend(float(value) for value in extra)
         return np.asarray(violations, dtype=np.float64)
 
@@ -661,12 +687,14 @@ def _validated_optimization_result(
 ) -> OptimizationResult:
     """Validate an injected optimizer result before using its design and cost."""
     if result.design is None:
-        return result
+        return OptimizationResult(None, np.inf, result.output)
     design = result.design
     if design.size != lower_bounds.size:
         raise ValueError("optimizer design width does not match the subproblem")
     feasible = bool(
-        np.all(design >= lower_bounds - 1e-10)
+        np.isfinite(result.cost)
+        and np.all(np.isfinite(design))
+        and np.all(design >= lower_bounds - 1e-10)
         and np.all(design <= upper_bounds + 1e-10)
         and np.all(constraint(design) <= 1e-8)
     )

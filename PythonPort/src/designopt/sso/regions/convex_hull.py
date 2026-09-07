@@ -99,15 +99,21 @@ class ConvexHullRegion:
         if np.any(vertices < self.bounds.lower) or np.any(vertices > self.bounds.upper):
             raise ValueError("vertices must lie inside candidate-region bounds")
         relative_vertices = vertices - vertices[0]
-        reference_indices = np.argmax(relative_vertices @ equations[:, :-1].T, axis=0)
-        object.__setattr__(self, "vertices", vertices.copy())
-        object.__setattr__(self, "equations", equations.copy())
+        reference_indices = np.argsort(relative_vertices @ equations[:, :-1].T, axis=0)[
+            -self.bounds.dimension :, :
+        ].T
+        vertices = vertices.copy()
+        equations = equations.copy()
+        vertices.setflags(write=False)
+        equations.setflags(write=False)
+        object.__setattr__(self, "vertices", vertices)
+        object.__setattr__(self, "equations", equations)
         object.__setattr__(
             self,
             "_classification_hull",
             ConvexPolytope(
                 vertices,
-                reference_indices[:, None],
+                reference_indices,
                 equations,
                 float(self.volume),
             ),
@@ -157,22 +163,21 @@ class ConvexHullRegion:
         selected = points[labels]
         if selected.shape[0] <= bounds.dimension:
             raise ValueError("a full-dimensional convex hull needs at least dimension + 1 points")
-        scale = np.where(bounds.lengths > np.finfo(float).eps, bounds.lengths, 1.0)
+        scale = np.where(bounds.lengths > 0, bounds.lengths, 1.0)
         hull_points = (selected - bounds.lower) / scale if normalize_variables else selected
         hull = convex_hull(hull_points)
         equations = np.asarray(hull.equations, dtype=float).copy()
         if normalize_variables:
             normal = equations[:, :-1] / scale
             equations = np.column_stack((normal, equations[:, -1] - normal @ bounds.lower))
-        physical_hull = convex_hull(selected)
         selected_indices = np.flatnonzero(labels)
         shape = np.zeros(points.shape[0], dtype=bool)
-        shape[selected_indices[np.unique(physical_hull.facets)]] = True
+        shape[selected_indices[np.unique(hull.facets)]] = True
         return cls(
             bounds,
             selected[np.unique(hull.facets)].copy(),
             equations,
-            physical_hull.measure,
+            hull.measure * float(np.prod(scale)) if normalize_variables else hull.measure,
             RegionDefinition(points, labels, shape),
             sampling_box_slack,
             normalize_variables,

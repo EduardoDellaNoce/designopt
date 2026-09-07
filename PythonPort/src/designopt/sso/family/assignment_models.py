@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray
+from designopt.core.arrays import BoolArray, ImmutableArrayRecord
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +28,12 @@ class AssignmentScheme:
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
+        if any(
+            isinstance(group, (bool, np.bool_)) or not isinstance(group, (int, np.integer))
+            for group in self.groups
+        ):
+            raise ValueError("groups must contain integer labels")
+        object.__setattr__(self, "groups", tuple(int(group) for group in self.groups))
         maximum = -1
         for index, group in enumerate(self.groups):
             if group < 0 or group > maximum + 1 or (index == 0 and group != 0):
@@ -61,7 +67,7 @@ class AssignmentScheme:
 
 
 @dataclass(frozen=True, slots=True)
-class AssignmentVectorization:
+class AssignmentVectorization(ImmutableArrayRecord):
     """Packed pattern-row values for one or more assignment schemes.
 
     ``values_by_assignment[i][j]`` is the packed value vector for assignment
@@ -112,7 +118,7 @@ class ComponentAssignmentSchemes:
 
 
 @dataclass(frozen=True, slots=True)
-class ComponentAssignmentVectorization:
+class ComponentAssignmentVectorization(ImmutableArrayRecord):
     """Packed assignment values for multiple independent component types.
 
     Each entry of ``components`` is the ordinary single-component

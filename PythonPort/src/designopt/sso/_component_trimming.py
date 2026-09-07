@@ -908,7 +908,9 @@ def trim_components(
     best_diagnostics: tuple[CutDiagnostics, ...] = ()
     best_result: ComponentTrimResult | None = None
     if removal.shape[1] == 0:
-        measures = np.asarray([region.measure for region in best_regions], dtype=float)
+        measures = np.asarray(
+            [_numeric_region_measure(region) for region in best_regions], dtype=float
+        )
         return ComponentTrimResult(best_regions, measures, best_cuts, best_diagnostics)
     local_points = [points[:, indices] for indices in layout.indices]
     initial_component_inside = (
@@ -970,7 +972,7 @@ def trim_components(
         if next_anchor.size == 0:
             break
         anchor = int(anchors[next_anchor[0]])
-    measures = np.asarray([region.measure for region in best_regions], dtype=float)
+    measures = np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
     return ComponentTrimResult(best_regions, measures, best_cuts, best_diagnostics)
 
 

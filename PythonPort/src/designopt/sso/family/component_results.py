@@ -11,13 +11,13 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.sso.family.assignment_models import AssignmentScheme
 from designopt.sso.family.search_state import SearchCache, SearchDiagnostics
 
 
 @dataclass(frozen=True, slots=True)
-class CliqueGroupingResult:
+class CliqueGroupingResult(ImmutableArrayRecord):
     """Deterministic feasible-clique cover and its search evidence.
 
     Attributes
@@ -42,7 +42,7 @@ class CliqueGroupingResult:
 
 
 @dataclass(frozen=True, slots=True)
-class CommonalityValidationResult:
+class CommonalityValidationResult(ImmutableArrayRecord):
     """Feasible and explicitly failed partial commonality patterns.
 
     Attributes

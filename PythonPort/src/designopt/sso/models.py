@@ -508,6 +508,15 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     iterations: tuple[SsoIterationRecord, ...]
 
 
+class SsoTerminationReason(StrEnum):
+    """Reason a stochastic box search stopped; this is not a feasibility proof."""
+
+    ITERATION_LIMIT = "iteration-limit"
+    EVALUATION_LIMIT = "evaluation-limit"
+    CONVERGED = "converged"
+    INVALID_SAMPLE = "invalid-consolidation-sample"
+
+
 @dataclass(frozen=True, slots=True)
 class BoxOptimizationResult(SsoOptimizationResult):
     """Final box candidate and its complete typed optimization trace.
@@ -522,6 +531,8 @@ class BoxOptimizationResult(SsoOptimizationResult):
 
     candidate_box: Box
     iterations: tuple[BoxIterationRecord, ...]
+    termination_reason: SsoTerminationReason = SsoTerminationReason.ITERATION_LIMIT
+    final_measure: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -686,6 +697,10 @@ class CommonSsoOptions:
             self.exploration_measure_tolerance < 0
         ):
             raise ValueError("exploration_measure_tolerance must be finite and nonnegative")
+        if self.maximum_iterations is None:
+            raise ValueError("maximum_iterations must be a nonnegative integer")
+        if self.target_accepted_fraction == 0 and self.adaptive_growth:
+            raise ValueError("target_accepted_fraction must be positive for adaptive growth")
         for name in (
             "maximum_iterations",
             "maximum_function_evaluations",
@@ -733,6 +748,10 @@ class CommonSsoOptions:
                 raise ValueError(f"logging_level must be one of {_LOGGING_LEVELS}")
         elif not 1 <= self.logging_level <= len(_LOGGING_LEVELS):
             raise ValueError("numeric logging_level must lie between 1 and 7")
+        for name in ("number_samples", "exploration_samples", "consolidation_samples"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, int):
+                object.__setattr__(self, name, tuple(value))
         _validate_schedule(self.number_samples, "number_samples", positive=True)
         if self.exploration_samples is not None:
             _validate_schedule(self.exploration_samples, "exploration_samples", positive=True)
@@ -1055,6 +1074,10 @@ class ComponentSsoOptions(CommonSsoOptions):
             "trimming_passes",
             _coerce_enum(self.trimming_passes, TrimmingPasses),
         )
+        for name in ("minimum_padding", "maximum_padding"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, int):
+                object.__setattr__(self, name, tuple(value))
         if self.minimum_padding is not None:
             _validate_schedule(self.minimum_padding, "minimum_padding")
         if self.maximum_padding is not None:

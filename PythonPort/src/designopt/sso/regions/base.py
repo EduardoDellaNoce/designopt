@@ -297,6 +297,14 @@ class RegionDefinition(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         samples = np.asarray(self.samples, dtype=float)
+        if not np.all(np.isfinite(samples)):
+            raise ValueError("definition samples must be finite")
+        if not np.all(np.isin(np.asarray(self.is_inside), [False, True])):
+            raise ValueError("is_inside must contain Boolean or binary labels")
+        if self.is_shape is not None and not np.all(
+            np.isin(np.asarray(self.is_shape), [False, True])
+        ):
+            raise ValueError("is_shape must contain Boolean or binary labels")
         inside = np.asarray(self.is_inside, dtype=bool)
         if samples.ndim != 2 or inside.shape != (samples.shape[0],):
             raise ValueError("definition samples and labels have incompatible shapes")

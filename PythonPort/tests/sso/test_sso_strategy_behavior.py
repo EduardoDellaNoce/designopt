@@ -9,9 +9,8 @@ from __future__ import annotations
 import unittest
 from collections.abc import Sequence
 
-import numpy as np
-
 import matplotlib.pyplot as plt
+import numpy as np
 
 from designopt.sso import (
     BoundingBoxRegion,
@@ -226,8 +225,6 @@ class BoxBehaviorTests(unittest.TestCase):
     def test_sampling_order_and_trimming_callbacks_are_used(self) -> None:
         """Route the box iteration through each configured strategy callback."""
 
-        calls: list[str] = []
-
         def sampler(
             box: Box,
             number_samples: int,
@@ -236,7 +233,6 @@ class BoxBehaviorTests(unittest.TestCase):
             """Return a deterministic mixed-performance sample."""
 
             del box, number_samples, rng
-            calls.append("sample")
             return np.array([[0.2], [0.8]])
 
         def orderer(
@@ -249,7 +245,6 @@ class BoxBehaviorTests(unittest.TestCase):
             """Return the rejected row after recording invocation."""
 
             del is_exclude, score, mode, rng
-            calls.append("order")
             return np.array([[1]])
 
         def trimmer(
@@ -262,10 +257,9 @@ class BoxBehaviorTests(unittest.TestCase):
             """Preserve the candidate box after recording invocation."""
 
             del samples, is_viable, order, kwargs
-            calls.append("trim")
-            return candidate_box, float(np.prod(candidate_box.lengths))
+            return Box([0.0], [0.4]), 0.4
 
-        optimize_box(
+        result = optimize_box(
             CountingThresholdEvaluator(),
             Box(np.array([0.0]), np.array([1.0])),
             Box(np.array([0.0]), np.array([1.0])),
@@ -279,7 +273,7 @@ class BoxBehaviorTests(unittest.TestCase):
                 apply_leanness=LeannessPolicy.NEVER,
             ),
         )
-        self.assertEqual(calls, ["sample", "order", "trim"])
+        np.testing.assert_allclose(result.candidate_box.as_array(), [[0.0], [0.4]], atol=1e-12)
 
 
 class ComponentBehaviorTests(unittest.TestCase):

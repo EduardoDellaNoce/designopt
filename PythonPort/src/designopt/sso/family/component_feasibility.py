@@ -14,7 +14,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import differential_evolution
 
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.evaluation import deficit_to_label_score
 from designopt.sso.family.component_regions import (
     CandidateRegion,
@@ -43,7 +43,7 @@ class CommonDesignFinder(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class CommonDesignOptions:
+class CommonDesignOptions(ImmutableArrayRecord):
     """Complete native-Python configuration for a shared-design search.
 
     Attributes
@@ -219,64 +219,14 @@ def find_common_design(
             Whether the candidate design satisfies every selected region.
         """
         matrix = np.atleast_2d(np.asarray(designs, dtype=np.float64))
-        return np.all(
-            np.column_stack([_region_classification(region, matrix)[0] for region in regions]),
-            axis=1,
-        )
-
-    candidate_parts: list[FloatArray] = []
-    if known_designs is not None:
-        candidate_parts.append(_candidate_matrix(known_designs, lower.size, "known_designs"))
-    if check_existing_samples:
-        candidate_parts.extend(
-            samples
-            for region in regions
-            if (samples := _region_existing_samples(region, lower.size)).shape[0]
-        )
-    if candidate_parts:
-        candidates = np.vstack(candidate_parts)
-        if candidates.size:
-            scores = np.max(
-                np.column_stack(
-                    [_region_classification(region, candidates)[1] for region in regions]
-                ),
+        return (
+            np.all(matrix >= lower, axis=1)
+            & np.all(matrix <= upper, axis=1)
+            & np.all(
+                np.column_stack([_region_classification(region, matrix)[0] for region in regions]),
                 axis=1,
             )
-            evaluations += candidates.shape[0]
-            best_index = int(np.argmin(scores))
-            best_design = candidates[best_index].copy()
-            best_score = float(scores[best_index])
-            existing_feasible = bool(feasibility(best_design)[0])
-            if existing_feasible and stop_when_existing_feasible:
-                return CommonDesignResult(
-                    True,
-                    best_design,
-                    best_score,
-                    evaluations,
-                    lower,
-                    upper,
-                    outcome=SearchOutcome.FEASIBLE,
-                    reason="existing-design",
-                    budget=maximum_iterations,
-                )
-
-    if not check_score_optimization:
-        feasible = best_design is not None and bool(feasibility(best_design)[0])
-        return CommonDesignResult(
-            feasible,
-            best_design,
-            best_score,
-            evaluations,
-            lower,
-            upper,
-            outcome=(SearchOutcome.FEASIBLE if feasible else SearchOutcome.SEARCH_MISS),
-            reason="existing-design" if feasible else "score-search-disabled",
-            budget=maximum_iterations,
         )
-
-    initial_design = (
-        (lower + upper) / 2 if best_design is None else np.clip(best_design, lower, upper)
-    )
 
     if score_function is None:
 
@@ -344,6 +294,62 @@ def find_common_design(
             return np.empty(0, dtype=np.float64)
         return _constraint_values(constraint_function(design, **constraint_kwargs))
 
+    candidate_parts: list[FloatArray] = []
+    if known_designs is not None:
+        candidate_parts.append(_candidate_matrix(known_designs, lower.size, "known_designs"))
+    if check_existing_samples:
+        candidate_parts.extend(
+            samples
+            for region in regions
+            if (samples := _region_existing_samples(region, lower.size)).shape[0]
+        )
+    if candidate_parts:
+        candidates = np.vstack(candidate_parts)
+        if candidates.size:
+            scores = np.asarray([objective(point) for point in candidates])
+            valid = feasibility(candidates) & (scores <= 0)
+            valid &= np.asarray([np.all(constraint(point) <= 0) for point in candidates])
+            ranked = np.flatnonzero(valid) if np.any(valid) else np.arange(candidates.shape[0])
+            best_index = int(ranked[np.argmin(scores[ranked])])
+            best_design = candidates[best_index].copy()
+            best_score = float(scores[best_index])
+            existing_feasible = bool(valid[best_index])
+            if existing_feasible and stop_when_existing_feasible:
+                return CommonDesignResult(
+                    True,
+                    best_design,
+                    best_score,
+                    evaluations,
+                    lower,
+                    upper,
+                    outcome=SearchOutcome.FEASIBLE,
+                    reason="existing-design",
+                    budget=maximum_iterations,
+                )
+
+    if not check_score_optimization:
+        feasible = bool(
+            best_design is not None
+            and bool(feasibility(best_design)[0])
+            and best_score <= 0
+            and np.all(constraint(best_design) <= 0)
+        )
+        return CommonDesignResult(
+            feasible,
+            best_design,
+            best_score,
+            evaluations,
+            lower,
+            upper,
+            outcome=(SearchOutcome.FEASIBLE if feasible else SearchOutcome.SEARCH_MISS),
+            reason="existing-design" if feasible else "score-search-disabled",
+            budget=maximum_iterations,
+        )
+
+    initial_design = (
+        (lower + upper) / 2 if best_design is None else np.clip(best_design, lower, upper)
+    )
+
     if score_optimizer is None:
         generator = np.random.default_rng() if rng is None else rng
         optimizer_kwargs = dict(score_optimizer_options or {})
@@ -376,7 +382,6 @@ def find_common_design(
             **optimizer_kwargs,
         )
         optimized_design = np.asarray(solution.x, dtype=np.float64)
-        optimized_score = objective(optimized_design)
     else:
         optimization = score_optimizer(
             objective,
@@ -388,11 +393,22 @@ def find_common_design(
         )
         if optimization.design is None:
             optimized_design = initial_design.copy()
-            optimized_score = float(optimization.cost)
         else:
             optimized_design = optimization.design.copy()
-            optimized_score = float(optimization.cost)
 
+    if optimized_design.shape != lower.shape or not np.all(np.isfinite(optimized_design)):
+        raise ValueError("score_optimizer must return a finite design with the expected shape")
+    if np.any(optimized_design < lower) or np.any(optimized_design > upper):
+        raise ValueError("score_optimizer design must lie within bounds")
+    optimized_score = objective(optimized_design)
+    if (
+        best_design is not None
+        and best_score <= optimized_score
+        and best_score <= 0
+        and feasibility(best_design)[0]
+        and np.all(constraint(best_design) <= 0)
+    ):
+        optimized_design, optimized_score = best_design, best_score
     feasible = bool(
         feasibility(optimized_design)[0]
         and optimized_score <= 0.0

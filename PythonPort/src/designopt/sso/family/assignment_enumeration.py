@@ -793,7 +793,17 @@ def _generate_allowed_assignment_schemes(
     # a new group, so the explicit stack preserves the prior RGS ordering.
     type _Frame = tuple[int, int, int, int | None, int, int, bool]
     stack: list[_Frame] = [(1, 1, 0, None, 0, 0, False)]
+    visited_states = 0
+    maximum_states = (
+        None if maximum_schemes is None else max(1000, maximum_schemes * max(n_variants, 1) * 10)
+    )
     while stack:
+        visited_states += 1
+        if maximum_states is not None and visited_states > maximum_states:
+            raise OverflowError(
+                "restricted assignment search exceeds its partial-state work budget; "
+                "increase maximum_schemes or use None"
+            )
         (
             position,
             n_groups,
@@ -896,7 +906,10 @@ def canonicalize_assignment(groups: IntArray) -> AssignmentScheme:
     AssignmentScheme
         Restricted-growth labels assigned by first occurrence of each input label.
     """
-    values = np.asarray(groups, dtype=np.int64).reshape(-1)
+    raw = np.asarray(groups)
+    if raw.ndim != 1 or (raw.size and not np.issubdtype(raw.dtype, np.integer)) or np.any(raw < 0):
+        raise ValueError("groups must be a vector of nonnegative integer labels")
+    values = np.asarray(raw, dtype=np.int64)
     mapping: dict[int, int] = {}
     canonical: list[int] = []
     for value in values.tolist():

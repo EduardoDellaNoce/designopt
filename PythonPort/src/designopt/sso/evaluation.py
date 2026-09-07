@@ -179,7 +179,7 @@ def label_evaluation(
 
 
 @dataclass(frozen=True, slots=True)
-class MeasureDeficitOptions:
+class MeasureDeficitOptions(ImmutableArrayRecord):
     """Normalization and weighting controls passed to ``measure_to_deficit``.
 
     Scalars broadcast across measure columns.  Array values must be compatible
@@ -210,6 +210,7 @@ class MeasureDeficitOptions:
         """Validate, normalize, and defensively copy constructor fields."""
         if not isinstance(self.normalize_with_measure, bool):
             raise TypeError("normalize_with_measure must be a boolean")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,7 +267,7 @@ class MappingEvaluationOutput(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True)
-class MappingEvaluator:
+class MappingEvaluator(ImmutableArrayRecord):
     """Evaluate a bottom-up mapping against performance and physical limits.
 
     Ordinary callables follow the same contract as :class:`CallableMapping`:
@@ -500,7 +501,11 @@ class FastForwardEvaluator:
                     self.performance_lower,
                     self.performance_upper,
                 )
-                performance[outside] = np.abs(performance[outside])
+                performance[outside] = np.where(
+                    np.isneginf(performance[outside]),
+                    -np.inf,
+                    np.maximum(np.abs(performance[outside]), np.finfo(float).eps),
+                )
             if self.physical_model is not None:
                 outside = _outside_prediction_range(
                     self.physical_model,
@@ -508,7 +513,11 @@ class FastForwardEvaluator:
                     self.physical_lower,
                     self.physical_upper,
                 )
-                physical[outside] = np.abs(physical[outside])
+                physical[outside] = np.where(
+                    np.isneginf(physical[outside]),
+                    -np.inf,
+                    np.maximum(np.abs(physical[outside]), np.finfo(float).eps),
+                )
         return DesignEvaluation(performance, physical, base.metadata)
 
 
@@ -1017,6 +1026,7 @@ def scipy_compensation_optimizer(
         if key not in cache:
             result = evaluate_b_space(point)
             _, score = deficit_to_label_score(result.performance_deficit)
+            cache.clear()
             cache[key] = result, float(score[0])
         return cache[key]
 
@@ -1287,9 +1297,11 @@ class CompensationEvaluator:
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
-        mask = np.asarray(self.a_space_mask, dtype=bool).reshape(-1)
-        lower = np.asarray(self.design_space_lower, dtype=float).reshape(-1)
-        upper = np.asarray(self.design_space_upper, dtype=float).reshape(-1)
+        if not np.all(np.isin(np.asarray(self.a_space_mask), [False, True])):
+            raise ValueError("a_space_mask must contain Boolean or binary entries")
+        mask = np.array(self.a_space_mask, dtype=bool, copy=True).reshape(-1)
+        lower = np.array(self.design_space_lower, dtype=float, copy=True).reshape(-1)
+        upper = np.array(self.design_space_upper, dtype=float, copy=True).reshape(-1)
         if mask.size == 0 or mask.shape != lower.shape or lower.shape != upper.shape:
             raise ValueError("mask and full-space bounds must be equal non-empty vectors")
         if not np.any(mask) or np.all(mask):
@@ -1302,7 +1314,9 @@ class CompensationEvaluator:
         self._a_indices = np.flatnonzero(mask)
         self._b_indices = np.flatnonzero(~mask)
         if self.b_space_initial_design is not None:
-            initial = np.asarray(self.b_space_initial_design, dtype=float).reshape(-1)
+            initial = np.array(self.b_space_initial_design, dtype=float, copy=True).reshape(-1)
+            if not np.all(np.isfinite(initial)):
+                raise ValueError("b_space_initial_design must be finite")
             if initial.shape == (mask.size,):
                 self._a_space_initial_design = np.asarray(initial[self._a_indices], dtype=float)
                 initial = np.asarray(initial[self._b_indices], dtype=float)
@@ -1310,6 +1324,12 @@ class CompensationEvaluator:
                 raise ValueError("b_space_initial_design has the wrong dimension")
             self.b_space_initial_design = initial
         if self.component_index is not None:
+            if any(
+                isinstance(index, (bool, np.bool_)) or not isinstance(index, (int, np.integer))
+                for group in self.component_index
+                for index in group
+            ):
+                raise ValueError("component_index must contain integer indices")
             components = tuple(
                 tuple(int(index) for index in group) for group in self.component_index
             )
@@ -1325,6 +1345,8 @@ class CompensationEvaluator:
             cached = np.asarray(self.precomputed_optimal_sample, dtype=float)
             if cached.ndim != 2 or cached.shape[1] != mask.size:
                 raise ValueError("precomputed_optimal_sample must contain full-space rows")
+            if not np.all(np.isfinite(cached)):
+                raise ValueError("precomputed_optimal_sample must be finite")
             self.precomputed_optimal_sample = cached.copy()
         if self.additional_initial_designs is not None:
             additional = np.asarray(self.additional_initial_designs, dtype=float)
@@ -1332,10 +1354,20 @@ class CompensationEvaluator:
                 additional = additional[None, :]
             if additional.ndim != 2 or additional.shape[1] != self._b_indices.size:
                 raise ValueError("additional_initial_designs must contain B-space rows")
+            if not np.all(np.isfinite(additional)):
+                raise ValueError("additional_initial_designs must be finite")
             self.additional_initial_designs = additional.copy()
-        if self.maximum_optimizations is not None and self.maximum_optimizations < 0:
+        if self.maximum_optimizations is not None and (
+            isinstance(self.maximum_optimizations, bool)
+            or not isinstance(self.maximum_optimizations, int)
+            or self.maximum_optimizations < 0
+        ):
             raise ValueError("maximum_optimizations must be nonnegative")
-        if self.maximum_closest_evaluated is not None and self.maximum_closest_evaluated < 0:
+        if self.maximum_closest_evaluated is not None and (
+            isinstance(self.maximum_closest_evaluated, bool)
+            or not isinstance(self.maximum_closest_evaluated, int)
+            or self.maximum_closest_evaluated < 0
+        ):
             raise ValueError("maximum_closest_evaluated must be nonnegative")
         if self.a_space_order_passes is not None and (
             isinstance(self.a_space_order_passes, bool)
@@ -1651,26 +1683,46 @@ class CompensationEvaluator:
                         raise ValueError(
                             "compensation optimizer returned a B-space design with wrong shape"
                         )
+                    if (
+                        np.any(~np.isfinite(optimized.design))
+                        or np.any(optimized.design < self.b_space_lower_bound)
+                        or np.any(optimized.design > self.b_space_upper_bound)
+                    ):
+                        raise ValueError(
+                            "compensation optimizer design must lie within B-space bounds"
+                        )
+                    normalized = coerce_evaluation(optimized.evaluation, 1)
+                    _, actual_score = deficit_to_label_score(normalized.performance_deficit)
+                    optimized = CompensationOptimizationStep(
+                        optimized.design,
+                        normalized,
+                        float(actual_score[0]),
+                        optimized.optimizer_output,
+                    )
                     optimized_candidates.append(optimized)
-                    optimizer_outputs.append(optimized.optimizer_output)
-                    optimization_base_outputs.append(optimized.evaluation.metadata)
+                    if self.save_optimization_method_output:
+                        optimizer_outputs.append(optimized.optimizer_output)
+                    if self.save_base_evaluator_output_optimization:
+                        optimization_base_outputs.append(optimized.evaluation.metadata)
                     if optimized.score <= 0 and self._feasible(optimized.evaluation):
                         fulfilling = optimized
                         break
-            pool = optimized_candidates if optimized_candidates else initial_candidates
-            best = fulfilling or min(
+            pool = initial_candidates + optimized_candidates
+            best = min(
                 pool,
                 key=lambda item: (not self._feasible(item.evaluation), item.score),
             )
             performance_rows[original_index] = best.evaluation.performance_deficit[0].copy()
             physical_rows[original_index] = best.evaluation.physical_feasibility_deficit[0].copy()
             sample_results[original_index] = CompensationSampleResult(
-                best.design.copy(),
-                best.score,
-                len(initial_candidates),
-                tuple(optimizer_outputs),
-                tuple(optimization_base_outputs),
-                best.evaluation.metadata,
+                best.design.copy() if self.save_b_space_optimal else None,
+                best.score if self.save_performance_score_optimal else None,
+                len(initial_candidates) if self.save_number_initial_evaluations else None,
+                tuple(optimizer_outputs) if self.save_optimization_method_output else None,
+                tuple(optimization_base_outputs)
+                if self.save_base_evaluator_output_optimization
+                else None,
+                best.evaluation.metadata if self.save_base_evaluator_output_optimal else None,
             )
             successful = best.score <= 0 and self._feasible(best.evaluation)
             if successful or self.include_bad_in_closest:
