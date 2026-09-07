@@ -12,11 +12,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
@@ -1088,8 +1089,8 @@ def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> Float
     points : ndarray of shape (n_samples, n_dimensions)
         Finite coordinates.
     targets : array_like, optional
-        One target power sum per dimension; canonical targets are available for
-        dimensions one through four.
+        One target power sum per dimension; the default targets are available
+        only for four dimensions.
 
     Returns
     -------
@@ -1253,7 +1254,7 @@ def colville_dixon_price(points: FloatArray) -> FloatArray:
 
 
 @dataclass(frozen=True)
-class BenchmarkDefinition:
+class BenchmarkDefinition(ImmutableArrayRecord):
     """Metadata describing one entry of the benchmark registry.
 
     Each entry holds a display name, the vectorized benchmark function, the
@@ -1308,6 +1309,8 @@ class BenchmarkDefinition:
             np.atleast_1d(np.asarray(self.desired_output_upper_limit, dtype=np.float64)),
         )
 
+        ImmutableArrayRecord.__post_init__(self)
+
 
 def _def(
     display_name: str,
@@ -1337,7 +1340,7 @@ def _uniform(bound: float, dimensions: int) -> FloatArray:
     return np.full(dimensions, bound, dtype=np.float64)
 
 
-BENCHMARK_REGISTRY: Mapping[str, BenchmarkDefinition] = {
+_BENCHMARKS: dict[str, BenchmarkDefinition] = {
     # -- Math benchmarks --------------------------------------------------
     "Ackley-2": _def("Ackley (2D)", ackley, -_uniform(5, 2), _uniform(5, 2), 3, 6, (True, False)),
     "Ackley-10-RegularLimits": _def(
@@ -1848,6 +1851,8 @@ BENCHMARK_REGISTRY: Mapping[str, BenchmarkDefinition] = {
         (True, True, False, False),
     ),
 }
+BENCHMARK_REGISTRY: Mapping[str, BenchmarkDefinition] = MappingProxyType(_BENCHMARKS)
+del _BENCHMARKS
 
 
 def get_benchmark(name: str) -> BenchmarkDefinition:

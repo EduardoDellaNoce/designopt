@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.random import Generator
 
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.evaluation import EvaluationOptions
 from designopt.point.line_search import GoldenSectionOptions
 from designopt.point.problem import FloatArray
@@ -29,11 +30,14 @@ def _validate_integer(value: object, name: str, minimum: int) -> None:
 
 
 @dataclass(frozen=True, slots=True)
-class LocalOptions:
+class LocalOptions(ImmutableArrayRecord):
     """Shared controls for local derivative-based methods.
 
     Attributes
     ----------
+    history_stride : int
+        Retain the first, latest, and each stride-th iteration; one keeps the
+        full trace. Stop callbacks still observe every completed iteration.
     max_iterations : int
         Maximum number of algorithm iterations.
     objective_tolerance : float
@@ -45,11 +49,12 @@ class LocalOptions:
     line_search : GoldenSectionOptions
         Controls for the golden-section line search along the descent direction.
     evaluation : EvaluationOptions
-        Controls for objective/constraint evaluation (caching, parallelism, bounds handling).
+        Scalarization, constraint penalties, barriers, and merit weights.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_stride: int = 1
     max_iterations: int = 100
     objective_tolerance: float = 1e-6
     gradient_step: float = np.sqrt(np.finfo(np.float64).eps)
@@ -59,6 +64,7 @@ class LocalOptions:
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _validate_integer(self.history_stride, "history_stride", 1)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         if self.objective_tolerance < 0.0 or not np.isfinite(self.objective_tolerance):
             raise ValueError("objective_tolerance must be finite and nonnegative.")
@@ -72,6 +78,7 @@ class LocalOptions:
             raise TypeError("normalize_direction must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,14 +104,18 @@ class ModifiedNewtonOptions(LocalOptions):
             raise TypeError("check_positive_definite must be a boolean.")
         if not isinstance(self.gradient_fallback, bool):
             raise TypeError("gradient_fallback must be a boolean.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class PopulationOptions:
+class PopulationOptions(ImmutableArrayRecord):
     """Shared controls for population methods.
 
     Attributes
     ----------
+    history_stride : int
+        Retain the first, latest, and each stride-th iteration; one keeps the
+        full trace. Stop callbacks still observe every completed iteration.
     max_iterations : int
         Maximum number of algorithm iterations.
     population_size : int
@@ -112,13 +123,14 @@ class PopulationOptions:
     population_tolerance : float
         Convergence tolerance on the spread of objective values across the population.
     evaluation : EvaluationOptions
-        Controls for objective/constraint evaluation (caching, parallelism, bounds handling).
+        Scalarization, constraint penalties, barriers, and merit weights.
     generator : Generator | None
-        Random seed or generator controlling stochastic operations.
+        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_stride: int = 1
     max_iterations: int = 100
     population_size: int = 40
     population_tolerance: float = 1e-5
@@ -127,6 +139,7 @@ class PopulationOptions:
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _validate_integer(self.history_stride, "history_stride", 1)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.population_size, "population_size", 1)
         if self.population_tolerance < 0.0 or not np.isfinite(self.population_tolerance):
@@ -137,6 +150,7 @@ class PopulationOptions:
             raise TypeError("generator must be a numpy.random.Generator when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,7 +163,7 @@ class GeneticAlgorithmOptions(PopulationOptions):
         Probability that a pair of parents produces offspring by crossover
         rather than being copied through unchanged.
     mutation_rate : float
-        Per-gene probability of random mutation applied to offspring.
+        Per-individual probability of random mutation applied to offspring.
     maximum_population_age : int
         Number of consecutive generations an individual may survive before
         it is forced out of the population.
@@ -166,6 +180,7 @@ class GeneticAlgorithmOptions(PopulationOptions):
         if not 0.0 <= self.mutation_rate <= 1.0:
             raise ValueError("mutation_rate must lie in [0, 1].")
         _validate_integer(self.maximum_population_age, "maximum_population_age", 0)
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,8 +192,8 @@ class DifferentialEvolutionOptions(PopulationOptions):
     mutation_factor : float
         Scale factor applied to the difference vector when generating mutants.
     crossover_probability : float
-        Per-gene probability that a mutant component replaces the corresponding
-        target component in the trial vector.
+        Per-individual probability that the complete donor row replaces the target
+        row. This is whole-row crossover, not binomial component crossover.
     """
 
     mutation_factor: float = 0.8
@@ -192,6 +207,7 @@ class DifferentialEvolutionOptions(PopulationOptions):
             raise ValueError("mutation_factor must lie in (0, 1).")
         if not 0.0 <= self.crossover_probability <= 1.0:
             raise ValueError("crossover_probability must lie in [0, 1].")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,12 +225,11 @@ class ParticleSwarmOptions(PopulationOptions):
     social : float
         Weight applied to the pull toward the swarm's best-known position.
     normalize_coefficients : bool
-        Whether the inertia/cognitive/social weights are rescaled to sum to a
-        fixed total before use.
+        Whether the inertia/cognitive/social vector is rescaled to unit
+        Euclidean norm before use.
     velocity_bounds : FloatArray | float
-        Per-dimension (or scalar) cap on particle velocity magnitude, as a
-        fraction of the search-space extent, or an explicit two-row [lower;
-        upper] matrix.
+        Per-dimension (or scalar) absolute velocity magnitude in design-coordinate
+        units, or an explicit two-row [lower; upper] matrix.
     randomize_coefficients : bool
         Whether the cognitive/social weights are redrawn per particle per
         iteration instead of held fixed.
@@ -250,34 +265,41 @@ class ParticleSwarmOptions(PopulationOptions):
             raise TypeError("normalize_coefficients must be a boolean.")
         if not isinstance(self.randomize_coefficients, bool):
             raise TypeError("randomize_coefficients must be a boolean.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class SamplingOptions:
+class SamplingOptions(ImmutableArrayRecord):
     """Brute-force/random sampling controls.
 
     Attributes
     ----------
+    history_stride : int
+        Retain the first, latest, and each stride-th iteration; one keeps the
+        full trace. Stop callbacks still observe every completed iteration.
     max_evaluations : int
-        Maximum number of objective evaluations.
+        Maximum objective rows for generated sampling. Explicit points override this budget.
     batch_size : int | None
         Number of points evaluated per batch, or ``None`` to evaluate all
         points in a single batch.
     objective_threshold : float
         Objective value at or below which sampling stops early.
     points : FloatArray | None
-        Sample-major design points.
+        Explicit evaluation sweep. Continuous points bypass projection and
+        override max_evaluations; integer designs are projected to the feasible
+        integer lattice. The initial result record is the first evaluated row.
     sampling_function : Callable[..., object] | None
         Custom function generating candidate points, used in place of the
         default sampler when supplied.
     sampling_options : Mapping[str, object] | None
         Keyword arguments forwarded to ``sampling_function``.
     generator : Generator | None
-        Random seed or generator controlling stochastic operations.
+        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_stride: int = 1
     max_evaluations: int = 1000
     batch_size: int | None = None
     objective_threshold: float = -np.inf
@@ -288,7 +310,10 @@ class SamplingOptions:
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _validate_integer(self.history_stride, "history_stride", 1)
         _validate_integer(self.max_evaluations, "max_evaluations", 1)
+        if np.isnan(self.objective_threshold):
+            raise ValueError("objective_threshold must not be NaN.")
         if self.batch_size is not None:
             _validate_integer(self.batch_size, "batch_size", 1)
         if self.points is not None:
@@ -306,10 +331,11 @@ class SamplingOptions:
             raise TypeError("generator must be a numpy.random.Generator when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class PatternSearchOptions:
+class PatternSearchOptions(ImmutableArrayRecord):
     """Bounded coordinate pattern-search controls.
 
     Attributes
@@ -336,7 +362,7 @@ class PatternSearchOptions:
         Whether the order in which poll directions are tried is randomized
         each iteration.
     generator : Generator | None
-        Random seed or generator controlling stochastic operations.
+        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """
@@ -372,14 +398,20 @@ class PatternSearchOptions:
             raise TypeError("generator must be a numpy.random.Generator when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class ParetoSearchOptions:
+class ParetoSearchOptions(ImmutableArrayRecord):
     """Bounded nondominated population-search controls.
 
     Attributes
     ----------
+    history_stride : int
+        Retain first/latest and every stride-th iteration; defaults to the full trace.
+    archive_size_limit : int | None
+        Optional maximum representative nondominated archive size, selected
+        by crowding distance. None retains every nondominated point.
     max_iterations : int
         Maximum number of algorithm iterations.
     population_size : int
@@ -391,7 +423,7 @@ class ParetoSearchOptions:
         Probability that a pair of parents produces offspring by crossover
         rather than being copied through unchanged.
     mutation_rate : float
-        Per-gene probability of random mutation applied to offspring.
+        Per-coordinate probability of random mutation applied to offspring.
     mutation_scale : float
         Standard deviation (relative to the search-space extent) used when
         drawing mutation perturbations.
@@ -402,11 +434,13 @@ class ParetoSearchOptions:
         Minimum improvement in the nondominated front considered significant
         for the stall count.
     generator : Generator | None
-        Random seed or generator controlling stochastic operations.
+        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
     stop_callback : ParetoStopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_stride: int = 1
+    archive_size_limit: int | None = None
     max_iterations: int = 100
     population_size: int = 100
     offspring_size: int | None = None
@@ -419,6 +453,9 @@ class ParetoSearchOptions:
     stop_callback: ParetoStopCallback | None = None
 
     def __post_init__(self) -> None:
+        _validate_integer(self.history_stride, "history_stride", 1)
+        if self.archive_size_limit is not None:
+            _validate_integer(self.archive_size_limit, "archive_size_limit", 1)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.population_size, "population_size", 2)
         if self.offspring_size is not None:
@@ -436,10 +473,11 @@ class ParetoSearchOptions:
             raise TypeError("generator must be a numpy.random.Generator when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class SimplexOptions:
+class SimplexOptions(ImmutableArrayRecord):
     """Dense two-phase simplex controls.
 
     Attributes
@@ -457,10 +495,11 @@ class SimplexOptions:
         _validate_integer(self.max_iterations, "max_iterations", 1)
         if self.tolerance <= 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and positive.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class ActiveSetOptions:
+class ActiveSetOptions(ImmutableArrayRecord):
     """Active-set quadratic programming controls.
 
     Attributes
@@ -492,10 +531,11 @@ class ActiveSetOptions:
             raise ValueError("lagrange_tolerance must be finite and nonnegative.")
         if not isinstance(self.save_tableau, bool) or not isinstance(self.print_tableau, bool):
             raise TypeError("save_tableau and print_tableau must be booleans.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class SlpOptions:
+class SlpOptions(ImmutableArrayRecord):
     """Sequential linear programming controls.
 
     Attributes
@@ -560,10 +600,11 @@ class SlpOptions:
             raise TypeError("linear_program_options must be SimplexOptions.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class SqpOptions:
+class SqpOptions(ImmutableArrayRecord):
     """Sequential quadratic programming controls.
 
     Attributes
@@ -629,10 +670,11 @@ class SqpOptions:
             raise TypeError("quadratic_program_options must be ActiveSetOptions.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class MmaOptions:
+class MmaOptions(ImmutableArrayRecord):
     """Method of Moving Asymptotes controls.
 
     Attributes
@@ -687,10 +729,11 @@ class MmaOptions:
             raise ValueError("move_limit_fraction must lie in (0, 1).")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class PenaltyOptions:
+class PenaltyOptions(ImmutableArrayRecord):
     """Outer penalty/barrier method controls.
 
     Attributes
@@ -703,7 +746,7 @@ class PenaltyOptions:
         Absolute objective-change convergence tolerance.
     update : Callable[[float, float, int], float] | None
         Custom function computing the next penalty factor from
-        ``(current_factor, constraint_violation, iteration)``, used in place
+        ``(initial_factor, current_factor, iteration)``, used in place
         of the default update rule when supplied.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
@@ -725,10 +768,11 @@ class PenaltyOptions:
             raise TypeError("update must be callable when supplied.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class BayesianOptions:
+class BayesianOptions(ImmutableArrayRecord):
     """Compact Gaussian-process Bayesian optimization controls.
 
     Attributes
@@ -752,7 +796,7 @@ class BayesianOptions:
     constraint_tolerance : float
         Maximum constraint violation considered feasible.
     generator : Generator | None
-        Random seed or generator controlling stochastic operations.
+        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
     kernel_length_scale : float
         Initial length scale of the Gaussian-process kernel.
     noise : float
@@ -846,3 +890,4 @@ class BayesianOptions:
             raise TypeError("use_surrogate_constraints and fit_hyperparameters must be booleans.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)

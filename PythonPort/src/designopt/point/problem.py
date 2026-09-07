@@ -540,6 +540,25 @@ def _normalize_constraint_output(
 
 
 @dataclass(frozen=True, slots=True)
+class _CombinedConstraints:
+    """Keep independent constraint sources recoverable when a problem is copied."""
+
+    linear: LinearConstraints
+    nonlinear: NonlinearConstraints | None
+
+    def __call__(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return concatenated sample-major linear and nonlinear residuals."""
+        linear = self.linear.evaluate(points)
+        if self.nonlinear is None:
+            return linear.inequality, linear.equality
+        nonlinear = self.nonlinear.evaluate(points)
+        return (
+            np.hstack((linear.inequality, nonlinear.inequality)),
+            np.hstack((linear.equality, nonlinear.equality)),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class OptimizationProblem(ImmutableArrayRecord):
     """A bounded callable optimization problem.
 
@@ -581,29 +600,9 @@ class OptimizationProblem(ImmutableArrayRecord):
             nonlinear = self.constraints
             linear = self.linear_constraints
 
-            def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
-                """Evaluate and concatenate the configured constraint groups.
-
-                Parameters
-                ----------
-                points : FloatArray
-                    Sample-major design points to evaluate.
-
-                Returns
-                -------
-                tuple[FloatArray, FloatArray]
-                    Sample-major inequality and equality matrices formed by
-                    horizontally concatenating linear and nonlinear residuals.
-
-                """
-                linear_values = linear.evaluate(points)
-                if nonlinear is None:
-                    return linear_values.inequality, linear_values.equality
-                nonlinear_values = nonlinear.evaluate(points)
-                return (
-                    np.hstack((linear_values.inequality, nonlinear_values.inequality)),
-                    np.hstack((linear_values.equality, nonlinear_values.equality)),
-                )
+            if nonlinear is not None and isinstance(nonlinear.combined, _CombinedConstraints):
+                nonlinear = nonlinear.combined.nonlinear
+            combined = _CombinedConstraints(linear, nonlinear)
 
             tolerance = max(
                 linear.tolerance,
@@ -666,8 +665,11 @@ class OptimizationProblem(ImmutableArrayRecord):
         projected = self.bounds.clip(points)
         if self.has_integer_variables:
             indices = np.asarray(self.integer_variables, dtype=np.int64)
-            projected[:, indices] = np.rint(projected[:, indices])
-            projected = np.clip(projected, self.bounds.lower, self.bounds.upper)
+            projected[:, indices] = np.clip(
+                np.rint(projected[:, indices]),
+                np.ceil(self.bounds.lower[indices]),
+                np.floor(self.bounds.upper[indices]),
+            )
         return projected
 
     def require_continuous(self, solver_name: str) -> None:

@@ -44,9 +44,11 @@ class EvaluationCounts(ImmutableArrayRecord):
     Attributes
     ----------
     objective : int
-        Objective callback or evaluated objective data.
+        Number of design rows passed to the objective callback, including probes.
     constraints : int
-        Stored constraints.
+        Number of design rows passed to constraint callbacks. Separate inequality
+        and equality callbacks count separately; linear coefficient arithmetic is excluded
+        in solvers using callback accounting.
     gradient : int
         Stored gradient.
     hessian : int
@@ -60,6 +62,8 @@ class EvaluationCounts(ImmutableArrayRecord):
     gradient: int = 0
     hessian: int = 0
     subproblems: int = 0
+    objective_batches: int | None = None
+    constraint_batches: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from inspect import Parameter, signature
 
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
@@ -52,6 +53,60 @@ from designopt.point.workflow_contracts import (
     SolverOptions,
     SolverResult,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _SolverRegistration:
+    """Bind a native solver's name, options and integer capability in one record."""
+
+    name: str
+    function: Callable[..., SolverResult]
+    options_type: type[object] | None
+    integers: bool = False
+    aliases: tuple[str, ...] = ()
+
+
+_SOLVERS = (
+    _SolverRegistration("steepest-descent", steepest_descent, LocalOptions),
+    _SolverRegistration("conjugate-gradient", conjugate_gradient, LocalOptions),
+    _SolverRegistration("quasi-newton", quasi_newton, LocalOptions),
+    _SolverRegistration("modified-newton", modified_newton, ModifiedNewtonOptions),
+    _SolverRegistration(
+        "genetic-algorithm",
+        genetic_algorithm,
+        GeneticAlgorithmOptions,
+        True,
+        ("optimization-genetic-algorithm-wrapper",),
+    ),
+    _SolverRegistration(
+        "differential-evolution", differential_evolution, DifferentialEvolutionOptions, True
+    ),
+    _SolverRegistration("particle-swarm", particle_swarm, ParticleSwarmOptions, True),
+    _SolverRegistration("sampling", sampling_optimization, SamplingOptions, True),
+    _SolverRegistration("bayesian", bayesian_optimization, BayesianOptions),
+    _SolverRegistration("slp", sequential_linear_programming, SlpOptions),
+    _SolverRegistration("sqp", sequential_quadratic_programming, SqpOptions),
+    _SolverRegistration("mma", method_of_moving_asymptotes, MmaOptions),
+    _SolverRegistration(
+        "pattern-search",
+        pattern_search,
+        PatternSearchOptions,
+        False,
+        ("optimization-pattern-search-wrapper",),
+    ),
+    _SolverRegistration(
+        "pareto-search",
+        pareto_search,
+        ParetoSearchOptions,
+        True,
+        ("optimization-pareto-search-wrapper",),
+    ),
+    _SolverRegistration(
+        "scipy-minimize", scipy_minimize, None, False, ("optimization-constrained-local-wrapper",)
+    ),
+    _SolverRegistration("scipy-differential-evolution", scipy_differential_evolution, None, True),
+)
+_SOLVER_NAMES = {name: entry for entry in _SOLVERS for name in (entry.name, *entry.aliases)}
 
 
 def solve(
@@ -107,62 +162,19 @@ def solve(
     if call_style != "problem" or solver_arguments or solver_keyword_arguments:
         raise ValueError("call_style and solver argument forwarding apply only to custom solvers.")
     name = solver.casefold().replace("_", "-")
-    aliases = {
-        "optimization-constrained-local-wrapper": "scipy-minimize",
-        "optimization-genetic-algorithm-wrapper": "genetic-algorithm",
-        "optimization-pareto-search-wrapper": "pareto-search",
-        "optimization-pattern-search-wrapper": "pattern-search",
-    }
-    name = aliases.get(name, name)
-    if problem.has_integer_variables and name not in {
-        "genetic-algorithm",
-        "differential-evolution",
-        "particle-swarm",
-        "sampling",
-        "scipy-differential-evolution",
-    }:
-        problem.require_continuous(name)
-    if name == "steepest-descent":
-        return steepest_descent(problem, options=_expect(options, LocalOptions))
-    if name == "conjugate-gradient":
-        return conjugate_gradient(problem, options=_expect(options, LocalOptions))
-    if name == "quasi-newton":
-        return quasi_newton(problem, options=_expect(options, LocalOptions))
-    if name == "modified-newton":
-        return modified_newton(problem, options=_expect(options, ModifiedNewtonOptions))
-    if name == "genetic-algorithm":
-        return genetic_algorithm(problem, options=_expect(options, GeneticAlgorithmOptions))
-    if name == "differential-evolution":
-        return differential_evolution(
-            problem, options=_expect(options, DifferentialEvolutionOptions)
-        )
-    if name == "particle-swarm":
-        return particle_swarm(problem, options=_expect(options, ParticleSwarmOptions))
-    if name == "sampling":
-        return sampling_optimization(problem, options=_expect(options, SamplingOptions))
-    if name == "bayesian":
-        return bayesian_optimization(problem, options=_expect(options, BayesianOptions))
-    if name == "slp":
-        return sequential_linear_programming(problem, options=_expect(options, SlpOptions))
-    if name == "sqp":
-        return sequential_quadratic_programming(problem, options=_expect(options, SqpOptions))
-    if name == "mma":
-        return method_of_moving_asymptotes(problem, options=_expect(options, MmaOptions))
-    if name == "pattern-search":
-        return pattern_search(problem, options=_expect(options, PatternSearchOptions))
-    if name == "pareto-search":
-        return pareto_search(problem, options=_expect(options, ParetoSearchOptions))
-    if name == "scipy-minimize":
-        return scipy_minimize(problem, options=_mapping_options(options))
-    if name == "scipy-differential-evolution":
-        return scipy_differential_evolution(problem, options=_mapping_options(options))
-    supported = (
-        "steepest-descent, conjugate-gradient, quasi-newton, modified-newton, "
-        "genetic-algorithm, differential-evolution, particle-swarm, sampling, "
-        "bayesian, slp, sqp, mma, pattern-search, pareto-search, scipy-minimize, "
-        "scipy-differential-evolution"
-    )
-    raise ValueError(f"unknown solver {solver!r}; supported names are {supported}.")
+    entry = _SOLVER_NAMES.get(name)
+    if entry is None:
+        supported = ", ".join(item.name for item in _SOLVERS)
+        raise ValueError(f"unknown solver {solver!r}; supported names are {supported}.")
+    if problem.has_integer_variables and not entry.integers:
+        problem.require_continuous(entry.name)
+    if entry.options_type is None:
+        effective_options: object = _mapping_options(options)
+    else:
+        if options is not None and not isinstance(options, entry.options_type):
+            raise TypeError(f"solver options must be {entry.options_type.__name__}.")
+        effective_options = options
+    return entry.function(problem, options=effective_options)
 
 
 def _call_custom_solver(
@@ -236,15 +248,6 @@ def _infer_call_style(solver: SolverFunction, problem: OptimizationProblem) -> S
     if len(positional) >= 4:
         return "unconstrained"
     return "problem"
-
-
-def _expect[OptionT](value: SolverOptions | None, expected: type[OptionT]) -> OptionT | None:
-    """Return a required mapping entry or raise a descriptive key error."""
-    if value is None:
-        return None
-    if not isinstance(value, expected):
-        raise TypeError(f"solver options must be {expected.__name__}.")
-    return value
 
 
 def _mapping_options(value: SolverOptions | None) -> dict[str, object] | None:

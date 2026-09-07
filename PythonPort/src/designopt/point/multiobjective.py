@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.random import Generator, default_rng
+from scipy.spatial import cKDTree
 
 from designopt.point.options import ParetoSearchOptions
 from designopt.point.problem import ConstraintValues, FloatArray, OptimizationProblem
@@ -64,6 +65,7 @@ def pareto_search(
         constraints,
         _constraint_tolerance(problem),
         options.front_tolerance,
+        options.archive_size_limit,
     )
     history: list[ParetoIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
@@ -124,6 +126,7 @@ def pareto_search(
             offspring_constraints,
             _constraint_tolerance(problem),
             options.front_tolerance,
+            options.archive_size_limit,
         )
         front_change = _front_change(previous_front, archive_objectives)
         stall_iterations = stall_iterations + 1 if front_change <= options.front_tolerance else 0
@@ -145,6 +148,12 @@ def pareto_search(
                 pareto_objectives=archive_objectives.copy(),
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
@@ -165,7 +174,7 @@ def pareto_search(
         status=status,
         success=success,
         message=message,
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=objective_count,
             constraints=constraint_count,
@@ -208,7 +217,9 @@ def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarr
     mask = np.ones(values.shape[0], dtype=bool)
     for index, candidate in enumerate(values):
         other = np.arange(values.shape[0]) != index
-        weakly_better = np.all(values[other] <= candidate + tolerance, axis=1)
+        # Exact weak dominance keeps the relation acyclic; tolerance only
+        # controls how much strict improvement is significant.
+        weakly_better = np.all(values[other] <= candidate, axis=1)
         strictly_better = np.any(values[other] < candidate - tolerance, axis=1)
         if np.any(weakly_better & strictly_better):
             mask[index] = False
@@ -334,6 +345,8 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
     rank = 0
     while remaining.size:
         front = nondominated_mask(objectives[remaining], tolerance=tolerance)
+        if not np.any(front):
+            raise FloatingPointError("Pareto ranking failed to produce a removable front.")
         ranks[remaining[front]] = rank
         remaining = remaining[~front]
         rank += 1
@@ -366,6 +379,7 @@ def _update_archive(
     new_constraints: ConstraintValues,
     constraint_tolerance: float,
     front_tolerance: float,
+    archive_size_limit: int | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Merge candidates into the bounded nondominated archive."""
     feasible = new_constraints.feasible(constraint_tolerance)
@@ -378,17 +392,17 @@ def _update_archive(
     designs = designs[unique_indices]
     objectives = objectives[unique_indices]
     keep = nondominated_mask(objectives, tolerance=front_tolerance)
-    return designs[keep].copy(), objectives[keep].copy()
+    selected = np.flatnonzero(keep)
+    if archive_size_limit is not None and selected.size > archive_size_limit:
+        spacing = _crowding_distance(objectives[selected])
+        selected = selected[np.argsort(-spacing, kind="stable")[:archive_size_limit]]
+    return designs[selected].copy(), objectives[selected].copy()
 
 
 def _front_change(previous: FloatArray, current: FloatArray) -> float:
     """Measure convergence from distances between successive Pareto fronts."""
     if previous.shape != current.shape or previous.size == 0:
         return np.inf
-    forward = np.max(
-        np.min(np.linalg.norm(previous[:, None, :] - current[None, :, :], axis=2), axis=1)
-    )
-    reverse = np.max(
-        np.min(np.linalg.norm(current[:, None, :] - previous[None, :, :], axis=2), axis=1)
-    )
+    forward = np.max(cKDTree(current).query(previous)[0])
+    reverse = np.max(cKDTree(previous).query(current)[0])
     return float(max(forward, reverse))

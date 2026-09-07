@@ -59,6 +59,9 @@ def sampling_optimization(
 
     """
 
+    # Explicit points intentionally form an evaluation sweep: continuous points
+    # can lie outside bounds and override the random-sampling budget. Integer
+    # metadata instead requests projection to the feasible integer lattice.
     options = SamplingOptions() if options is None else options
     generator = default_rng() if options.generator is None else options.generator
     sampler = options.sampling_function if sampling_function is None else sampling_function
@@ -137,14 +140,20 @@ def sampling_optimization(
         inequality_parts.append(batch_values.inequality)
         equality_parts.append(batch_values.equality)
         evaluated_count = end
-        constraints = ConstraintValues(np.vstack(inequality_parts), np.vstack(equality_parts))
-        feasible = constraints.feasible(
+        feasible = batch_values.feasible(
             problem.constraints.tolerance if problem.constraints is not None else 0.0
         )
-        valid = feasible if np.any(feasible) else np.ones(end, dtype=bool)
-        valid_indices = np.flatnonzero(valid)
-        best_index = int(valid_indices[np.argmin(objectives[:end][valid])])
-        best_feasible = bool(feasible[best_index])
+        valid = feasible if np.any(feasible) else np.ones(end - start, dtype=bool)
+        candidates = np.flatnonzero(valid)
+        candidate = int(candidates[np.argmin(values[valid])])
+        candidate_feasible = bool(feasible[candidate])
+        if (
+            start == 0
+            or (candidate_feasible and not best_feasible)
+            or (candidate_feasible == best_feasible and values[candidate] < objectives[best_index])
+        ):
+            best_index = start + candidate
+            best_feasible = candidate_feasible
         history.append(
             IterationRecord(
                 iteration=iteration,
@@ -152,6 +161,12 @@ def sampling_optimization(
                 best_fun=float(objectives[best_index]),
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -193,12 +208,12 @@ def sampling_optimization(
                 )
             )
         ),
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
         ),
-        initial_x=problem.initial_design[0].copy(),
+        initial_x=evaluated_points[0].copy(),
         initial_fun=float(evaluated_objectives[0]),
         history=tuple(history),
         evaluated_points=evaluated_points,

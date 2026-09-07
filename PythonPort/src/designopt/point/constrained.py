@@ -10,8 +10,9 @@ from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import linprog, minimize
 
+from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import (
     bfgs_hessian_update,
     finite_difference_gradient,
@@ -448,6 +449,7 @@ def relative_move_limits(
     return absolute_move_limits(x, delta, lower, upper)
 
 
+@account_evaluations
 def sequential_linear_programming(
     problem: OptimizationProblem,
     *,
@@ -511,7 +513,9 @@ def sequential_linear_programming(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        objective_gradient = _objective_gradient(evaluator.scalar, current, gradient_function)
+        objective_gradient = _objective_gradient(
+            evaluator.scalar, current, gradient_function, problem.bounds
+        )
         inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
         feasible_step: FloatArray | None = None
         next_constraints: ConstraintValues | None = None
@@ -623,6 +627,7 @@ def sequential_linear_programming(
     )
 
 
+@account_evaluations
 def sequential_quadratic_programming(
     problem: OptimizationProblem,
     *,
@@ -663,7 +668,7 @@ def sequential_quadratic_programming(
     -------
     ConstrainedOptimizationResult
         Final design/objective/constraint residuals, termination status,
-        evaluation counts, and SQP multiplier/Hessian history.
+        evaluation counts, and per-iteration point, objective, and constraint records.
 
     """
 
@@ -694,11 +699,36 @@ def sequential_quadratic_programming(
     inequality_weights = np.abs(inequality_multipliers)
     equality_weights = np.abs(equality_multipliers)
     for iteration in range(1, options.max_iterations + 1):
-        gradient = _objective_gradient(evaluator.scalar, current, gradient_function)
+        gradient = _objective_gradient(evaluator.scalar, current, gradient_function, problem.bounds)
+        update_gradient = gradient
+        if options.use_lagrangian_quadratic_formulation:
+            update_gradient = finite_difference_gradient(
+                partial(
+                    _lagrangian_value,
+                    evaluator=evaluator,
+                    constraints=constraints,
+                    inequality_multipliers=inequality_multipliers.copy(),
+                    equality_multipliers=equality_multipliers.copy(),
+                ),
+                current,
+                bounds=problem.bounds,
+            )
         if options.use_bfgs:
             if previous_gradient is not None and previous_point is not None:
+                if options.use_lagrangian_quadratic_formulation:
+                    previous_gradient = finite_difference_gradient(
+                        partial(
+                            _lagrangian_value,
+                            evaluator=evaluator,
+                            constraints=constraints,
+                            inequality_multipliers=inequality_multipliers.copy(),
+                            equality_multipliers=equality_multipliers.copy(),
+                        ),
+                        previous_point,
+                        bounds=problem.bounds,
+                    )
                 hessian, _ = bfgs_hessian_update(
-                    hessian, current - previous_point, gradient - previous_gradient
+                    hessian, current - previous_point, update_gradient - previous_gradient
                 )
         else:
             hessian_objective = evaluator.scalar
@@ -711,7 +741,7 @@ def sequential_quadratic_programming(
                     equality_multipliers=equality_multipliers.copy(),
                 )
             hessian = np.asarray(
-                finite_difference_hessian(hessian_objective, current)
+                finite_difference_hessian(hessian_objective, current, bounds=problem.bounds)
                 if hessian_function is None
                 else hessian_function(hessian_objective, current.copy()),
                 dtype=np.float64,
@@ -729,19 +759,16 @@ def sequential_quadratic_programming(
             equality_matrix=equality_jacobian,
             equality_rhs=-current_constraints.equality.reshape(-1),
         )
-        try:
-            qp_result = (
-                solve_quadratic_program(
-                    qp,
-                    np.zeros(dimension),
-                    options=options.quadratic_program_options,
-                )
-                if quadratic_solver is None
-                else quadratic_solver(qp, np.zeros(dimension))
+        qp_result = (
+            solve_quadratic_program(
+                qp, np.zeros(dimension), options=options.quadratic_program_options
             )
-        except ValueError:
-            status = OptimizationStatus.NO_FEASIBLE_STEP
-            message = "The SQP quadratic subproblem is infeasible."
+            if quadratic_solver is None
+            else quadratic_solver(qp, np.zeros(dimension))
+        )
+        if not qp_result.success:
+            status = qp_result.status
+            message = "SQP subproblem failed: " + qp_result.message
             break
         step = qp_result.x
         negligible, norm, _ = is_negligible_step(step, np.concatenate((current, current + step)))
@@ -807,7 +834,7 @@ def sequential_quadratic_programming(
             convergence_function,
             require_feasible=True,
         )
-        previous_point, previous_gradient = current, gradient
+        previous_point, previous_gradient = current, update_gradient
         current, current_fun, current_constraints = candidate, next_fun, next_constraints
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
@@ -830,6 +857,7 @@ def sequential_quadratic_programming(
     )
 
 
+@account_evaluations
 def method_of_moving_asymptotes(
     problem: OptimizationProblem,
     *,
@@ -863,7 +891,7 @@ def method_of_moving_asymptotes(
     -------
     ConstrainedOptimizationResult
         Final design/objective/constraint residuals, termination status,
-        evaluation counts, and asymptote/subproblem history.
+        evaluation counts, and per-iteration point, objective, and constraint records.
 
     """
 
@@ -882,7 +910,9 @@ def method_of_moving_asymptotes(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        objective_gradient = _objective_gradient(evaluator.scalar, current, gradient_function)
+        objective_gradient = _objective_gradient(
+            evaluator.scalar, current, gradient_function, problem.bounds
+        )
         inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
         values = np.concatenate(([current_fun], current_constraints.inequality.reshape(-1)))
         derivatives = np.vstack((objective_gradient, inequality_jacobian))
@@ -969,6 +999,10 @@ def method_of_moving_asymptotes(
                 status = OptimizationStatus.NUMERICAL_ERROR
                 message = "The MMA reciprocal subproblem failed numerically."
                 break
+            if not result.success:
+                status = OptimizationStatus.NO_FEASIBLE_STEP
+                message = "MMA subproblem did not converge: " + str(result.message)
+                break
             candidate_raw = result.x
         else:
             candidate_raw = subproblem_solver(
@@ -1023,6 +1057,7 @@ def method_of_moving_asymptotes(
     )
 
 
+@account_evaluations
 def penalty_barrier(
     problem: OptimizationProblem,
     *,
@@ -1044,17 +1079,24 @@ def penalty_barrier(
         used when omitted.
     barrier : bool
         Use logarithmic/inverse interior barriers when true; otherwise use
-        squared inequality and equality penalties.
+        squared inequality and equality penalties. Barrier mode requires an
+        injected backend declaring ``supports_infinite_objective=True``; native
+        finite-objective backends are rejected before evaluating the model.
 
     Returns
     -------
     ConstrainedOptimizationResult
         Best constrained design/objective/residuals, outer-loop termination
-        data, evaluation counts, and penalty or barrier factor history.
+        data, evaluation counts, and per-iteration point, objective, and constraint records.
 
     """
 
     options = PenaltyOptions() if options is None else options
+    if barrier and not getattr(base_optimizer, "supports_infinite_objective", False):
+        raise ValueError(
+            "barrier requires a base_optimizer declaring supports_infinite_objective=True; "
+            "native finite-objective solvers are incompatible"
+        )
     constraints = _required_constraints(problem)
     original_evaluator = ObjectiveEvaluator(problem)
     initial = _single_initial(problem)
@@ -1130,12 +1172,16 @@ def _constraint_jacobians(
     inequality_count = values.inequality.shape[1]
     equality_count = values.equality.shape[1]
     inequality = (
-        finite_difference_jacobian(lambda x: constraints.evaluate(x).inequality.reshape(-1), point)
+        finite_difference_jacobian(
+            lambda x: constraints.evaluate(x).inequality.reshape(-1), point, bounds=problem.bounds
+        )
         if inequality_count
         else np.empty((0, point.size))
     )
     equality = (
-        finite_difference_jacobian(lambda x: constraints.evaluate(x).equality.reshape(-1), point)
+        finite_difference_jacobian(
+            lambda x: constraints.evaluate(x).equality.reshape(-1), point, bounds=problem.bounds
+        )
         if equality_count
         else np.empty((0, point.size))
     )
@@ -1146,10 +1192,11 @@ def _objective_gradient(
     objective: Callable[[FloatArray], float],
     point: FloatArray,
     gradient_function: GradientFunction | None,
+    bounds: Bounds,
 ) -> FloatArray:
     """Evaluate or finite-difference the scalar objective gradient."""
     value = (
-        finite_difference_gradient(objective, point)
+        finite_difference_gradient(objective, point, bounds=bounds)
         if gradient_function is None
         else gradient_function(objective, point.copy())
     )
@@ -1237,6 +1284,11 @@ def _constrained_result(
             problem.constraints.tolerance if problem.constraints is not None else 0.0
         )[0]
     )
+    if status is OptimizationStatus.CONVERGED and feasible:
+        tolerance = problem.constraints.tolerance if problem.constraints is not None else 1e-6
+        if not _is_stationary(problem, current, current_constraints, tolerance, evaluator.scalar):
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Objective stagnated before first-order stationarity was established."
     return ConstrainedOptimizationResult(
         problem=problem,
         x=current.copy(),
@@ -1256,3 +1308,32 @@ def _constrained_result(
         history=tuple(history),
         final_constraints=current_constraints,
     )
+
+
+def _is_stationary(
+    problem: OptimizationProblem,
+    point: FloatArray,
+    values: ConstraintValues,
+    tolerance: float,
+    objective: Callable[[FloatArray], float],
+) -> bool:
+    """Reject false convergence when the linearized feasible cone has descent."""
+    gradient = finite_difference_gradient(
+        objective,
+        point,
+        bounds=problem.bounds,
+    )
+    inequality, equality = _constraint_jacobians(problem, point)
+    active = values.inequality.reshape(-1) >= -max(tolerance, 1e-8)
+    lower = np.maximum(problem.bounds.lower - point, -1.0)
+    upper = np.minimum(problem.bounds.upper - point, 1.0)
+    result = linprog(
+        gradient,
+        A_ub=inequality[active] if np.any(active) else None,
+        b_ub=np.zeros(np.count_nonzero(active)) if np.any(active) else None,
+        A_eq=equality if equality.size else None,
+        b_eq=np.zeros(equality.shape[0]) if equality.size else None,
+        bounds=list(zip(lower, upper, strict=True)),
+        method="highs",
+    )
+    return bool(result.success and result.fun >= -max(np.sqrt(tolerance), 1e-6))

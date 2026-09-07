@@ -6,13 +6,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 from scipy.optimize import Bounds as ScipyBounds
 from scipy.optimize import NonlinearConstraint, minimize
 from scipy.optimize import differential_evolution as scipy_de
 
+from designopt.point._accounting import account_evaluations
 from designopt.point.problem import FloatArray, OptimizationProblem
 from designopt.point.results import (
     EvaluationCounts,
@@ -30,6 +31,7 @@ class _IntermediateResult(Protocol):
     fun: float
 
 
+@account_evaluations
 def scipy_minimize(
     problem: OptimizationProblem,
     *,
@@ -63,7 +65,7 @@ def scipy_minimize(
     initial_fun = _single_objective(problem, initial)
     history: list[IterationRecord] = []
 
-    def callback(intermediate: object) -> None:
+    def callback(intermediate: object, state: object | None = None) -> None:
         """Record the optimizer's current intermediate state.
 
         Parameters
@@ -72,7 +74,10 @@ def scipy_minimize(
             Current SciPy iterate, provided either as an array-like design vector
             or as a rich result exposing ``x`` and ``fun``.
         """
-        if isinstance(intermediate, _IntermediateResult):
+        if state is not None:
+            intermediate = state
+        if hasattr(intermediate, "x") and hasattr(intermediate, "fun"):
+            intermediate = cast(_IntermediateResult, intermediate)
             point = np.asarray(intermediate.x, dtype=np.float64)
             value = float(intermediate.fun)
         else:
@@ -114,13 +119,18 @@ def scipy_minimize(
     )
     point = np.asarray(result.x, dtype=np.float64)
     value = float(result.fun)
-    status = OptimizationStatus.CONVERGED if result.success else OptimizationStatus.STOPPED
+    status = _scipy_status(method, int(getattr(result, "status", -1)), bool(result.success))
+    feasible = problem.constraints is None or bool(
+        problem.constraints.evaluate(point).feasible(problem.constraints.tolerance)[0]
+    )
+    if not feasible:
+        status = OptimizationStatus.INFEASIBLE
     return OptimizationResult(
         problem=problem,
         x=point,
         fun=value,
         status=status,
-        success=bool(result.success),
+        success=bool(result.success) and feasible,
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
         counts=EvaluationCounts(objective=int(getattr(result, "nfev", 0))),
@@ -130,6 +140,7 @@ def scipy_minimize(
     )
 
 
+@account_evaluations
 def scipy_differential_evolution(
     problem: OptimizationProblem,
     *,
@@ -217,12 +228,22 @@ def scipy_differential_evolution(
     )
     point = np.asarray(result.x, dtype=np.float64)
     initial_fun = _single_objective(problem, problem.initial_design[0])
+    feasible = problem.constraints is None or bool(
+        problem.constraints.evaluate(point).feasible(problem.constraints.tolerance)[0]
+    )
+    status = OptimizationStatus.CONVERGED if result.success else OptimizationStatus.STOPPED
+    if not feasible:
+        status = OptimizationStatus.INFEASIBLE
+    elif not result.success and int(getattr(result, "nit", 0)) >= keyword_options.get(
+        "maxiter", 1000
+    ):
+        status = OptimizationStatus.MAX_ITERATIONS
     return OptimizationResult(
         problem=problem,
         x=point,
         fun=float(result.fun),
-        status=(OptimizationStatus.CONVERGED if result.success else OptimizationStatus.STOPPED),
-        success=bool(result.success),
+        status=status,
+        success=bool(result.success) and feasible,
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
         counts=EvaluationCounts(objective=int(getattr(result, "nfev", 0))),
@@ -238,3 +259,27 @@ def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
     if value.size != 1:
         raise ValueError("SciPy adapters require a scalar objective.")
     return float(value.reshape(-1)[0])
+
+
+def _scipy_status(method: str, code: int, success: bool) -> OptimizationStatus:
+    """Translate backend numeric termination codes without matching message prose."""
+    if success:
+        return OptimizationStatus.CONVERGED
+    known = {
+        "slsqp": {
+            9: OptimizationStatus.MAX_ITERATIONS,
+            4: OptimizationStatus.INFEASIBLE,
+            5: OptimizationStatus.NUMERICAL_ERROR,
+            6: OptimizationStatus.NUMERICAL_ERROR,
+            7: OptimizationStatus.NUMERICAL_ERROR,
+            8: OptimizationStatus.NO_FEASIBLE_STEP,
+        },
+        "trust-constr": {0: OptimizationStatus.MAX_ITERATIONS, 4: OptimizationStatus.INFEASIBLE},
+        "bfgs": {
+            1: OptimizationStatus.MAX_ITERATIONS,
+            2: OptimizationStatus.NUMERICAL_ERROR,
+            3: OptimizationStatus.NUMERICAL_ERROR,
+        },
+        "l-bfgs-b": {1: OptimizationStatus.MAX_ITERATIONS, 2: OptimizationStatus.NUMERICAL_ERROR},
+    }
+    return known.get(method.casefold(), {}).get(code, OptimizationStatus.STOPPED)

@@ -653,6 +653,12 @@ def genetic_algorithm(
                 population_objectives=values.copy(),
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -780,6 +786,12 @@ def differential_evolution(
                 accepted=accepted.copy(),
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -922,6 +934,12 @@ def particle_swarm(
                 improved=improved.copy(),
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -1143,6 +1161,11 @@ def _population_result(
     final_values: FloatArray,
 ) -> PopulationOptimizationResult:
     """Assemble a population result with best-point and generation histories."""
+    if problem.constraints is not None:
+        feasible = bool(problem.constraints.evaluate(best_x).feasible()[0])
+        evaluator.constraint_evaluations += 1
+        if status is OptimizationStatus.CONVERGED and not feasible:
+            status = OptimizationStatus.INFEASIBLE
     return PopulationOptimizationResult(
         problem=problem,
         x=best_x.copy(),
@@ -1158,7 +1181,7 @@ def _population_result(
                 else "Maximum iterations reached."
             )
         ),
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,

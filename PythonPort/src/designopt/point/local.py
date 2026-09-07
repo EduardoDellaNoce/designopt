@@ -18,7 +18,7 @@ from designopt.point.differentiation import (
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.line_search import golden_section_search
 from designopt.point.options import LocalOptions, ModifiedNewtonOptions
-from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.problem import Bounds, FloatArray, OptimizationProblem
 from designopt.point.results import (
     ConjugateGradientIteration,
     EvaluationCounts,
@@ -122,8 +122,11 @@ def steepest_descent(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        gradient = _gradient(evaluator.scalar, current, options.gradient_step, gradient_function)
+        gradient = _gradient(
+            evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+        )
         direction = -gradient
+        direction = _project_direction(direction, gradient, current, problem.bounds)
         direction = _normalize_if_requested(direction, options.normalize_direction)
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
@@ -148,6 +151,12 @@ def steepest_descent(
                 line_search=search,
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         converged = _has_converged(
             current_value,
             next_value,
@@ -160,10 +169,25 @@ def steepest_descent(
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
+        if (
+            converged
+            and search.step_size == 0.0
+            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
+            > options.objective_tolerance
+        ):
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Line search failed to find an improving feasible step."
+            break
         if converged:
             status = OptimizationStatus.CONVERGED
             message = "Objective change is within tolerance."
             break
+    if problem.constraints is not None:
+        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        evaluator.constraint_evaluations += 1
+        if status is OptimizationStatus.CONVERGED and not feasible:
+            status = OptimizationStatus.INFEASIBLE
+            message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
         x=current.copy(),
@@ -171,11 +195,11 @@ def steepest_descent(
         status=status,
         success=status is OptimizationStatus.CONVERGED,
         message=message,
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=len(history),
+            gradient=history[-1].iteration if history else 0,
         ),
         initial_x=_single_initial_point(problem),
         initial_fun=initial_value,
@@ -230,7 +254,9 @@ def conjugate_gradient(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        gradient = _gradient(evaluator.scalar, current, options.gradient_step, gradient_function)
+        gradient = _gradient(
+            evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+        )
         beta = 0.0 if previous_gradient is None else beta_function(gradient, previous_gradient)
         direction = (
             -gradient if previous_direction is None else -gradient + beta * previous_direction
@@ -238,6 +264,7 @@ def conjugate_gradient(
         if float(direction @ gradient) >= 0.0:
             direction = -gradient
             beta = 0.0
+        direction = _project_direction(direction, gradient, current, problem.bounds)
         direction = _normalize_if_requested(direction, options.normalize_direction)
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
@@ -263,6 +290,12 @@ def conjugate_gradient(
                 beta=float(beta),
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         converged = _has_converged(
             current_value,
             next_value,
@@ -276,10 +309,25 @@ def conjugate_gradient(
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
+        if (
+            converged
+            and search.step_size == 0.0
+            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
+            > options.objective_tolerance
+        ):
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Line search failed to find an improving feasible step."
+            break
         if converged:
             status = OptimizationStatus.CONVERGED
             message = "Objective change is within tolerance."
             break
+    if problem.constraints is not None:
+        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        evaluator.constraint_evaluations += 1
+        if status is OptimizationStatus.CONVERGED and not feasible:
+            status = OptimizationStatus.INFEASIBLE
+            message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
         x=current.copy(),
@@ -287,11 +335,11 @@ def conjugate_gradient(
         status=status,
         success=status is OptimizationStatus.CONVERGED,
         message=message,
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=len(history),
+            gradient=history[-1].iteration if history else 0,
         ),
         initial_x=_single_initial_point(problem),
         initial_fun=initial_value,
@@ -343,7 +391,9 @@ def quasi_newton(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        gradient = _gradient(evaluator.scalar, current, options.gradient_step, gradient_function)
+        gradient = _gradient(
+            evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+        )
         if previous_gradient is not None and previous_point is not None:
             inverse_hessian, _ = bfgs_inverse_update(
                 inverse_hessian, current - previous_point, gradient - previous_gradient
@@ -352,6 +402,7 @@ def quasi_newton(
         if float(direction @ gradient) >= 0.0:
             inverse_hessian = np.eye(problem.bounds.dimension)
             direction = -gradient
+        direction = _project_direction(direction, gradient, current, problem.bounds)
         direction = _normalize_if_requested(direction, options.normalize_direction)
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
@@ -377,6 +428,12 @@ def quasi_newton(
                 inverse_hessian=inverse_hessian.copy(),
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         converged = _has_converged(
             current_value,
             next_value,
@@ -390,10 +447,25 @@ def quasi_newton(
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
+        if (
+            converged
+            and search.step_size == 0.0
+            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
+            > options.objective_tolerance
+        ):
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Line search failed to find an improving feasible step."
+            break
         if converged:
             status = OptimizationStatus.CONVERGED
             message = "Objective change is within tolerance."
             break
+    if problem.constraints is not None:
+        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        evaluator.constraint_evaluations += 1
+        if status is OptimizationStatus.CONVERGED and not feasible:
+            status = OptimizationStatus.INFEASIBLE
+            message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
         x=current.copy(),
@@ -401,11 +473,11 @@ def quasi_newton(
         status=status,
         success=status is OptimizationStatus.CONVERGED,
         message=message,
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=len(history),
+            gradient=history[-1].iteration if history else 0,
         ),
         initial_x=_single_initial_point(problem),
         initial_fun=initial_value,
@@ -458,9 +530,11 @@ def modified_newton(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
-        gradient = _gradient(evaluator.scalar, current, options.gradient_step, gradient_function)
+        gradient = _gradient(
+            evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+        )
         hessian = np.asarray(
-            finite_difference_hessian(evaluator.scalar, current)
+            finite_difference_hessian(evaluator.scalar, current, bounds=problem.bounds)
             if hessian_function is None
             else hessian_function(evaluator.scalar, current.copy()),
             dtype=np.float64,
@@ -483,6 +557,7 @@ def modified_newton(
             except np.linalg.LinAlgError:
                 direction = -gradient
                 fallback = True
+        direction = _project_direction(direction, gradient, current, problem.bounds)
         direction = _normalize_if_requested(direction, options.normalize_direction)
         maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
         search = (
@@ -509,6 +584,12 @@ def modified_newton(
                 used_gradient_fallback=fallback,
             )
         )
+        if (
+            len(history) > 1
+            and history[-2].iteration != 1
+            and history[-2].iteration % options.history_stride
+        ):
+            del history[-2]
         converged = _has_converged(
             current_value,
             next_value,
@@ -521,10 +602,25 @@ def modified_newton(
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
+        if (
+            converged
+            and search.step_size == 0.0
+            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
+            > options.objective_tolerance
+        ):
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Line search failed to find an improving feasible step."
+            break
         if converged:
             status = OptimizationStatus.CONVERGED
             message = "Objective change is within tolerance."
             break
+    if problem.constraints is not None:
+        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        evaluator.constraint_evaluations += 1
+        if status is OptimizationStatus.CONVERGED and not feasible:
+            status = OptimizationStatus.INFEASIBLE
+            message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
         x=current.copy(),
@@ -532,12 +628,12 @@ def modified_newton(
         status=status,
         success=status is OptimizationStatus.CONVERGED,
         message=message,
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,
-            gradient=len(history),
-            hessian=len(history),
+            gradient=history[-1].iteration if history else 0,
+            hessian=history[-1].iteration if history else 0,
         ),
         initial_x=_single_initial_point(problem),
         initial_fun=initial_value,
@@ -570,11 +666,12 @@ def _gradient(
     point: FloatArray,
     relative_step: float,
     gradient_function: GradientFunction | None,
+    bounds: Bounds,
 ) -> FloatArray:
     """Evaluate and validate an injected or finite-difference gradient."""
 
     value = (
-        finite_difference_gradient(objective, point, relative_step=relative_step)
+        finite_difference_gradient(objective, point, relative_step=relative_step, bounds=bounds)
         if gradient_function is None
         else gradient_function(objective, point.copy(), relative_step)
     )
@@ -596,3 +693,21 @@ def _has_converged(
     if convergence_function is None:
         return abs(next_value - previous_value) <= tolerance
     return bool(convergence_function(previous_value, next_value, iteration))
+
+
+def _project_direction(
+    direction: FloatArray, gradient: FloatArray, point: FloatArray, bounds: Bounds
+) -> FloatArray:
+    """Remove outward active-bound components, falling back to projected descent."""
+    projected = np.array(direction, copy=True)
+    projected[
+        ((point <= bounds.lower) & (projected < 0.0))
+        | ((point >= bounds.upper) & (projected > 0.0))
+    ] = 0.0
+    if float(projected @ gradient) >= 0.0:
+        projected = -gradient.copy()
+        projected[
+            ((point <= bounds.lower) & (projected < 0.0))
+            | ((point >= bounds.upper) & (projected > 0.0))
+        ] = 0.0
+    return projected

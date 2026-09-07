@@ -36,6 +36,7 @@ from designopt.point import (
     golden_section_search,
     modified_newton,
     optimization_genetic_algorithm_wrapper,
+    particle_swarm,
     plot_objective_value_progress_2d,
     plot_objective_value_progress_nd,
     sampling_optimization,
@@ -335,7 +336,18 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
                 velocity_bounds=value,
                 generator=default_rng(41),
             )
-            self.assertIsNotNone(options.velocity_bounds)
+            problem = OptimizationProblem.from_bounds(
+                lambda points: np.sum(points**2, axis=1),
+                np.array([[0.8, 0.7], [0.5, 0.4], [-0.5, -0.4], [-0.8, -0.7]]),
+                np.full(2, -2.0),
+                np.full(2, 2.0),
+            )
+            result = particle_swarm(problem, options=options)
+            lower = -np.asarray(value) if np.asarray(value).ndim < 2 else np.asarray(value)[0]
+            upper = np.asarray(value) if np.asarray(value).ndim < 2 else np.asarray(value)[1]
+            for record in result.history:
+                self.assertTrue(np.all(record.velocities >= lower - 1e-12))
+                self.assertTrue(np.all(record.velocities <= upper + 1e-12))
         with self.assertRaises(ValueError):
             ParticleSwarmOptions(velocity_bounds=np.array([[1.0, 0.0], [0.0, -1.0]]))
 

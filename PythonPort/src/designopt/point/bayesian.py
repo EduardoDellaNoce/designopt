@@ -7,16 +7,18 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 
 import numpy as np
 from numpy.random import Generator, default_rng
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
+from scipy.spatial.distance import cdist
 from scipy.stats import norm
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
 from designopt.point.options import BayesianOptions
 from designopt.point.problem import (
     Bounds,
@@ -65,7 +67,7 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class GaussianProcess(ImmutableArrayRecord):
-    """A small zero-mean RBF Gaussian-process regressor.
+    """An immutable fitted isotropic RBF regressor with empirical target mean.
 
     Attributes
     ----------
@@ -83,16 +85,33 @@ class GaussianProcess(ImmutableArrayRecord):
     training_values: FloatArray
     length_scale: float = 1.0
     noise: float = 1e-8
+    _factor: tuple[FloatArray, bool] = field(init=False, repr=False)
+    _alpha: FloatArray = field(init=False, repr=False)
+    _mean: float = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         points = np.asarray(self.training_points, dtype=np.float64)
         values = np.asarray(self.training_values, dtype=np.float64).reshape(-1)
         if points.ndim != 2 or points.shape[0] != values.size:
             raise ValueError("training_points and training_values are incompatible.")
-        if self.length_scale <= 0.0 or self.noise < 0.0:
+        if points.size == 0 or not np.all(np.isfinite(points)) or not np.all(np.isfinite(values)):
+            raise ValueError("training_points and training_values must be nonempty and finite.")
+        if (
+            not np.isfinite(self.length_scale)
+            or not np.isfinite(self.noise)
+            or self.length_scale <= 0.0
+            or self.noise < 0.0
+        ):
             raise ValueError("length_scale must be positive and noise nonnegative.")
         object.__setattr__(self, "training_points", points)
         object.__setattr__(self, "training_values", values)
+        kernel = _rbf_kernel(points, points, self.length_scale)
+        kernel.flat[:: kernel.shape[0] + 1] += self.noise
+        factor = cho_factor(kernel, lower=True, check_finite=False)
+        mean = float(np.mean(values))
+        object.__setattr__(self, "_factor", factor)
+        object.__setattr__(self, "_mean", mean)
+        object.__setattr__(self, "_alpha", cho_solve(factor, values - mean, check_finite=False))
         ImmutableArrayRecord.__post_init__(self)
 
     def predict(self, points: object) -> GaussianProcessPrediction:
@@ -113,14 +132,15 @@ class GaussianProcess(ImmutableArrayRecord):
         query = np.asarray(points, dtype=np.float64)
         if query.ndim == 1:
             query = query.reshape(1, -1)
-        kernel = _rbf_kernel(self.training_points, self.training_points, self.length_scale)
-        kernel.flat[:: kernel.shape[0] + 1] += self.noise
-        factor = cho_factor(kernel, lower=True, check_finite=False)
+        if (
+            query.ndim != 2
+            or query.shape[1] != self.training_points.shape[1]
+            or not np.all(np.isfinite(query))
+        ):
+            raise ValueError("points must be finite with the training_points width.")
         cross = _rbf_kernel(self.training_points, query, self.length_scale)
-        centered = self.training_values - np.mean(self.training_values)
-        alpha = cho_solve(factor, centered, check_finite=False)
-        mean = np.mean(self.training_values) + cross.T @ alpha
-        solved = cho_solve(factor, cross, check_finite=False)
+        mean = self._mean + cross.T @ self._alpha
+        solved = cho_solve(self._factor, cross, check_finite=False)
         variance = np.maximum(1.0 - np.sum(cross * solved, axis=0), 0.0)
         return GaussianProcessPrediction(
             mean=np.asarray(mean, dtype=np.float64),
@@ -243,10 +263,9 @@ class GaussianProcess(ImmutableArrayRecord):
 
 
 def _rbf_kernel(left: FloatArray, right: FloatArray, length_scale: float) -> FloatArray:
-    """Evaluate the anisotropic squared-exponential covariance matrix."""
-    difference = left[:, None, :] - right[None, :, :]
-    distance_squared = np.sum(difference**2, axis=2)
-    return np.exp(-0.5 * distance_squared / (length_scale**2))
+    """Evaluate isotropic covariance without a samples-by-samples-by-dimension tensor."""
+    distance_squared = cdist(left, right, metric="sqeuclidean")
+    return np.asarray(np.exp(-0.5 * distance_squared / (length_scale**2)), dtype=np.float64)
 
 
 def _validate_hyperparameter_bounds(bounds: tuple[float, float], name: str) -> None:
@@ -373,6 +392,7 @@ def probability_of_improvement(
     return result
 
 
+@account_evaluations
 def bayesian_optimization(
     problem: OptimizationProblem,
     *,
@@ -479,56 +499,56 @@ def bayesian_optimization(
         improvements = np.empty(options.trial_batch_size)
         bounds = list(zip(problem.bounds.lower, problem.bounds.upper, strict=True))
         constraint_models = _constraint_models(constraints, points, options, model_trainer)
-        for index, start in enumerate(trial_points):
-            scipy_constraints: list[dict[str, object]] = []
-            if problem.constraints is not None:
-                if options.use_surrogate_constraints:
-                    inequality_models, equality_models = constraint_models
-                    scipy_constraints.extend(
+        scipy_constraints: list[dict[str, object]] = []
+        if problem.constraints is not None:
+            if options.use_surrogate_constraints:
+                inequality_models, equality_models = constraint_models
+                scipy_constraints.extend(
+                    {
+                        "type": "ineq",
+                        "fun": lambda x, model=model: -float(model.predict(x).mean[0]),
+                    }
+                    for model in inequality_models
+                )
+                scipy_constraints.extend(
+                    {
+                        "type": "eq",
+                        "fun": lambda x, model=model: float(model.predict(x).mean[0]),
+                    }
+                    for model in equality_models
+                )
+            else:
+                if constraints.inequality.shape[1]:
+                    scipy_constraints.append(
                         {
                             "type": "ineq",
-                            "fun": lambda x, model=model: -float(model.predict(x).mean[0]),
+                            "fun": partial(
+                                _direct_constraint,
+                                constraints=problem.constraints,
+                                equality=False,
+                            ),
                         }
-                        for model in inequality_models
                     )
-                    scipy_constraints.extend(
+                if constraints.equality.shape[1]:
+                    scipy_constraints.append(
                         {
                             "type": "eq",
-                            "fun": lambda x, model=model: float(model.predict(x).mean[0]),
+                            "fun": partial(
+                                _direct_constraint,
+                                constraints=problem.constraints,
+                                equality=True,
+                            ),
                         }
-                        for model in equality_models
                     )
-                else:
-                    if constraints.inequality.shape[1]:
-                        scipy_constraints.append(
-                            {
-                                "type": "ineq",
-                                "fun": partial(
-                                    _direct_constraint,
-                                    constraints=problem.constraints,
-                                    equality=False,
-                                ),
-                            }
-                        )
-                    if constraints.equality.shape[1]:
-                        scipy_constraints.append(
-                            {
-                                "type": "eq",
-                                "fun": partial(
-                                    _direct_constraint,
-                                    constraints=problem.constraints,
-                                    equality=True,
-                                ),
-                            }
-                        )
-            acquisition_objective = partial(
-                _negative_custom_acquisition,
-                acquisition=acquisition,
-                model=model,
-                current_best=best_fun,
-                exploration=exploration,
-            )
+        acquisition_objective = partial(
+            _negative_custom_acquisition,
+            acquisition=acquisition,
+            model=model,
+            current_best=best_fun,
+            exploration=exploration,
+        )
 
+        for index, start in enumerate(trial_points):
             if acquisition_optimizer is None:
                 result = minimize(
                     acquisition_objective,
@@ -594,6 +614,12 @@ def bayesian_optimization(
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
+    if (
+        status is OptimizationStatus.MAX_ITERATIONS
+        and feasible_exists
+        and best_fun <= options.objective_threshold
+    ):
+        status = OptimizationStatus.OBJECTIVE_THRESHOLD
     if (
         status is OptimizationStatus.MAX_ITERATIONS
         and not feasible_exists

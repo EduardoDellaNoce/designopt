@@ -73,8 +73,9 @@ class BenchmarkRegistryStructureTests(unittest.TestCase):
         self.assertAlmostEqual(float(value[0]), 5 * np.pi + 1)
 
     def test_get_benchmark_evaluates_the_known_booth_minimum(self) -> None:
-        entry = get_benchmark("Ackley-2")
-        self.assertEqual(entry.display_name, "Ackley (2D)")
+        """A named public benchmark lookup yields its analytic zero minimum."""
+        entry = get_benchmark("Booth")
+        np.testing.assert_allclose(entry.function(np.array([[1.0, 3.0]])), [0.0], atol=1e-12)
 
     def test_get_benchmark_raises_for_unknown_name(self) -> None:
         with self.assertRaises(KeyError):
@@ -160,16 +161,7 @@ class ElectrostaticActuatorModelTests(unittest.TestCase):
         result = electrostatic_parallel_plate_micro_actuator_model(design)
         self.assertEqual(result.shape, (1, 2))
 
-        gap_rest = 3.0 * 1e-6
-        electrode_area = 1000.0 * 1e-12
-        spring_stiffness = 1.0
-        permittivity = 8.8541878128e-12
-        expected_gap_pull_in = 1e6 * gap_rest / 3.0
-        expected_voltage_pull_in = np.sqrt(
-            8.0 / 27.0 * spring_stiffness * gap_rest**3 / (permittivity * electrode_area)
-        )
-        self.assertAlmostEqual(float(result[0, 0]), expected_gap_pull_in, places=10)
-        self.assertAlmostEqual(float(result[0, 1]), expected_voltage_pull_in, places=6)
+        np.testing.assert_allclose(result, [[1.0, 30.05873007793934]], rtol=1e-9, atol=1e-9)
 
     def test_pull_in_gap_is_exactly_one_third_of_the_rest_gap(self) -> None:
         design = np.array([[6.0, 500.0, 2.0]])

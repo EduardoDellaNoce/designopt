@@ -281,7 +281,7 @@ def golden_section_search(
 
     initial_width = right - left
     sectioning_tolerance = options.effective_sectioning_tolerance * initial_width
-    sectioning_iterations = 0
+
     for iteration in range(1, options.max_iterations + 1):
         if right - left <= sectioning_tolerance:
             break
@@ -315,7 +315,6 @@ def golden_section_search(
                 right,
             )
         )
-        sectioning_iterations = iteration
 
     if f_intermediary_left <= f_intermediary_right:
         right = intermediary_right
@@ -353,7 +352,7 @@ def golden_section_search(
     return LineSearchResult(
         step_size=step,
         iterations=tuple(records),
-        converged=bracketed and (sectioned or sectioning_iterations == options.max_iterations),
+        converged=bracketed and sectioned,
     )
 
 
@@ -476,4 +475,6 @@ def backtracking_search(
             converged = True
             break
         step *= options.beta
-    return LineSearchResult(step_size=step, iterations=tuple(records), converged=converged)
+    return LineSearchResult(
+        step_size=step if converged else 0.0, iterations=tuple(records), converged=converged
+    )

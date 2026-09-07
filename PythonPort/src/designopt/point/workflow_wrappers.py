@@ -11,6 +11,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from designopt.point._accounting import account_evaluations
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
 from designopt.point.multiobjective import pareto_search
 from designopt.point.options import (
@@ -21,6 +22,7 @@ from designopt.point.options import (
 from designopt.point.pattern import pattern_search
 from designopt.point.population import genetic_algorithm
 from designopt.point.problem import (
+    ConstraintValues,
     FloatArray,
     LinearConstraints,
     NonlinearConstraints,
@@ -28,9 +30,11 @@ from designopt.point.problem import (
     as_points,
 )
 from designopt.point.results import (
+    ConstrainedOptimizationResult,
     EvaluationCounts,
     MultiobjectiveOptimizationResult,
     OptimizationResult,
+    PatternSearchResult,
     SequentialOptimizationResult,
 )
 from designopt.point.workflow_logging import (
@@ -236,6 +240,7 @@ def optimization_pattern_search_wrapper(
     )
 
 
+@account_evaluations
 def optimization_pattern_search_local_wrapper(
     problem: OptimizationProblem,
     *,
@@ -313,6 +318,7 @@ def optimization_pattern_search_local_wrapper(
     )
 
 
+@account_evaluations
 def optimization_pareto_search_wrapper(
     problem: OptimizationProblem,
     *,
@@ -382,7 +388,7 @@ def optimization_pareto_search_wrapper(
     result = pareto_search(prepared, options=options)
     return replace(
         result,
-        problem=problem,
+        problem=augmented,
         initial_feasible_design=prepared.initial_design.copy(),
         objective_log=None if objective_logger is None else objective_logger.history,
         constraint_log=None if constraint_logger is None else constraint_logger.history,
@@ -584,6 +590,7 @@ def _find_feasible_initial(
     return _problem_with_initial(problem, feasibility.x), feasibility
 
 
+@account_evaluations
 def _run_scalar_wrapper(
     problem: OptimizationProblem,
     solver: Callable[[OptimizationProblem], OptimizationResult],
@@ -638,6 +645,7 @@ def _return_best_feasible(
         if problem.constraints is None
         else problem.constraints.evaluate(samples).feasible(problem.constraints.tolerance)
     )
+    feasible &= problem.bounds.contains(samples)
     if not np.any(feasible):
         return result
     indices = np.flatnonzero(feasible)
@@ -647,4 +655,17 @@ def _return_best_feasible(
         or bool(problem.constraints.evaluate(result.x).feasible(problem.constraints.tolerance)[0])
     ):
         return result
-    return replace(result, x=samples[best].copy(), fun=float(objectives[best]))
+    selected = replace(
+        result,
+        x=samples[best].copy(),
+        fun=float(objectives[best]),
+        message=result.message + " Selected the best retained feasible design.",
+    )
+    if isinstance(selected, (PatternSearchResult, ConstrainedOptimizationResult)):
+        residuals = (
+            ConstraintValues.empty(1)
+            if problem.constraints is None
+            else problem.constraints.evaluate(samples[best])
+        )
+        return replace(selected, final_constraints=residuals)
+    return selected

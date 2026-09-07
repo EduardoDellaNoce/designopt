@@ -65,7 +65,7 @@ def optimize_quantities_of_interest(
     equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Optional response-to-equality mapper; zero values are feasible.
     fixed_variables : object | None
-        Boolean mask or zero-based indices held at their initial values.
+        Boolean mask with one entry per design variable; true entries stay fixed.
     solver : str | SolverFunction
         Optimization backend invoked by the workflow.
     options : SolverOptions | None
@@ -149,11 +149,11 @@ def optimize_performance_score(
     upper : object
         Per-variable upper bounds.
     performance_weight : object
-        Nonnegative scalar or per-performance weight used in the deficit score.
+        Strictly positive scalar or per-performance weight used in the deficit score.
     physical_feasibility_weight : object
-        Nonnegative scalar or per-constraint multiplier for feasibility residuals.
+        Strictly positive scalar or per-constraint multiplier for feasibility residuals.
     fixed_variables : object | None
-        Boolean mask or zero-based indices held at their initial values.
+        Boolean mask with one entry per design variable; true entries stay fixed.
     score_good, score_bad : callable or {"worst-case", "max"}, optional
         Custom scoring rule forwarded to
         :func:`designopt.core.evaluation.deficit_to_label_score` for

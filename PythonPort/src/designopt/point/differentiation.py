@@ -10,7 +10,41 @@ from collections.abc import Callable
 
 import numpy as np
 
-from designopt.point.problem import FloatArray
+from designopt.point.problem import Bounds, FloatArray
+
+
+def _stencil(
+    point: FloatArray, index: int, relative_step: float, bounds: Bounds | None
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Return bounded three-point offsets and first/second derivative weights.
+
+    Fixed coordinates have zero derivatives. The dimensionless polynomial
+    system gives central stencils in the interior and one-sided stencils at
+    endpoints, without evaluating the callback outside the supplied bounds.
+    """
+    if relative_step <= 0.0 or not np.isfinite(relative_step):
+        raise ValueError("relative_step must be finite and positive.")
+    step = relative_step * max(1.0, abs(float(point[index])))
+    lower = -np.inf if bounds is None else float(bounds.lower[index] - point[index])
+    upper = np.inf if bounds is None else float(bounds.upper[index] - point[index])
+    if lower > 0.0 or upper < 0.0:
+        raise ValueError("point must lie inside bounds.")
+    if lower == upper:
+        return np.zeros(1), np.zeros(1), np.zeros(1)
+    if lower <= -step and upper >= step:
+        offsets = np.array([-1.0, 0.0, 1.0])
+    elif upper >= -lower:
+        step = min(step, upper / 2.0)
+        offsets = np.array([0.0, 1.0, 2.0])
+    else:
+        step = min(step, -lower / 2.0)
+        offsets = np.array([-2.0, -1.0, 0.0])
+    matrix = np.vstack((np.ones(3), offsets, offsets**2))
+    return (
+        offsets * step,
+        np.linalg.solve(matrix, np.array([0.0, 1.0, 0.0])) / step,
+        np.linalg.solve(matrix, np.array([0.0, 0.0, 2.0])) / step**2,
+    )
 
 
 def finite_difference_gradient(
@@ -18,6 +52,7 @@ def finite_difference_gradient(
     point: object,
     *,
     relative_step: float = np.sqrt(np.finfo(np.float64).eps),
+    bounds: Bounds | None = None,
 ) -> FloatArray:
     """Compute a central finite-difference gradient of a scalar function.
 
@@ -29,6 +64,9 @@ def finite_difference_gradient(
         Design point to evaluate.
     relative_step : float
         Positive relative perturbation used for finite differences.
+    bounds : Bounds | None
+        Optional callback domain. Endpoints use one-sided stencils and fixed
+        coordinates have zero derivatives.
 
     Returns
     -------
@@ -40,15 +78,13 @@ def finite_difference_gradient(
     x = np.asarray(point, dtype=np.float64).reshape(-1)
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
-    gradient = np.empty_like(x)
-    for index in range(x.size):
-        step = relative_step * max(1.0, abs(float(x[index])))
-        forward = x.copy()
-        backward = x.copy()
-        forward[index] += step
-        backward[index] -= step
-        gradient[index] = (function(forward) - function(backward)) / (2.0 * step)
-    return gradient
+    jacobian = finite_difference_jacobian(
+        lambda value: np.atleast_1d(function(value)),
+        x,
+        relative_step=relative_step,
+        bounds=bounds,
+    )
+    return np.asarray(jacobian[0], dtype=np.float64)
 
 
 def finite_difference_jacobian(
@@ -56,6 +92,7 @@ def finite_difference_jacobian(
     point: object,
     *,
     relative_step: float = np.sqrt(np.finfo(np.float64).eps),
+    bounds: Bounds | None = None,
 ) -> FloatArray:
     """Compute a central finite-difference Jacobian with outputs in rows.
 
@@ -67,6 +104,9 @@ def finite_difference_jacobian(
         Design point to evaluate.
     relative_step : float
         Positive relative perturbation used for finite differences.
+    bounds : Bounds | None
+        Optional callback domain. Endpoints use one-sided stencils and fixed
+        coordinates have zero derivatives.
 
     Returns
     -------
@@ -76,18 +116,22 @@ def finite_difference_jacobian(
     """
 
     x = np.asarray(point, dtype=np.float64).reshape(-1)
+    if relative_step <= 0.0 or not np.isfinite(relative_step):
+        raise ValueError("relative_step must be finite and positive.")
+    if not np.all(np.isfinite(x)):
+        raise ValueError("point must contain finite values.")
     initial = np.asarray(function(x), dtype=np.float64).reshape(-1)
     jacobian = np.empty((initial.size, x.size), dtype=np.float64)
     for index in range(x.size):
-        step = relative_step * max(1.0, abs(float(x[index])))
-        forward = x.copy()
-        backward = x.copy()
-        forward[index] += step
-        backward[index] -= step
-        jacobian[:, index] = (
-            np.asarray(function(forward), dtype=np.float64).reshape(-1)
-            - np.asarray(function(backward), dtype=np.float64).reshape(-1)
-        ) / (2.0 * step)
+        offsets, weights, _ = _stencil(x, index, relative_step, bounds)
+        jacobian[:, index] = 0.0
+        for offset, weight in zip(offsets, weights, strict=True):
+            if weight != 0.0:
+                trial = x.copy()
+                trial[index] += offset
+                if bounds is not None:
+                    trial = bounds.clip(trial)[0]
+                jacobian[:, index] += weight * (np.asarray(function(trial)).reshape(-1) - initial)
     return jacobian
 
 
@@ -96,6 +140,7 @@ def finite_difference_hessian(
     point: object,
     *,
     relative_step: float = np.cbrt(np.finfo(np.float64).eps),
+    bounds: Bounds | None = None,
 ) -> FloatArray:
     """Compute a symmetric central finite-difference Hessian.
 
@@ -107,6 +152,9 @@ def finite_difference_hessian(
         Design point to evaluate.
     relative_step : float
         Positive relative perturbation used for finite differences.
+    bounds : Bounds | None
+        Optional callback domain. Endpoints use one-sided stencils and fixed
+        coordinates have zero derivatives.
 
     Returns
     -------
@@ -116,6 +164,37 @@ def finite_difference_hessian(
     """
 
     x = np.asarray(point, dtype=np.float64).reshape(-1)
+    if relative_step <= 0.0 or not np.isfinite(relative_step):
+        raise ValueError("relative_step must be finite and positive.")
+    if not np.all(np.isfinite(x)):
+        raise ValueError("point must contain finite values.")
+    if bounds is not None:
+        stencils = [_stencil(x, i, relative_step, bounds) for i in range(x.size)]
+        bounded_hessian = np.zeros((x.size, x.size))
+        center_value = function(x)
+        for i, (offsets, first, second) in enumerate(stencils):
+            for offset, weight in zip(offsets, second, strict=True):
+                if weight != 0.0:
+                    trial = x.copy()
+                    trial[i] += offset
+                    bounded_hessian[i, i] += weight * (
+                        function(bounds.clip(trial)[0]) - center_value
+                    )
+            for j in range(i + 1, x.size):
+                other_offsets, other_first, _ = stencils[j]
+                for offset, weight in zip(offsets, first, strict=True):
+                    for other_offset, other_weight in zip(other_offsets, other_first, strict=True):
+                        if weight * other_weight != 0.0:
+                            trial = x.copy()
+                            trial[i] += offset
+                            trial[j] += other_offset
+                            bounded_hessian[i, j] += (
+                                weight
+                                * other_weight
+                                * (function(bounds.clip(trial)[0]) - center_value)
+                            )
+                bounded_hessian[j, i] = bounded_hessian[i, j]
+        return bounded_hessian
     dimension = x.size
     steps = relative_step * np.maximum(1.0, np.abs(x))
     hessian = np.empty((dimension, dimension), dtype=np.float64)

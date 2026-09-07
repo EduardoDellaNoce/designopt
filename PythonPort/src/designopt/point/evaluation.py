@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
@@ -86,7 +87,7 @@ def evaluate_optimization_constraint(
 
 
 @dataclass(frozen=True, slots=True)
-class ScalarizationOptions:
+class ScalarizationOptions(ImmutableArrayRecord):
     """Weights and target values for reducing vector objectives.
 
     Attributes
@@ -130,10 +131,12 @@ class ScalarizationOptions:
                 raise ValueError("lower must not contain positive infinity.")
             if name == "upper" and np.any(np.isneginf(array)):
                 raise ValueError("upper must not contain negative infinity.")
+            object.__setattr__(self, name, array)
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class EvaluationOptions:
+class EvaluationOptions(ImmutableArrayRecord):
     """Policies for converting raw objective and constraint values to a merit value.
 
     Attributes
@@ -200,6 +203,8 @@ class EvaluationOptions:
             values = np.asarray(getattr(self, name), dtype=np.float64)
             if values.size == 0 or values.ndim > 1 or not np.all(np.isfinite(values)):
                 raise ValueError(f"{name} must contain finite scalar or vector values.")
+            object.__setattr__(self, name, values)
+        ImmutableArrayRecord.__post_init__(self)
 
 
 def squared_inequality_penalty(values: FloatArray) -> FloatArray:
@@ -474,6 +479,12 @@ class ObjectiveEvaluator:
 
         """
 
+        return self._evaluate(points, include_records=True)
+
+    def _evaluate(
+        self, points: object, *, include_records: bool
+    ) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
+        """Share merit validation while allocating records only for retained evaluations."""
         samples = as_points(points, dimension=self.problem.bounds.dimension)
         base = np.asarray(self.problem.objective(samples), dtype=np.float64)
         if base.ndim == 0:
@@ -540,6 +551,9 @@ class ObjectiveEvaluator:
             objective += self.options.penalty_constant * barrier
             objective += (inequality_penalty + equality_penalty) / self.options.penalty_constant
 
+        if not include_records:
+            return objective, ()
+
         records = tuple(
             ObjectiveEvaluation(
                 point=samples[index].copy(),
@@ -574,7 +588,7 @@ class ObjectiveEvaluator:
 
         """
 
-        values, _ = self.evaluate(point)
+        values, _ = self._evaluate(point, include_records=False)
         if values.size != 1:
             raise ValueError("scalar evaluation requires exactly one point.")
         return float(values[0])

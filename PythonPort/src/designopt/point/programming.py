@@ -10,8 +10,17 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.linalg import null_space
 from scipy.optimize import linprog
 
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point.coefficients import (
+    AffineCoefficients,
+    ProgramCoefficients,
+    QuadraticCoefficients,
+    extract_affine_coefficients,
+    extract_quadratic_coefficients,
+)
 from designopt.point.evaluation import evaluate_optimization_constraint
 from designopt.point.options import ActiveSetOptions, SimplexOptions
 from designopt.point.problem import (
@@ -64,6 +73,8 @@ def _matrix(value: object | None, columns: int) -> FloatArray:
         array = array.reshape(1, -1)
     if array.ndim != 2 or array.shape[1] != columns:
         raise ValueError("constraint matrix has incompatible shape.")
+    if not np.all(np.isfinite(array)):
+        raise ValueError("constraint coefficients must be finite.")
     return array
 
 
@@ -75,11 +86,13 @@ def _rhs(value: object | None, rows: int) -> FloatArray:
         array = np.asarray(value, dtype=np.float64).reshape(-1)
     if array.size != rows:
         raise ValueError("constraint right-hand side has incompatible shape.")
+    if not np.all(np.isfinite(array)):
+        raise ValueError("constraint coefficients must be finite.")
     return array
 
 
 @dataclass(frozen=True, slots=True)
-class LinearProgram:
+class LinearProgram(ImmutableArrayRecord):
     """A bounded linear program ``linear @ x + constant``.
 
     Attributes
@@ -89,15 +102,15 @@ class LinearProgram:
     constant : float
         Constant offset in the coefficient model.
     bounds : Bounds
-        Stored bounds.
+        Closed lower/upper variable bounds; infinite endpoints are allowed for LPs.
     inequality_matrix : FloatArray | None
-        Stored inequality matrix.
+        Affine inequality rows A in A @ x <= b.
     inequality_rhs : FloatArray | None
-        Stored inequality rhs.
+        Right-hand sides b of affine inequalities.
     equality_matrix : FloatArray | None
-        Stored equality matrix.
+        Affine equality rows Aeq in Aeq @ x == beq.
     equality_rhs : FloatArray | None
-        Stored equality rhs.
+        Right-hand sides beq of affine equalities.
     """
 
     linear: FloatArray
@@ -108,10 +121,40 @@ class LinearProgram:
     equality_matrix: FloatArray | None = None
     equality_rhs: FloatArray | None = None
 
+    @classmethod
+    def from_coefficients(cls, coefficients: ProgramCoefficients, bounds: Bounds) -> LinearProgram:
+        """Construct an affine program from the standard coefficient record.
+
+        Parameters
+        ----------
+        coefficients : ProgramCoefficients
+            Standard-form objective and affine constraints; quadratic must be absent.
+        bounds : Bounds
+            Variable bounds with the coefficient model's dimension.
+
+        Returns
+        -------
+        LinearProgram
+            Independently owned linear coefficients and residual constraints.
+        """
+        if coefficients.quadratic is not None:
+            raise ValueError("quadratic coefficients require QuadraticProgram.from_coefficients.")
+        return cls(
+            coefficients.linear,
+            coefficients.constant,
+            bounds,
+            coefficients.inequality,
+            coefficients.inequality_bound,
+            coefficients.equality,
+            coefficients.equality_bound,
+        )
+
     def __post_init__(self) -> None:
         linear = np.asarray(self.linear, dtype=np.float64).reshape(-1)
         if linear.size != self.bounds.dimension:
             raise ValueError("linear objective and bounds have incompatible dimensions.")
+        if not np.all(np.isfinite(linear)) or not np.isfinite(self.constant):
+            raise ValueError("linear and constant coefficients must be finite.")
         inequality = _matrix(self.inequality_matrix, linear.size)
         equality = _matrix(self.equality_matrix, linear.size)
         object.__setattr__(self, "linear", linear.copy())
@@ -119,30 +162,31 @@ class LinearProgram:
         object.__setattr__(self, "inequality_rhs", _rhs(self.inequality_rhs, inequality.shape[0]))
         object.__setattr__(self, "equality_matrix", equality)
         object.__setattr__(self, "equality_rhs", _rhs(self.equality_rhs, equality.shape[0]))
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
-class QuadraticProgram:
+class QuadraticProgram(ImmutableArrayRecord):
     """A bounded quadratic program ``x.T @ quadratic @ x + linear @ x + constant``.
 
     Attributes
     ----------
     quadratic : FloatArray
-        Symmetric quadratic coefficient matrix.
+        Coefficients of x.T @ Q @ x; the symmetric part must be positive semidefinite.
     linear : FloatArray
         Linear coefficient vector.
     constant : float
         Constant offset in the coefficient model.
     bounds : Bounds
-        Stored bounds.
+        Closed lower/upper variable bounds; infinite endpoints are allowed for LPs.
     inequality_matrix : FloatArray | None
-        Stored inequality matrix.
+        Affine inequality rows A in A @ x <= b.
     inequality_rhs : FloatArray | None
-        Stored inequality rhs.
+        Right-hand sides b of affine inequalities.
     equality_matrix : FloatArray | None
-        Stored equality matrix.
+        Affine equality rows Aeq in Aeq @ x == beq.
     equality_rhs : FloatArray | None
-        Stored equality rhs.
+        Right-hand sides beq of affine equalities.
     """
 
     quadratic: FloatArray
@@ -154,12 +198,55 @@ class QuadraticProgram:
     equality_matrix: FloatArray | None = None
     equality_rhs: FloatArray | None = None
 
+    @classmethod
+    def from_coefficients(
+        cls, coefficients: ProgramCoefficients, bounds: Bounds
+    ) -> QuadraticProgram:
+        """Convert standard half-quadratic coefficients without a factor-of-two ambiguity.
+
+        Parameters
+        ----------
+        coefficients : ProgramCoefficients
+            Objective uses ``0.5 * x.T @ Q @ x``. Missing Q is a zero Hessian.
+        bounds : Bounds
+            Variable bounds with the coefficient model's dimension.
+
+        Returns
+        -------
+        QuadraticProgram
+            Equivalent ``x.T @ quadratic @ x`` model with half the input Q.
+        """
+        quadratic = (
+            np.zeros((bounds.dimension, bounds.dimension))
+            if coefficients.quadratic is None
+            else 0.5 * coefficients.quadratic
+        )
+        return cls(
+            quadratic,
+            coefficients.linear,
+            coefficients.constant,
+            bounds,
+            coefficients.inequality,
+            coefficients.inequality_bound,
+            coefficients.equality,
+            coefficients.equality_bound,
+        )
+
     def __post_init__(self) -> None:
         quadratic = np.asarray(self.quadratic, dtype=np.float64)
         linear = np.asarray(self.linear, dtype=np.float64).reshape(-1)
         dimension = self.bounds.dimension
+        if not np.all(np.isfinite(quadratic)):
+            raise ValueError("quadratic coefficients must be finite.")
         if quadratic.shape != (dimension, dimension) or linear.size != dimension:
             raise ValueError("quadratic objective and bounds have incompatible dimensions.")
+        if not np.all(np.isfinite(linear)) or not np.isfinite(self.constant):
+            raise ValueError("linear and constant coefficients must be finite.")
+        symmetric = 0.5 * (quadratic + quadratic.T)
+        if np.min(np.linalg.eigvalsh(symmetric)) < -1e-12 * max(
+            1.0, np.linalg.norm(symmetric, ord=2)
+        ):
+            raise ValueError("quadratic symmetric part must be positive semidefinite.")
         inequality = _matrix(self.inequality_matrix, dimension)
         equality = _matrix(self.equality_matrix, dimension)
         object.__setattr__(self, "quadratic", quadratic.copy())
@@ -168,6 +255,7 @@ class QuadraticProgram:
         object.__setattr__(self, "inequality_rhs", _rhs(self.inequality_rhs, inequality.shape[0]))
         object.__setattr__(self, "equality_matrix", equality)
         object.__setattr__(self, "equality_rhs", _rhs(self.equality_rhs, equality.shape[0]))
+        ImmutableArrayRecord.__post_init__(self)
 
 
 def optimization_linear_programming(
@@ -183,7 +271,7 @@ def optimization_linear_programming(
     validate_model: bool = True,
     validation_tolerance: float = 1e-8,
 ) -> LinearProgrammingResult:
-    """Recover an affine callback problem and solve it with two-phase simplex.
+    """Recover an affine callback problem and solve it with SciPy HiGHS.
 
     Parameters
     ----------
@@ -202,8 +290,8 @@ def optimization_linear_programming(
     constraint_options : Mapping[str, object] | None
         Keyword arguments forwarded whenever the constraint callback is probed.
     options : SimplexOptions | None
-        Two-phase simplex iteration budget and pivot tolerance;
-        :class:`SimplexOptions` defaults are used when omitted.
+        The max_iterations budget is forwarded to HiGHS. Pivot tolerance and
+        tableau controls apply only to the separate native simplex API.
     validate_model : bool
         Re-evaluate callbacks at independent points and reject non-affine behavior.
     validation_tolerance : float
@@ -212,8 +300,8 @@ def optimization_linear_programming(
     Returns
     -------
     LinearProgrammingResult
-        Optimal design/objective, slack values, phase-one/phase-two statuses,
-        evaluation counts, and simplex pivot history.
+        HiGHS design/objective, slack values, translated termination status,
+        and evaluation counts. Pivot history is empty; use simplex for tableaux.
 
     """
 
@@ -367,46 +455,22 @@ def _extract_affine_callback(
     function: Callable[..., object], dimension: int, options: Mapping[str, object]
 ) -> tuple[FloatArray, FloatArray]:
     """Extract affine coefficients from one callback, preserving empty input."""
-    points = np.vstack((np.zeros((1, dimension)), np.eye(dimension)))
-    values = _callback_matrix(function, points, options)
-    return (values[1:] - values[0]).T, values[0].copy()
+    model = extract_affine_coefficients(
+        lambda points: _callback_matrix(function, points, options), dimension
+    )
+    assert isinstance(model, AffineCoefficients)
+    return model.linear, model.constant
 
 
 def _extract_quadratic_callback(
     function: Callable[..., object], dimension: int, options: Mapping[str, object]
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
     """Extract quadratic coefficients from one callback, preserving empties."""
-    points: list[FloatArray] = [np.zeros(dimension)]
-    for index in range(dimension):
-        positive = np.zeros(dimension)
-        positive[index] = 1.0
-        points.extend((positive, -positive))
-    pairs: list[tuple[int, int]] = []
-    for first in range(dimension - 1):
-        for second in range(first + 1, dimension):
-            point = np.zeros(dimension)
-            point[[first, second]] = 1.0
-            points.append(point)
-            pairs.append((first, second))
-    values = _callback_matrix(function, np.asarray(points), options)
-    output_count = values.shape[1]
-    constant = values[0].copy()
-    linear = np.empty((output_count, dimension), dtype=np.float64)
-    quadratic = np.zeros((output_count, dimension, dimension), dtype=np.float64)
-    positive_values = np.empty((dimension, output_count), dtype=np.float64)
-    cursor = 1
-    for index in range(dimension):
-        positive, negative = values[cursor], values[cursor + 1]
-        cursor += 2
-        positive_values[index] = positive
-        linear[:, index] = (positive - negative) / 2.0
-        quadratic[:, index, index] = (positive + negative) / 2.0 - constant
-    for first, second in pairs:
-        cross = values[cursor] - positive_values[first] - positive_values[second] + constant
-        cursor += 1
-        quadratic[:, first, second] = cross / 2.0
-        quadratic[:, second, first] = cross / 2.0
-    return quadratic, linear, constant
+    model = extract_quadratic_coefficients(
+        lambda points: _callback_matrix(function, points, options), dimension
+    )
+    assert isinstance(model, QuadraticCoefficients)
+    return model.quadratic, model.linear, model.constant
 
 
 def _extract_constraints(
@@ -510,14 +574,14 @@ def solve_linear_program(
     program : LinearProgram
         Validated coefficient-form objective, affine constraints, and bounds.
     options : SimplexOptions | None
-        Two-phase simplex iteration budget and pivot tolerance;
-        :class:`SimplexOptions` defaults are used when omitted.
+        The max_iterations budget is forwarded to HiGHS. Pivot tolerance and
+        tableau controls apply only to the separate native simplex API.
 
     Returns
     -------
     LinearProgrammingResult
         Optimal design/objective, slack values, phase summaries, termination
-        data, and simplex pivot history.
+        data, and empty pivot history. Use simplex for native pivot diagnostics.
 
     """
 
@@ -545,7 +609,7 @@ def solve_linear_program(
     candidate = (
         np.asarray(scipy_result.x, dtype=np.float64)
         if scipy_result.x is not None
-        else program.bounds.lower.copy()
+        else np.clip(np.zeros(program.bounds.dimension), program.bounds.lower, program.bounds.upper)
     )
     objective = float(program.linear @ candidate + program.constant)
     inequality_slack = (
@@ -619,14 +683,14 @@ def simplex(
     upper : object
         Per-variable upper bounds.
     options : SimplexOptions | None
-        Two-phase simplex iteration budget and pivot tolerance;
-        :class:`SimplexOptions` defaults are used when omitted.
+        The max_iterations budget is forwarded to HiGHS. Pivot tolerance and
+        tableau controls apply only to the separate native simplex API.
 
     Returns
     -------
     LinearProgrammingResult
         Optimal design/objective, slack values, phase summaries, termination
-        data, and simplex pivot history.
+        data, and empty pivot history. Use simplex for native pivot diagnostics.
 
     """
 
@@ -1046,7 +1110,7 @@ def _solve_tableau(
 def _tableau_values(tableau: FloatArray, constraint_count: int, tolerance: float) -> FloatArray:
     """Recover all basic variable values from constraint rows."""
 
-    basis_tableau = np.vstack((tableau[:constraint_count], np.zeros((1, tableau.shape[1]))))
+    basis_tableau = _basis_tableau(tableau, constraint_count)
     basic, rows = _find_basic_variables(basis_tableau, tolerance)
     values = np.zeros(tableau.shape[1] - 1, dtype=np.float64)
     for column in np.flatnonzero(basic):
@@ -1313,12 +1377,24 @@ def solve_quadratic_program(
             message = str(error)
             break
         direction = solution[:dimension]
+        null_descent = np.linalg.norm(kkt @ solution - rhs) > options.tolerance * (
+            1.0 + np.linalg.norm(rhs)
+        )
+        if null_descent:
+            tangent = null_space(constraints) if constraints.size else np.eye(dimension)
+            null_hessian = null_space(tangent.T @ hessian @ tangent)
+            null_directions = tangent @ null_hessian
+            direction = -(null_directions @ (null_directions.T @ gradient))
+            if np.linalg.norm(direction) <= options.tolerance:
+                status = OptimizationStatus.NUMERICAL_ERROR
+                message = "The active-set KKT system has an unresolved residual."
+                break
         multipliers = solution[dimension:]
         equality_count = equality_matrix.shape[0]
         equality_multipliers = multipliers[:equality_count]
         inequality_multipliers[:] = 0.0
         inequality_multipliers[active] = multipliers[equality_count:]
-        step_size = 1.0
+        step_size = np.inf if null_descent else 1.0
         if np.linalg.norm(direction) <= options.tolerance:
             active_negative = active & (inequality_multipliers < -options.lagrange_tolerance)
             if np.any(active_negative):
@@ -1337,11 +1413,15 @@ def solve_quadratic_program(
             ratios = np.full(denominator.shape, np.inf)
             blocking = denominator > options.tolerance
             ratios[blocking] = residual[blocking] / denominator[blocking]
-            if ratios.size and np.min(ratios) < 1.0:
+            if ratios.size and np.min(ratios) < step_size:
                 local_index = int(np.argmin(ratios))
                 step_size = max(0.0, float(ratios[local_index]))
                 inactive_indices = np.flatnonzero(inactive)
                 active[int(inactive_indices[local_index])] = True
+            if not np.isfinite(step_size):
+                status = OptimizationStatus.UNBOUNDED
+                message = "A feasible Hessian-null-space descent ray is unbounded."
+                break
             next_point = current + step_size * direction
         objective = float(
             next_point @ program.quadratic @ next_point

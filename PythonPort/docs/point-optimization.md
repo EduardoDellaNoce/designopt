@@ -117,3 +117,73 @@ These functions use Python keyword options and return `PlotResult` or
 `PlotOptions` object separates figure, line, axes, legend, grid, export, and
 close-after-save policies. N-dimensional objective progress includes every
 pairwise design projection plus objective history.
+
+## Choosing a solver and interpreting results
+
+All model callbacks consume sample-major arrays. Local analytic derivative and
+line-search callbacks instead consume one design vector. Bounds-aware numerical
+stencils use one-sided differences at endpoints and skip fixed coordinates.
+
+| Solver family | Bounds | General constraints | Integers | Objective | Trace |
+| --- | --- | --- | --- | --- | --- |
+| Native local (descent/CG/BFGS/Newton) | Finite box, projected directions | Explicit merit/penalty policy; final feasibility checked | No | Scalar or scalarized | Accepted iterations and line searches |
+| Native GA/DE/PSO | Finite box | Explicit merit/penalty policy; final feasibility checked | Yes | Scalar or scalarized | Full population per iteration |
+| Pattern search | Finite box | Feasibility-aware | No | Scalar | Poll/accepted iterations |
+| Generated sampling | Finite box | Best feasible sample | Yes | Scalar or scalarized | Batches and evaluated rows |
+| Explicit sampling points | Caller-chosen continuous points; integer points projected | Best feasible sample | Yes | Scalar or scalarized | Every evaluated row |
+| Pareto | Finite box | Feasible archive | Yes | Vector | Population/front archive |
+| Bayesian | Finite box | Feasibility-aware acquisition/selection | No | Scalar | Fitted surrogate and evaluated points |
+| HiGHS linear programming | Finite or infinite bounds | Affine | No | Linear | Backend status; no pivot tableaux |
+| Native simplex | Finite lower bounds | Affine | No | Linear | Optional pivot diagnostics |
+| Native active-set QP | Box | Affine | No | Convex quadratic, including semidefinite | Active set/multipliers and optional iteration records |
+| SciPy minimize | Method-dependent | Method-dependent | No | Scalar | Callback iterations |
+| SciPy differential evolution | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations |
+
+`status` describes why a run stopped; `success` uses the solver's documented
+criterion. A finite `x` alone is not a convergence certificate. Local/population
+convergence requires their objective criterion and final feasibility, while
+sampling can return a usable feasible sample when its budget is exhausted.
+`MAX_ITERATIONS`/`MAX_EVALUATIONS` indicate budgets, `STOPPED` a requested stop,
+`INFEASIBLE` an unsuccessful feasibility outcome, and `NUMERICAL_ERROR` a failed
+numerical operation. Inspect constraint residuals and bounds for application
+acceptance; penalized `fun` is a merit, not necessarily the physical objective.
+
+Explicit `SamplingOptions.points` retains its historical evaluation-sweep
+contract: continuous points are not clipped, and the provided rows override
+`max_evaluations`. Integer metadata requests projection to the feasible integer
+lattice. The initial record is the first evaluated point and its own value.
+Use generated sampling for a bounded budget-limited search.
+
+`QuadraticProgram` and `QuadraticCoefficients` use `x.T @ Q @ x`; the standard
+`ProgramCoefficients` representation uses `0.5 * x.T @ Q @ x`. Use `QuadraticProgram.from_coefficients(coefficients, bounds)` for the explicit
+half-quadratic conversion; `LinearProgram.from_coefficients` handles affine
+records. Models and option
+arrays own read-only snapshots; explicitly supplied random generators remain
+stateful collaborators.
+
+## Plotting and scale
+
+Public point exports are loaded on first use, so importing numerical submodules
+does not eagerly import Matplotlib. Contours are new objective evaluations, not
+recorded optimization work. Disable backgrounds for expensive or side-effectful
+models; reduce contour resolution for exploratory plots. For dimensions above
+two, unplotted coordinates are held at `initial_x`. A two-coordinate view of a
+higher-dimensional Pareto archive need not be a two-objective Pareto front.
+
+`subplot_structure="grid"` means a two-column dashboard; historical `"separate"`
+is its compatibility alias. It does not allocate independent figures.
+Constraint boundary styles accept native contour keywords; violation-history
+styles use `ProgressStyleOptions.violation_history` and native line keywords.
+The constrained reference arrow is a geometric displacement, not a derivative.
+Animation controller saves inherit configured frame rate/DPI/writer and restore
+the selected frame; `selected_frames` selects still exports only.
+
+Full population and surrogate histories deliberately favor inspection over
+memory economy. Sampling selects its incumbent incrementally rather than
+rebuilding all preceding constraint arrays at each batch. Fitted point Gaussian
+processes cache their factorization across predictions. Set `history_stride` on native local, population, or sampling options to
+retain first/latest and every selected iteration while callbacks still receive
+every iteration. Reduce budgets and use batch callbacks when full evaluated
+point arrays would exceed available memory. No timing
+threshold is part of unit qualification; performance evidence belongs in the
+local diagnostic lane below `artifacts`.
