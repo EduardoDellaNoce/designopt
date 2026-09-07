@@ -1,5 +1,8 @@
 # DesignOpt Python workspace
 
+Start with the [complete solve-and-check example](docs/index.md#solve-and-check-a-design).
+
+
 This directory holds the idiomatic, sample-major Python implementation of
 DesignOpt: one design per row and one variable per column.
 

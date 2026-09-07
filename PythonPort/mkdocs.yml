@@ -13,7 +13,14 @@ nav:
   - Solution-space optimization: solution-space-optimization.md
   - Surrogates: surrogates.md
   - Box X-Ray: xray.md
-  - API reference: api.md
+  - API reference:
+      - Overview: api.md
+      - Core: api/core.md
+      - Point: api/point.md
+      - Surrogates: api/surrogates.md
+      - Sso: api/sso.md
+      - Truss: api/truss.md
+      - Xray: api/xray.md
 plugins:
   - search
   - mkdocstrings:

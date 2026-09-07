@@ -1,5 +1,56 @@
 # DesignOpt
 
+## Solve and check a design
+
+After the [source installation](releasing.md#installation-and-registry-status),
+run this complete example. Objective inputs are sample-major: one design per
+row, one variable per column, and one scalar objective value per row.
+
+```python
+import numpy as np
+from designopt.point import Bounds, OptimizationProblem, solve
+
+problem = OptimizationProblem(
+    objective=lambda x: np.sum((x - [1.0, -2.0]) ** 2, axis=1),
+    initial_design=np.array([[0.0, 0.0]]),
+    bounds=Bounds([-3.0, -3.0], [3.0, 3.0]),
+)
+result = solve(problem, "scipy-minimize")
+if not result.success:
+    raise RuntimeError(f"{result.status}: {result.message}")
+np.testing.assert_allclose(result.x, [1.0, -2.0], atol=1e-3)
+assert result.fun < 1e-6
+print(np.round(result.x, 3))  # [ 1. -2.]
+```
+
+The objective is a sum of squares, so its analytic minimum is zero at
+`[1, -2]`. Checking this answer is stronger than checking termination alone.
+For constrained problems, also evaluate the final physical residuals; a
+budget-limited or infeasible outcome needs inspection before using its design.
+
+For a reproducible stochastic search, reuse that problem:
+
+```python
+from designopt.point import DifferentialEvolutionOptions
+
+result = solve(
+    problem,
+    "differential-evolution",
+    options=DifferentialEvolutionOptions(
+        generator=np.random.default_rng(7),
+        population_size=30,
+        max_iterations=100,
+    ),
+)
+print(result.status, result.fun)  # Small objective; exact floating output varies.
+assert result.fun < 1e-4
+```
+
+Continue with [point optimization](point-optimization.md), the
+[examples gallery](examples.md), or the [API by domain](api.md).
+
+## Package layout and compatibility
+
 DesignOpt is a Python library for engineering design optimization. One reusable `designopt`
 distribution contains engineering-design foundations, point optimization,
 surrogate modeling, solution-space optimization, and truss analysis. Those

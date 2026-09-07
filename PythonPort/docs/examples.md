@@ -2,7 +2,7 @@
 
 The `examples/` workspace member contains runnable, headless
 scripts and integration tests. The tutorial sequence (see
-`examples/tutorials/README.md` for learning objectives and prerequisites per
+[the tutorial guide](https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/examples/tutorials/README.md) for learning objectives and prerequisites per
 tutorial) covers:
 
 1. system mappings;
@@ -18,7 +18,7 @@ tutorial) covers:
 Additional scripts cover data-to-model-to-solution-space workflows,
 engineering applications, product families, a quadrotor model, sphere solution
 spaces, point-optimizer comparisons, truss analysis, and a Box X-Ray session.
-See `examples/README.md` for what each script demonstrates.
+See [the example sources](https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort/examples) for what each script demonstrates.
 
 From the workspace root, run any script with `uv run python`, for example:
 
