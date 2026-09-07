@@ -14,6 +14,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.classifier_plotting import _marching_tetrahedra
 from designopt.surrogate.models import SurrogateModel
 from designopt.surrogate.top_down import TopDownActiveLearningResult
@@ -88,25 +89,29 @@ def plot_data_scatter_full(
         squeeze=False,
         layout="constrained",
     )
-    options: dict[str, object] = {"s": 18, "alpha": 0.75}
-    options.update(scatter_options or {})
-    for y_index in range(data.shape[1]):
-        for x_index in range(data.shape[1]):
-            if y_index == x_index or (skip_lower_triangle and y_index > x_index):
-                continue
-            row = y_index
-            column = x_index - int(skip_lower_triangle)
-            if row >= grid_size or column < 0 or column >= grid_size:
-                continue
-            axis = axes[row, column]
-            axis.scatter(data[:, x_index], data[:, y_index], **options)
-            axis.set_xlabel(names[x_index])
-            axis.set_ylabel(names[y_index])
-            axis.grid(True, alpha=0.2)
-    for axis in axes.flat:
-        if not axis.has_data():
-            axis.set_visible(False)
-    return figure
+    try:
+        options: dict[str, object] = {"s": 18, "alpha": 0.75}
+        options.update(scatter_options or {})
+        for y_index in range(data.shape[1]):
+            for x_index in range(data.shape[1]):
+                if y_index == x_index or (skip_lower_triangle and y_index > x_index):
+                    continue
+                row = y_index
+                column = x_index - int(skip_lower_triangle)
+                if row >= grid_size or column < 0 or column >= grid_size:
+                    continue
+                axis = axes[row, column]
+                axis.scatter(data[:, x_index], data[:, y_index], **options)
+                axis.set_xlabel(names[x_index])
+                axis.set_ylabel(names[y_index])
+                axis.grid(True, alpha=0.2)
+        for axis in axes.flat:
+            if not axis.has_data():
+                axis.set_visible(False)
+        return figure
+    except BaseException:
+        plt.close(figure)
+        raise
 
 
 def plot_cross_validation_predictions(
@@ -146,23 +151,27 @@ def plot_cross_validation_predictions(
     predictions = _matrix(result.predictions, "predictions")
     names = _names(measure_names, truth.shape[1], "Measure")
     figure, axes = plt.subplots(1, truth.shape[1], squeeze=False, layout="constrained")
-    point_options: dict[str, object] = {"s": 22, "alpha": 0.8}
-    point_options.update(scatter_options or {})
-    line_options: dict[str, object] = {"color": "black", "linestyle": "--", "linewidth": 1}
-    line_options.update(reference_line_options or {})
-    for index, name in enumerate(names):
-        axis = axes[0, index]
-        axis.scatter(truth[:, index], predictions[:, index], **point_options)
-        if show_reference_line:
-            finite = np.concatenate((truth[:, index], predictions[:, index]))
-            finite = finite[np.isfinite(finite)]
-            if finite.size:
-                limits = (float(np.min(finite)), float(np.max(finite)))
-                axis.plot(limits, limits, **line_options)
-        axis.set_xlabel(f"Observed {name}")
-        axis.set_ylabel(f"Predicted {name}")
-        axis.grid(True, alpha=0.2)
-    return figure
+    try:
+        point_options: dict[str, object] = {"s": 22, "alpha": 0.8}
+        point_options.update(scatter_options or {})
+        line_options: dict[str, object] = {"color": "black", "linestyle": "--", "linewidth": 1}
+        line_options.update(reference_line_options or {})
+        for index, name in enumerate(names):
+            axis = axes[0, index]
+            axis.scatter(truth[:, index], predictions[:, index], **point_options)
+            if show_reference_line:
+                finite = np.concatenate((truth[:, index], predictions[:, index]))
+                finite = finite[np.isfinite(finite)]
+                if finite.size:
+                    limits = (float(np.min(finite)), float(np.max(finite)))
+                    axis.plot(limits, limits, **line_options)
+            axis.set_xlabel(f"Observed {name}")
+            axis.set_ylabel(f"Predicted {name}")
+            axis.grid(True, alpha=0.2)
+        return figure
+    except BaseException:
+        plt.close(figure)
+        raise
 
 
 def plot_surrogate_sections(
@@ -214,33 +223,37 @@ def plot_surrogate_sections(
         squeeze=False,
         layout="constrained",
     )
-    center = np.mean(designs, axis=0)
-    options: dict[str, object] = {"linewidth": 1.5}
-    options.update(line_options or {})
-    for variable_index, variable_name in enumerate(x_names):
-        coordinate = np.linspace(
-            np.min(designs[:, variable_index]),
-            np.max(designs[:, variable_index]),
-            interpolation_points,
-        )
-        query = np.broadcast_to(center, (interpolation_points, center.size)).copy()
-        query[:, variable_index] = coordinate
-        prediction = model.predict(query).mean
-        for measure_index, measure_name in enumerate(y_names):
-            axis = axes[measure_index, variable_index]
-            axis.plot(coordinate, prediction[:, measure_index], **options)
-            axis.scatter(
-                designs[:, variable_index],
-                measures[:, measure_index],
-                s=10,
-                alpha=0.35,
+    try:
+        center = np.mean(designs, axis=0)
+        options: dict[str, object] = {"linewidth": 1.5}
+        options.update(line_options or {})
+        for variable_index, variable_name in enumerate(x_names):
+            coordinate = np.linspace(
+                np.min(designs[:, variable_index]),
+                np.max(designs[:, variable_index]),
+                interpolation_points,
             )
-            if measure_index == measures.shape[1] - 1:
-                axis.set_xlabel(variable_name)
-            if variable_index == 0:
-                axis.set_ylabel(measure_name)
-            axis.grid(True, alpha=0.2)
-    return figure
+            query = np.broadcast_to(center, (interpolation_points, center.size)).copy()
+            query[:, variable_index] = coordinate
+            prediction = model.predict(query).mean
+            for measure_index, measure_name in enumerate(y_names):
+                axis = axes[measure_index, variable_index]
+                axis.plot(coordinate, prediction[:, measure_index], **options)
+                axis.scatter(
+                    designs[:, variable_index],
+                    measures[:, measure_index],
+                    s=10,
+                    alpha=0.35,
+                )
+                if measure_index == measures.shape[1] - 1:
+                    axis.set_xlabel(variable_name)
+                if variable_index == 0:
+                    axis.set_ylabel(measure_name)
+                axis.grid(True, alpha=0.2)
+        return figure
+    except BaseException:
+        plt.close(figure)
+        raise
 
 
 def plot_top_down_iteration_progress(
@@ -252,6 +265,7 @@ def plot_top_down_iteration_progress(
     evaluated_options: dict[str, object] | None = None,
     lower_boundary_options: dict[str, object] | None = None,
     upper_boundary_options: dict[str, object] | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[Figure, ...]:
     """Plot every measure/iteration boundary from top-down active learning.
 
@@ -303,6 +317,19 @@ def plot_top_down_iteration_progress(
     dimension = result.design_space.dimension
     if dimension not in (2, 3):
         raise ValueError("top-down progress plots require two or three design variables")
+    policy = resource_policy or ResourceBudgetPolicy()
+    retained = sum(record.model_before_update is not None for record in result.iterations)
+    policy.require_at_most(
+        retained * result.measures.shape[1], "maximum_figures", "progress figures"
+    )
+    grid_rows = interpolation_points**2 if dimension == 2 else isosurface_points**3
+    policy.require_at_most(grid_rows, "maximum_samples", "progress grid")
+    policy.estimate_allocation(
+        grid_rows,
+        dimension + result.measures.shape[1],
+        copies=max(1, retained),
+        operation="progress prediction caches",
+    )
     training_style: dict[str, object] = {
         "s": 28,
         "facecolors": "none",
@@ -337,99 +364,110 @@ def plot_top_down_iteration_progress(
     prediction_cache: dict[int, np.ndarray] = {}
     volume_cache: dict[int, tuple[tuple[np.ndarray, ...], np.ndarray]] = {}
     figures: list[Figure] = []
-    for measure_index in range(result.measures.shape[1]):
-        lower_limit = result.lower_limits[measure_index]
-        upper_limit = result.upper_limits[measure_index]
-        for record_index, record in enumerate(result.iterations):
-            model = record.model_before_update
-            if model is None or model.design_samples is None:
-                continue
-            figure = plt.figure(layout="constrained")
-            if dimension == 2:
-                axis = figure.add_subplot(111)
-                plot_axis = cast(Any, axis)
-                if record_index not in prediction_cache:
-                    prediction_cache[record_index] = model.predict(query).mean
-                surface = prediction_cache[record_index][:, measure_index].reshape(mesh[0].shape)
-                if np.isfinite(lower_limit) and np.min(surface) <= lower_limit <= np.max(surface):
-                    plot_axis.contour(
-                        mesh[0], mesh[1], surface, levels=[lower_limit], **lower_style
+    try:
+        for measure_index in range(result.measures.shape[1]):
+            lower_limit = result.lower_limits[measure_index]
+            upper_limit = result.upper_limits[measure_index]
+            for record_index, record in enumerate(result.iterations):
+                model = record.model_before_update
+                if model is None or model.design_samples is None:
+                    continue
+                figure = plt.figure(layout="constrained")
+                figures.append(figure)
+                if dimension == 2:
+                    axis = figure.add_subplot(111)
+                    plot_axis = cast(Any, axis)
+                    if record_index not in prediction_cache:
+                        prediction_cache[record_index] = model.predict(query).mean
+                    surface = prediction_cache[record_index][:, measure_index].reshape(
+                        mesh[0].shape
                     )
-                if np.isfinite(upper_limit) and np.min(surface) <= upper_limit <= np.max(surface):
-                    plot_axis.contour(
-                        mesh[0], mesh[1], surface, levels=[upper_limit], **upper_style
-                    )
-                plot_axis.scatter(
-                    model.design_samples[:, 0],
-                    model.design_samples[:, 1],
-                    **training_style,
-                )
-                plot_axis.scatter(
-                    record.selected_designs[:, 0],
-                    record.selected_designs[:, 1],
-                    **evaluated_style,
-                )
-                axis.set_xlabel("x_1")
-                axis.set_ylabel("x_2")
-            else:
-                axis = figure.add_subplot(111, projection="3d")
-                plot_axis = cast(Any, axis)
-                if record_index not in volume_cache:
-                    train = model.design_samples
-                    intervals = tuple(
-                        np.linspace(
-                            float(np.min(train[:, index])),
-                            float(np.max(train[:, index])),
-                            isosurface_points,
+                    if np.isfinite(lower_limit) and np.min(surface) <= lower_limit <= np.max(
+                        surface
+                    ):
+                        plot_axis.contour(
+                            mesh[0], mesh[1], surface, levels=[lower_limit], **lower_style
                         )
-                        for index in range(3)
+                    if np.isfinite(upper_limit) and np.min(surface) <= upper_limit <= np.max(
+                        surface
+                    ):
+                        plot_axis.contour(
+                            mesh[0], mesh[1], surface, levels=[upper_limit], **upper_style
+                        )
+                    plot_axis.scatter(
+                        model.design_samples[:, 0],
+                        model.design_samples[:, 1],
+                        **training_style,
                     )
-                    grids = tuple(np.meshgrid(*intervals, indexing="ij"))
-                    volume_query = np.column_stack([grid.ravel() for grid in grids])
-                    prediction = model.predict(volume_query).mean.reshape((*grids[0].shape, -1))
-                    volume_cache[record_index] = grids, prediction
-                grids, prediction = volume_cache[record_index]
-                volume = prediction[..., measure_index]
-                for limit, style in ((lower_limit, lower_style), (upper_limit, upper_style)):
-                    if not np.isfinite(limit):
-                        continue
-                    triangles = _marching_tetrahedra(
-                        grids[0],
-                        grids[1],
-                        grids[2],
-                        volume,
-                        float(limit),
+                    plot_axis.scatter(
+                        record.selected_designs[:, 0],
+                        record.selected_designs[:, 1],
+                        **evaluated_style,
                     )
-                    collection = Poly3DCollection(triangles, **cast(dict[str, Any], style))
-                    plot_axis.add_collection3d(collection)
-                plot_axis.scatter(
-                    model.design_samples[:, 0],
-                    model.design_samples[:, 1],
-                    model.design_samples[:, 2],
-                    **training_style,
-                )
-                plot_axis.scatter(
-                    record.selected_designs[:, 0],
-                    record.selected_designs[:, 1],
-                    record.selected_designs[:, 2],
-                    **evaluated_style,
-                )
-                plot_axis.set_xlim(
-                    float(result.design_space.lower[0]),
-                    float(result.design_space.upper[0]),
-                )
-                plot_axis.set_ylim(
-                    float(result.design_space.lower[1]),
-                    float(result.design_space.upper[1]),
-                )
-                plot_axis.set_zlim(
-                    float(result.design_space.lower[2]),
-                    float(result.design_space.upper[2]),
-                )
-                axis.set_xlabel("x_1")
-                axis.set_ylabel("x_2")
-                axis.set_zlabel("x_3")
-            axis.grid(True, alpha=0.2)
-            axis.set_title(f"Iteration {record.iteration}; Measure {measure_index + 1}")
-            figures.append(figure)
-    return tuple(figures)
+                    axis.set_xlabel("x_1")
+                    axis.set_ylabel("x_2")
+                else:
+                    axis = figure.add_subplot(111, projection="3d")
+                    plot_axis = cast(Any, axis)
+                    if record_index not in volume_cache:
+                        train = model.design_samples
+                        intervals = tuple(
+                            np.linspace(
+                                float(np.min(train[:, index])),
+                                float(np.max(train[:, index])),
+                                isosurface_points,
+                            )
+                            for index in range(3)
+                        )
+                        grids = tuple(np.meshgrid(*intervals, indexing="ij"))
+                        volume_query = np.column_stack([grid.ravel() for grid in grids])
+                        prediction = model.predict(volume_query).mean.reshape((*grids[0].shape, -1))
+                        volume_cache[record_index] = grids, prediction
+                    grids, prediction = volume_cache[record_index]
+                    volume = prediction[..., measure_index]
+                    for limit, style in ((lower_limit, lower_style), (upper_limit, upper_style)):
+                        if not np.isfinite(limit):
+                            continue
+                        triangles = _marching_tetrahedra(
+                            grids[0],
+                            grids[1],
+                            grids[2],
+                            volume,
+                            float(limit),
+                        )
+                        collection = Poly3DCollection(triangles, **cast(dict[str, Any], style))
+                        plot_axis.add_collection3d(collection)
+                    plot_axis.scatter(
+                        model.design_samples[:, 0],
+                        model.design_samples[:, 1],
+                        model.design_samples[:, 2],
+                        **training_style,
+                    )
+                    plot_axis.scatter(
+                        record.selected_designs[:, 0],
+                        record.selected_designs[:, 1],
+                        record.selected_designs[:, 2],
+                        **evaluated_style,
+                    )
+                    plot_axis.set_xlim(
+                        float(result.design_space.lower[0]),
+                        float(result.design_space.upper[0]),
+                    )
+                    plot_axis.set_ylim(
+                        float(result.design_space.lower[1]),
+                        float(result.design_space.upper[1]),
+                    )
+                    plot_axis.set_zlim(
+                        float(result.design_space.lower[2]),
+                        float(result.design_space.upper[2]),
+                    )
+                    axis.set_xlabel("x_1")
+                    axis.set_ylabel("x_2")
+                    axis.set_zlabel("x_3")
+                axis.grid(True, alpha=0.2)
+                axis.set_title(f"Iteration {record.iteration}; Measure {measure_index + 1}")
+        return tuple(figures)
+    except BaseException:
+        for figure in figures:
+            plt.close(figure)
+        raise

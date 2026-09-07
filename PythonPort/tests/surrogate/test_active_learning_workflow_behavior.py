@@ -599,9 +599,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         """Classifier training is injectable, and a duplicate candidate starts a duplicate retry."""
 
         mapping = RecordingMapping()
-        observed_training_options: tuple[
-            Mapping[str, object] | None, Mapping[str, object] | None
-        ] | None = None
+        observed_training_options: (
+            tuple[Mapping[str, object] | None, Mapping[str, object] | None] | None
+        ) = None
 
         def trainer(
             designs: FloatArray,
@@ -702,7 +702,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             )
 
     def test_uncertainty_score_search_samples_neighbors_and_records_multioutput(self) -> None:
-        """Model validation performs candidate generation and cached binary search."""
+        """Fully correct candidate classifications have no observed error threshold."""
 
         model = StubSurrogate(
             mean_function=lambda samples, columns: np.column_stack(
@@ -729,7 +729,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             number_candidate_samples=5,
             number_neighbor_evaluations=1,
         )
-        self.assertTrue(np.isfinite(result.threshold))
+        self.assertTrue(np.isinf(result.threshold))
         self.assertEqual(len(seen_boxes), 1)
         self.assertGreaterEqual(len(result.iterations), 1)
         self.assertEqual(result.predicted_deficit.shape, (5, 2))

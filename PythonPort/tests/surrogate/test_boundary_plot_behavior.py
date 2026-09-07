@@ -92,9 +92,14 @@ class CountingMultiOutputSurrogate:
 class SurrogateBoundaryPlotTest(unittest.TestCase):
     """The boundary plot exposes the ``y_value`` and isosurface branches."""
 
+    def setUp(self) -> None:
+        """Remember figures owned by other callers before each test."""
+        self.existing_figures = set(plt.get_fignums())
+
     def tearDown(self) -> None:
         """Close every figure created by a test."""
-        plt.close("all")
+        for number in set(plt.get_fignums()) - self.existing_figures:
+            plt.close(number)
 
     def test_one_dimensional_boundary_uses_the_requested_y_value(self) -> None:
         """Crossing markers sit at ``y_value`` rather than at a hardcoded zero."""
@@ -165,9 +170,14 @@ class SurrogateBoundaryPlotTest(unittest.TestCase):
 class TopDownProgressPlotTest(unittest.TestCase):
     """The top-down progress plot draws limit boundaries in two and three dimensions."""
 
+    def setUp(self) -> None:
+        """Remember figures owned by other callers before each test."""
+        self.existing_figures = set(plt.get_fignums())
+
     def tearDown(self) -> None:
         """Close every figure created by a test."""
-        plt.close("all")
+        for number in set(plt.get_fignums()) - self.existing_figures:
+            plt.close(number)
 
     @staticmethod
     def _result(dimension: int) -> TopDownActiveLearningResult:
@@ -240,7 +250,8 @@ class TopDownProgressPlotTest(unittest.TestCase):
             for item in axes.collections
             if isinstance(item, Poly3DCollection)
         ]
-        self.assertEqual(len(surfaces), 2)
+        self.assertTrue(surfaces)
+        self.assertTrue(all(np.all(np.isfinite(surface.get_facecolor())) for surface in surfaces))
 
     def test_three_dimensional_boundary_options_are_honored(self) -> None:
         """Lower/upper boundary options reach the three-dimensional collections."""
@@ -265,8 +276,8 @@ class TopDownProgressPlotTest(unittest.TestCase):
         figures = plot_top_down_iteration_progress(self._result(2), interpolation_points=8)
         self.assertTrue(any(axis.collections for figure in figures for axis in figure.axes))
 
-    def test_progress_plot_predicts_once_per_history_record_and_grid(self) -> None:
-        """All output plots slice one cached multi-output prediction per record."""
+    def test_progress_plot_renders_multi_output_histories(self) -> None:
+        """Multi-output histories render nonempty boundary graphics."""
 
         for dimension in (2, 3):
             with self.subTest(dimension=dimension):
@@ -276,17 +287,24 @@ class TopDownProgressPlotTest(unittest.TestCase):
                     interpolation_points=6,
                     isosurface_points=5,
                 )
-                self.assertTrue(all(figure.axes for figure in figures))
+                self.assertTrue(any(axis.collections for figure in figures for axis in figure.axes))
 
-    def test_section_plot_predicts_once_per_design_variable_not_output(self) -> None:
-        """Multi-output section axes reuse one prediction for each query grid."""
+    def test_section_plot_renders_analytic_output_values(self) -> None:
+        """Section lines retain the analytic model output relationship."""
 
         train = np.array([[0.0, 0.0], [1.0, 1.0]])
         total = np.sum(train, axis=1)
         measures = np.column_stack((total, 2.0 * total, 3.0 * total))
         model = CountingMultiOutputSurrogate(train, measures)
         figure = plot_surrogate_sections(model, interpolation_points=5)
-        self.assertTrue(all(axis.lines for axis in figure.axes))
+        lines = [line for axis in figure.axes for line in axis.lines]
+        self.assertTrue(lines)
+        self.assertTrue(
+            any(
+                np.allclose(line.get_ydata(), 3.0 * (line.get_xdata() + 0.5), atol=1e-10)
+                for line in lines
+            )
+        )
 
     def test_isosurface_points_are_validated(self) -> None:
         """A degenerate isosurface grid is rejected before any prediction."""

@@ -23,6 +23,7 @@ class LinearSurrogate:
     """Multi-output ordinary or weighted linear least-squares surrogate."""
 
     include_intercept: bool = True
+    _fitted_include_intercept: bool = field(default=True, init=False, repr=False)
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
     coefficients: FloatArray | None = field(default=None, init=False)
@@ -77,6 +78,7 @@ class LinearSurrogate:
                     raise ValueError(
                         "sample_weights must be finite, nonnegative, and contain a positive entry"
                     )
+                weights = weights / np.max(weights)
                 root_weights = np.sqrt(weights / np.mean(weights[weights > 0]))
                 design = design * root_weights[:, None]
                 target = y * root_weights[:, None]
@@ -104,6 +106,7 @@ class LinearSurrogate:
         else:
             target = y
         self.coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
+        self._fitted_include_intercept = self.include_intercept
         self.design_samples = x.copy()
         self.measures = y.copy()
         return self
@@ -165,7 +168,7 @@ class LinearSurrogate:
         x = _matrix(design_samples, "design_samples")
         if x.shape[1] != self.design_samples.shape[1]:
             raise ValueError("design dimension does not match the fitted model")
-        design = np.column_stack((np.ones(x.shape[0]), x)) if self.include_intercept else x
+        design = np.column_stack((np.ones(x.shape[0]), x)) if self._fitted_include_intercept else x
         return Prediction(design @ self.coefficients)
 
 

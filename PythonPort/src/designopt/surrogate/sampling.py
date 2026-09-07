@@ -207,7 +207,10 @@ def scipy_internal_acquisition_optimizer(
         float
             Negative scalar acquisition at the candidate.
         """
-        return -float(np.asarray(acquisition(point[None, :]), dtype=float).reshape(-1)[0])
+        value = np.asarray(acquisition(point[None, :]), dtype=float)
+        if value.size != 1 or not np.all(np.isfinite(value)):
+            raise ValueError("acquisition must return one finite value per candidate")
+        return -float(value.reshape(-1)[0])
 
     constraints: tuple[dict[str, object], ...] = ()
     if constraint is not None:
@@ -240,7 +243,14 @@ def scipy_internal_acquisition_optimizer(
         tol=None if tolerance is None else float(tolerance),
         options=None if minimize_options is None else dict(minimize_options),
     )
-    return np.asarray(result.x, dtype=float), float(result.fun)
+    if not result.success:
+        raise RuntimeError(f"acquisition optimizer did not converge: {result.message}")
+    point = np.asarray(result.x, dtype=float)
+    if point.shape != initial_design.shape or not np.all(np.isfinite(point)):
+        raise ValueError("optimizer returned invalid design coordinates")
+    if not bool(design_space.classify(point[None, :])[0][0]) or not np.isfinite(result.fun):
+        raise ValueError("optimizer returned an out-of-domain design or nonfinite objective")
+    return point, float(result.fun)
 
 
 def _positive_integer(value: object, name: str) -> int:
@@ -334,7 +344,7 @@ def _sample(
     rng: np.random.Generator,
     options: Mapping[str, object] | None = None,
 ) -> FloatArray:
-    """Validate one candidate design row and preserve its sample-major layout."""
+    """Draw and validate the requested finite sample-major candidate batch."""
     candidates = np.asarray(sampler(box, count, rng, **dict(options or {})), dtype=float)
     if (
         candidates.shape != (count, box.dimension)
@@ -346,7 +356,7 @@ def _sample(
 
 
 def _predict_measure(model: SurrogateModel, designs: FloatArray, index: int) -> FloatArray:
-    """Predict one selected output measure and its optional marginal deviation."""
+    """Return one selected column of predicted mean responses."""
     prediction = model.predict(designs).mean
     if index >= prediction.shape[1]:
         raise ValueError("model prediction does not contain the requested measure")
@@ -382,7 +392,7 @@ def _region_membership_and_margin(
 
 
 def _margin_to_limits(measure: FloatArray, lower: float, upper: float) -> FloatArray:
-    """Convert predicted mean/deviation to signed distance from requested measure limits."""
+    """Return normalized absolute distance to the nearer requirement limit."""
     factor = float(measure_normalization_factor(measure[:, None], lower, upper)[0])
     return np.minimum(np.abs(lower - measure) / factor, np.abs(measure - upper) / factor)
 
@@ -982,7 +992,7 @@ def sample_limit_optimal_acquisition(
     optimized = np.empty_like(starts)
     objective = np.empty(count, dtype=float)
     for index, start in enumerate(starts):
-        optimized[index], objective[index] = optimizer(
+        candidate, candidate_objective = optimizer(
             acquisition,
             design_space,
             start,
@@ -990,6 +1000,19 @@ def sample_limit_optimal_acquisition(
             generator,
             **dict(optimizer_options or {}),
         )
+        point = np.asarray(candidate)
+        value = np.asarray(candidate_objective)
+        if (
+            np.iscomplexobj(point)
+            or point.shape != (design_space.dimension,)
+            or np.any(~np.isfinite(point))
+            or not design_space.classify(point[None, :])[0][0]
+            or value.ndim != 0
+            or np.iscomplexobj(value)
+            or not np.isfinite(value)
+        ):
+            raise ValueError("optimizer must return a finite in-box point and scalar objective")
+        optimized[index], objective[index] = point, float(value)
     selected = int(np.argmin(objective))
     return optimized[selected : selected + 1].copy()
 
@@ -1106,7 +1129,7 @@ def sample_exploration_optimal_acquisition(
     optimized = np.empty_like(starts)
     objective = np.empty(count, dtype=float)
     for index, start in enumerate(starts):
-        optimized[index], objective[index] = optimizer(
+        candidate, candidate_objective = optimizer(
             acquisition,
             design_space,
             start,
@@ -1114,6 +1137,19 @@ def sample_exploration_optimal_acquisition(
             generator,
             **dict(optimizer_options or {}),
         )
+        point = np.asarray(candidate)
+        value = np.asarray(candidate_objective)
+        if (
+            np.iscomplexobj(point)
+            or point.shape != (design_space.dimension,)
+            or np.any(~np.isfinite(point))
+            or not design_space.classify(point[None, :])[0][0]
+            or value.ndim != 0
+            or np.iscomplexobj(value)
+            or not np.isfinite(value)
+        ):
+            raise ValueError("optimizer must return a finite in-box point and scalar objective")
+        optimized[index], objective[index] = point, float(value)
     violating = constraint(optimized) > 0
     if not np.all(violating):
         objective[violating] = np.inf

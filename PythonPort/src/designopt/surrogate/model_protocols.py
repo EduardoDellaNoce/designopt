@@ -101,7 +101,18 @@ def select_prediction(
 
     if measure_index is None:
         return prediction
-    indices = np.asarray(measure_index, dtype=np.int64).reshape(-1)
+    raw = np.asarray(measure_index)
+    if (
+        raw.dtype == np.bool_
+        or np.iscomplexobj(raw)
+        or not np.issubdtype(raw.dtype, np.number)
+        or np.any(~np.isfinite(raw))
+        or np.any(raw != np.trunc(raw))
+    ):
+        raise ValueError("measure_index must contain finite integers")
+    if np.any(raw < 0) or np.any(raw >= prediction.mean.shape[1]):
+        raise IndexError("measure_index contains an unavailable output column")
+    indices = np.asarray(raw, dtype=np.int64).reshape(-1)
     if indices.size == 0:
         return prediction
     if np.any(indices < 0) or np.any(indices >= prediction.mean.shape[1]):
@@ -114,7 +125,7 @@ def select_prediction(
 
 
 def predict_measures(
-    model: SurrogateModel,
+    model: PredictionModel,
     design_samples: FloatArray,
     measure_index: int | Sequence[int] | IntArray | None = None,
 ) -> Prediction:
@@ -139,9 +150,33 @@ def predict_measures(
     return select_prediction(model.predict(design_samples), measure_index)
 
 
+class PredictionModel(Protocol):
+    """Minimal finite sample-major prediction capability."""
+
+    def predict(self, design_samples: FloatArray) -> Prediction:
+        """Return one prediction row per design."""
+        ...
+
+
+class TrainableModel(PredictionModel, Protocol):
+    """Prediction capability with paired-data fitting."""
+
+    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Fit paired sample-major designs and responses."""
+        ...
+
+
+class UpdatingModel(TrainableModel, Protocol):
+    """Fitted models supporting appended observations."""
+
+    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+        """Append compatible observations and return the updated model."""
+        ...
+
+
 @runtime_checkable
-class SurrogateModel(Protocol):
-    """Behavior shared by all fast-forward models."""
+class SurrogateModel(UpdatingModel, Protocol):
+    """Fitting, prediction, updating, and retained training data for learning workflows."""
 
     @property
     def design_samples(self) -> FloatArray | None:
@@ -224,4 +259,12 @@ def _positive_integer(value: int, name: str) -> int:
     return value
 
 
-__all__ = ["Prediction", "SurrogateModel", "predict_measures", "select_prediction"]
+__all__ = [
+    "Prediction",
+    "PredictionModel",
+    "SurrogateModel",
+    "TrainableModel",
+    "UpdatingModel",
+    "predict_measures",
+    "select_prediction",
+]

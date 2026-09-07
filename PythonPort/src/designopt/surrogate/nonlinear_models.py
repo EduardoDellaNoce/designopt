@@ -74,6 +74,11 @@ class NonlinearSurrogate:
     used_fallback: tuple[bool, ...] = field(default=(), init=False)
     fit_failures: tuple[str | None, ...] = field(default=(), init=False)
     fit_failure_kinds: tuple[FitFailureKind | None, ...] = field(default=(), init=False)
+    _fitted_model_function: NonlinearModelFunction | None = field(
+        default=None, init=False, repr=False
+    )
+
+    optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not callable(self.model_function):
@@ -89,7 +94,28 @@ class NonlinearSurrogate:
         unknown = option_names - supported
         if unknown:
             raise ValueError(f"unsupported least_squares_options: {sorted(unknown)}")
-        object.__setattr__(self, "least_squares_options", dict(self.least_squares_options))
+        options = self.least_squares_options
+        for name, accepted in (
+            ("method", {"trf", "dogbox", "lm"}),
+            ("tr_solver", {None, "exact", "lsmr"}),
+        ):
+            if name in options and options[name] not in accepted:
+                raise ValueError(f"least_squares_options {name} is invalid")
+        if (
+            "loss" in options
+            and not callable(options["loss"])
+            and options["loss"] not in {"linear", "soft_l1", "huber", "cauchy", "arctan"}
+        ):
+            raise ValueError("least_squares_options loss is invalid")
+        for name in ("ftol", "xtol", "gtol", "f_scale"):
+            value = options.get(name)
+            if value is not None and (
+                not isinstance(value, (int, float, np.integer, np.floating))
+                or not np.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"least_squares_options {name} must be positive and finite")
+        object.__setattr__(self, "least_squares_options", dict(options))
 
     def _initial_for_measure(
         self,
@@ -132,6 +158,7 @@ class NonlinearSurrogate:
         ValueError
             If training shapes or initial parameters are invalid.
         """
+        self.__post_init__()
         raw_x = np.asarray(design_samples, dtype=np.float64)
         raw_y = np.asarray(measures, dtype=np.float64)
         if raw_x.ndim != 2:
@@ -175,12 +202,14 @@ class NonlinearSurrogate:
                     ndarray of shape (n_samples,)
                         Prediction minus target at each training design.
                     """
-                    return (
-                        np.asarray(self.model_function(beta, x), dtype=np.float64).reshape(-1)
-                        - target_measure
-                    )
+                    prediction = np.asarray(self.model_function(beta, x), dtype=np.float64)
+                    if prediction.shape not in {(x.shape[0],), (x.shape[0], 1)} or np.any(
+                        ~np.isfinite(prediction)
+                    ):
+                        raise ValueError("model_function must return one finite prediction per row")
+                    return prediction.reshape(-1) - target_measure
 
-                result = least_squares(
+                result = (self.optimizer or least_squares)(
                     residual,
                     initial,
                     **dict(self.least_squares_options),
@@ -193,7 +222,7 @@ class NonlinearSurrogate:
                 used_fallback = False
                 failure = None
                 failure_kind = None
-            except (ArithmeticError, RuntimeError, TypeError, ValueError) as error:
+            except (ArithmeticError, RuntimeError) as error:
                 if self.fit_failure_action == "error":
                     raise
                 fitted = np.linalg.lstsq(linear_design, y[:, index], rcond=None)[0]
@@ -212,6 +241,7 @@ class NonlinearSurrogate:
         self.used_fallback = tuple(fallback)
         self.fit_failures = tuple(failures)
         self.fit_failure_kinds = tuple(failure_kinds)
+        self._fitted_model_function = self.model_function
         return self
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
@@ -270,7 +300,10 @@ class NonlinearSurrogate:
             predicted = (
                 linear_design @ parameters
                 if fallback
-                else np.asarray(self.model_function(parameters, x), dtype=np.float64).reshape(-1)
+                else np.asarray(
+                    (self._fitted_model_function or self.model_function)(parameters, x),
+                    dtype=np.float64,
+                ).reshape(-1)
             )
             if predicted.shape != (x.shape[0],) or np.any(~np.isfinite(predicted)):
                 raise ValueError("model_function returned invalid predictions")

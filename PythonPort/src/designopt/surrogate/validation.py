@@ -92,7 +92,7 @@ class UncertaintyThresholdResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class UncertaintyValidationIteration(ImmutableArrayRecord):
-    """New bottom-up evaluations made during one binary-search step."""
+    """New bottom-up evaluations made during one score-stratified batch."""
 
     iteration: int
     evaluated_samples: FloatArray
@@ -362,13 +362,14 @@ def find_uncertainty_score(
     number_candidate_samples: int = 100_000,
     number_neighbor_evaluations: int = 3,
     rng: np.random.Generator | None = None,
+    maximum_evaluations: int = 1000,
 ) -> UncertaintyScoreSearchResult:
-    """Find the predicted score where classification errors begin.
+    """Estimate the smallest observed error score over score-stratified candidates.
 
     Parameters
     ----------
     bottom_up_mapping : BottomUpMapping or callable
-        Evaluator used only for candidate rows selected by the binary search.
+        Evaluator used for a bounded score-stratified candidate subset.
     model : SurrogateModel
         Fitted model retaining aligned training designs and measures.
     lower_limits, upper_limits : array_like
@@ -386,7 +387,7 @@ def find_uncertainty_score(
         Positive candidate-pool size.
     number_neighbor_evaluations : int, default=3
         Nonnegative number of adjacent score-ranked candidates checked on each
-        side of the binary-search midpoint.
+        side of a score-stratified batch center.
     rng : numpy.random.Generator, optional
         Random source for candidate sampling; a new default generator is created
         when omitted.
@@ -399,12 +400,17 @@ def find_uncertainty_score(
         threshold, and complete iteration trace. Unchecked entries in both
         evaluated arrays remain NaN.
 
-    Candidates are generated in the relaxed bounding box of the model's
-    feasible training data, sorted by absolute predicted score, and checked
-    using a binary search that also evaluates the neighbors of each checked candidate.
+    Candidates are sorted by absolute predicted score and up to
+    ``maximum_evaluations`` (default 1000) evenly spaced ranks are evaluated.
+    Every candidate is checked when the pool fits that budget. This makes no
+    monotone-error assumption. The threshold is the smallest observed error
+    score, or infinity if none is observed, consistent with the standalone
+    validator. Unchecked NaN rows report coverage explicitly; this finite-sample
+    diagnostic is not a reliability certificate for unsampled designs.
     """
 
     for name, value, allow_zero in (
+        ("maximum_evaluations", maximum_evaluations, False),
         ("number_candidate_samples", number_candidate_samples, False),
         ("number_neighbor_evaluations", number_neighbor_evaluations, True),
     ):
@@ -472,19 +478,19 @@ def find_uncertainty_score(
 
     evaluated_score = np.full(number_candidate_samples, np.nan, dtype=float)
     evaluated_label = np.full(number_candidate_samples, np.nan, dtype=float)
-    start = 0
-    end = number_candidate_samples - 1
     records: list[UncertaintyValidationIteration] = []
-    iteration = 1
-    while True:
-        middle = start + (end - start) // 2
-        check = np.arange(
-            middle - number_neighbor_evaluations,
-            middle + number_neighbor_evaluations + 1,
+    coverage = np.unique(
+        np.linspace(
+            0,
+            number_candidate_samples - 1,
+            min(maximum_evaluations, number_candidate_samples),
             dtype=np.int64,
         )
-        check = check[(check >= 0) & (check < number_candidate_samples)]
-        evaluate_indices = check[np.isnan(evaluated_score[check])]
+    )
+    batch_size = 2 * number_neighbor_evaluations + 1
+    for iteration, start in enumerate(range(0, coverage.size, batch_size), 1):
+        check = coverage[start : start + batch_size]
+        evaluate_indices = check
         if evaluate_indices.size:
             evaluation = _evaluate_bottom_up(bottom_up_mapping, candidates[evaluate_indices])
             measures = _chosen_measure(evaluation, use_performance)
@@ -517,17 +523,12 @@ def find_uncertainty_score(
                 check.copy(),
             )
         )
-        is_error = predicted_label[check] != np.asarray(evaluated_label[check], dtype=bool)
-        if np.any(is_error):
-            start = middle
-        else:
-            end = middle
-        if end - start <= 1:
-            break
-        iteration += 1
+    observed = np.isfinite(evaluated_label)
+    errors = observed & (predicted_label != evaluated_label)
+    threshold = float(np.min(np.abs(predicted_score[errors]))) if np.any(errors) else np.inf
 
     return UncertaintyScoreSearchResult(
-        float(abs(predicted_score[end])),
+        threshold,
         sampling_box,
         candidates.copy(),
         predicted_deficit.copy(),

@@ -9,8 +9,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 import numpy as np
 from scipy.optimize import minimize
@@ -56,6 +57,10 @@ class CascadeForwardSurrogate:
     _y_mean: FloatArray | None = field(default=None, init=False, repr=False)
     _y_scale: FloatArray | None = field(default=None, init=False, repr=False)
 
+    _fitted_activation: str | None = field(default=None, init=False, repr=False)
+
+    optimizer: Callable[..., Any] | None = field(default=None, repr=False)
+
     def __post_init__(self) -> None:
         if not self.hidden_layer_sizes or any(
             isinstance(size, bool) or not isinstance(size, int) or size <= 0
@@ -83,14 +88,15 @@ class CascadeForwardSurrogate:
         ):
             raise ValueError("random_state must be an integer or None")
 
-    def _activate(self, value: FloatArray) -> FloatArray:
+    def _activate(self, value: FloatArray, activation: str | None = None) -> FloatArray:
         """Apply the configured cascade-network hidden activation."""
-        if self.activation == "tanh":
+        selected = self.activation if activation is None else activation
+        if selected == "tanh":
             return np.tanh(value)
-        if self.activation == "logistic":
+        if selected == "logistic":
             clipped = np.clip(value, -40.0, 40.0)
             return 1.0 / (1.0 + np.exp(-clipped))
-        if self.activation == "relu":
+        if selected == "relu":
             return np.maximum(value, 0.0)
         return value
 
@@ -159,6 +165,7 @@ class CascadeForwardSurrogate:
         hidden_biases: tuple[FloatArray, ...],
         output_weights: FloatArray,
         output_bias: FloatArray,
+        activation_name: str | None = None,
     ) -> tuple[FloatArray, tuple[FloatArray, ...], tuple[FloatArray, ...], tuple[FloatArray, ...]]:
         """Evaluate direct and cascading hidden connections and the linear output layer."""
         activations: list[FloatArray] = []
@@ -167,7 +174,7 @@ class CascadeForwardSurrogate:
         for weights, bias in zip(hidden_weights, hidden_biases, strict=True):
             layer_input = np.column_stack((samples, *activations))
             preactivation = layer_input @ weights + bias
-            activation = self._activate(preactivation)
+            activation = self._activate(preactivation, activation_name)
             layer_inputs.append(layer_input)
             preactivations.append(preactivation)
             activations.append(activation)
@@ -292,7 +299,7 @@ class CascadeForwardSurrogate:
             gradient_parts.extend((gradient_output_weights.reshape(-1), gradient_output_bias))
             return loss, np.concatenate(gradient_parts)
 
-        solution = minimize(
+        solution = (self.optimizer or minimize)(
             objective,
             initial,
             method="L-BFGS-B",
@@ -312,6 +319,7 @@ class CascadeForwardSurrogate:
         hidden_weights, hidden_biases, output_weights, output_bias = self._unpack(
             np.asarray(solution.x, dtype=np.float64), x.shape[1], y.shape[1]
         )
+        self._fitted_activation = self.activation
         self.hidden_weights = tuple(weights.copy() for weights in hidden_weights)
         self.hidden_biases = tuple(bias.copy() for bias in hidden_biases)
         self.output_weights = output_weights.copy()
@@ -371,6 +379,7 @@ class CascadeForwardSurrogate:
                 self.design_samples,
                 self.output_weights,
                 self.output_bias,
+                self._fitted_activation,
                 self._x_mean,
                 self._x_scale,
                 self._y_mean,
@@ -392,6 +401,7 @@ class CascadeForwardSurrogate:
             self.hidden_biases,
             self.output_weights,
             self.output_bias,
+            self._fitted_activation,
         )[0]
         return Prediction(normalized_prediction * self._y_scale + self._y_mean)
 

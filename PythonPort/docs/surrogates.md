@@ -1,146 +1,140 @@
 # Surrogate models API
 
-The `designopt.surrogate` namespace provides surrogate model families,
-regression metrics, cross-validation, active-learning classifier and
-regressor training, and top-down region-guided sampling.
+The `designopt.surrogate` namespace provides sample-major regression models,
+classification, active learning, uncertainty validation, and plotting.
 
-## Model families
+## Models and capabilities
 
-Every surrogate implements the same `SurrogateModel` protocol: fit on
-sample-major design/measure arrays and predict a `Prediction` (mean, and
-uncertainty where the model provides one). Native implementations are
-`LinearSurrogate`, `PolynomialSurrogate`, `CascadeForwardSurrogate`, and
-`GaussianProcessSurrogate`; `predict_measures` and `select_prediction` are
-shared helpers for evaluating and unwrapping predictions. `NonlinearSurrogate`
-wraps an arbitrary parametric `NonlinearModelFunction` with least-squares
-fitting; `quadratic_response` is a ready-made one.
+`PredictionModel` requires `predict`; `TrainableModel` also requires `fit`;
+`UpdatingModel` adds `update`. `SurrogateModel` additionally exposes fitted
+`design_samples` and `measures`, as required by active learning and progress
+plots. `predict_measures` works with prediction-only models. Predictions hold
+one row per design and one column per response. `select_prediction` accepts
+integer output indices, rejecting Boolean and fractional values.
 
-`designopt.surrogate.sklearn_models` provides scikit-learn-backed surrogates
-behind the same protocol: `kernel_surrogate` (kernel ridge),
-`ensemble_tree_surrogate`, `regression_tree_surrogate`,
-`neural_network_surrogate`, `cascade_forward_network_surrogate`,
-`stepwise_linear_surrogate`, and `svm_regression_surrogate`, all returning a
-`SklearnRegressorSurrogate`.
+Native families are `LinearSurrogate`, `PolynomialSurrogate`,
+`NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
+`cascade_forward_network_surrogate` returns the native cascade model;
+`stepwise_linear_surrogate` returns a stepwise model. Neither offers the generic
+search arguments. The kernel, tree, ensemble, neural-network and SVM regression
+factories return `SklearnRegressorSurrogate` and support `parameter_space`,
+`search_method`, and `search_options`. scikit-learn is a required dependency.
+`gaussian_process_search_surrogate` selects native kernel/basis families using
+cross-validation and records candidate scores and the selected configuration.
 
-`gaussian_process_search_surrogate` performs deterministic cross-validated
-selection across native GP kernel and basis families, then retains the chosen
-families and candidate scores. Each scikit-learn factory accepts
-`parameter_space`, `search_method`, and `search_options` for grid or randomized
-cross-validation; fitted search objects and their `best_params_`/`cv_results_`
-are available through `SklearnRegressorSurrogate.fitted_models`.
+```python
+import numpy as np
+from designopt.surrogate import LinearSurrogate
 
-scikit-learn is a required dependency of the `designopt` distribution, not an
-optional extra. Imports are local to their owning factories and classifiers to
-avoid eager import cost, but a missing installation is not a supported
-capability mode and never selects a different model silently.
+x = np.array([[0.0], [1.0], [2.0]])
+model = LinearSurrogate().fit(x, 1.0 + 2.0 * x)
+model.update([[3.0]], [[7.0]])
+assert np.allclose(model.predict([[0.5]]).mean, [[2.0]])
+```
 
-## Fit failure and fallback policy
-
-Invalid optimizer method names and malformed options are configuration errors
-and raise before fitting. `CascadeForwardSurrogate` also raises when its
-optimizer does not converge or returns nonfinite state. `NonlinearSurrogate`
-and `GaussianProcessSurrogate` expose the explicit
-`fit_failure_action="fallback" | "error"` policy. Under `"error"`, the fit
-raises and a failed refit leaves the previously fitted model unchanged. Under
-`"fallback"`, a runtime failure in the protected fit route may use the simpler
-fallback model; optimizer non-convergence is tagged `"convergence"` and other
-caught fit failures are tagged `"numerical"`. Callers can inspect `used_fallback`,
-`fit_failures`, and `fit_failure_kinds` per output. A successful return without
-those diagnostics never implies that a failed optimizer was silently accepted.
+Native model prediction uses the configuration retained at the last successful
+fit. Changing pending configuration does not change an existing fitted model;
+a successful refit commits the replacement. GP and nonlinear models expose
+`fit_failure_action="fallback" | "error"`, with per-output `used_fallback`,
+`fit_failures`, and `fit_failure_kinds` diagnostics. Numerical or convergence
+failures may select fallback; invalid configuration and malformed nonlinear
+responses raise. Nonlinear responses must contain one finite value per input
+row, shaped `(n,)` or `(n, 1)`. Native GP, nonlinear, and cascade models accept
+an optional `optimizer` callable for integration and controlled failure tests.
+It must honor the corresponding SciPy optimizer's arguments/result attributes.
 
 ## Classification
 
-`train_svm_classifier` fits an SVM decision boundary from labeled design
-samples; `classify_designs` applies it to new samples through the
-`ClassificationModel`/`ClassificationTrainer` protocols.
-`train_svm_active` (`SvmActiveLearningOptions` /
-`SvmActiveLearningResult`) actively selects training points near the
-predicted decision boundary rather than sampling uniformly, recording one
-`SvmActiveLearningIteration` per round. `plot_classifier_decision_boundary_2d`/
-`_3d` and `plot_classifier_training_data_2d`/`_3d` visualize a fitted
-classifier; support vectors are plotted in the space the classifier was
-fitted in, so a caller who standardizes design variables inside a
-scikit-learn `Pipeline` before fitting should pass the inner estimator's
-`support_vectors_` explicitly.
+`classify_designs` classifies measure matrices against inclusive lower/upper
+bounds. `train_svm_classifier` fits a classifier from Boolean or finite binary
+0/1 labels; other labels raise. Its returned adapter provides `predict`, a
+positive-for-True `decision_function`, and `support_vectors_` in original design
+coordinates, including models fitted through a standardizing Pipeline. These
+adapters work directly with the public classifier boundary/training-data plots.
 
-## Active learning
+`train_svm_active` supports continued training and broadcasts scalar requirement
+limits over every measured output. It fills the maximum requested batch from
+ranked distinct candidates when available. `snapshot_policy` uses the shared
+`ActiveLearningSnapshotPolicy`; the default metrics-only policy does not copy
+live models. `retain_candidates=False` omits candidate arrays and `trace_sink`
+receives iteration records as they are produced.
 
-`train_active` (`BottomUpEvaluation`, `ActiveLearningResult`) trains a
-regression surrogate by iteratively selecting new samples where the model is
-most uncertain, using an injected `BoxSamplingFunction`/`SamplingFunction`
-and `UncertaintyOptimizer` (`scipy_uncertainty_optimizer` by default).
-`train_bayesian_uncertainty` (`BayesianUncertaintyOptions`/`Result`) drives
-the same loop with an explicit `BayesianMeasureSelection` acquisition policy;
-`gaussian_misclassification_acquisition` and
-`gaussian_misclassification_probability` are the built-in Bayesian
-misclassification-risk acquisition functions. `uniform_box_sampler` and
-`uniform_design_box_sampler` are the default initial-sample generators.
+## Active learning and history
 
-Bayesian uncertainty and top-down histories retain selected designs,
-evaluations, acquisition data, and the final model by default. Their shared
-`ActiveLearningSnapshotPolicy` makes additional retention explicit:
+`train_active` selects the most uncertain point from a sampled candidate pool.
+`train_bayesian_uncertainty` instead uses an injected `UncertaintyOptimizer`
+(default `scipy_uncertainty_optimizer`) to maximize each response's standard
+deviation. `BayesianMeasureSelection` records the selection outcome.
+`gaussian_misclassification_probability` and its acquisition wrapper are
+separate utilities; deterministic predictions use inclusive limit membership.
 
-- `SnapshotMode.METRICS_ONLY` is the default and retains neither model
-  parameters nor pre-update models.
-- `SnapshotMode.PARAMETERS` invokes a caller-supplied
-  `parameter_snapshotter` at the configured cadence, retaining the final
-  pre-update parameter state by default.
-- `SnapshotMode.CHECKPOINTS` deep-copies models only at the configured cadence
-  and, by default, at the final iteration.
-- `SnapshotMode.FULL_MODELS` deep-copies every pre-update model. The
-  compatibility `save_models=True` switch selects this mode and takes precedence
-  over a supplied policy.
+`train_active`, Bayesian training, and top-down training accept
+`allow_repeated_evaluations=True` by default for noisy observations. Set it to
+False to skip exact previously evaluated rows; iteration records report repeated
+and skipped counts. Returned training data contains finite accepted observations.
+`logging_level=None` or `"off"` disables progress logging.
 
-The final post-update model always remains available as `result.model`, so
-`retain_final=False` only suppresses an off-cadence pre-update snapshot.
-Checkpoint and full-model snapshots support progress plotting; full histories
-can require quadratic memory for Gaussian-process training histories.
+The shared snapshot policy defaults to `SnapshotMode.METRICS_ONLY`.
+`PARAMETERS` invokes a supplied parameter snapshotter, `CHECKPOINTS` copies
+models at the requested cadence, and `FULL_MODELS` copies each pre-update model.
+The final post-update model remains in `result.model`. Full model histories can
+require quadratic storage; opt into them only when that history is needed.
 
-For example, `ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS,
-cadence=5)` keeps pre-update models at iterations 5, 10, and so on, plus the
-last requested iteration. Parameter mode uses the same cadence rule but
-requires a `parameter_snapshotter(model)` callback returning only the bounded
-configuration or fitted state needed for later inspection.
+## Top-down sampling and plotting
 
-## Top-down region-guided sampling
+`train_top_down` and `train_top_down_mapping` accept candidate strategies and
+validate every selected design's width, finiteness, and box membership before
+calling the expensive evaluator. `individual_limit_cadence=None` disables all
+limit sampling; infinity disables periodic splits while retaining supplemental
+limit sampling on exploration rounds. NaN cadence is invalid.
 
-`designopt.surrogate.top_down` trains a surrogate while sampling toward the
-requirement boundary from both inside and outside a design region, rather
-than uniformly: `train_top_down` (model-factory form) and
-`train_top_down_mapping` (bottom-up-mapping form) both return a
-`TopDownActiveLearningResult` with one `TopDownIteration` per round.
-`CandidateStrategy` implementations (`ExplorationCandidateStrategy`,
-`LimitCandidateStrategy`, `RegionalCandidateStrategy`) select where the next
-batch of candidates comes from; `CandidateSampler`, `DirectionSampler`, and
-`CandidateOptimizer` are the injectable primitives each strategy composes,
-with `normal_direction_sampler` and `uniform_candidate_sampler` as the
-built-in defaults. `plot_top_down_iteration_progress` visualizes the
-per-iteration training and evaluated samples against the model's boundary in
-two dimensions; the three-dimensional view currently omits the boundary
-surface.
+`plot_top_down_iteration_progress` renders requirement boundaries in both two
+and three dimensions. Boundary and progress plotting accept explicit resource
+policies to reject large grids/figure histories before allocation. For example:
 
-## Validation
+```python
+import matplotlib.pyplot as plt
+from designopt.core.resources import ResourceBudgetPolicy
+from designopt.surrogate import plot_surrogate_boundary
 
-`cross_validate` (`CrossValidationFold`/`CrossValidationResult`) k-folds a
-model factory against a fixed design/measure set; the fold partition falls
-back to a documented fixed seed (`CROSS_VALIDATION_PARTITION_SEED`) when no
-generator is supplied, so reported fold metrics stay reproducible without a
-caller-managed seed. `find_uncertainty_score` and
-`validate_uncertainty_threshold` search for and check an uncertainty
-threshold that separates confidently-good designs from designs a model
-cannot yet classify reliably, returning `UncertaintyScoreSearchResult` and
-`UncertaintyThresholdResult`. `regression_metrics` (`RegressionMetrics`)
-reports the standard error measures shared by every model family, and
-`plot_cross_validation_predictions`, `plot_data_scatter_full`, and
-`plot_surrogate_sections` visualize fitted-vs-actual accuracy and the
-surrogate's response surface.
+figure, axes = plt.subplots()
+try:
+    artists = plot_surrogate_boundary(
+        axes, model, 2.0, resource_policy=ResourceBudgetPolicy(maximum_samples=10_000)
+    )
+finally:
+    plt.close(figure)
+```
 
-## Extension points
+A two-dimensional boundary returns its contour handle when crossed and an
+empty tuple otherwise. One-dimensional roots are interpolated, with exact roots
+returned once. Plotting functions close figures they create if prediction or
+validation fails. Returned figures belong to the caller and should be closed
+with `plt.close(figure)` after use.
 
-`ModelFactory`, `MeasureFunction`, `SamplingFunction`, `CandidateOptimizer`,
-and every other `Protocol` type in this package accepts a plain callable with
-a matching signature; `functools.partial` is the preferred way to bind extra
-configuration onto one before passing it to a training function. A custom
-surrogate only needs to satisfy `SurrogateModel` (`fit`/`predict`) to work
-everywhere a native or scikit-learn-backed model does, including active
-learning, top-down sampling, and cross-validation.
+## Validation and resource contracts
+
+`cross_validate` uses a reproducible default partition seed when no generator is
+supplied. `regression_metrics` normalizes finite sample weights without overflow.
+`find_uncertainty_score` scans score-stratified candidates within
+`maximum_evaluations` (default 1000), evaluating all candidates when within that
+budget. The threshold is the minimum absolute score of an observed classification
+error, or infinity if no error was observed. Untested candidate responses remain
+NaN and recorded indices expose coverage. Neither this scan nor
+`validate_uncertainty_threshold` certifies reliability outside evaluated data;
+classification errors need not be monotone in predicted score.
+
+GP prediction limits estimate the two dominant cross-covariance work arrays,
+not total process memory or arbitrary custom-kernel temporaries. Training limits
+remain per covariance matrix. Plot and GIF estimates likewise cover documented
+owned buffers; renderer/encoder/library allocations can add memory. Lower
+resolutions and bounded histories remain useful for large runs.
+
+Core figure export merges native `savefig_options` over defaults. Unsupported
+black-and-white EPS raises explicitly. Renderer, content/layout and EPS metadata
+compatibility options do not promise a different rendering implementation.
+GIF `delaytime` is seconds and `duration` is milliseconds regardless of numeric
+type. Rotation export restores elevation, azimuth, roll, and vertical axis.
+Bundled colormaps load from package resources, validate known names, cache
+immutable tables and return independent arrays; optional cmocean tables come
+from its installed package resources, including its dedicated inverse maps.

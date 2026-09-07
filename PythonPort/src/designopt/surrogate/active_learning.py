@@ -20,6 +20,7 @@ from scipy.special import ndtr
 from designopt.core import BottomUpMapping, MappingResult
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
+from designopt.surrogate.logging_options import logging_level as _logging_level
 from designopt.surrogate.models import (
     GaussianProcessSurrogate,
     Prediction,
@@ -405,7 +406,7 @@ def gaussian_misclassification_acquisition(
     upper = np.asarray(upper_limits, dtype=np.float64).reshape(-1)
     if lower.shape != (mean.shape[1],) or upper.shape != lower.shape:
         raise ValueError("limits must contain one value per predicted measure")
-    if np.any(lower > upper):
+    if np.any(np.isnan(lower)) or np.any(np.isnan(upper)) or np.any(lower > upper):
         raise ValueError("lower limits must not exceed upper limits")
     if exploration_factor == np.inf:
         return np.max(deviation, axis=1)
@@ -462,12 +463,15 @@ def gaussian_misclassification_probability(
     upper = np.asarray(upper_limits, dtype=np.float64).reshape(-1)
     if lower.shape != (mean.shape[1],) or upper.shape != lower.shape:
         raise ValueError("limits must contain one value per predicted measure")
-    if np.any(lower > upper):
+    if np.any(np.isnan(lower)) or np.any(np.isnan(upper)) or np.any(lower > upper):
         raise ValueError("lower limits must not exceed upper limits")
     safe_deviation = np.maximum(deviation, np.finfo(float).tiny)
     lower_z = (lower[None, :] - mean) / safe_deviation
     upper_z = (upper[None, :] - mean) / safe_deviation
     probability_inside = ndtr(upper_z) - ndtr(lower_z)
+    probability_inside = np.where(
+        deviation == 0.0, (mean >= lower) & (mean <= upper), probability_inside
+    )
     predicted_inside = np.all((mean >= lower) & (mean <= upper), axis=1)
     all_inside_probability = np.prod(probability_inside, axis=1)
     return np.where(predicted_inside, 1 - all_inside_probability, all_inside_probability)
@@ -482,6 +486,7 @@ class ActiveLearningIteration(ImmutableArrayRecord):
     selected_measure: FloatArray
     acquisition: float
     candidate_acquisition: FloatArray | None = None
+    repeated_evaluations: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,6 +515,7 @@ def train_active(
     sampling_function: SamplingFunction = uniform_box_sampler,
     acquisition_function: AcquisitionFunction = gaussian_misclassification_acquisition,
     exploration_factor: float = 0.0,
+    allow_repeated_evaluations: bool = True,
 ) -> ActiveLearningResult:
     """Train by repeatedly sampling the most uncertain requirement boundary.
 
@@ -561,10 +567,12 @@ def train_active(
     upper = np.asarray(upper_bounds, dtype=np.float64).reshape(-1)
     if lower.shape != (x.shape[1],) or upper.shape != lower.shape or np.any(lower > upper):
         raise ValueError("bounds must match the design dimension and be ordered")
+    if np.any(~np.isfinite(x)) or np.any(x < lower) or np.any(x > upper):
+        raise ValueError("initial_designs must be finite and in bounds")
     y = np.asarray(measure_function(x), dtype=np.float64)
     if y.ndim == 1:
         y = y[:, None]
-    if y.shape[0] != x.shape[0]:
+    if y.ndim != 2 or y.shape[0] != x.shape[0] or np.any(~np.isfinite(y)):
         raise ValueError("measure_function returned an invalid number of rows")
     generator = rng if rng is not None else np.random.default_rng()
     records: list[ActiveLearningIteration] = []
@@ -590,12 +598,17 @@ def train_active(
         ).reshape(-1)
         if acquisition.shape != (candidates.shape[0],) or np.any(~np.isfinite(acquisition)):
             raise ValueError("acquisition_function returned invalid scores")
+        if not allow_repeated_evaluations:
+            existing = _existing_rows(candidates, x)
+            if np.all(existing):
+                break
+            acquisition[existing] = -np.inf
         selected_index = int(np.argmax(acquisition))
         selected = candidates[selected_index : selected_index + 1]
         measured = np.asarray(measure_function(selected), dtype=np.float64)
         if measured.ndim == 1:
             measured = measured[:, None]
-        if measured.shape != (1, y.shape[1]):
+        if measured.shape != (1, y.shape[1]) or np.any(~np.isfinite(measured)):
             raise ValueError("measure_function returned an invalid selected measure")
         records.append(
             ActiveLearningIteration(
@@ -604,6 +617,7 @@ def train_active(
                 selected_measure=measured[0].copy(),
                 acquisition=float(acquisition[selected_index]),
                 candidate_acquisition=acquisition.copy() if save_candidate_acquisition else None,
+                repeated_evaluations=int(np.count_nonzero(_existing_rows(selected, x))),
             )
         )
         x = np.vstack((x, selected))
@@ -675,6 +689,8 @@ class BayesianUncertaintyIteration(ImmutableArrayRecord):
     physical_feasibility: FloatArray | None
     mapping_metadata: object | None
     model_parameters_before_update: object | None = None
+    skipped_repeated_evaluations: int = 0
+    repeated_evaluations: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -779,19 +795,10 @@ def _validate_box_sample(
     return designs
 
 
-def _logging_level(value: int | str | None) -> int | None:
-    """Normalize an optional logging-level value to the standard library representation."""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        if value.casefold() == "off":
-            return logging.CRITICAL + 1
-        result = logging.getLevelName(value.upper())
-        if isinstance(result, int):
-            return result
-    elif isinstance(value, int) and not isinstance(value, bool):
-        return value
-    raise ValueError("logging_level must be a standard logging level, 'off', or None")
+def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
+    """Mark exact repeated designs without allocating an all-pairs comparison."""
+    known = {tuple(row) for row in existing}
+    return np.asarray([tuple(row) in known for row in proposed], dtype=np.bool_)
 
 
 def _stable_unique_rows(values: FloatArray) -> FloatArray:
@@ -846,6 +853,7 @@ def train_bayesian_uncertainty(
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> BayesianUncertaintyResult:
     """Train one uncertainty-seeking Gaussian-process model for all measures.
 
@@ -1037,15 +1045,24 @@ def train_bayesian_uncertainty(
                 )
             )
         proposed = _stable_unique_rows(proposed)
-        evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed)
-        evaluated_measure = _chosen_measure(evaluation, use_performance)
+        existing = _existing_rows(proposed, designs)
+        repeated = int(np.count_nonzero(existing))
+        if not allow_repeated_evaluations:
+            proposed = proposed[~existing]
+        if proposed.shape[0]:
+            evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed)
+            evaluated_measure = _chosen_measure(evaluation, use_performance)
+        else:
+            evaluation = BottomUpEvaluation(None, None)
+            evaluated_measure = np.empty((0, measures.shape[1]))
         model_parameters_before, model_before = _capture_model_snapshot(
             resolved_snapshot_policy,
             model,
             iteration,
             iterations,
         )
-        model = model.update(proposed, evaluated_measure)
+        if proposed.shape[0]:
+            model = model.update(proposed, evaluated_measure)
         designs, measures = _model_training_data(model)
         records.append(
             BayesianUncertaintyIteration(
@@ -1057,6 +1074,8 @@ def train_bayesian_uncertainty(
                 evaluation.physical_feasibility,
                 evaluation.metadata,
                 model_parameters_before,
+                0 if allow_repeated_evaluations else repeated,
+                repeated if allow_repeated_evaluations else 0,
             )
         )
         if level is not None:

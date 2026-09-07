@@ -13,6 +13,7 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.classifier_plotting import _marching_tetrahedra
 from designopt.surrogate.model_protocols import SurrogateModel
 
@@ -26,6 +27,7 @@ def plot_surrogate_boundary(
     fixed_variables: np.ndarray | None = None,
     interpolation_points: int = 100,
     y_value: float = 0.0,
+    resource_policy: ResourceBudgetPolicy | None = None,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
     """Plot a learned boundary with up to three free design dimensions.
@@ -86,16 +88,32 @@ def plot_surrogate_boundary(
     free = np.flatnonzero(np.isnan(fixed))
     if not 1 <= free.size <= 3:
         raise ValueError("one, two, or three design variables must remain free")
+    policy = resource_policy or ResourceBudgetPolicy()
+    total = interpolation_points ** int(free.size)
+    policy.require_at_most(total, "maximum_samples", "surrogate boundary grid")
+    policy.estimate_allocation(total, train.shape[1] + 16, operation="surrogate boundary grid")
     intervals = [np.linspace(lower[index], upper[index], interpolation_points) for index in free]
     if free.size == 1:
         complete = np.tile(fixed, (interpolation_points, 1))
         complete[:, free[0]] = intervals[0]
         prediction = model.predict(complete).mean[:, measure_index]
-        crossings = np.flatnonzero(np.diff(np.sign(prediction - performance_limit)) != 0)
-        crossing_values = intervals[0][crossings]
+        residual = prediction - performance_limit
+        crossings = np.flatnonzero(residual[:-1] * residual[1:] < 0)
+        fraction = -residual[crossings] / (residual[crossings + 1] - residual[crossings])
+        crossing_values = np.unique(
+            np.concatenate(
+                (
+                    intervals[0][residual == 0],
+                    intervals[0][crossings]
+                    + fraction * (intervals[0][crossings + 1] - intervals[0][crossings]),
+                )
+            )
+        )
         options = cast(dict[str, Any], artist_options)
         return tuple(
-            axes.plot(crossing_values, np.full(crossings.size, float(y_value)), ".", **options)
+            axes.plot(
+                crossing_values, np.full(crossing_values.size, float(y_value)), ".", **options
+            )
         )
     if free.size == 3:
         grids = np.meshgrid(*intervals, indexing="ij")
@@ -123,5 +141,7 @@ def plot_surrogate_boundary(
     complete[:, free[1]] = second.ravel()
     prediction = model.predict(complete).mean[:, measure_index].reshape(first.shape)
     options = cast(dict[str, Any], artist_options)
+    if not np.min(prediction) <= performance_limit <= np.max(prediction):
+        return ()
     contours = axes.contour(first, second, prediction, levels=[performance_limit], **options)
-    return tuple(contours.get_children())
+    return (contours,)

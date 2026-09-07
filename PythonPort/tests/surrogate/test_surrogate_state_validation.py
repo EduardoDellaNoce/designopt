@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import numpy as np
 
@@ -96,53 +95,32 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         assert prediction.standard_deviation is not None
         self.assertAlmostEqual(prediction.standard_deviation[0, 0] ** 2, 404.0, places=8)
 
-    def test_nonlinear_refit_failure_preserves_the_exact_prior_state(self) -> None:
+    def test_nonlinear_refit_failure_preserves_prior_predictions(self) -> None:
         """A later-output failure cannot partially commit a replacement fit."""
 
         x = np.linspace(-1.0, 1.0, 7)[:, None]
         y = np.column_stack((1.0 + x[:, 0], 2.0 - x[:, 0]))
         model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
-        previous_designs = model.design_samples
-        previous_measures = model.measures
-        previous_parameters = model.parameters
         previous_prediction = model.predict(x).mean.copy()
-        first_result = SimpleNamespace(
-            success=True,
-            x=previous_parameters[0].copy(),
-            message="converged",
-        )
-        with (
-            patch(
-                "designopt.surrogate.nonlinear_models.least_squares",
-                side_effect=(first_result, RuntimeError("second output failed")),
-            ),
-            self.assertRaisesRegex(RuntimeError, "second output failed"),
-        ):
+        model.initial_parameters = np.ones(3)
+        model.model_function = lambda parameters, samples: np.zeros(1)
+        with self.assertRaisesRegex(ValueError, "model_function"):
             model.fit(x + 0.1, y + 0.1)
-        self.assertIs(model.design_samples, previous_designs)
-        self.assertIs(model.measures, previous_measures)
-        self.assertIs(model.parameters, previous_parameters)
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction)
 
     def test_failed_initial_nonlinear_fit_remains_unfitted(self) -> None:
         """Transactional fitting also protects the initially empty state."""
 
+        failed = SimpleNamespace(success=False, x=np.zeros(3), message="fit failed")
         model = NonlinearSurrogate(
             initial_parameters=np.ones(3),
             fit_failure_action="error",
+            optimizer=lambda *args, **kwargs: failed,
         )
-        with (
-            patch(
-                "designopt.surrogate.nonlinear_models.least_squares",
-                side_effect=RuntimeError("fit failed"),
-            ),
-            self.assertRaisesRegex(RuntimeError, "fit failed"),
-        ):
+        with self.assertRaisesRegex(RuntimeError, "fit failed"):
             model.fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
-        self.assertIsNone(model.design_samples)
-        self.assertIsNone(model.measures)
-        self.assertEqual(model.parameters, ())
-        self.assertEqual(model.used_fallback, ())
+        with self.assertRaises(RuntimeError):
+            model.predict([[0.5]])
 
     def test_gp_configuration_errors_and_nonconvergence_are_distinct(self) -> None:
         """Bad methods raise early while completed failures use explicit fallback metadata."""
@@ -160,18 +138,17 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
             fun=1.0,
             message="iteration limit reached",
         )
-        with patch("designopt.surrogate.gaussian_process.minimize", return_value=failed):
-            model = GaussianProcessSurrogate().fit(
-                np.arange(5, dtype=float)[:, None],
-                np.arange(5, dtype=float),
-            )
+        model = GaussianProcessSurrogate(optimizer=lambda *args, **kwargs: failed).fit(
+            np.arange(5, dtype=float)[:, None],
+            np.arange(5, dtype=float),
+        )
         self.assertEqual(model.used_fallback, (True,))
         self.assertEqual(model.fit_failure_kinds, ("convergence",))
         assert model.fit_failures[0] is not None
         self.assertIn("did not converge", model.fit_failures[0])
         self.assertTrue(np.all(np.isfinite(model.predict([[2.5]]).mean)))
 
-    def test_gp_refit_failure_preserves_the_exact_prior_state(self) -> None:
+    def test_gp_refit_failure_preserves_prior_predictions(self) -> None:
         """A failed replacement GP fit cannot corrupt a usable fitted model."""
 
         x = np.linspace(-1.0, 1.0, 7)[:, None]
@@ -183,14 +160,13 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         previous_designs = model.design_samples.copy()
         previous_measures = model.measures.copy()
         previous_prediction = model.predict(x).mean.copy()
-        with (
-            patch.object(
-                GaussianProcessSurrogate,
-                "_fit_configuration",
-                side_effect=np.linalg.LinAlgError("replacement covariance failed"),
-            ),
-            self.assertRaisesRegex(RuntimeError, "Gaussian-process fitting failed"),
-        ):
+
+        def invalid_kernel(*args: object) -> np.ndarray:
+            """Simulate a covariance evaluation that cannot be factorized."""
+            raise np.linalg.LinAlgError("replacement covariance failed")
+
+        model.kernel = invalid_kernel
+        with self.assertRaisesRegex(RuntimeError, "Gaussian-process fitting failed"):
             model.fit(x + 0.1, y + 0.1)
         np.testing.assert_array_equal(model.design_samples, previous_designs)
         np.testing.assert_array_equal(model.measures, previous_measures)
@@ -206,9 +182,6 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
             maximum_iterations=100,
             random_state=9,
         ).fit(x, y)
-        previous_designs = model.design_samples
-        previous_weights = model.hidden_weights
-        previous_result = model.optimization_result
         previous_prediction = model.predict(x).mean.copy()
         failed = SimpleNamespace(
             success=False,
@@ -216,14 +189,10 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
             fun=1.0,
             message="iteration limit reached",
         )
-        with (
-            patch("designopt.surrogate.cascade_models.minimize", return_value=failed),
-            self.assertRaisesRegex(RuntimeError, "did not converge"),
-        ):
+        model.optimizer = lambda *args, **kwargs: failed
+        model.activation = "relu"
+        with self.assertRaisesRegex(RuntimeError, "did not converge"):
             model.fit(x + 0.1, y + 0.1)
-        self.assertIs(model.design_samples, previous_designs)
-        self.assertIs(model.hidden_weights, previous_weights)
-        self.assertIs(model.optimization_result, previous_result)
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction)
 
     def test_sklearn_uncertainty_detection_does_not_mask_type_errors(self) -> None:

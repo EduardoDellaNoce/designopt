@@ -17,6 +17,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray, as_samples
+from designopt.core.resources import ResourceBudgetPolicy
 
 
 class DecisionClassifier(Protocol):
@@ -309,12 +310,16 @@ def _grid_intervals(
     dimension: int,
     resolution: int,
 ) -> tuple[FloatArray, tuple[FloatArray, ...]]:
-    """Create a finite increasing plotting interval, expanding equal endpoints."""
+    """Validate nondegenerate training bounds and budget the plotting grid."""
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[0] == 0 or samples.shape[1] != dimension:
         raise ValueError(f"training_samples must be a nonempty matrix with {dimension} columns")
     if not isinstance(resolution, int) or isinstance(resolution, bool) or resolution < 2:
         raise ValueError("resolution must be an integer of at least two")
+    policy = ResourceBudgetPolicy()
+    total = resolution**dimension
+    policy.require_at_most(total, "maximum_samples", "classifier grid")
+    policy.estimate_allocation(total, dimension + 16, operation="classifier grid")
     lower = np.min(samples, axis=0)
     upper = np.max(samples, axis=0)
     if np.any(lower == upper):
@@ -395,46 +400,55 @@ def _marching_tetrahedra(
     if not _crosses_level(scores, level):
         return []
     triangles: list[NDArray[np.float64]] = []
-    for first_index in range(scores.shape[0] - 1):
-        for second_index in range(scores.shape[1] - 1):
-            for third_index in range(scores.shape[2] - 1):
-                cube_points = np.asarray(
-                    [
-                        [
-                            first[first_index + dx, second_index + dy, third_index + dz],
-                            second[first_index + dx, second_index + dy, third_index + dz],
-                            third[first_index + dx, second_index + dy, third_index + dz],
-                        ]
-                        for dx, dy, dz in _CUBE_VERTICES
-                    ],
-                    dtype=np.float64,
-                )
-                cube_scores = np.asarray(
-                    [
-                        scores[first_index + dx, second_index + dy, third_index + dz]
-                        for dx, dy, dz in _CUBE_VERTICES
-                    ],
-                    dtype=np.float64,
-                )
-                for tetrahedron in _CUBE_TETRAHEDRA:
-                    tetrahedron_indices = np.asarray(tetrahedron, dtype=np.int64)
-                    intersections = _tetrahedron_intersections(
-                        cube_points[tetrahedron_indices],
-                        cube_scores[tetrahedron_indices],
-                        level,
-                    )
-                    if len(intersections) >= 3:
-                        intersections = _order_coplanar_polygon(intersections)
-                        for index in range(1, len(intersections) - 1):
-                            triangles.append(
-                                np.vstack(
-                                    (
-                                        intersections[0],
-                                        intersections[index],
-                                        intersections[index + 1],
-                                    )
-                                )
+    cell_scores = np.stack(
+        [
+            scores[
+                dx : scores.shape[0] - 1 + dx,
+                dy : scores.shape[1] - 1 + dy,
+                dz : scores.shape[2] - 1 + dz,
+            ]
+            for dx, dy, dz in _CUBE_VERTICES
+        ]
+    )
+    active = (cell_scores.min(axis=0) <= level) & (cell_scores.max(axis=0) >= level)
+    for first_index, second_index, third_index in np.argwhere(active):
+        cube_points = np.asarray(
+            [
+                [
+                    first[first_index + dx, second_index + dy, third_index + dz],
+                    second[first_index + dx, second_index + dy, third_index + dz],
+                    third[first_index + dx, second_index + dy, third_index + dz],
+                ]
+                for dx, dy, dz in _CUBE_VERTICES
+            ],
+            dtype=np.float64,
+        )
+        cube_scores = np.asarray(
+            [
+                scores[first_index + dx, second_index + dy, third_index + dz]
+                for dx, dy, dz in _CUBE_VERTICES
+            ],
+            dtype=np.float64,
+        )
+        for tetrahedron in _CUBE_TETRAHEDRA:
+            tetrahedron_indices = np.asarray(tetrahedron, dtype=np.int64)
+            intersections = _tetrahedron_intersections(
+                cube_points[tetrahedron_indices],
+                cube_scores[tetrahedron_indices],
+                level,
+            )
+            if len(intersections) >= 3:
+                intersections = _order_coplanar_polygon(intersections)
+                for index in range(1, len(intersections) - 1):
+                    triangles.append(
+                        np.vstack(
+                            (
+                                intersections[0],
+                                intersections[index],
+                                intersections[index + 1],
                             )
+                        )
+                    )
     return triangles
 
 
@@ -456,7 +470,10 @@ def _tetrahedron_intersections(
         denominator = first_score - second_score
         fraction = 0.0 if denominator == 0.0 else first_score / denominator
         intersection = points[first_index] + fraction * (points[second_index] - points[first_index])
-        if not any(np.allclose(intersection, existing) for existing in intersections):
+        tolerance = 64 * np.finfo(float).eps * np.max(np.ptp(points, axis=0))
+        if not any(
+            np.max(np.abs(intersection - existing)) <= tolerance for existing in intersections
+        ):
             intersections.append(np.asarray(intersection, dtype=np.float64))
     return intersections
 

@@ -17,17 +17,27 @@ import numpy as np
 from designopt.core import BottomUpMapping
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
+from designopt.core.validation import is_binary_label_array
 from designopt.surrogate.active_learning import (
+    ActiveLearningSnapshotPolicy,
     BottomUpEvaluation,
     BoxSamplingFunction,
+    SnapshotMode,
     _chosen_measure,
     _evaluate_bottom_up,
-    _logging_level,
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
     uniform_design_box_sampler,
 )
+from designopt.surrogate.logging_options import logging_level as _logging_level
+
+
+def _binary_labels(value: object) -> BoolArray:
+    """Normalize only finite binary labels; missing or signed encodings are errors."""
+    if not is_binary_label_array(value):
+        raise ValueError("labels must contain boolean or finite 0/1 values")
+    return np.asarray(value, dtype=np.bool_).reshape(-1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +59,7 @@ class ClassificationPrediction(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Normalize aligned label/score vectors and reject nonfinite scores."""
-        labels = np.asarray(self.labels, dtype=bool).reshape(-1)
+        labels = _binary_labels(self.labels)
         distance = np.asarray(self.boundary_distance, dtype=float).reshape(-1)
         if distance.shape != labels.shape or np.any(~np.isfinite(distance)):
             raise ValueError("classification labels and distances must be finite and aligned")
@@ -141,7 +151,7 @@ class SklearnSvmClassifier:
     def __post_init__(self) -> None:
         """Validate/copy aligned training data and one-class label consistency."""
         samples = np.asarray(self.design_samples, dtype=np.float64)
-        labels = np.asarray(self.labels, dtype=np.bool_).reshape(-1)
+        labels = _binary_labels(self.labels)
         if (
             samples.ndim != 2
             or samples.shape[0] == 0
@@ -165,6 +175,23 @@ class SklearnSvmClassifier:
             represented during fitting.
         """
         return self.one_class_label is not None
+
+    def decision_function(self, designs: FloatArray) -> FloatArray:
+        """Return positive-for-True signed scores for public boundary plotting."""
+        prediction = self.predict(designs)
+        score = prediction.boundary_distance
+        return -score if self.one_class_label is False else score
+
+    @property
+    def support_vectors_(self) -> FloatArray:
+        """Return support vectors in original training-design coordinates."""
+        estimator = cast(Any, self.estimator)
+        indices = getattr(estimator, "support_", None)
+        if indices is None and hasattr(estimator, "steps"):
+            indices = getattr(estimator.steps[-1][1], "support_", None)
+        if indices is None:
+            return np.empty((0, self.design_samples.shape[1]))
+        return self.design_samples[np.asarray(indices, dtype=np.int64)].copy()
 
     def predict(self, designs: FloatArray) -> ClassificationPrediction:
         """Classify finite sample-major designs using estimator decision scores.
@@ -234,7 +261,7 @@ def train_svm_classifier(
     except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to train SVM classifiers") from error
     samples = np.asarray(design_samples, dtype=float)
-    target = np.asarray(labels, dtype=bool).reshape(-1)
+    target = _binary_labels(labels)
     if (
         samples.ndim != 2
         or samples.shape[0] == 0
@@ -319,7 +346,7 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
     """
 
     iteration: int
-    model_before_update: ClassificationModel
+    model_before_update: ClassificationModel | None
     candidate_designs: FloatArray
     candidate_uncertainty: FloatArray
     evaluated_designs: FloatArray
@@ -328,6 +355,7 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
     labels: BoolArray
     mapping_metadata: object | None
     used_duplicate_retry: bool
+    model_parameters_before_update: object | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -426,6 +454,9 @@ def train_svm_active(
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
+    snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
+    retain_candidates: bool = True,
+    trace_sink: Callable[[SvmActiveLearningIteration], None] | None = None,
 ) -> SvmActiveLearningResult:
     """Train a classifier by repeatedly sampling nearest its decision boundary.
 
@@ -495,6 +526,7 @@ def train_svm_active(
         number_new_samples_per_iteration,
         duplicate_retry_multiplier,
     )
+    policy = snapshot_policy or ActiveLearningSnapshotPolicy()
     level = _logging_level(logging_level)
     output_logger = logging.getLogger(__name__) if logger is None else logger
     generator = np.random.default_rng() if rng is None else rng
@@ -550,7 +582,7 @@ def train_svm_active(
     else:
         model = initial_model
         designs = np.asarray(model.design_samples, dtype=float)
-        labels = np.asarray(model.labels, dtype=bool).reshape(-1)
+        labels = _binary_labels(model.labels)
         if (
             designs.ndim != 2
             or designs.shape[0] == 0
@@ -588,9 +620,8 @@ def train_svm_active(
         prediction = model.predict(candidates)
         uncertainty = np.abs(prediction.boundary_distance)
         order = np.argsort(uncertainty, kind="stable")
-        selected = candidates[order[: min(number_new_samples_per_iteration, candidate_count)]]
-        selected = _stable_unique_rows(selected)
-        selected = selected[~_is_existing(selected, designs)]
+        ranked = _stable_unique_rows(candidates[order])
+        selected = ranked[~_is_existing(ranked, designs)][:number_new_samples_per_iteration]
         used_retry = False
         if selected.shape[0] == 0:
             used_retry = True
@@ -612,29 +643,32 @@ def train_svm_active(
             )
             prediction = model.predict(candidates)
             uncertainty = np.abs(prediction.boundary_distance)
-            for index in np.argsort(uncertainty, kind="stable"):
-                candidate = candidates[index : index + 1]
-                if not _is_existing(candidate, designs)[0]:
-                    selected = candidate
-                    break
-            else:
-                if level is not None:
-                    output_logger.log(
-                        logging.WARNING,
-                        "  Exhausted the enlarged candidate pool without finding a "
-                        "distinct replacement candidate; iteration %d selected no "
-                        "new points.",
-                        iteration,
-                    )
+            ranked = _stable_unique_rows(candidates[np.argsort(uncertainty, kind="stable")])
+            selected = ranked[~_is_existing(ranked, designs)][:number_new_samples_per_iteration]
+            if selected.shape[0] == 0 and level is not None:
+                output_logger.warning(
+                    "No distinct replacement candidate in iteration %d", iteration
+                )
 
-        model_before = copy.deepcopy(model)
+        model_before = None
+        model_parameters = None
+        if policy.retains_iteration(iteration, iterations):
+            if policy.mode is SnapshotMode.PARAMETERS:
+                model_parameters = copy.deepcopy(cast(Any, policy.parameter_snapshotter)(model))
+            else:
+                model_before = copy.deepcopy(model)
         evaluation = BottomUpEvaluation(None, None)
         new_labels = np.empty(0, dtype=bool)
         if selected.shape[0]:
             evaluation = _evaluate_bottom_up(bottom_up_mapping, selected)
             selected_measures = _chosen_measure(evaluation, use_performance)
-            if selected_measures.shape[1] != lower.size:
-                raise ValueError("evaluated measure count does not match the supplied limits")
+            try:
+                lower = np.broadcast_to(lower, selected_measures.shape[1]).copy()
+                upper = np.broadcast_to(upper, selected_measures.shape[1]).copy()
+            except ValueError as error:
+                raise ValueError(
+                    "evaluated measure count does not match the supplied limits"
+                ) from error
             new_labels = classify_designs(selected_measures, lower, upper)
             designs = np.vstack((designs, selected))
             labels = np.concatenate((labels, new_labels))
@@ -650,16 +684,19 @@ def train_svm_active(
             SvmActiveLearningIteration(
                 iteration,
                 model_before,
-                candidates.copy(),
-                uncertainty.copy(),
+                candidates.copy() if retain_candidates else np.empty((0, design_space.dimension)),
+                uncertainty.copy() if retain_candidates else np.empty(0),
                 selected.copy(),
                 evaluation.performance,
                 evaluation.physical_feasibility,
                 new_labels.copy(),
                 evaluation.metadata,
                 used_retry,
+                model_parameters,
             )
         )
+        if trace_sink is not None:
+            trace_sink(records[-1])
         if level is not None:
             output_logger.log(level, "Done with iteration %d!", iteration)
 

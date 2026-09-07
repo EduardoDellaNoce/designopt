@@ -120,7 +120,8 @@ def regression_metrics(
             or not np.any(weights > 0)
         ):
             raise ValueError("sample_weights must be finite and nonnegative with a positive entry")
-        weights = weights * n_samples / np.sum(weights)
+        weights = weights / np.max(weights)
+        weights = weights * (n_samples / np.sum(weights))
     weighted = weights[:, None]
     residual = truth - prediction
     absolute = np.abs(residual)

@@ -73,7 +73,7 @@ class _OptimizerConfigurationError(ValueError):
 
 @dataclass(slots=True)
 class GaussianProcessSurrogate:
-    """Dependency-free multi-output Gaussian-process surrogate.
+    """Native NumPy/SciPy multi-output Gaussian-process surrogate.
 
     The native backend supports this continuous configuration: standardization,
     basis/mean choice, kernel choice, scalar or
@@ -84,7 +84,9 @@ class GaussianProcessSurrogate:
     ``maximum_covariance_matrix_bytes`` caps each unavoidable dense training
     covariance matrix. Posterior queries are split into exact blocks whose
     pairwise matrices fit ``prediction_working_memory_bytes``; returned mean and
-    deviation arrays are outside that working-memory allowance.
+    deviation arrays are outside that working-memory allowance. The estimate
+    covers the two dominant cross-covariance work arrays, not arbitrary kernel
+    temporaries, BLAS workspace, or total process memory.
     """
 
     kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
@@ -133,6 +135,13 @@ class GaussianProcessSurrogate:
         default=(),
         init=False,
     )
+
+    _fitted_basis: GaussianBasisName | GaussianBasisFunction | None = field(
+        default=None, init=False, repr=False
+    )
+    _fitted_rational_quadratic_alpha: float = field(default=1.0, init=False, repr=False)
+
+    optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.noise) or self.noise < 0:
@@ -344,17 +353,18 @@ class GaussianProcessSurrogate:
             raise ValueError("length_scale must be positive and scalar or match the design width")
         return values
 
-    def _basis_matrix(self, designs: FloatArray) -> FloatArray:
+    def _basis_matrix(self, designs: FloatArray, *, fitted: bool = False) -> FloatArray:
         """Build the selected finite Gaussian-process mean-function matrix."""
-        if callable(self.basis):
-            matrix = np.asarray(self.basis(designs), dtype=np.float64)
+        basis = self._fitted_basis if fitted else self.basis
+        if callable(basis):
+            matrix = np.asarray(basis(designs), dtype=np.float64)
             if matrix.ndim == 1:
                 matrix = matrix[:, None]
-        elif self.basis == "zero":
+        elif basis == "zero":
             matrix = np.empty((designs.shape[0], 0), dtype=np.float64)
-        elif self.basis == "constant":
+        elif basis == "constant":
             matrix = np.ones((designs.shape[0], 1), dtype=np.float64)
-        elif self.basis == "linear":
+        elif basis == "linear":
             matrix = np.column_stack((np.ones(designs.shape[0]), designs))
         else:
             matrix = np.column_stack((np.ones(designs.shape[0]), designs, designs**2))
@@ -371,6 +381,11 @@ class GaussianProcessSurrogate:
     ) -> FloatArray:
         """Evaluate and validate the configured GP covariance matrix between sample sets."""
         selected = self.kernel if kernel is None else kernel
+        alpha = (
+            self.rational_quadratic_alpha
+            if kernel is None
+            else self._fitted_rational_quadratic_alpha
+        )
         if callable(selected):
             matrix = np.asarray(selected(left, right, length_scale), dtype=np.float64)
         else:
@@ -399,11 +414,11 @@ class GaussianProcessSurrogate:
                 np.exp(-distance, out=distance)
                 matrix *= distance
             else:
-                matrix /= 2.0 * self.rational_quadratic_alpha
+                matrix /= 2.0 * alpha
                 matrix += 1.0
                 np.power(
                     matrix,
-                    -self.rational_quadratic_alpha,
+                    -alpha,
                     out=matrix,
                 )
         if matrix.shape != (left.shape[0], right.shape[0]) or np.any(~np.isfinite(matrix)):
@@ -562,7 +577,7 @@ class GaussianProcessSurrogate:
 
         if parameter_parts:
             try:
-                solution = minimize(
+                solution = (self.optimizer or minimize)(
                     likelihood,
                     np.asarray(parameter_parts),
                     method=self.optimizer_method,
@@ -668,6 +683,8 @@ class GaussianProcessSurrogate:
         self._fitted_length_scale = np.asarray(fitted_length, dtype=np.float64)
         self._fitted_noise = float(fitted_noise)
         self._fitted_kernel = fitted_kernel
+        self._fitted_basis = self.basis
+        self._fitted_rational_quadratic_alpha = self.rational_quadratic_alpha
         self.fit_failures = failures
         self.fit_failure_kinds = failure_kinds
         self.used_fallback = fallback
@@ -757,7 +774,7 @@ class GaussianProcessSurrogate:
                 self._fitted_kernel,
             )
             normalized_mean = (
-                self._basis_matrix(query_block) @ self._basis_coefficients
+                self._basis_matrix(query_block, fitted=True) @ self._basis_coefficients
                 + cross_covariance @ self._alpha
             )
             solved = cho_solve(self._factor, cross_covariance.T, check_finite=False)
@@ -767,11 +784,12 @@ class GaussianProcessSurrogate:
                 self._fitted_kernel,
             )
             variance = np.maximum(
-                prior_variance - np.sum(cross_covariance * solved.T, axis=1),
+                prior_variance - np.einsum("ij,ji->i", cross_covariance, solved),
                 0.0,
             )
             mean[start:stop] = normalized_mean * self._y_scale + self._y_mean
             deviation[start:stop] = np.sqrt(variance)[:, None] * self._y_scale[None, :]
+            del cross_covariance, solved
         return Prediction(mean, deviation)
 
 

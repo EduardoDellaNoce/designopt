@@ -28,11 +28,13 @@ from designopt.surrogate.active_learning import (
     _capture_model_snapshot,
     _chosen_measure,
     _evaluate_bottom_up,
+    _existing_rows,
     _resolve_snapshot_policy,
     _use_performance,
     gaussian_misclassification_acquisition,
     uniform_design_box_sampler,
 )
+from designopt.surrogate.logging_options import logging_level as _logging_level
 from designopt.surrogate.models import (
     CascadeForwardSurrogate,
     GaussianProcessSurrogate,
@@ -436,7 +438,7 @@ def _validate_strategy_options(
     number_selected: int,
     exploration_factor: float,
 ) -> None:
-    """Validate regional strategy controls and return an independent options mapping."""
+    """Validate positive candidate/selection counts and a nonnegative exploration factor."""
     for name, value in (
         ("number_candidates", number_candidates),
         ("number_selected", number_selected),
@@ -600,6 +602,8 @@ class TopDownIteration(ImmutableArrayRecord):
     physical_feasibility: FloatArray | None = None
     mapping_metadata: object = None
     model_parameters_before_update: object | None = None
+    skipped_repeated_evaluations: int = 0
+    repeated_evaluations: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -632,7 +636,7 @@ def _measure(
     designs: FloatArray,
     columns: int | None = None,
 ) -> FloatArray:
-    """Validate and return one zero-based output-measure index."""
+    """Evaluate finite sample-major responses with the expected row and output counts."""
     measures = np.asarray(function(designs), dtype=float)
     if measures.ndim == 1:
         measures = measures[:, None]
@@ -677,6 +681,7 @@ def train_top_down(
     save_models: bool = False,
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     rng: np.random.Generator | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> TopDownActiveLearningResult:
     """Train a surrogate by alternating limit and exploration selections.
 
@@ -698,7 +703,9 @@ def train_top_down(
         Candidate strategies; native Gaussian-risk and uncertainty strategies
         are used when omitted.
     individual_limit_cadence, pure_exploration_cadence : int or inf, optional
-        Positive iteration intervals controlling selection modes.
+        Positive iteration intervals. For limit sampling, infinity disables
+        split-limit rounds but retains combined rounds; None disables all limit
+        rounds. Exploration supplements limit rounds; infinity/None disable it.
     acquisition_parameters_initial : object, optional
         Initial state passed through candidate requests.
     acquisition_parameters_update_function : callable, optional
@@ -730,6 +737,7 @@ def train_top_down(
     ):
         if cadence is not None and (
             isinstance(cadence, bool)
+            or np.isnan(cadence)
             or cadence <= 0
             or (np.isfinite(cadence) and int(cadence) != cadence)
         ):
@@ -889,12 +897,22 @@ def train_top_down(
                 )
             )
             continue
+        for selection in selections:
+            if selection.designs.shape[1] != design_space.dimension or not np.all(
+                design_space.classify(selection.designs)[0]
+            ):
+                raise ValueError("candidate strategy returned out-of-bounds or wrong-width designs")
         proposed = np.vstack([selection.designs for selection in selections])
         acquisition = np.concatenate([selection.acquisition for selection in selections])
         _, unique_indices = np.unique(proposed, axis=0, return_index=True)
         unique_indices = np.sort(unique_indices)
         proposed = proposed[unique_indices]
         acquisition = acquisition[unique_indices]
+        existing = _existing_rows(proposed, designs)
+        repeated = int(np.count_nonzero(existing))
+        if not allow_repeated_evaluations:
+            proposed = proposed[~existing]
+            acquisition = acquisition[~existing]
         if proposed.shape[0]:
             selected_measures = _measure(measure_function, proposed, measures.shape[1])
             designs = np.vstack((designs, proposed))
@@ -913,6 +931,8 @@ def train_top_down(
                 acquisition_parameters,
                 model_before,
                 model_parameters_before_update=model_parameters_before,
+                skipped_repeated_evaluations=0 if allow_repeated_evaluations else repeated,
+                repeated_evaluations=repeated if allow_repeated_evaluations else 0,
             )
         )
     return TopDownActiveLearningResult(
@@ -987,21 +1007,6 @@ def _configured_regional_strategy(
     return RegionalCandidateStrategy(sample)
 
 
-def _logging_level(value: int | str | None) -> int | None:
-    """Normalize an optional logging-level value to the standard library representation."""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        if value.casefold() == "off":
-            return logging.CRITICAL + 1
-        result = logging.getLevelName(value.upper())
-        if isinstance(result, int):
-            return result
-    elif isinstance(value, int) and not isinstance(value, bool):
-        return value
-    raise ValueError("logging_level must be a standard logging level, 'off', or None")
-
-
 def _initial_region(value: Box | FloatArray | None, design_space: Box) -> Box:
     """Resolve the bounded initial sampling region, growing an explicit region when requested."""
     if value is None:
@@ -1057,6 +1062,7 @@ def train_top_down_mapping(
     logging_level: int | str | None = "info",
     logger: logging.Logger | None = None,
     rng: np.random.Generator | None = None,
+    allow_repeated_evaluations: bool = True,
 ) -> TopDownActiveLearningResult:
     """Train top-down directly from a bottom-up mapping and design bounds.
 
@@ -1096,9 +1102,9 @@ def train_top_down_mapping(
         Bottom-up response group or zero-based combined column to model.
     individual_limit_cadence : int or float, optional
         Positive iteration interval for cycling individual finite limits;
-        infinity or ``None`` disables that route.
+        infinity retains combined-limit rounds; ``None`` disables all limit sampling.
     pure_exploration_cadence : int or float, optional
-        Positive iteration interval for pure exploration; infinity or ``None``
+        Positive iteration interval for supplemental exploration; infinity or ``None``
         disables that route.
     acquisition_parameters_initial : object, optional
         Initial acquisition state passed to both regional routes.
@@ -1289,6 +1295,7 @@ def train_top_down_mapping(
         limit_strategy=limit_selector,
         exploration_strategy=exploration_selector,
         individual_limit_cadence=individual_limit_cadence,
+        allow_repeated_evaluations=allow_repeated_evaluations,
         pure_exploration_cadence=pure_exploration_cadence,
         acquisition_parameters_initial=(
             default_parameters

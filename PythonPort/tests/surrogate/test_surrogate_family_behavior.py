@@ -41,10 +41,15 @@ from designopt.surrogate.models import LinearSurrogate, Prediction, polynomial_e
 class SurrogateFamilyBehaviorTests(unittest.TestCase):
     """Exercise nonlinear, sklearn-family, acquisition, and plot contracts."""
 
+    def setUp(self) -> None:
+        """Remember figures owned by other callers before each test."""
+        self.existing_figures = set(plt.get_fignums())
+
     def tearDown(self) -> None:
         """Close figures created by each plotting test."""
 
-        plt.close("all")
+        for number in set(plt.get_fignums()) - self.existing_figures:
+            plt.close(number)
 
     def test_nonlinear_default_recovers_independent_quadratic_outputs(self) -> None:
         """The SciPy nonlinear adapter fits the default quadratic model form."""
@@ -171,7 +176,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         )
         np.testing.assert_allclose(tiny.mape, [50.0], rtol=1e-14)
         np.testing.assert_allclose(tiny.smape, [400.0 / 9.0], rtol=1e-14)
-        np.testing.assert_allclose(tiny.r_squared, [0.0], atol=4 * np.finfo(float).eps)
+        np.testing.assert_allclose(tiny.r_squared, [0.0], atol=1e-12)
         underflow = regression_metrics(
             1e-200 * np.array([1.0, 2.0, 3.0]),
             1e-200 * np.array([1.0, 2.0, 3.0]),

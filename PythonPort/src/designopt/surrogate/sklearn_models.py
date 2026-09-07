@@ -630,7 +630,7 @@ def cascade_forward_network_surrogate(
     initial_weight_scale: float = 0.1,
     random_state: int | None = 0,
 ) -> CascadeForwardSurrogate:
-    """Create the dependency-free native cascade-forward regressor.
+    """Create the SciPy-based native cascade-forward regressor.
 
     Parameters
     ----------
