@@ -11,10 +11,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from time import sleep
-from typing import Any, Literal, cast
+from typing import Any, Literal, Self, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -27,6 +28,7 @@ from matplotlib.lines import Line2D
 from matplotlib.widgets import Slider
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designopt.point.differentiation import finite_difference_gradient
 from designopt.point.results import (
     GradientIteration,
     OptimizationResult,
@@ -286,6 +288,7 @@ class ProgressStyleOptions:
     final_point: Mapping[str, object] | None = None
     gradient_arrow: Mapping[str, object] | None = None
     search_direction_arrow: Mapping[str, object] | None = None
+    violation_history: Mapping[str, object] | None = None
     inequality_constraint: Mapping[str, object] | None = None
     equality_constraint: Mapping[str, object] | None = None
     line_search_curve: Mapping[str, object] | None = None
@@ -457,6 +460,21 @@ class AnimationController:
     current_frame: int = 0
     export_frames: tuple[int, ...] = ()
     pause_seconds: float = 0.0
+    configuration: AnimationOptions = field(default_factory=AnimationOptions)
+
+    def close(self) -> None:
+        """Stop playback and close this controller's owned figure."""
+        if self.animation.event_source is not None:
+            cast(Callable[[], None], self.animation.event_source.stop)()
+        plt.close(self.figure)
+
+    def __enter__(self) -> Self:
+        """Return this controller for deterministic figure lifetime management."""
+        return self
+
+    def __exit__(self, *_exception: object) -> None:
+        """Release animation and figure resources on context exit."""
+        self.close()
 
     def set_frame(self, frame: int) -> tuple[Artist, ...]:
         """Update the figure to one zero-based frame and synchronize the slider.
@@ -480,7 +498,12 @@ class AnimationController:
         self.current_frame = int(frame)
         artists = tuple(self.update(self.current_frame))
         if self.slider is not None and round(self.slider.val) != self.current_frame:
-            self.slider.set_val(self.current_frame)
+            previous_events = self.slider.eventson
+            self.slider.eventson = False
+            try:
+                self.slider.set_val(self.current_frame)
+            finally:
+                self.slider.eventson = previous_events
         self.figure.canvas.draw_idle()
         if self.pause_seconds > 0.0:
             sleep(self.pause_seconds)
@@ -490,8 +513,8 @@ class AnimationController:
         self,
         path: str | Path,
         *,
-        frames_per_second: float = 5.0,
-        dpi: int = 100,
+        frames_per_second: float | None = None,
+        dpi: int | None = None,
         writer: str | AbstractMovieWriter | None = None,
         writer_options: Mapping[str, object] | None = None,
     ) -> Path:
@@ -517,6 +540,16 @@ class AnimationController:
 
         """
 
+        frames_per_second = (
+            self.configuration.frames_per_second
+            if frames_per_second is None
+            else cast(Any, frames_per_second)
+        )
+        dpi = self.configuration.dpi if dpi is None else dpi
+        writer = self.configuration.writer if writer is None else writer
+        writer_options = (
+            self.configuration.writer_options if writer_options is None else writer_options
+        )
         target = Path(path)
         if frames_per_second <= 0.0 or not np.isfinite(frames_per_second):
             raise ValueError("frames_per_second must be finite and positive.")
@@ -531,20 +564,41 @@ class AnimationController:
                 raise ValueError("writer_options require a writer name, not a writer instance.")
             writer_class = writers[effective_writer]
             effective_writer = writer_class(
-                fps=max(1, round(frames_per_second)),
+                fps=cast(Any, frames_per_second),
                 **cast(dict[str, Any], dict(writer_options)),
             )
-        self.animation.save(
-            target,
-            writer=effective_writer,
-            fps=(
-                None
-                if isinstance(effective_writer, AbstractMovieWriter)
-                else max(1, round(frames_per_second))
-            ),
-            dpi=int(dpi),
-        )
+        selected_frame = self.current_frame
+        try:
+            self.animation.save(
+                target,
+                writer=effective_writer,
+                fps=(
+                    None
+                    if isinstance(effective_writer, AbstractMovieWriter)
+                    else cast(Any, frames_per_second)
+                ),
+                dpi=int(dpi),
+            )
+        finally:
+            self.set_frame(selected_frame)
         return target
+
+
+def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P, T]:
+    """Release only figures allocated by a failed plotting operation."""
+
+    @wraps(function)
+    def guarded(*args: P.args, **kwargs: P.kwargs) -> T:
+        """Run a plotting call with exception-safe ownership of new figures."""
+        previous = set(plt.get_fignums())
+        try:
+            return function(*args, **kwargs)
+        except BaseException:
+            for number in set(plt.get_fignums()) - previous:
+                plt.close(number)
+            raise
+
+    return guarded
 
 
 def _artist_options(
@@ -632,6 +686,7 @@ def _objective_grid(
     *,
     resolution: int,
     use_design_space_limits: bool,
+    evaluate_objective: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate a scalar objective on a two-dimensional Cartesian grid."""
     if isinstance(resolution, bool) or not isinstance(resolution, (int, np.integer)):
@@ -653,13 +708,25 @@ def _objective_grid(
         y_limits = _finite_limits(
             float(np.min(history[:, second])), float(np.max(history[:, second]))
         )
-    x_values = np.linspace(*x_limits, int(resolution))
-    y_values = np.linspace(*y_limits, int(resolution))
+    x_values = np.clip(
+        np.linspace(*x_limits, int(resolution)),
+        result.problem.bounds.lower[first],
+        result.problem.bounds.upper[first],
+    )
+    y_values = np.clip(
+        np.linspace(*y_limits, int(resolution)),
+        result.problem.bounds.lower[second],
+        result.problem.bounds.upper[second],
+    )
     x_grid, y_grid = np.meshgrid(x_values, y_values)
     grid = np.repeat(result.initial_x.reshape(1, -1), x_grid.size, axis=0)
     grid[:, first] = x_grid.reshape(-1)
     grid[:, second] = y_grid.reshape(-1)
-    values = np.asarray(result.problem.objective(grid), dtype=np.float64).reshape(-1)
+    values = (
+        np.asarray(result.problem.objective(grid), dtype=np.float64).reshape(-1)
+        if evaluate_objective
+        else np.zeros(grid.shape[0])
+    )
     if values.size != grid.shape[0] or not np.all(np.isfinite(values)):
         raise ValueError("objective must return one finite scalar per contour point.")
     return x_grid, y_grid, values.reshape(x_grid.shape)
@@ -740,20 +807,14 @@ def _constraint_matrix(value: object, rows: int, name: str) -> np.ndarray:
 
 
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
-    """Obtain the objective gradient from history or finite differences."""
-    point_array = np.asarray(point, dtype=np.float64).reshape(-1)
-    scale = np.maximum(1.0, np.abs(point_array))
-    step = np.cbrt(np.finfo(np.float64).eps) * scale
-    plus = np.repeat(point_array.reshape(1, -1), point_array.size, axis=0)
-    minus = plus.copy()
-    indices = np.arange(point_array.size)
-    plus[indices, indices] += step
-    minus[indices, indices] -= step
-    plus_values = np.asarray(result.problem.objective(plus), dtype=np.float64).reshape(-1)
-    minus_values = np.asarray(result.problem.objective(minus), dtype=np.float64).reshape(-1)
-    if plus_values.size != point_array.size or minus_values.size != point_array.size:
-        raise ValueError("objective must return one scalar per gradient sample.")
-    return np.asarray((plus_values - minus_values) / (2.0 * step), dtype=np.float64)
+    """Evaluate a bounds-aware finite-difference objective gradient."""
+    return finite_difference_gradient(
+        lambda value: float(
+            np.asarray(result.problem.objective(value.reshape(1, -1))).reshape(-1)[0]
+        ),
+        point,
+        bounds=result.problem.bounds,
+    )
 
 
 def _plot_spatial_line(
@@ -893,15 +954,11 @@ def _finalize_plot(
 
 def _plot_contour_and_path(result: OptimizationResult, axis: Axes, names: tuple[str, ...]) -> None:
     """Draw a scalar contour field and overlay the optimization path."""
-    lower = result.problem.bounds.lower
-    upper = result.problem.bounds.upper
-    x_values = np.linspace(*_finite_limits(lower[0], upper[0]), 100)
-    y_values = np.linspace(*_finite_limits(lower[1], upper[1]), 100)
-    x_grid, y_grid = np.meshgrid(x_values, y_values)
+    x_grid, y_grid, values = _objective_grid(
+        result, 0, 1, resolution=100, use_design_space_limits=True
+    )
     points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
-    values = np.asarray(result.problem.objective(points), dtype=np.float64)
-    if values.size == points.shape[0]:
-        axis.contour(x_grid, y_grid, values.reshape(x_grid.shape), levels=12)
+    axis.contour(x_grid, y_grid, values, levels=12)
     path = result.point_history
     axis.plot(path[:, 0], path[:, 1], marker="o")
     if result.problem.constraints is not None:

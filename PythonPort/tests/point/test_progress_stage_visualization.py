@@ -151,9 +151,7 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         assert not isinstance(plotted, AnimationController)
         self.assertEqual(len(plotted.axes), 4)
         labels = {label for axis in plotted.axes for label in _legend_labels(axis)}
-        self.assertTrue(
-            {"Selected Donors", "Donor Vector", "Trial Vector (from Donor)"} <= labels
-        )
+        self.assertTrue({"Selected Donors", "Donor Vector", "Trial Vector (from Donor)"} <= labels)
         connectors = [
             artist for artist in plotted.axes[0].collections if isinstance(artist, LineCollection)
         ]
@@ -186,9 +184,7 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
             current[accepted],
         )
         segments = next(
-            artist
-            for artist in plotted.axes[0].collections
-            if isinstance(artist, LineCollection)
+            artist for artist in plotted.axes[0].collections if isinstance(artist, LineCollection)
         ).get_segments()
         self.assertEqual(len(segments), np.asarray(record.donor_indices).shape[0])
 
@@ -229,9 +225,7 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         # Individual 0's donor is coincidentally equal to the population
         # vector; since it was not selected (mask False), it must appear
         # among the excluded donor markers, not the "trial from donor" ones.
-        excluded_donors = _scatter_by_label(
-            plotted.axes[2], "Donor (Not Included)"
-        ).get_offsets()
+        excluded_donors = _scatter_by_label(plotted.axes[2], "Donor (Not Included)").get_offsets()
         included_from_donor = _scatter_by_label(
             plotted.axes[2], "Trial Vector (from Donor)"
         ).get_offsets()
@@ -262,9 +256,7 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
             float(_scatter_by_label(plotted.axes[0], "Current Population").get_alpha()), 0.5
         )
         selection_lines = next(
-            artist
-            for artist in plotted.axes[0].collections
-            if isinstance(artist, LineCollection)
+            artist for artist in plotted.axes[0].collections if isinstance(artist, LineCollection)
         )
         np.testing.assert_allclose(selection_lines.get_color()[0], [0.0, 0.0, 0.0, 1.0])
         np.testing.assert_allclose(
@@ -328,8 +320,7 @@ class GeneticAlgorithmStageTest(unittest.TestCase):
         self.assertEqual(len(plotted.axes), 4)
         labels = {label for axis in plotted.axes for label in _legend_labels(axis)}
         self.assertTrue(
-            {"Selected Parents", "Offspring", "Mutated", "Mutation Maintained"}
-            <= labels
+            {"Selected Parents", "Offspring", "Mutated", "Mutation Maintained"} <= labels
         )
         self.assertTrue(
             any(isinstance(artist, LineCollection) for artist in plotted.axes[1].collections)
@@ -602,25 +593,20 @@ class BayesianProgressTest(unittest.TestCase):
         grid = np.linspace(-1.0, 1.0, 5).reshape(-1, 1)
         self.assertEqual(result.history[0].surrogate.predict(grid).mean.size, 5)
 
-    def test_one_frame_per_iteration_carries_prediction_band_and_acquisition(self) -> None:
-        """The initial frame and every iteration frame carry the expected legend entries."""
-
+    def test_acquisition_uses_an_independent_nonnegative_scale(self) -> None:
+        """Every iteration displays acquisition separately from objective values."""
         result = self._result()
         plots = plot_bayesian_progress_1d(result, number_evaluation_points=64)
         self.assertEqual(len(plots), len(result.history) + 1)
-        initial_labels = set(plots[0].axes[0].get_legend_handles_labels()[1])
-        self.assertTrue({"Model Prediction", "Evaluated Points"} <= initial_labels)
         for plotted in plots[1:]:
-            axis = plotted.axes[0]
-            labels = set(axis.get_legend_handles_labels()[1])
-            self.assertTrue(
-                {"Previous Points", "Newly Evaluated Points", "Previous Expected Improvement"}
-                <= labels
+            objective_axis, acquisition_axis = plotted.axes[0], plotted.axes[-1]
+            self.assertFalse(
+                objective_axis.get_shared_y_axes().joined(objective_axis, acquisition_axis)
             )
-            acquisition = np.asarray(
-                _line_by_label(axis, "Previous Expected Improvement").get_ydata()
-            )
-            self.assertTrue(np.all(acquisition >= -1e-12))
+            self.assertTrue(acquisition_axis.lines)
+            for line in acquisition_axis.lines:
+                acquisition = np.asarray(line.get_ydata())
+                self.assertTrue(np.all(acquisition >= -1e-12))
 
     def test_frames_split_previous_and_newly_evaluated_points(self) -> None:
         """Newly evaluated points of one iteration are drawn separately."""

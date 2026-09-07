@@ -29,6 +29,7 @@ from .base import (
     ProgressStyleOptions,
     SliderOptions,
     _artist_options,
+    _close_new_figures_on_error,
     _finalize_plot,
     _finite_limits,
     _objective_grid,
@@ -40,6 +41,7 @@ from .base import (
 from .stages import _plot_population_stage_progress, _resolve_population_stage
 
 
+@_close_new_figures_on_error
 def plot_population(result: PopulationOptimizationResult) -> PlotResult:
     """Plot initial and final population projections plus best-value convergence.
 
@@ -82,6 +84,7 @@ def plot_population(result: PopulationOptimizationResult) -> PlotResult:
     return PlotResult(figure=figure, axes=axes)
 
 
+@_close_new_figures_on_error
 def animate_population(
     result: PopulationOptimizationResult, *, interval: int = 200
 ) -> FuncAnimation:
@@ -103,7 +106,11 @@ def animate_population(
 
     if result.problem.bounds.dimension < 2:
         raise ValueError("population animation requires at least two dimensions.")
+    if isinstance(interval, bool) or not isinstance(interval, (int, np.integer)) or interval < 1:
+        raise ValueError("interval must be a positive integer.")
     frames = [item for item in result.history if isinstance(item, PopulationIteration)]
+    if not frames:
+        raise ValueError("population animation requires recorded iterations.")
     figure, axis = plt.subplots()
     scatter = axis.scatter([], [])
     axis.set_xlim(*_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0]))
@@ -129,9 +136,17 @@ def animate_population(
         axis.set_title(f"Iteration {frames[frame].iteration}")
         return (scatter,)
 
-    return FuncAnimation(figure, update, frames=len(frames), interval=interval, blit=False)
+    controller = plot_create_gif_video_slider(
+        figure,
+        len(frames),
+        update,
+        animation_options=AnimationOptions(frames_per_second=1000.0 / interval),
+        interactive_slider=False,
+    )
+    return controller.animation
 
 
+@_close_new_figures_on_error
 def plot_population_progress(
     result: PopulationOptimizationResult,
     *,
@@ -165,7 +180,7 @@ def plot_population_progress(
     save_path : str | Path | None
         Destination path for an exported animation.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, export, and pause controls; explicit
+        Frame rate, export, and pause controls; explicit
         ``frames_per_second`` and ``save_path`` override corresponding fields.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
@@ -287,6 +302,10 @@ def plot_population_progress(
         axis.set_ylabel(names[row])
         if use_design_space_as_axis_limits:
             _set_design_axis_limits(axis, result, column, row)
+        else:
+            observed = np.vstack((result.initial_population, *(item.population for item in frames)))
+            axis.update_datalim(observed[:, [column, row]])
+            axis.autoscale_view()
         _set_grid(axis, show_grid)
         if include_legend:
             axis.legend()
@@ -334,6 +353,7 @@ def plot_population_progress(
     return _finalize_plot(PlotResult(figure, axes), plot_options, "population_progress.png")
 
 
+@_close_new_figures_on_error
 def plot_differential_evolution_progress(
     result: PopulationOptimizationResult,
     *,
@@ -367,7 +387,7 @@ def plot_differential_evolution_progress(
     save_path : str | Path | None
         Destination path for an exported animation.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, export, and pause controls.
+        Frame rate, export, and pause controls.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
     show_contour : bool
@@ -413,6 +433,7 @@ def plot_differential_evolution_progress(
     )
 
 
+@_close_new_figures_on_error
 def plot_genetic_algorithm_progress(
     result: PopulationOptimizationResult,
     *,
@@ -446,7 +467,7 @@ def plot_genetic_algorithm_progress(
     save_path : str | Path | None
         Destination path for an exported animation.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, export, and pause controls.
+        Frame rate, export, and pause controls.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
     show_contour : bool
@@ -492,6 +513,7 @@ def plot_genetic_algorithm_progress(
     )
 
 
+@_close_new_figures_on_error
 def plot_particle_swarm_progress(
     result: PopulationOptimizationResult,
     *,
@@ -527,7 +549,7 @@ def plot_particle_swarm_progress(
     save_path : str | Path | None
         Destination path for an exported animation.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, export, and pause controls.
+        Frame rate, export, and pause controls.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
     show_contour : bool

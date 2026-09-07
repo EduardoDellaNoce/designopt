@@ -222,6 +222,7 @@ def _create_stage_axes(
         squeeze=False,
     )
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
+    contour_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
     for index, (axis, pair) in enumerate(zip(axes, axis_pairs, strict=True)):
         if pair is None:
             axis.set_axis_off()
@@ -230,18 +231,34 @@ def _create_stage_axes(
         if index < len(panel_titles):
             axis.set_title(panel_titles[index])
         if show_contour and result.problem.bounds.dimension == 2:
-            x_grid, y_grid, objective_grid = _objective_grid(
-                result,
-                first,
-                second,
-                resolution=contour_resolution,
-                use_design_space_limits=True,
-            )
+            if pair not in contour_cache:
+                contour_cache[pair] = _objective_grid(
+                    result,
+                    first,
+                    second,
+                    resolution=contour_resolution,
+                    use_design_space_limits=True,
+                )
+            x_grid, y_grid, objective_grid = contour_cache[pair]
             axis.contour(x_grid, y_grid, objective_grid, **_artist_options({}, styles.contour))
         axis.set_xlabel(names[first])
         axis.set_ylabel(names[second])
         if use_design_space_as_axis_limits:
             _set_design_axis_limits(axis, result, first, second)
+        else:
+            observed = np.vstack(
+                (
+                    result.initial_population,
+                    result.final_population,
+                    *(
+                        item.population
+                        for item in result.history
+                        if isinstance(item, PopulationIteration)
+                    ),
+                )
+            )
+            axis.update_datalim(observed[:, [first, second]])
+            axis.autoscale_view()
         _set_grid(axis, show_grid)
     return figure, axes
 

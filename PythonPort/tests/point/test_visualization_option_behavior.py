@@ -378,11 +378,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         animated.set_frame(1)
         self.assertEqual(animated.current_frame, 1)
         self.assertTrue(
-            any(
-                len(line.get_data_3d()[2]) == 2
-                for axis in spatial_axes
-                for line in axis.lines
-            )
+            any(len(line.get_data_3d()[2]) == 2 for axis in spatial_axes for line in axis.lines)
         )
         animated.figure.canvas.draw()
 
@@ -437,9 +433,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         )
         self.assertNotIsInstance(plotted, AnimationController)
         assert not isinstance(plotted, AnimationController)
-        self.assertTrue(
-            any(line.get_color() == "magenta" for line in plotted.axes[0].lines)
-        )
+        self.assertTrue(any(line.get_color() == "magenta" for line in plotted.axes[0].lines))
 
     def test_contour_reuses_axes_and_controls_colorbar_aspect_and_limits(self) -> None:
         """Contour display policies work on a caller-owned figure."""

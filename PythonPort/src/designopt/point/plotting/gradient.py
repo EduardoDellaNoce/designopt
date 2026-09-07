@@ -12,6 +12,7 @@ from dataclasses import replace
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
+from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designopt.point.results import (
     OptimizationResult,
@@ -26,6 +27,7 @@ from .base import (
     ProgressStyleOptions,
     SliderOptions,
     _artist_options,
+    _close_new_figures_on_error,
     _finalize_plot,
     _finite_limits,
     _gradient_iterations,
@@ -40,6 +42,7 @@ from .base import (
 )
 
 
+@_close_new_figures_on_error
 def plot_point_gradient_progress(
     result: OptimizationResult,
     *,
@@ -85,7 +88,7 @@ def plot_point_gradient_progress(
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, export, and pause controls when animated.
+        Frame rate, export, and pause controls when animated.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
     plot_options : PlotOptions | None
@@ -133,6 +136,14 @@ def plot_point_gradient_progress(
         _label_spatial_axis(axis, names)
         if use_design_space_as_axis_limits:
             _set_spatial_limits(axis, result)
+        else:
+            observed = result.point_history
+            axis.set_xlim(float(observed[:, 0].min()) - 0.05, float(observed[:, 0].max()) + 0.05)
+            axis.set_ylim(float(observed[:, 1].min()) - 0.05, float(observed[:, 1].max()) + 0.05)
+            if isinstance(axis, Axes3D):
+                axis.set_zlim(
+                    float(observed[:, 2].min()) - 0.05, float(observed[:, 2].max()) + 0.05
+                )
         _set_grid(axis, True)
 
     empty = np.empty((0, dimension), dtype=np.float64)
@@ -311,6 +322,7 @@ def plot_point_gradient_progress(
     return _finalize_plot(PlotResult(figure, axes), plot_options, "gradient_progress.png")
 
 
+@_close_new_figures_on_error
 def plot_point_line_search_progress(
     result: OptimizationResult,
     iteration: int = -1,
@@ -343,7 +355,7 @@ def plot_point_line_search_progress(
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, export, and pause controls when animated.
+        Frame rate, export, and pause controls when animated.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
     plot_options : PlotOptions | None
@@ -475,6 +487,8 @@ def plot_point_line_search_progress(
             Evaluation-category scatters, accepted-step line, and evaluation markers.
 
         """
+        for marker in (bracketing_artist, sectioning_artist, accepted_artist):
+            marker.set_visible(True)
         visible = np.arange(len(trace)) <= frame
         bracketing_artist.set_offsets(
             np.column_stack((step_sizes[bracketing & visible], objectives[bracketing & visible]))

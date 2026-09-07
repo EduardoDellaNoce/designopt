@@ -21,9 +21,11 @@ from .base import (
     AnimationController,
     AnimationOptions,
     SliderOptions,
+    _close_new_figures_on_error,
 )
 
 
+@_close_new_figures_on_error
 def plot_create_gif_video_slider(
     figure: Figure,
     frame_count: int,
@@ -68,9 +70,9 @@ def plot_create_gif_video_slider(
     dpi : int | None
         Output resolution in dots per inch.
     animation_options : AnimationOptions | None
-        Typed frame-rate, repeat, initial-frame, export, DPI, writer, and pause policy.
+        Typed frame-rate, export, DPI, writer, and pause policy.
     slider_options : SliderOptions | None
-        Typed slider visibility, placement, label, value format, and initial frame.
+        Typed slider visibility, placement, label and initial frame.
     selected_frames : Sequence[int] | None
         Legacy override selecting zero-based frames for still-image export.
     frame_filename : str | None
@@ -168,8 +170,9 @@ def plot_create_gif_video_slider(
         )
     animation = FuncAnimation(
         figure,
-        lambda frame: tuple(update_plot_function(int(frame))),
-        frames=export_frames,
+        lambda frame: controller.set_frame(int(frame)),
+        init_func=lambda: controller.set_frame(controller.current_frame),
+        frames=range(frame_count),
         interval=interval,
         blit=False,
     )
@@ -184,6 +187,7 @@ def plot_create_gif_video_slider(
         slider=slider,
         export_frames=export_frames,
         pause_seconds=pause_seconds,
+        configuration=configuration,
     )
     if slider is not None:
         slider.on_changed(lambda value: controller.set_frame(round(value)))

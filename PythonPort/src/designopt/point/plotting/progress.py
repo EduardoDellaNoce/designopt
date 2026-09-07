@@ -13,7 +13,7 @@ from typing import Any, cast
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
-from matplotlib.collections import PathCollection
+from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.lines import Line2D
 
 from designopt.point.results import (
@@ -32,6 +32,7 @@ from .base import (
     ProgressStyleOptions,
     SliderOptions,
     _artist_options,
+    _close_new_figures_on_error,
     _constraint_grids,
     _finalize_plot,
     _history_renderer,
@@ -44,6 +45,7 @@ from .base import (
 )
 
 
+@_close_new_figures_on_error
 def plot_objective_value_progress_2d(
     result: OptimizationResult,
     *,
@@ -72,7 +74,7 @@ def plot_objective_value_progress_2d(
     result : OptimizationResult
         Two-variable scalar result providing accepted-point and objective histories.
     algorithm : str | None
-        Optimization algorithm or callable selected for execution.
+        Algorithm label displayed in the figure. No solver is executed.
     show_contour : bool
         Whether to draw the objective contour background.
     contour_levels : int | Sequence[float]
@@ -101,7 +103,7 @@ def plot_objective_value_progress_2d(
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, save, and pause controls used when animated.
+        Frame rate, save, and pause controls used when animated.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
     plot_options : PlotOptions | None
@@ -140,6 +142,7 @@ def plot_objective_value_progress_2d(
     )
 
 
+@_close_new_figures_on_error
 def plot_objective_value_progress_nd(
     result: OptimizationResult,
     *,
@@ -161,6 +164,8 @@ def plot_objective_value_progress_nd(
     slider_options: SliderOptions | None = None,
     plot_options: PlotOptions | None = None,
     default_filename: str = "objective_progress.png",
+    selected_pairs: Sequence[tuple[int, int]] | None = None,
+    panel_budget: int | None = None,
 ) -> PlotResult | AnimationController:
     """Plot every pairwise design projection and scalar objective history.
 
@@ -170,7 +175,7 @@ def plot_objective_value_progress_nd(
         Scalar result providing ``point_history``, ``objective_history``,
         problem bounds, and an objective callback for optional contours.
     algorithm : str | None
-        Optimization algorithm or callable selected for execution.
+        Algorithm label displayed in the figure. No solver is executed.
     show_contour : bool
         Whether to draw the objective contour background.
     contour_levels : int | Sequence[float]
@@ -198,13 +203,17 @@ def plot_objective_value_progress_nd(
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, save, and pause controls when animated.
+        Frame rate, save, and pause controls when animated; initial frame is a slider option.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
     plot_options : PlotOptions | None
         Static grid, title, figure-size, save, and close controls.
     default_filename : str
-        Filename used when ``plot_options.save`` requests output without an explicit path.
+        Filename used when ``plot_options.save_path`` names an output directory.
+    selected_pairs : sequence of pairs, optional
+        Zero-based coordinate projections to draw; defaults to every unordered pair.
+    panel_budget : int | None
+        Maximum total panels, including objective history. Extra pairs are omitted.
 
     Returns
     -------
@@ -220,7 +229,29 @@ def plot_objective_value_progress_nd(
     if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
         raise ValueError("arrow_scale must be finite and nonnegative.")
     styles = style_options or ProgressStyleOptions()
-    pairs = tuple(combinations(range(dimension), 2))
+    pairs = (
+        tuple(combinations(range(dimension), 2))
+        if selected_pairs is None
+        else tuple(selected_pairs)
+    )
+    if any(
+        len(pair) != 2
+        or pair[0] == pair[1]
+        or any(
+            isinstance(i, bool) or not isinstance(i, (int, np.integer)) or i < 0 or i >= dimension
+            for i in pair
+        )
+        for pair in pairs
+    ):
+        raise ValueError("selected_pairs must contain distinct valid zero-based coordinate pairs.")
+    if panel_budget is not None:
+        if (
+            isinstance(panel_budget, bool)
+            or not isinstance(panel_budget, (int, np.integer))
+            or panel_budget < 1
+        ):
+            raise ValueError("panel_budget must be a positive integer.")
+        pairs = pairs[: panel_budget - 1]
     panel_count = len(pairs) + 1
     figure, axes_array = plt.subplots(
         1,
@@ -378,6 +409,12 @@ def plot_objective_value_progress_nd(
         if objective_line is not None:
             objective_line.set_data(np.arange(stop), objective_history[:stop])
             updated.append(objective_line)
+            for artist in objective_artists:
+                if isinstance(artist, LineCollection):
+                    artist.set_segments(
+                        [[(i, 0.0), (i, objective_history[i])] for i in range(stop)]
+                    )
+                    updated.append(artist)
         figure.suptitle(f"{algorithm or 'Optimization'} - Iteration {frame}")
         return tuple(updated)
 
@@ -390,6 +427,7 @@ def plot_objective_value_progress_nd(
     )
 
 
+@_close_new_figures_on_error
 def plot_constraint_optimization_progress(
     result: OptimizationResult,
     *,
@@ -441,7 +479,7 @@ def plot_constraint_optimization_progress(
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
-        Frame rate, repeat, initial-frame, export, and pause controls when animated.
+        Frame rate, export, and pause controls when animated.
     slider_options : SliderOptions | None
         Interactive slider visibility, placement, labeling, and initial frame.
     plot_options : PlotOptions | None
@@ -471,13 +509,15 @@ def plot_constraint_optimization_progress(
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     spatial_axis, history_axis = axes
-    x_grid, y_grid, objective_grid = _objective_grid(
-        result,
-        0,
-        1,
-        resolution=contour_resolution,
-        use_design_space_limits=contour_use_design_space_limits,
-    )
+    if show_contour or show_constraint_boundaries:
+        x_grid, y_grid, objective_grid = _objective_grid(
+            result,
+            0,
+            1,
+            resolution=contour_resolution,
+            use_design_space_limits=contour_use_design_space_limits,
+            evaluate_objective=show_contour,
+        )
     if show_contour:
         spatial_axis.contour(
             x_grid,
@@ -551,7 +591,7 @@ def plot_constraint_optimization_progress(
         angles="xy",
         scale_units="xy",
         scale=1.0,
-        label="Global gradient",
+        label="Reference displacement",
         **_artist_options({"color": "black"}, styles.direction_arrow),
     )
     spatial_axis.set_xlabel(names[0])
@@ -574,7 +614,7 @@ def plot_constraint_optimization_progress(
         np.arange(1, violation_values.size + 1),
         violation_values,
         label="Constraint violation",
-        **_artist_options({"marker": "s", "color": "tab:red"}, styles.inequality_constraint),
+        **_artist_options({"marker": "s", "color": "tab:red"}, styles.violation_history),
     )[0]
     history_axis.set_xlabel("Iteration")
     history_axis.set_ylabel("Value")

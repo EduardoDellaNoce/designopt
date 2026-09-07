@@ -27,6 +27,7 @@ from .base import (
     PlotResult,
     ProgressStyleOptions,
     _artist_options,
+    _close_new_figures_on_error,
     _constraint_grids,
     _finalize_plot,
     _finite_limits,
@@ -41,6 +42,7 @@ from .base import (
 )
 
 
+@_close_new_figures_on_error
 def plot_results(
     result: OptimizationResult,
     *,
@@ -92,6 +94,7 @@ def plot_results(
     return PlotResult(figure=figure, axes=axes)
 
 
+@_close_new_figures_on_error
 def plot_gradients(result: OptimizationResult) -> PlotResult:
     """Plot gradient norms and accepted step sizes for a local result.
 
@@ -130,6 +133,7 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
     return PlotResult(figure=figure, axes=axes)
 
 
+@_close_new_figures_on_error
 def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotResult:
     """Plot all objective samples made by one recorded line search.
 
@@ -171,6 +175,7 @@ def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotRes
     return PlotResult(figure=figure, axes=(axis,))
 
 
+@_close_new_figures_on_error
 def plot_point_optimization_results(
     result: OptimizationResult,
     *,
@@ -185,7 +190,7 @@ def plot_point_optimization_results(
     contour_use_design_space_limits: bool = True,
     use_design_space_as_axis_limits: bool = True,
     line_type: HistoryRenderer = "line",
-    subplot_structure: Literal["horizontal", "vertical", "separate"] = "horizontal",
+    subplot_structure: Literal["horizontal", "vertical", "grid", "separate"] = "horizontal",
     gradient_arrow_scale: float = 0.25,
     make_individual_design_variable_plots: bool = False,
     make_normalized_design_variable_plots: bool = False,
@@ -221,8 +226,9 @@ def plot_point_optimization_results(
         Use problem bounds instead of observed data to set axis limits.
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
-    subplot_structure : Literal['horizontal', 'vertical', 'separate']
-        Arrange panels in a row, in a column, or on separate figures.
+    subplot_structure : Literal['horizontal', 'vertical', 'grid', 'separate']
+        Arrange panels in a row, column, or two-column grid. The legacy
+        "separate" spelling is an alias for "grid"; all panels share one figure.
     gradient_arrow_scale : float
         Nonnegative multiplier for gradient-history arrows on the contour.
     make_individual_design_variable_plots : bool
@@ -237,8 +243,7 @@ def plot_point_optimization_results(
     Returns
     -------
     PlotResult
-        Dashboard figure and all generated axes, or the primary figure/axes when
-        separate auxiliary figures are requested.
+        Dashboard figure and all generated data axes.
 
     """
 
@@ -247,7 +252,7 @@ def plot_point_optimization_results(
     names = _variable_names(dimension, design_variable_names)
     renderer = _history_renderer(line_type)
     normalized_structure = subplot_structure.casefold()
-    if normalized_structure not in {"horizontal", "vertical", "separate"}:
+    if normalized_structure not in {"horizontal", "vertical", "grid", "separate"}:
         raise ValueError("subplot_structure must be 'horizontal', 'vertical', or 'separate'.")
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
@@ -269,7 +274,7 @@ def plot_point_optimization_results(
     panel_count = len(panels)
     if normalized_structure == "vertical":
         rows, columns = panel_count, 1
-    elif normalized_structure == "separate":
+    elif normalized_structure in {"grid", "separate"}:
         columns = min(2, panel_count)
         rows = int(np.ceil(panel_count / columns))
     else:
@@ -291,6 +296,7 @@ def plot_point_optimization_results(
             1,
             resolution=contour_resolution,
             use_design_space_limits=contour_use_design_space_limits,
+            evaluate_objective=show_contour or show_surface,
         )
 
     for panel_index, (panel, variable) in enumerate(panels, start=1):
@@ -388,7 +394,11 @@ def plot_point_optimization_results(
                     )
             span = result.problem.bounds.width[:2]
             start = result.problem.bounds.lower[:2] + 0.1 * span
-            gradient = _objective_gradient(result, start)[:2]
+            gradient = (
+                _objective_gradient(result, start)[:2]
+                if show_contour and gradient_arrow_scale > 0.0
+                else np.zeros(2)
+            )
             norm = float(np.linalg.norm(gradient))
             direction = np.zeros(2) if norm == 0.0 else gradient / norm
             delta = gradient_arrow_scale * span * direction
@@ -446,6 +456,7 @@ def plot_point_optimization_results(
     )
 
 
+@_close_new_figures_on_error
 def plot_point_optimization_contour_2d(
     objective: Callable[[np.ndarray], object],
     bounds: object,
@@ -518,7 +529,7 @@ def plot_point_optimization_contour_2d(
         raise ValueError("objective must return one finite scalar per grid point.")
     created = plt.figure() if figure is None else figure
     existing_axes = tuple(axis for axis in created.axes if not isinstance(axis, Axes3D))
-    axis = existing_axes[-1] if existing_axes else created.add_subplot(111)
+    axis = existing_axes[0] if existing_axes else created.add_subplot(111)
     contour = axis.contour(
         x_grid,
         y_grid,
@@ -543,6 +554,7 @@ def plot_point_optimization_contour_2d(
     return _finalize_plot(PlotResult(created, (axis,)), plot_options, "objective_contour.png")
 
 
+@_close_new_figures_on_error
 def plot_point_multiobjective_optimization_results(
     result: MultiobjectiveOptimizationResult,
     *,

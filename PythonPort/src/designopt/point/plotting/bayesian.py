@@ -25,11 +25,13 @@ from designopt.point.results import (
 from .base import (
     PlotOptions,
     PlotResult,
+    _close_new_figures_on_error,
     _finalize_plot,
     _set_grid,
 )
 
 
+@_close_new_figures_on_error
 def plot_bayesian(
     result: BayesianOptimizationResult, *, plot_options: PlotOptions | None = None
 ) -> PlotResult:
@@ -137,6 +139,7 @@ def _bayesian_progress_frame(
     return figure, axis
 
 
+@_close_new_figures_on_error
 def plot_bayesian_progress_1d(
     result: BayesianOptimizationResult,
     *,
@@ -145,6 +148,8 @@ def plot_bayesian_progress_1d(
     close_figure_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
     include_legend: bool = True,
+    retain_figures: bool = True,
+    frame_stride: int = 1,
 ) -> tuple[PlotResult, ...]:
     """Plot the initial and per-iteration surrogates of a one-dimensional run.
 
@@ -166,16 +171,30 @@ def plot_bayesian_progress_1d(
         Whether to close each figure once it has been saved.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to :meth:`Figure.savefig`.
+    retain_figures : bool
+        Retain figures in the returned tuple. False saves and releases each figure.
+    frame_stride : int
+        Render every stride-th recorded iteration plus the final one.
     include_legend : bool
         Whether to add the legend entries of every frame.
 
     Returns
     -------
     tuple[PlotResult, ...]
-        Initial-data figure followed by one figure per recorded iteration.
+        Initial-data figure followed by selected iteration figures. Empty in
+        save-only mode (retain_figures=False). Expected improvement uses its
+        own labeled y-axis. frame_stride decimates iterations before plotting.
 
     """
 
+    if (
+        isinstance(frame_stride, bool)
+        or not isinstance(frame_stride, (int, np.integer))
+        or frame_stride < 1
+    ):
+        raise ValueError("frame_stride must be a positive integer.")
+    if not retain_figures and save_folder is None:
+        raise ValueError("save_folder is required when retain_figures is false.")
     if result.problem.bounds.dimension != 1:
         raise ValueError("Bayesian progress plotting requires one design variable.")
     if isinstance(number_evaluation_points, bool) or not isinstance(
@@ -223,8 +242,14 @@ def plot_bayesian_progress_1d(
         figure.savefig(folder / "InitialData.png", **keyword_save_options)
         if close_figure_after_saving:
             plt.close(figure)
-    plots.append(PlotResult(figure=figure, axes=(axis,)))
+    if retain_figures:
+        plots.append(PlotResult(figure=figure, axes=tuple(figure.axes)))
+    else:
+        plt.close(figure)
     for index, record in enumerate(iterations):
+        if index % frame_stride and index != len(iterations) - 1:
+            offset += record.evaluated_points.shape[0]
+            continue
         previous_model = result.initial_surrogate if index == 0 else iterations[index - 1].surrogate
         previous_best = result.initial_fun if index == 0 else iterations[index - 1].best_fun
         if not hasattr(previous_model, "predict"):
@@ -261,7 +286,9 @@ def plot_bayesian_progress_1d(
             markersize=20.0,
             label="Newly Evaluated Points",
         )
-        axis.plot(
+        acquisition_axis = axis.twinx()
+        acquisition_axis.set_ylabel("Expected improvement")
+        acquisition_axis.plot(
             grid[:, 0],
             improvement,
             "-",
@@ -276,6 +303,9 @@ def plot_bayesian_progress_1d(
             figure.savefig(folder / filename, **keyword_save_options)
             if close_figure_after_saving:
                 plt.close(figure)
-        plots.append(PlotResult(figure=figure, axes=(axis,)))
+        if retain_figures:
+            plots.append(PlotResult(figure=figure, axes=tuple(figure.axes)))
+        else:
+            plt.close(figure)
         offset += record.evaluated_points.shape[0]
     return tuple(plots)
