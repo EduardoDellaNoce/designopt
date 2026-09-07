@@ -46,19 +46,15 @@ class TestComputeBenchmarkStatistics:
         result = compute_benchmark_statistics("Ackley-10-RegularLimits", n_samples_high_d=64)
         assert result.design_samples.shape == (64, 10)
 
-    def test_percentage_good_matches_the_within_limits_mask(self) -> None:
-        result = compute_benchmark_statistics("Booth", n_levels_2d=20)
-        expected = 100.0 * float(np.mean(result.is_within_desired_limits))
-        assert result.percentage_good == pytest.approx(expected)
-
-    def test_per_output_statistics_match_numpy_directly(self) -> None:
-        result = compute_benchmark_statistics("Booth", n_levels_2d=20)
+    def test_four_corner_booth_statistics_have_analytic_values(self) -> None:
+        """The four corner objectives are 2594, 314, 234 and 1154."""
+        result = compute_benchmark_statistics("Booth", n_levels_2d=2)
         (stats,) = result.per_output
-        column = result.output_values[:, 0]
-        assert stats.mean == pytest.approx(float(np.mean(column)))
-        assert stats.median == pytest.approx(float(np.median(column)))
-        assert stats.minimum == pytest.approx(float(np.min(column)))
-        assert stats.maximum == pytest.approx(float(np.max(column)))
+        assert result.percentage_good == pytest.approx(0.0, abs=1e-10)
+        assert stats.mean == pytest.approx(1074.0)
+        assert stats.median == pytest.approx(734.0)
+        assert stats.minimum == pytest.approx(234.0)
+        assert stats.maximum == pytest.approx(2594.0)
 
     def test_is_deterministic_for_structured_benchmarks(self) -> None:
         first = compute_benchmark_statistics("Booth", n_levels_2d=10)

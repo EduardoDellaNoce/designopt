@@ -1,8 +1,19 @@
 # Python examples
 
-The examples use sample-major NumPy arrays and the public `designopt` family. They
-are ordinary Python modules, so each
-problem can be imported by tests or run directly.
+From the repository root, enter `PythonPort`, install the locked environment,
+and run a first example:
+
+```powershell
+cd PythonPort
+uv sync --locked --all-packages --group dev
+uv run python examples/point_optimization.py
+uv run python examples/tutorials/tutorial_01_system_mapping.py
+```
+
+The examples use sample-major NumPy arrays and public `designopt` APIs. Each
+module exposes callable functions as well as its documented script output.
+See [point solver capabilities](../docs/point-optimization.md) and
+[dependency setup](../README.md) for the numerical contracts and environment.
 
 - Analytical objectives used by optimizer and surrogate comparisons live in
   the library at `designopt.point.benchmarks`, including the
@@ -20,10 +31,10 @@ problem can be imported by tests or run directly.
   independently validates it against the noise-free system.
 - `engineering_applications.py` collects the deterministic bead-slide,
   2-D/5-D car-crash, ellipsoid, and hollow-sphere application models.
-- `point_optimization.py` compares local and population optimizers through the
+- `point_optimization.py` runs one local Rosenbrock optimization through the
   common `OptimizationResult` contract, then demonstrates retained
   pattern-search/SLSQP phases and a reproducible mixed-integer GA.
-- `product_family_design.py` runs the native assignment GA and continuous
+- `product_family_design.py` runs exhaustive discrete assignment search and continuous
   common-design optimization with reusable typed results.
 - `quadrotor_uav.py` evaluates the quadrotor sizing/performance model
   and its physical-feasibility responses.
@@ -43,3 +54,23 @@ problem can be imported by tests or run directly.
 
 Long parameter studies should write outputs below a user-selected directory;
 the library does not create result folders as an import side effect.
+
+`visualize_benchmark_functions.py` prints statistics when run directly. Import
+its plotting functions to create figures, then call `plot.figure.savefig(path)`
+or display them in an interactive Python session. X-Ray's blank initial
+solution bounds select the central half of each design range. The workbook's
+NaN energy/order requirement bounds disable those requirements; the example
+therefore demonstrates acceleration requirements.
+
+The quadrotor example reads five catalogue files, `motor_facets.csv`, `frame_facets.csv`,
+`esc_facets.csv`, `battery_facets.csv`, and `propeller_facets.csv`, from the
+`data/quadrotor_catalogues` folder beside it. Keep that folder when copying the example files.
+Pass `feasibility_data_folder` to use another compatible catalogue directory;
+call `refresh_component_catalogues()` after editing files at the same path.
+
+Compensation Monte Carlo runs construct fresh evaluator modes so cached solver
+history does not leak between independent repetitions. Surrogate comparisons
+use nested random prefixes and paired initial designs. A single seeded curve
+is an illustration, not evidence of general algorithm superiority; repeat
+across seeds and report uncertainty for a scientific comparison. Full script
+smoke tests run in temporary working directories in the dedicated examples lane.

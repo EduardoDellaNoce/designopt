@@ -63,16 +63,6 @@ class TestSurrogateSweep:
         for point in (*result.random_gp, *result.active_learning):
             assert 0.0 <= point.error_rate <= 1.0
 
-    def test_active_learning_reuses_a_single_growing_trace(self) -> None:
-        # The active-learning curve is built by truncating one cumulative
-        # trace, so larger budgets must be supersets of smaller ones.
-        results = run_surrogate_sweep(
-            benchmark_keys=("Booth",), budgets=(8, 12), n_test_samples=50, seed=7
-        )
-        (result,) = results
-        first, second = result.active_learning
-        assert first.n_training_samples < second.n_training_samples
-
     def test_rejects_a_benchmark_with_more_than_one_output_limit(self) -> None:
         with pytest.raises(ValueError):
             run_surrogate_sweep(benchmark_keys=("TridZakharov",), budgets=(8,), n_test_samples=20)

@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -28,11 +29,7 @@ TUTORIAL_SCRIPTS = sorted((EXAMPLES_ROOT / "tutorials").glob("tutorial_*.py"))
 # Every top-level example module runnable as a script (has a ``__main__``
 # block), discovered rather than hardcoded so a new example script is
 # automatically covered by this gate.
-EXAMPLE_SCRIPTS = sorted(
-    path
-    for path in EXAMPLES_ROOT.glob("*.py")
-    if '__name__ == "__main__"' in path.read_text(encoding="utf-8")
-)
+EXAMPLE_SCRIPTS = sorted(EXAMPLES_ROOT.glob("*.py"))
 
 
 def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
@@ -51,14 +48,15 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
 
     env = dict(os.environ)
     env["MPLBACKEND"] = "Agg"
-    return subprocess.run(
-        [sys.executable, str(path)],
-        cwd=REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
+    with TemporaryDirectory(prefix="designopt-example-") as working_directory:
+        return subprocess.run(
+            [sys.executable, str(path)],
+            cwd=working_directory,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
 
 
 def _assert_runs_cleanly(script: Path) -> None:

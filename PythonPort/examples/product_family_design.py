@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
+
 from designopt.sso.family import (
     AssignmentScheme,
     BoxExhaustiveResult,

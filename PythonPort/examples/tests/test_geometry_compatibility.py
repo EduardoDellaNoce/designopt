@@ -9,6 +9,8 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+from matplotlib.figure import Figure
+
 from designopt.core.geometry import (
     Box,
     Ellipsoid,
@@ -53,7 +55,6 @@ from designopt.core.plotting import (
     set_figure_size,
 )
 from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_response
-from matplotlib.figure import Figure
 
 
 class GeometryCompatibilityTests(unittest.TestCase):

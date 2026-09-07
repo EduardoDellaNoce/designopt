@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+
 from designopt.core import DesignEvaluation
 from designopt.core.geometry import Box
 from designopt.point.results import IterationRecord, LineSearchIteration

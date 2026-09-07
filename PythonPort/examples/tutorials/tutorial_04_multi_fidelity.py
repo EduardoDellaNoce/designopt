@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
+
 from designopt.sso import (
     DesignEvaluation,
     MappingEvaluator,
@@ -44,7 +45,7 @@ def run() -> DesignEvaluation:
             evaluation, performance_threshold=0.15
         ),
     )
-    return evaluator.evaluate(np.array([[0.0, 0.0], [0.95, 0.0], [2.0, 0.0]]))
+    return evaluator.evaluate(np.array([[0.0, 0.0], [1.02, 0.0], [2.0, 0.0]]))
 
 
 if __name__ == "__main__":

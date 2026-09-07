@@ -23,6 +23,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+
 from designopt.point.benchmarks import BENCHMARK_REGISTRY
 from designopt.surrogate.active_learning import (
     gaussian_misclassification_acquisition,
@@ -110,12 +111,14 @@ def _random_gp_curve(
     test_labels: np.ndarray,
     rng: np.random.Generator,
 ) -> tuple[ConvergencePoint, ...]:
-    """Fit an independent random training set at every requested budget."""
+    """Fit nested prefixes of one random design at the requested budgets."""
 
     points: list[ConvergencePoint] = []
+    all_x = rng.uniform(lower_bounds, upper_bounds, size=(max(budgets), lower_bounds.size))
+    all_y = np.asarray(function(all_x), dtype=np.float64)
     for budget in budgets:
-        x = rng.uniform(lower_bounds, upper_bounds, size=(budget, lower_bounds.size))
-        y = np.asarray(function(x), dtype=np.float64)
+        x = all_x[:budget]
+        y = all_y[:budget]
         if y.ndim == 1:
             y = y[:, None]
         model = GaussianProcessSurrogate().fit(x, y)
@@ -192,6 +195,21 @@ def run_surrogate_sweep(
         One result per requested benchmark, in the given order.
     """
 
+    if (
+        isinstance(n_test_samples, bool)
+        or not isinstance(n_test_samples, (int, np.integer))
+        or n_test_samples < 1
+    ):
+        raise ValueError("n_test_samples must be a positive integer.")
+    if (
+        not budgets
+        or any(
+            isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1
+            for value in budgets
+        )
+        or len(set(budgets)) != len(budgets)
+    ):
+        raise ValueError("budgets must be nonempty distinct positive integers.")
     ordered_budgets = tuple(sorted(budgets))
     results: list[BenchmarkSurrogateResult] = []
     for key in benchmark_keys:
@@ -232,7 +250,7 @@ def run_surrogate_sweep(
             budgets=ordered_budgets,
             test_points=test_points,
             test_labels=test_labels,
-            rng=np.random.default_rng(seed + 2),
+            rng=np.random.default_rng(seed + 1),
         )
         results.append(
             BenchmarkSurrogateResult(key, entry.display_name, random_curve, active_curve)

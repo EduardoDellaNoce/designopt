@@ -27,8 +27,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
 from engineering_applications import car_crash_5d
+
+from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
 
 WORKBOOK = Path(__file__).parent / "data" / "XRayInputCarCrash.xlsx"
 
@@ -100,9 +101,9 @@ def run(
     domain, session = parse_xray_workbook(WORKBOOK, evaluator=_car_crash_5d_evaluator)
 
     if save_directory is None and not show:
-        session.evaluate_projections(rng=generator)
         if optimize:
             session.optimize(rng=generator)
+        session.evaluate_projections(rng=generator)
         return XRaySessionResult(domain, session)
 
     from designopt.xray import create_xray_gui

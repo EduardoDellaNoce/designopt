@@ -14,6 +14,9 @@ from __future__ import annotations
 from typing import Literal
 
 import numpy as np
+from numpy.random import default_rng
+from numpy.typing import NDArray
+
 from designopt.point.benchmarks import rosenbrock
 from designopt.point.local import quasi_newton
 from designopt.point.options import (
@@ -26,8 +29,6 @@ from designopt.point.workflows import (
     optimization_genetic_algorithm_wrapper,
     optimization_pattern_search_local_wrapper,
 )
-from numpy.random import default_rng
-from numpy.typing import NDArray
 
 type ProblemFamily = Literal[
     "rosenbrock",
@@ -124,6 +125,15 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     ``x[1] <= 2``.
     """
 
+    if family not in {
+        "rosenbrock",
+        "rosenbrock_constrained",
+        "himmelblau",
+        "himmelblau_constrained",
+        "paraboloid_2d",
+        "paraboloid_4d",
+    }:
+        raise ValueError("family must name a supported objective family.")
     if family.startswith("rosenbrock"):
         constraints = (
             NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.5)

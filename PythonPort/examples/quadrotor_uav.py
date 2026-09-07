@@ -19,8 +19,9 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from designopt.core.geometry import is_in_convex_hull_with_facet_normal
 from numpy.typing import NDArray
+
+from designopt.core.geometry import is_in_convex_hull_with_facet_normal
 
 type FloatArray = NDArray[np.float64]
 type ComponentName = Literal["motor", "frame", "esc", "battery", "propeller"]
@@ -384,7 +385,11 @@ def drone_individual_design_model(
     battery.
     """
 
-    if isinstance(number_units, bool) or number_units < 1:
+    if (
+        isinstance(number_units, bool)
+        or not isinstance(number_units, (int, np.integer))
+        or number_units < 1
+    ):
         raise ValueError("number_units must be a positive integer")
     if not np.isfinite(economies_of_scale_factor):
         raise ValueError("economies_of_scale_factor must be finite")
@@ -445,6 +450,15 @@ def _default_data_folder() -> Path:
     """Return the catalogue snapshot folder ``data/quadrotor_catalogues`` beside this module."""
 
     return Path(__file__).resolve().parent / "data" / "quadrotor_catalogues"
+
+
+def refresh_component_catalogues() -> None:
+    """Invalidate cached hulls after editing catalogue files at the same path.
+
+    The next model evaluation reloads the requested component data from disk.
+    Existing returned numerical records retain their independently owned values.
+    """
+    _load_hull.cache_clear()
 
 
 @lru_cache(maxsize=10)

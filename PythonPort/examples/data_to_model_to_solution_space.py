@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import NDArray
+
 from designopt.core.geometry import Box
 from designopt.point import MappedOptimizationResult, optimize_performance_score
 from designopt.sso import (
@@ -22,7 +24,6 @@ from designopt.sso import (
     optimize_box,
 )
 from designopt.surrogate import CrossValidationResult, LinearSurrogate, cross_validate
-from numpy.typing import NDArray
 
 FloatArray = NDArray[np.float64]
 
@@ -118,7 +119,11 @@ def training_data(
         negative or non-finite.
     """
 
-    if isinstance(number_samples, bool) or number_samples < 4:
+    if (
+        isinstance(number_samples, bool)
+        or not isinstance(number_samples, (int, np.integer))
+        or number_samples < 4
+    ):
         raise ValueError("number_samples must be an integer of at least four")
     if not np.isfinite(noise_standard_deviation) or noise_standard_deviation < 0:
         raise ValueError("noise_standard_deviation must be nonnegative and finite")

@@ -15,11 +15,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.core.geometry import ellipse_2d
-from designopt.core.numdiff import signal_derivative
 from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import root
+
+from designopt.core.geometry import ellipse_2d
+from designopt.core.numdiff import signal_derivative
 
 type FloatArray = NDArray[np.float64]
 type Curve = Callable[[FloatArray], FloatArray]
@@ -180,7 +181,12 @@ def solve_brachistochrone(
     ``x = r(theta - sin(theta))`` and ``y = r(1 - cos(theta))``.
     """
 
-    if horizontal_distance <= 0.0 or vertical_distance <= 0.0:
+    if (
+        not np.isfinite(horizontal_distance)
+        or not np.isfinite(vertical_distance)
+        or horizontal_distance <= 0.0
+        or vertical_distance <= 0.0
+    ):
         raise ValueError("endpoint distances must be positive")
     if not np.isfinite(initial_angle) or not 0.0 < initial_angle < 2.0 * np.pi:
         raise ValueError("initial_angle must lie in (0, 2*pi)")

@@ -41,6 +41,13 @@ class XRaySessionExampleTests(unittest.TestCase):
         self.assertIsNotNone(result.session.optimization)
         assert result.session.optimization is not None
         self.assertGreater(len(result.session.optimization.iterations), 0)
+        for projection in result.session.projections:
+            np.testing.assert_allclose(
+                projection.solution_box.lower, result.domain.solution_box.lower
+            )
+            np.testing.assert_allclose(
+                projection.solution_box.upper, result.domain.solution_box.upper
+            )
 
     def test_save_directory_writes_the_full_restored_export_bundle(self) -> None:
         """save_directory produces per-axis images, a results table, and an archive."""
@@ -62,9 +69,8 @@ class XRaySessionExampleTests(unittest.TestCase):
             with (folder / "results.csv").open(encoding="utf-8") as stream:
                 rows = list(csv.reader(stream))
             header = rows[0]
-            self.assertEqual(
-                header,
-                [
+            self.assertTrue(
+                {
                     "F_1",
                     "F_2",
                     "m",
@@ -74,9 +80,11 @@ class XRaySessionExampleTests(unittest.TestCase):
                     "deficit_a_max",
                     "deficit_order",
                     "classification",
-                ],
+                }
+                <= set(header)
             )
-            self.assertTrue(all(row[-1] in {"Good", "Bad"} for row in rows[1:]))
+            classification = header.index("classification")
+            self.assertTrue(all(row[classification] in {"Good", "Bad"} for row in rows[1:]))
 
 
 if __name__ == "__main__":

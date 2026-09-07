@@ -191,7 +191,8 @@ and component decomposition.
 
 ## Getting started
 
-From the workspace root, run any tutorial directly:
+From the repository's `PythonPort` directory, after following
+[dependency setup](../../README.md), run any tutorial directly:
 
 ```shell
 uv run python examples/tutorials/tutorial_01_system_mapping.py

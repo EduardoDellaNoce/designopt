@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import cast
 
 import numpy as np
+
 from designopt.sso import (
     Box,
     CandidateRegion,
@@ -21,7 +22,7 @@ from designopt.sso import (
 
 
 def run() -> ComponentOptimizationResult:
-    """Find separate candidate regions for two coupled design variables.
+    """Find separate candidate regions for two separable design variables.
 
     The system reports ``x[0] ** 2`` and ``x[1] ** 2`` with upper limits one
     and 0.25. A :class:`ComponentLayout` assigns each design variable to its

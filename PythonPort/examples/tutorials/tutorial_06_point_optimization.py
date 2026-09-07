@@ -1,4 +1,4 @@
-"""Tutorial 06: optimize one design while retaining the complete trace.
+"""Tutorial 06: optimize one design while retaining iteration and line-search traces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
+
 from designopt.point.local import steepest_descent
 from designopt.point.options import LocalOptions
 from designopt.point.problem import Bounds, OptimizationProblem
@@ -24,7 +25,8 @@ def run() -> OptimizationResult:
     -------
     OptimizationResult
         Final design and objective, termination status, evaluation counts, and
-        the complete iteration/evaluation trace.
+        accepted iterations and line-search trials. Finite-difference probes count
+        toward evaluations but are not individually retained by this direct API.
     """
 
     def objective(points: np.ndarray) -> np.ndarray:

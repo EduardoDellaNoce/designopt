@@ -23,6 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+
 from designopt.core.geometry import Box
 from designopt.core.sampling import latin_hypercube_sample
 from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
@@ -170,6 +171,9 @@ def run_compensation_sweep(
         One result per requested benchmark, in the given order.
     """
 
+    for name, count in (("n_runs", n_runs), ("n_points_per_run", n_points_per_run)):
+        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
+            raise ValueError(f"{name} must be a positive integer.")
     results: list[CompensationBenchmarkResult] = []
     for key in benchmark_keys:
         entry = BENCHMARK_REGISTRY[key]
@@ -187,6 +191,7 @@ def run_compensation_sweep(
 
         counters = {name: [0, 0, 0] for name in modes}
         for run_index in range(n_runs):
+            modes = _compensation_evaluator_modes(base_evaluator, entry)
             rng = np.random.default_rng(seed + run_index)
             a_samples = latin_hypercube_sample(a_space_box, n_points_per_run, rng=rng)
             for name, evaluator in modes.items():

@@ -7,8 +7,9 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
-from designopt.core import CallableMapping
 from numpy.typing import NDArray
+
+from designopt.core import CallableMapping
 
 FloatArray = NDArray[np.float64]
 

@@ -20,9 +20,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (registers the 3D projection)
+
+from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 
 #: A short, fast-plotting selection covering 1D, 2D, and higher-dimensional
 #: benchmarks from the stored benchmark registry.

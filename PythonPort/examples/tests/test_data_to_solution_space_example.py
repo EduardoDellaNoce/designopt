@@ -31,7 +31,11 @@ class DataToSolutionSpaceExampleTests(unittest.TestCase):
         self.assertEqual(result.optimum.design.shape, (3,))
         self.assertEqual(result.solution_space.candidate_box.dimension, 3)
         self.assertTrue(np.isfinite(result.validation_purity))
-        self.assertGreaterEqual(result.validation_purity, 0.0)
+        # The affine noise-free system and small training noise should yield
+        # a useful region; allow sampling/model error rather than accept zero purity.
+        self.assertGreaterEqual(result.validation_purity, 0.9)
+        measures = example.noise_free_system(result.optimum.design.reshape(1, -1))
+        self.assertTrue(np.all((measures >= 0.70) & (measures <= 1.30)))
         self.assertLessEqual(result.validation_purity, 1.0)
 
 
