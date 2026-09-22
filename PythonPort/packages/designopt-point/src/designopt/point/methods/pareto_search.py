@@ -1,4 +1,31 @@
-"""Bounded nondominated population search for multiple objectives.
+"""Feasibility-aware evolutionary search for a nondominated archive.
+
+Rank the population by constraint feasibility, Pareto dominance, and crowding.
+Tournament selection, crossover, and Gaussian mutation produce offspring.
+Rank the combined parents and offspring to retain the next population, while
+a separate archive preserves feasible nondominated designs. Multiple objective
+columns are minimized directly; there is no scalarization in this method.
+
+ParetoIteration stores the population after selection, its objective matrix
+(n_population, n_objectives), violations, and the updated archive. Archive
+stagnation controls convergence. A nonempty feasible archive can also yield
+success at the iteration budget; success does not certify a complete front.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designopt.point import OptimizationProblem, pareto_search, ParetoSearchOptions
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: np.column_stack((points[:, 0]**2, (points[:, 0]-1)**2)),
+...     initial_design=[[0.0], [0.5], [1.0]], lower=[0.0], upper=[1.0],
+... )
+>>> result = pareto_search(problem, options=ParetoSearchOptions(
+...     population_size=4, max_iterations=2, generator=np.random.default_rng(7),
+... ))
+>>> from designopt.point import nondominated_mask
+>>> bool(np.all(nondominated_mask(result.pareto_objectives)))
+True
+>>> archive_after_first_generation = result.history[0].pareto_designs
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -6,19 +33,205 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from typing import Protocol
+
 import numpy as np
 from numpy.random import Generator, default_rng
 from scipy.spatial import cKDTree
 
-from designopt.point.options import ParetoSearchOptions
-from designopt.point.problem import ConstraintValues, FloatArray, OptimizationProblem
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point.options import _validate_integer
+from designopt.point.problem import (
+    BoolArray,
+    ConstraintValues,
+    FloatArray,
+    OptimizationProblem,
+)
 from designopt.point.results import (
     EvaluationCounts,
-    MultiobjectiveOptimizationResult,
+    OptimizationResult,
     OptimizationStatus,
-    ParetoIteration,
     _retain_history,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ParetoSearchOptions(ImmutableArrayRecord):
+    """Bounded nondominated population-search controls.
+
+    Attributes
+    ----------
+    history_stride : int
+        Retain first/latest and every stride-th iteration; defaults to the full trace.
+    archive_size_limit : int | None
+        Optional maximum representative nondominated archive size, selected
+        by crowding distance. None retains every nondominated point.
+    max_iterations : int
+        Maximum number of algorithm iterations.
+    population_size : int
+        Number of candidate solutions maintained in the population.
+    offspring_size : int | None
+        Number of offspring generated per iteration, or ``None`` to match
+        ``population_size``.
+    crossover_rate : float
+        Probability that a pair of parents produces offspring by crossover
+        rather than being copied through unchanged.
+    mutation_rate : float
+        Per-coordinate probability of random mutation applied to offspring.
+    mutation_scale : float
+        Standard deviation (relative to the search-space extent) used when
+        drawing mutation perturbations.
+    max_stall_iterations : int
+        Number of consecutive iterations without front improvement allowed
+        before the search stops.
+    front_tolerance : float
+        Minimum improvement in the nondominated front considered significant
+        for the stall count.
+    generator : Generator | None
+        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
+    stop_callback : ParetoStopCallback | None
+        Optional user callback invoked each iteration to request early termination.
+    """
+
+    history_stride: int = 1
+    archive_size_limit: int | None = None
+    max_iterations: int = 100
+    population_size: int = 100
+    offspring_size: int | None = None
+    crossover_rate: float = 0.8
+    mutation_rate: float = 0.2
+    mutation_scale: float = 0.1
+    max_stall_iterations: int = 10
+    front_tolerance: float = 1e-6
+    generator: Generator | None = None
+    stop_callback: ParetoStopCallback | None = None
+
+    def __post_init__(self) -> None:
+        _validate_integer(self.history_stride, "history_stride", 1)
+        if self.archive_size_limit is not None:
+            _validate_integer(self.archive_size_limit, "archive_size_limit", 1)
+        _validate_integer(self.max_iterations, "max_iterations", 0)
+        _validate_integer(self.population_size, "population_size", 2)
+        if self.offspring_size is not None:
+            _validate_integer(self.offspring_size, "offspring_size", 1)
+        _validate_integer(self.max_stall_iterations, "max_stall_iterations", 1)
+        for name in ("crossover_rate", "mutation_rate"):
+            value = getattr(self, name)
+            if not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must lie in [0, 1].")
+        if self.mutation_scale < 0.0 or not np.isfinite(self.mutation_scale):
+            raise ValueError("mutation_scale must be finite and nonnegative.")
+        if self.front_tolerance < 0.0 or not np.isfinite(self.front_tolerance):
+            raise ValueError("front_tolerance must be finite and nonnegative.")
+        if self.generator is not None and not isinstance(self.generator, Generator):
+            raise TypeError("generator must be a numpy.random.Generator when supplied.")
+        if self.stop_callback is not None and not callable(self.stop_callback):
+            raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ParetoIteration(ImmutableArrayRecord):
+    """One multiobjective population and its current nondominated archive.
+
+    Attributes
+    ----------
+    iteration : int
+        Iteration recorded for this iteration.
+    population : FloatArray
+        Designs after environmental selection, shape (n_population, n_variables).
+    population_objectives : FloatArray
+        Raw minimized objective columns for the selected population.
+    population_violations : FloatArray
+        Constraint-violation measure for each selected individual.
+    nondominated : BoolArray
+        Mask of feasible nondominated members of the selected population.
+    pareto_designs : FloatArray
+        Feasible nondominated archive after incorporating this generation.
+    pareto_objectives : FloatArray
+        Objective matrix aligned with pareto_designs, shape (n_archive, n_objectives).
+    """
+
+    iteration: int
+    population: FloatArray
+    population_objectives: FloatArray
+    population_violations: FloatArray
+    nondominated: BoolArray
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+
+
+class ParetoStopCallback(Protocol):
+    """Early-stop callback for a retained Pareto-search generation."""
+
+    def __call__(self, iteration: ParetoIteration, /) -> bool:
+        """Return true to stop after retaining the supplied generation."""
+
+        ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
+    """Nondominated feasible archive returned by a multiobjective solver.
+
+    Attributes
+    ----------
+    problem : OptimizationProblem
+        Stored problem.
+    pareto_designs : FloatArray
+        Stored pareto designs.
+    pareto_objectives : FloatArray
+        Stored pareto objectives.
+    status : OptimizationStatus
+        Termination status reported by the algorithm.
+    success : bool
+        Whether the algorithm satisfied its success criterion.
+    message : str
+        Human-readable termination explanation.
+    n_iterations : int
+        Stored n iterations.
+    counts : EvaluationCounts
+        Objective and constraint evaluation counters.
+    final_population : FloatArray
+        Stored final population.
+    final_population_objectives : FloatArray
+        Stored final population objectives.
+    final_population_constraints : ConstraintValues
+        Stored final population constraints.
+    initial_feasible_design : FloatArray
+        Stored initial feasible design.
+    history : tuple[ParetoIteration, ...]
+        Ordered iteration or evaluation records.
+    objective_log : object | None
+        Stored objective log.
+    constraint_log : object | None
+        Stored constraint log.
+    constraint_violation_feasible : float | None
+        Stored constraint violation feasible.
+    feasibility_result : OptimizationResult | None
+        Stored feasibility result.
+    """
+
+    problem: OptimizationProblem
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+    status: OptimizationStatus
+    success: bool
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    final_population: FloatArray
+    final_population_objectives: FloatArray
+    final_population_constraints: ConstraintValues
+    initial_feasible_design: FloatArray = field(
+        default_factory=lambda: np.empty((0, 0), dtype=np.float64)
+    )
+    history: tuple[ParetoIteration, ...] = field(default_factory=tuple)
+    objective_log: object | None = None
+    constraint_log: object | None = None
+    constraint_violation_feasible: float | None = None
+    feasibility_result: OptimizationResult | None = None
 
 
 def pareto_search(

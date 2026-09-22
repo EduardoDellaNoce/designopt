@@ -17,13 +17,14 @@ import numpy as np
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.quiver import Quiver
 
-from designopt.point.bayesian import bayesian_optimization
-from designopt.point.options import (
-    BayesianOptions,
+from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
+from designopt.point.methods.differential_evolution import (
+    DifferentialEvolutionIteration,
     DifferentialEvolutionOptions,
-    GeneticAlgorithmOptions,
-    ParticleSwarmOptions,
+    differential_evolution,
 )
+from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designopt.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
 from designopt.point.plotting import (
     AnimationController,
     PlotOptions,
@@ -35,13 +36,8 @@ from designopt.point.plotting import (
     plot_particle_swarm_progress,
     plot_population_progress,
 )
-from designopt.point.population import (
-    differential_evolution,
-    genetic_algorithm,
-    particle_swarm,
-)
 from designopt.point.problem import OptimizationProblem
-from designopt.point.results import DifferentialEvolutionIteration, PopulationOptimizationResult
+from designopt.point.results import PopulationOptimizationResult
 
 
 def _quadratic_problem(dimension: int) -> OptimizationProblem:
@@ -207,8 +203,8 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         recombination_mask[0] = False
         record = DifferentialEvolutionIteration(
             iteration=template.iteration,
-            best_x=template.best_x,
-            best_fun=template.best_fun,
+            point=template.point,
+            objective_value=template.objective_value,
             population=template.population,
             population_objectives=template.population_objectives,
             donor_indices=template.donor_indices,
@@ -407,7 +403,7 @@ class ParticleSwarmStageTest(unittest.TestCase):
         )
         np.testing.assert_allclose(
             _scatter_by_id(plotted.axes[0], "global_best_position").get_offsets(),
-            np.asarray(previous.best_x).reshape(1, -1),
+            np.asarray(previous.point).reshape(1, -1),
         )
         np.testing.assert_allclose(
             _scatter_by_id(plotted.axes[0], "current_population").get_offsets(),
@@ -471,7 +467,7 @@ class ParticleSwarmStageTest(unittest.TestCase):
         )
         np.testing.assert_allclose(
             _scatter_by_id(axis, "global_best_position").get_offsets(),
-            np.asarray(result.initial_x).reshape(1, -1),
+            np.asarray(result.initial_point).reshape(1, -1),
         )
         np.testing.assert_allclose(
             _face_color(_scatter_by_id(axis, "individual_best_position")),

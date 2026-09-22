@@ -19,7 +19,7 @@ from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import ConvexPolytope, Ellipsoid
 from designopt.core.io.workbooks import WorkbookModelData
 from designopt.core.regions import DesignSpaceGridData
-from designopt.point.bayesian import GaussianProcess, GaussianProcessPrediction
+from designopt.point.methods.bayesian_optimization import GaussianProcess, GaussianProcessPrediction
 from designopt.point.problem import (
     Bounds,
     ConstraintValues,

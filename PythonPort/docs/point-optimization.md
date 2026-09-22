@@ -140,13 +140,13 @@ stencils use one-sided differences at endpoints and skip fixed coordinates.
 | SciPy differential evolution | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations |
 
 `status` describes why a run stopped; `success` uses the solver's documented
-criterion. A finite `x` alone is not a convergence certificate. Local/population
+criterion. A finite `point` alone is not a convergence certificate. Local/population
 convergence requires their objective criterion and final feasibility, while
 sampling can return a usable feasible sample when its budget is exhausted.
 `MAX_ITERATIONS`/`MAX_EVALUATIONS` indicate budgets, `STOPPED` a requested stop,
 `INFEASIBLE` an unsuccessful feasibility outcome, and `NUMERICAL_ERROR` a failed
 numerical operation. Inspect constraint residuals and bounds for application
-acceptance; penalized `fun` is a merit, not necessarily the physical objective.
+acceptance; penalized `objective_value` is a merit, not necessarily the physical objective.
 
 Explicit `SamplingOptions.points` retains its historical evaluation-sweep
 contract: continuous points are not clipped, and the provided rows override
@@ -167,7 +167,7 @@ Public point exports are loaded on first use, so importing numerical submodules
 does not eagerly import Matplotlib. Contours are new objective evaluations, not
 recorded optimization work. Disable backgrounds for expensive or side-effectful
 models; reduce contour resolution for exploratory plots. For dimensions above
-two, unplotted coordinates are held at `initial_x`. A two-coordinate view of a
+two, unplotted coordinates are held at `initial_point`. A two-coordinate view of a
 higher-dimensional Pareto archive need not be a two-objective Pareto front.
 
 `subplot_structure="grid"` means a two-column dashboard; historical `"separate"`

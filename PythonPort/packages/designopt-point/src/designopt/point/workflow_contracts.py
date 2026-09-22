@@ -11,22 +11,23 @@ from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
 from designopt.core.arrays import ImmutableArrayRecord
-from designopt.point.options import (
-    BayesianOptions,
-    DifferentialEvolutionOptions,
-    GeneticAlgorithmOptions,
-    LocalOptions,
-    MmaOptions,
-    ModifiedNewtonOptions,
+from designopt.point.methods.bayesian_optimization import BayesianOptions
+from designopt.point.methods.differential_evolution import DifferentialEvolutionOptions
+from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions
+from designopt.point.methods.method_of_moving_asymptotes import MmaOptions
+from designopt.point.methods.modified_newton import ModifiedNewtonOptions
+from designopt.point.methods.pareto_search import (
+    MultiobjectiveOptimizationResult,
     ParetoSearchOptions,
-    ParticleSwarmOptions,
-    PatternSearchOptions,
-    SamplingOptions,
-    SlpOptions,
-    SqpOptions,
 )
+from designopt.point.methods.particle_swarm import ParticleSwarmOptions
+from designopt.point.methods.pattern_search import PatternSearchOptions
+from designopt.point.methods.sampling_optimization import SamplingOptions
+from designopt.point.methods.sequential_linear_programming import SlpOptions
+from designopt.point.methods.sequential_quadratic_programming import SqpOptions
+from designopt.point.options import LocalOptions
 from designopt.point.problem import FloatArray
-from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
+from designopt.point.results import OptimizationResult
 
 type SolverOptions = (
     LocalOptions

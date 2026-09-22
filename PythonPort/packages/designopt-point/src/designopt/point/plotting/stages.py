@@ -24,13 +24,10 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
-from designopt.point.results import (
-    DifferentialEvolutionIteration,
-    GeneticIteration,
-    ParticleSwarmIteration,
-    PopulationIteration,
-    PopulationOptimizationResult,
-)
+from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
+from designopt.point.methods.genetic_algorithm import GeneticIteration
+from designopt.point.methods.particle_swarm import ParticleSwarmIteration
+from designopt.point.results import PopulationIteration, PopulationOptimizationResult
 
 from .animation import plot_create_gif_video_slider
 from .base import (
@@ -750,12 +747,12 @@ def _particle_swarm_stage_update(
         if frame == 0:
             current = result.initial_population
             personal_best = result.initial_population
-            global_best = np.asarray(result.initial_x, dtype=np.float64).reshape(1, -1)
+            global_best = np.asarray(result.initial_point, dtype=np.float64).reshape(1, -1)
         else:
             previous = frames[frame - 1]
             current = previous.population
             personal_best = previous.personal_best
-            global_best = np.asarray(previous.best_x, dtype=np.float64).reshape(1, -1)
+            global_best = np.asarray(previous.point, dtype=np.float64).reshape(1, -1)
         following = np.asarray(record.population, dtype=np.float64)
         velocities = np.asarray(record.velocities, dtype=np.float64)
         updated: list[Artist] = []

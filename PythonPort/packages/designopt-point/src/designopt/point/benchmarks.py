@@ -46,8 +46,8 @@ def sphere(points: FloatArray) -> FloatArray:
         Sum of squared coordinates for each sample.
     """
 
-    x = _samples(points)
-    return np.sum(x**2, axis=1)
+    samples = _samples(points)
+    return np.sum(samples**2, axis=1)
 
 
 def rosenbrock(points: FloatArray) -> FloatArray:
@@ -64,10 +64,12 @@ def rosenbrock(points: FloatArray) -> FloatArray:
         Rosenbrock objective for every row.
     """
 
-    x = _samples(points)
-    if x.shape[1] < 2:
+    samples = _samples(points)
+    if samples.shape[1] < 2:
         raise ValueError("rosenbrock requires at least two dimensions")
-    return np.sum(100 * (x[:, :-1] ** 2 - x[:, 1:]) ** 2 + (x[:, :-1] - 1) ** 2, axis=1)
+    return np.sum(
+        100 * (samples[:, :-1] ** 2 - samples[:, 1:]) ** 2 + (samples[:, :-1] - 1) ** 2, axis=1
+    )
 
 
 def rastrigin(points: FloatArray) -> FloatArray:
@@ -84,8 +86,8 @@ def rastrigin(points: FloatArray) -> FloatArray:
         Rastrigin objective for every row.
     """
 
-    x = _samples(points)
-    return np.sum(x**2 - 10 * np.cos(2 * np.pi * x) + 10, axis=1)
+    samples = _samples(points)
+    return np.sum(samples**2 - 10 * np.cos(2 * np.pi * samples) + 10, axis=1)
 
 
 def ackley(points: FloatArray) -> FloatArray:
@@ -102,10 +104,10 @@ def ackley(points: FloatArray) -> FloatArray:
         Ackley objective for every row.
     """
 
-    x = _samples(points)
+    samples = _samples(points)
     return (
-        -20 * np.exp(-0.2 * np.sqrt(np.mean(x**2, axis=1)))
-        - np.exp(np.mean(np.cos(2 * np.pi * x), axis=1))
+        -20 * np.exp(-0.2 * np.sqrt(np.mean(samples**2, axis=1)))
+        - np.exp(np.mean(np.cos(2 * np.pi * samples), axis=1))
         + 20
         + np.e
     )
@@ -125,9 +127,11 @@ def griewank(points: FloatArray) -> FloatArray:
         Griewank objective for every row.
     """
 
-    x = _samples(points)
-    indices = np.arange(1, x.shape[1] + 1)
-    return 1 + np.sum(x**2, axis=1) / 4000 - np.prod(np.cos(x / np.sqrt(indices)), axis=1)
+    samples = _samples(points)
+    indices = np.arange(1, samples.shape[1] + 1)
+    return (
+        1 + np.sum(samples**2, axis=1) / 4000 - np.prod(np.cos(samples / np.sqrt(indices)), axis=1)
+    )
 
 
 def schwefel(points: FloatArray) -> FloatArray:
@@ -144,8 +148,8 @@ def schwefel(points: FloatArray) -> FloatArray:
         Schwefel objective for every row.
     """
 
-    x = _samples(points)
-    return 418.9829 * x.shape[1] - np.sum(x * np.sin(np.sqrt(np.abs(x))), axis=1)
+    samples = _samples(points)
+    return 418.9829 * samples.shape[1] - np.sum(samples * np.sin(np.sqrt(np.abs(samples))), axis=1)
 
 
 def levy(points: FloatArray) -> FloatArray:
@@ -162,8 +166,8 @@ def levy(points: FloatArray) -> FloatArray:
         Levy objective for every row.
     """
 
-    x = _samples(points)
-    w = 1 + (x - 1) / 4
+    samples = _samples(points)
+    w = 1 + (samples - 1) / 4
     return (
         np.sin(np.pi * w[:, 0]) ** 2
         + np.sum((w[:, :-1] - 1) ** 2 * (1 + 10 * np.sin(np.pi * w[:, :-1] + 1) ** 2), axis=1)
@@ -187,9 +191,11 @@ def michalewicz(points: FloatArray, *, steepness: float = 10.0) -> FloatArray:
         Michalewicz objective for every row.
     """
 
-    x = _samples(points)
-    indices = np.arange(1, x.shape[1] + 1)
-    return -np.sum(np.sin(x) * np.sin(indices * x**2 / np.pi) ** (2 * steepness), axis=1)
+    samples = _samples(points)
+    indices = np.arange(1, samples.shape[1] + 1)
+    return -np.sum(
+        np.sin(samples) * np.sin(indices * samples**2 / np.pi) ** (2 * steepness), axis=1
+    )
 
 
 def styblinski_tang(points: FloatArray) -> FloatArray:
@@ -206,8 +212,8 @@ def styblinski_tang(points: FloatArray) -> FloatArray:
         Styblinski--Tang objective for every row.
     """
 
-    x = _samples(points)
-    return 0.5 * np.sum(x**4 - 16 * x**2 + 5 * x, axis=1)
+    samples = _samples(points)
+    return 0.5 * np.sum(samples**4 - 16 * samples**2 + 5 * samples, axis=1)
 
 
 def sum_squares(points: FloatArray) -> FloatArray:
@@ -224,8 +230,8 @@ def sum_squares(points: FloatArray) -> FloatArray:
         Weighted squared-coordinate sum for every row.
     """
 
-    x = _samples(points)
-    return np.sum(np.arange(1, x.shape[1] + 1) * x**2, axis=1)
+    samples = _samples(points)
+    return np.sum(np.arange(1, samples.shape[1] + 1) * samples**2, axis=1)
 
 
 def sum_of_different_powers(points: FloatArray) -> FloatArray:
@@ -242,8 +248,8 @@ def sum_of_different_powers(points: FloatArray) -> FloatArray:
         Dimension-dependent absolute-power sum for every row.
     """
 
-    x = _samples(points)
-    return np.sum(np.abs(x) ** np.arange(2, x.shape[1] + 2), axis=1)
+    samples = _samples(points)
+    return np.sum(np.abs(samples) ** np.arange(2, samples.shape[1] + 2), axis=1)
 
 
 def rotated_hyper_ellipsoid(points: FloatArray) -> FloatArray:
@@ -260,8 +266,8 @@ def rotated_hyper_ellipsoid(points: FloatArray) -> FloatArray:
         Sum of cumulative squared-coordinate sums for every row.
     """
 
-    x = _samples(points)
-    return np.sum(np.arange(x.shape[1], 0, -1) * x**2, axis=1)
+    samples = _samples(points)
+    return np.sum(np.arange(samples.shape[1], 0, -1) * samples**2, axis=1)
 
 
 def dixon_price(points: FloatArray) -> FloatArray:
@@ -278,9 +284,11 @@ def dixon_price(points: FloatArray) -> FloatArray:
         Dixon--Price objective for every row.
     """
 
-    x = _samples(points)
-    indices = np.arange(2, x.shape[1] + 1)
-    return (x[:, 0] - 1) ** 2 + np.sum(indices * (2 * x[:, 1:] ** 2 - x[:, :-1]) ** 2, axis=1)
+    samples = _samples(points)
+    indices = np.arange(2, samples.shape[1] + 1)
+    return (samples[:, 0] - 1) ** 2 + np.sum(
+        indices * (2 * samples[:, 1:] ** 2 - samples[:, :-1]) ** 2, axis=1
+    )
 
 
 def zakharov(points: FloatArray) -> FloatArray:
@@ -297,9 +305,9 @@ def zakharov(points: FloatArray) -> FloatArray:
         Zakharov objective for every row.
     """
 
-    x = _samples(points)
-    weighted = np.sum(0.5 * np.arange(1, x.shape[1] + 1) * x, axis=1)
-    return np.sum(x**2, axis=1) + weighted**2 + weighted**4
+    samples = _samples(points)
+    weighted = np.sum(0.5 * np.arange(1, samples.shape[1] + 1) * samples, axis=1)
+    return np.sum(samples**2, axis=1) + weighted**2 + weighted**4
 
 
 def trid(points: FloatArray) -> FloatArray:
@@ -316,8 +324,8 @@ def trid(points: FloatArray) -> FloatArray:
         Trid objective for every row.
     """
 
-    x = _samples(points)
-    return np.sum((x - 1) ** 2, axis=1) - np.sum(x[:, 1:] * x[:, :-1], axis=1)
+    samples = _samples(points)
+    return np.sum((samples - 1) ** 2, axis=1) - np.sum(samples[:, 1:] * samples[:, :-1], axis=1)
 
 
 def powell(points: FloatArray) -> FloatArray:
@@ -334,10 +342,10 @@ def powell(points: FloatArray) -> FloatArray:
         Powell objective for every row.
     """
 
-    x = _samples(points)
-    if x.shape[1] % 4:
+    samples = _samples(points)
+    if samples.shape[1] % 4:
         raise ValueError("powell requires a dimension divisible by four")
-    x1, x2, x3, x4 = x[:, 0::4], x[:, 1::4], x[:, 2::4], x[:, 3::4]
+    x1, x2, x3, x4 = samples[:, 0::4], samples[:, 1::4], samples[:, 2::4], samples[:, 3::4]
     return np.sum(
         (x1 + 10 * x2) ** 2 + 5 * (x3 - x4) ** 2 + (x2 - 2 * x3) ** 4 + 10 * (x1 - x4) ** 4,
         axis=1,
@@ -358,8 +366,8 @@ def beale(points: FloatArray) -> FloatArray:
         Beale objective values.
     """
 
-    x = _samples(points, 2)
-    x1, x2 = x.T
+    samples = _samples(points, 2)
+    x1, x2 = samples.T
     return (
         (1.5 - x1 + x1 * x2) ** 2 + (2.25 - x1 + x1 * x2**2) ** 2 + (2.625 - x1 + x1 * x2**3) ** 2
     )
@@ -762,8 +770,8 @@ def forrester_2008(points: FloatArray) -> FloatArray:
         Forrester objective values.
     """
 
-    x = _samples(points, 1)[:, 0]
-    return (6 * x - 2) ** 2 * np.sin(12 * x - 4)
+    samples = _samples(points, 1)[:, 0]
+    return (6 * samples - 2) ** 2 * np.sin(12 * samples - 4)
 
 
 def gramacy_lee_2012(points: FloatArray) -> FloatArray:
@@ -781,8 +789,8 @@ def gramacy_lee_2012(points: FloatArray) -> FloatArray:
         Gramacy--Lee objective values.
     """
 
-    x = _samples(points, 1)[:, 0]
-    return 5 * np.pi * np.sinc(10 * x) + (x - 1) ** 4
+    samples = _samples(points, 1)[:, 0]
+    return 5 * np.pi * np.sinc(10 * samples) + (samples - 1) ** 4
 
 
 def colville(points: FloatArray) -> FloatArray:
@@ -824,11 +832,11 @@ def dejong5(points: FloatArray) -> FloatArray:
         De Jong N.5 objective values.
     """
 
-    x = _samples(points, 2)
+    samples = _samples(points, 2)
     coordinates = np.array([-32.0, -16.0, 0.0, 16.0, 32.0])
     centers = np.column_stack((np.tile(coordinates, 5), np.repeat(coordinates, 5)))
     squared_distance_power = np.sum(
-        (x[:, None, :] - centers[None, :, :]) ** 6,
+        (samples[:, None, :] - centers[None, :, :]) ** 6,
         axis=2,
     )
     indices = np.arange(1.0, 26.0)
@@ -862,7 +870,7 @@ def hartman3(points: FloatArray) -> FloatArray:
         Hartman-3 objective values.
     """
 
-    x = _samples(points, 3)
+    samples = _samples(points, 3)
     weights = np.array([[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 36.0]])
     centers = np.array(
         [
@@ -872,7 +880,7 @@ def hartman3(points: FloatArray) -> FloatArray:
             [0.0381, 0.5743, 0.8828],
         ]
     )
-    return -_hartman_terms(x, weights, centers, np.array([1.0, 1.2, 3.0, 3.2]))
+    return -_hartman_terms(samples, weights, centers, np.array([1.0, 1.2, 3.0, 3.2]))
 
 
 _HARTMAN_SIX_WEIGHTS = np.array(
@@ -908,11 +916,11 @@ def hartman4(points: FloatArray) -> FloatArray:
         Normalized Hartman-4 objective values.
     """
 
-    x = _samples(points, 4)
+    samples = _samples(points, 4)
     centers = _HARTMAN_SIX_CENTERS[:, :4].copy()
     centers[1, 1] = 0.4135
     terms = _hartman_terms(
-        x,
+        samples,
         _HARTMAN_SIX_WEIGHTS[:, :4],
         centers,
         _HARTMAN_COEFFICIENTS,
@@ -934,9 +942,9 @@ def hartman6(points: FloatArray) -> FloatArray:
         Hartman-6 objective values.
     """
 
-    x = _samples(points, 6)
+    samples = _samples(points, 6)
     return -_hartman_terms(
-        x,
+        samples,
         _HARTMAN_SIX_WEIGHTS,
         _HARTMAN_SIX_CENTERS,
         _HARTMAN_COEFFICIENTS,
@@ -970,7 +978,7 @@ def langermann(
         Langermann objective values.
     """
 
-    x = _samples(points)
+    samples = _samples(points)
     if isinstance(number_peaks, bool) or not isinstance(number_peaks, int) or number_peaks <= 0:
         raise ValueError("number_peaks must be a positive integer")
     if coefficients is None:
@@ -980,19 +988,19 @@ def langermann(
     else:
         coefficient_values = np.asarray(coefficients, dtype=np.float64).reshape(-1)
     if centers is None:
-        if number_peaks != 5 or x.shape[1] != 2:
+        if number_peaks != 5 or samples.shape[1] != 2:
             raise ValueError("centers are required unless using the canonical five-by-two case")
         center_values = np.array([[3.0, 5.0], [5.0, 2.0], [2.0, 1.0], [1.0, 4.0], [7.0, 9.0]])
     else:
         center_values = np.asarray(centers, dtype=np.float64)
     if coefficient_values.shape != (number_peaks,):
         raise ValueError("coefficients must contain one value per peak")
-    if center_values.shape != (number_peaks, x.shape[1]):
+    if center_values.shape != (number_peaks, samples.shape[1]):
         raise ValueError("centers must have shape (number_peaks, number_dimensions)")
     if np.any(~np.isfinite(coefficient_values)) or np.any(~np.isfinite(center_values)):
         raise ValueError("coefficients and centers must be finite")
     squared_distance = np.sum(
-        (x[:, None, :] - center_values[None, :, :]) ** 2,
+        (samples[:, None, :] - center_values[None, :, :]) ** 2,
         axis=2,
     )
     terms = (
@@ -1041,13 +1049,13 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
         Perm 0,d,beta objective values.
     """
 
-    x = _samples(points)
+    samples = _samples(points)
     if not np.isfinite(beta):
         raise ValueError("beta must be finite")
-    dimensions = x.shape[1]
+    dimensions = samples.shape[1]
     indices = np.arange(1.0, dimensions + 1.0)
     powers = np.arange(1.0, dimensions + 1.0)
-    powered = x[:, :, None] ** powers[None, None, :]
+    powered = samples[:, :, None] ** powers[None, None, :]
     target = (1.0 / indices[:, None]) ** powers[None, :]
     weighted = (powered - target[None, :, :]) * (indices + beta)[None, :, None]
     return np.sum(np.sum(weighted, axis=1) ** 2, axis=1)
@@ -1069,13 +1077,13 @@ def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
         Perm d,beta objective values.
     """
 
-    x = _samples(points)
+    samples = _samples(points)
     if not np.isfinite(beta):
         raise ValueError("beta must be finite")
-    dimensions = x.shape[1]
+    dimensions = samples.shape[1]
     indices = np.arange(1.0, dimensions + 1.0)
     powers = np.arange(1.0, dimensions + 1.0)
-    scaled_powers = (x / indices[None, :])[:, :, None] ** powers[None, None, :]
+    scaled_powers = (samples / indices[None, :])[:, :, None] ** powers[None, None, :]
     coefficients = indices[:, None] ** powers[None, :] + beta
     inner = np.sum((scaled_powers - 1.0) * coefficients[None, :, :], axis=1)
     return np.sum(inner**2, axis=1)
@@ -1098,8 +1106,8 @@ def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> Float
         Sum of squared power-sum residuals.
     """
 
-    x = _samples(points)
-    dimensions = x.shape[1]
+    samples = _samples(points)
+    dimensions = samples.shape[1]
     if targets is None:
         if dimensions != 4:
             raise ValueError("targets are required unless the input has four dimensions")
@@ -1109,7 +1117,7 @@ def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> Float
     if target_values.shape != (dimensions,) or np.any(~np.isfinite(target_values)):
         raise ValueError("targets must be finite with one value per dimension")
     powers = np.arange(1.0, dimensions + 1.0)
-    moments = np.sum(x[:, :, None] ** powers[None, None, :], axis=1)
+    moments = np.sum(samples[:, :, None] ** powers[None, None, :], axis=1)
     return np.sum((moments - target_values[None, :]) ** 2, axis=1)
 
 
@@ -1127,7 +1135,7 @@ def shekel(points: FloatArray) -> FloatArray:
         Shekel objective values using five canonical wells.
     """
 
-    x = _samples(points, 4)
+    samples = _samples(points, 4)
     centers = np.array(
         [
             [4.0, 4.0, 4.0, 4.0],
@@ -1138,7 +1146,7 @@ def shekel(points: FloatArray) -> FloatArray:
         ]
     )
     offsets = np.array([0.1, 0.2, 0.2, 0.4, 0.6])
-    squared_distance = np.sum((x[:, None, :] - centers[None, :, :]) ** 2, axis=2)
+    squared_distance = np.sum((samples[:, None, :] - centers[None, :, :]) ** 2, axis=2)
     return np.sum(1.0 / (squared_distance + offsets[None, :]), axis=1)
 
 
@@ -1168,20 +1176,24 @@ def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> Flo
         voltage in volts.
     """
 
-    x = np.asarray(points, dtype=np.float64)
-    if x.ndim == 1:
-        x = x[None, :]
-    if x.ndim != 2 or not np.all(np.isfinite(x)):
+    samples = np.asarray(points, dtype=np.float64)
+    if samples.ndim == 1:
+        samples = samples[None, :]
+    if samples.ndim != 2 or not np.all(np.isfinite(samples)):
         raise ValueError("points must be a finite sample-major array")
-    if x.shape[1] not in (3, 4):
+    if samples.shape[1] not in (3, 4):
         raise ValueError("this function requires 3 or 4 dimensions")
 
-    gap_rest = x[:, 0] * 1e-6  # micrometer to meter
-    electrode_area = x[:, 1] * 1e-12  # square micrometer to square meter
-    spring_stiffness = x[:, 2]
+    gap_rest = samples[:, 0] * 1e-6  # micrometer to meter
+    electrode_area = samples[:, 1] * 1e-12  # square micrometer to square meter
+    spring_stiffness = samples[:, 2]
 
     # Picofarad per meter to farad per meter, or the vacuum default.
-    permittivity = x[:, 3] * 1e-12 if x.shape[1] >= 4 else np.full(x.shape[0], _VACUUM_PERMITTIVITY)
+    permittivity = (
+        samples[:, 3] * 1e-12
+        if samples.shape[1] >= 4
+        else np.full(samples.shape[0], _VACUUM_PERMITTIVITY)
+    )
 
     # Gap at pull-in: maximum displacement of the actuator (meter to micrometer).
     gap_pull_in = 1e6 * gap_rest / 3

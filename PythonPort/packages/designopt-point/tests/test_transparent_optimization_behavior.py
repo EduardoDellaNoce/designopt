@@ -157,7 +157,7 @@ class ProblemAndDispatchTests(unittest.TestCase):
             "sampling",
             options=SamplingOptions(points=np.array([[0.2], [1.8]])),
         )
-        assert_allclose(result.x, np.array([0.0]))
+        assert_allclose(result.point, np.array([0.0]))
 
     def test_population_sampler_and_convergence_callbacks_receive_payloads(self) -> None:
         """DE exposes deterministic sampling and convergence extension points."""
@@ -308,7 +308,7 @@ class PatternAndParetoSearchTests(unittest.TestCase):
             ),
         )
         self.assertTrue(result.success)
-        self.assertLess(abs(result.x[0] - 0.3), 2e-3)
+        self.assertLess(abs(result.point[0] - 0.3), 2e-3)
         self.assertGreater(result.n_iterations, 0)
         self.assertEqual(
             result.history[0].poll_points.shape[0],
@@ -334,7 +334,7 @@ class PatternAndParetoSearchTests(unittest.TestCase):
                 mesh_tolerance=1e-5,
             ),
         )
-        self.assertGreaterEqual(result.x[0], 0.5 - 1e-6)
+        self.assertGreaterEqual(result.point[0], 0.5 - 1e-6)
         self.assertTrue(result.final_constraints.feasible()[0])
 
     def test_pareto_search_returns_a_dedicated_nondominated_archive(self) -> None:
@@ -513,10 +513,10 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
                 generator=default_rng(71),
             ),
         )
-        self.assertTrue(np.isfinite(local.fun))
-        self.assertTrue(np.isfinite(genetic.fun))
-        self.assertTrue(np.isfinite(pattern.fun))
-        self.assertEqual(pareto.fun.shape[1], 2)
+        self.assertTrue(np.isfinite(local.objective_value))
+        self.assertTrue(np.isfinite(genetic.objective_value))
+        self.assertTrue(np.isfinite(pattern.objective_value))
+        self.assertEqual(pareto.pareto_objectives.shape[1], 2)
 
 
 class CompletionRegressionTests(unittest.TestCase):
@@ -558,7 +558,7 @@ class CompletionRegressionTests(unittest.TestCase):
         )
         self.assertEqual(observed, [(3, {"offset": 2}), ("objective", 4)])
         self.assertEqual(result.n_iterations, 1)
-        assert_allclose(result.x, np.array([0.0]))
+        assert_allclose(result.point, np.array([0.0]))
 
     def test_custom_solver_supports_function_call_style_and_option_forwarding(self) -> None:
         """Native dispatch can adapt typed problems to constrained function signatures."""
@@ -597,7 +597,7 @@ class CompletionRegressionTests(unittest.TestCase):
             options={"limit": 3},
         )
         self.assertEqual(observed[-2:], ["payload", {"limit": 3}])
-        assert_allclose(result.x, np.array([0.0]))
+        assert_allclose(result.point, np.array([0.0]))
 
     def test_wrappers_restore_feasible_start_logging_and_two_phase_result(self) -> None:
         """SLSQP receives a feasible start and the combined workflow retains both phases."""
@@ -616,7 +616,7 @@ class CompletionRegressionTests(unittest.TestCase):
             options={"maxiter": 50},
         )
         self.assertIsNotNone(local.objective_log)
-        self.assertLessEqual(local.x[0], 0.8 + 1e-6)
+        self.assertLessEqual(local.point[0], 0.8 + 1e-6)
 
         constrained = OptimizationProblem.from_bounds(
             problem.objective,
@@ -633,9 +633,9 @@ class CompletionRegressionTests(unittest.TestCase):
         )
         self.assertIsInstance(combined, SequentialOptimizationResult)
         self.assertIsNotNone(combined.objective_log)
-        self.assertTrue(np.isfinite(combined.search_result.fun))
-        self.assertTrue(np.isfinite(combined.refinement_result.fun))
-        self.assertAlmostEqual(combined.fun, 0.0, places=6)
+        self.assertTrue(np.isfinite(combined.search_result.objective_value))
+        self.assertTrue(np.isfinite(combined.refinement_result.objective_value))
+        self.assertAlmostEqual(combined.objective_value, 0.0, places=6)
 
     def test_pattern_search_wrapper_accepts_linear_constraint_kwargs(self) -> None:
         """The pattern-search wrapper accepts the constraint keywords of its sibling wrappers."""
@@ -652,7 +652,7 @@ class CompletionRegressionTests(unittest.TestCase):
             inequality_matrix=np.array([[1.0]]),
             inequality_rhs=np.array([0.5]),
         )
-        self.assertLessEqual(constrained.x[0], 0.5 + 1e-6)
+        self.assertLessEqual(constrained.point[0], 0.5 + 1e-6)
 
     def test_performance_score_forwards_score_options_to_deficit_to_label_score(self) -> None:
         """A custom score_bad callback replaces the default aggregation."""
@@ -717,7 +717,7 @@ class CompletionRegressionTests(unittest.TestCase):
             np.array([1.0]),
             optimization_options={"maxiter": 50, "ftol": 1e-12},
         )
-        self.assertAlmostEqual(subproblem.x[0], 0.0, places=5)
+        self.assertAlmostEqual(subproblem.point[0], 0.0, places=5)
 
     def test_callback_lp_qp_facades_and_history_controls(self) -> None:
         """Function-based LP/QP routes recover coefficients and expose tableau policies."""
@@ -729,7 +729,7 @@ class CompletionRegressionTests(unittest.TestCase):
             np.array([2.0]),
             lambda points: 1.0 - points[:, [0]],
         )
-        self.assertAlmostEqual(linear.x[0], 1.0, places=7)
+        self.assertAlmostEqual(linear.point[0], 1.0, places=7)
         quadratic = optimization_quadratic_programming(
             lambda points: (points[:, 0] - 1.5) ** 2,
             np.array([0.0]),
@@ -737,7 +737,7 @@ class CompletionRegressionTests(unittest.TestCase):
             np.array([2.0]),
             options=ActiveSetOptions(save_tableau=False),
         )
-        self.assertAlmostEqual(quadratic.x[0], 1.5, places=7)
+        self.assertAlmostEqual(quadratic.point[0], 1.5, places=7)
         self.assertGreater(quadratic.n_iterations, 0)
         self.assertEqual(quadratic.history, ())
 

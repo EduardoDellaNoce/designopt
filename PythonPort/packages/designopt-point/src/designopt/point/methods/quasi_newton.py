@@ -1,0 +1,237 @@
+"""Bounded inverse-BFGS optimization with guarded curvature updates.
+
+Start with H_0 = I. At later iterates form s = x_k - x_(k-1) and
+y = g_k - g_(k-1). The shared bfgs_inverse_update computes
+H_k = (I-rho*s*y.T) H_(k-1) (I-rho*y*s.T) + rho*s*s.T,
+where rho = 1/(y.T s), only when the curvature and finiteness guards pass.
+Otherwise the preceding approximation is kept. Form d_k = -H_k*g_k; a
+non-descent direction resets H_k to I and uses -g_k.
+
+Project at active bounds, optionally normalize, and apply bounded golden-section
+search. Gradients differentiate ObjectiveEvaluator's scalar, including configured
+constraint terms. Absolute objective change is the default stopping criterion.
+
+Each record describes a transition from starting_point to point. inverse_hessian is
+the matrix used for its direction. update_applied distinguishes no attempted
+update (None), a rejected update (False), and an applied update (True).
+reset_to_identity records the subsequent descent safeguard independently.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designopt.point import OptimizationProblem
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: (points[:, 0] - 1.0)**2,
+...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
+... )
+>>> from designopt.point import quasi_newton
+>>> result = quasi_newton(problem)
+>>> np.allclose(result.point, [1.0], atol=1e-3)
+True
+>>> first = result.history[0]
+>>> np.allclose(first.starting_point, [0.0], atol=1e-12)
+True
+>>> np.allclose(first.gradient, [-2.0], atol=1e-5)
+True
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from designopt.point.differentiation import (
+    bfgs_inverse_update,
+)
+from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.methods._gradient import (
+    ConvergenceFunction,
+    GradientFunction,
+    LineSearch,
+    _default_line_search,
+    _gradient,
+    _has_converged,
+    _normalize_if_requested,
+    _project_direction,
+    _single_initial_point,
+)
+from designopt.point.options import LocalOptions
+from designopt.point.problem import (
+    FloatArray,
+    OptimizationProblem,
+)
+from designopt.point.results import (
+    EvaluationCounts,
+    GradientIteration,
+    GradientOptimizationResult,
+    OptimizationStatus,
+    _retain_history,
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class QuasiNewtonIteration(GradientIteration):
+    """Gradient iteration carrying an inverse-Hessian approximation.
+
+    Attributes
+    ----------
+    inverse_hessian : FloatArray
+        Approximation used to form this step's direction, shape (n_variables,
+        n_variables), after any update or reset to the identity.
+    update_applied : bool | None
+        ``None`` on the first step, ``True`` when the preceding displacement
+        passed the BFGS curvature guard, or ``False`` when the update was skipped.
+    reset_to_identity : bool
+        Whether the proposed direction failed the descent check and the matrix
+        was subsequently reset. An applied update can still be followed by a reset.
+    """
+
+    inverse_hessian: FloatArray
+    update_applied: bool | None = None
+    reset_to_identity: bool = False
+
+
+def quasi_newton(
+    problem: OptimizationProblem,
+    *,
+    options: LocalOptions | None = None,
+    line_search: LineSearch | None = None,
+    gradient_function: GradientFunction | None = None,
+    convergence_function: ConvergenceFunction | None = None,
+) -> GradientOptimizationResult:
+    """Minimize a bounded problem using a guarded inverse-BFGS method.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : LocalOptions | None
+        Evaluation, line-search, convergence, and iteration controls;
+        :class:`LocalOptions` defaults are used when omitted.
+    line_search : LineSearch | None
+        Line-search callback used to choose a step length.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    convergence_function : ConvergenceFunction | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Final design/objective, termination status, evaluation counts, and
+        inverse-Hessian update history.
+
+    """
+
+    options = LocalOptions() if options is None else options
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    current = _single_initial_point(problem)
+    initial_value = evaluator.scalar(current)
+    current_value = initial_value
+    inverse_hessian = np.eye(problem.bounds.dimension)
+    previous_gradient: FloatArray | None = None
+    previous_point: FloatArray | None = None
+    history: list[QuasiNewtonIteration] = []
+    status = OptimizationStatus.MAX_ITERATIONS
+    message = "Maximum iterations reached."
+    for iteration in range(1, options.max_iterations + 1):
+        # Differentiate the scalar objective at the start of this step.
+        gradient = _gradient(
+            evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+        )
+        update_applied: bool | None = None
+        if previous_gradient is not None and previous_point is not None:
+            inverse_hessian, update_applied = bfgs_inverse_update(
+                inverse_hessian, current - previous_point, gradient - previous_gradient
+            )
+        direction = -(inverse_hessian @ gradient)
+        reset_to_identity = float(direction @ gradient) >= 0.0
+        if reset_to_identity:
+            inverse_hessian = np.eye(problem.bounds.dimension)
+            direction = -gradient
+        # Keep the search ray inside the box before selecting a step length.
+        direction = _project_direction(direction, gradient, current, problem.bounds)
+        direction = _normalize_if_requested(direction, options.normalize_direction)
+        maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
+        search = (
+            _default_line_search(
+                evaluator.scalar, current, direction, maximum_step, options=options
+            )
+            if line_search is None
+            else line_search(evaluator.scalar, current, direction, maximum_step)
+        )
+        next_point = problem.bounds.clip(current + search.step_size * direction)[0]
+        next_values, records = evaluator.evaluate(next_point)
+        next_value = float(next_values[0])
+        # Record both ends of the step before advancing the current iterate.
+        history.append(
+            QuasiNewtonIteration(
+                iteration=iteration,
+                point=next_point,
+                objective_value=next_value,
+                evaluation=records[0],
+                starting_point=current,
+                gradient=gradient,
+                search_direction=direction,
+                step_size=search.step_size,
+                line_search=search,
+                inverse_hessian=inverse_hessian,
+                update_applied=update_applied,
+                reset_to_identity=reset_to_identity,
+            )
+        )
+        _retain_history(history, options.history_stride)
+        # The default test measures objective change, not gradient stationarity.
+        converged = _has_converged(
+            current_value,
+            next_value,
+            iteration,
+            options.objective_tolerance,
+            convergence_function,
+        )
+        previous_point, previous_gradient = current, gradient
+        current, current_value = next_point, next_value
+        if options.stop_callback is not None and options.stop_callback(history[-1]):
+            status = OptimizationStatus.STOPPED
+            message = "Stopped by callback."
+            break
+        if (
+            converged
+            and search.step_size == 0.0
+            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
+            > options.objective_tolerance
+        ):
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Line search failed to find an improving feasible step."
+            break
+        if converged:
+            status = OptimizationStatus.CONVERGED
+            message = "Objective change is within tolerance."
+            break
+    if problem.constraints is not None:
+        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        evaluator.constraint_evaluations += 1
+        if status is OptimizationStatus.CONVERGED and not feasible:
+            status = OptimizationStatus.INFEASIBLE
+            message = "The final design violates constraints."
+    return GradientOptimizationResult(
+        problem=problem,
+        point=current,
+        objective_value=current_value,
+        status=status,
+        success=status is OptimizationStatus.CONVERGED,
+        message=message,
+        n_iterations=history[-1].iteration if history else 0,
+        counts=EvaluationCounts(
+            objective=evaluator.objective_evaluations,
+            constraints=evaluator.constraint_evaluations,
+            gradient=history[-1].iteration if history else 0,
+        ),
+        initial_point=_single_initial_point(problem),
+        initial_objective_value=initial_value,
+        history=tuple(history),
+    )

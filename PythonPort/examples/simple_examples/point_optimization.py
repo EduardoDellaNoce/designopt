@@ -18,14 +18,12 @@ from numpy.random import default_rng
 from numpy.typing import NDArray
 
 from designopt.point.benchmarks import rosenbrock
-from designopt.point.local import quasi_newton
-from designopt.point.options import (
-    GeneticAlgorithmOptions,
-    LocalOptions,
-    PatternSearchOptions,
-)
+from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions
+from designopt.point.methods.pattern_search import PatternSearchOptions
+from designopt.point.methods.quasi_newton import quasi_newton
+from designopt.point.options import LocalOptions
 from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
-from designopt.point.workflows import (
+from designopt.point.workflow_wrappers import (
     optimization_genetic_algorithm_wrapper,
     optimization_pattern_search_local_wrapper,
 )
@@ -182,7 +180,7 @@ def run() -> tuple[FloatArray, float]:
     x : ndarray of shape (2,)
         Final design selected by the optimizer.
     fun : float
-        Objective value at ``x``.
+        Objective value at ``point``.
 
     Notes
     -----
@@ -196,8 +194,8 @@ def run() -> tuple[FloatArray, float]:
         name="Rosenbrock",
     )
     result = quasi_newton(problem, options=LocalOptions(max_iterations=100))
-    print(result.status.value, result.x, result.fun, result.counts.objective)
-    return result.x, result.fun
+    print(result.status.value, result.point, result.objective_value, result.counts.objective)
+    return result.point, result.objective_value
 
 
 def run_constrained_workflows() -> tuple[FloatArray, FloatArray]:
@@ -255,14 +253,14 @@ def run_constrained_workflows() -> tuple[FloatArray, FloatArray]:
     )
     print(
         "hybrid",
-        hybrid.x,
-        hybrid.fun,
+        hybrid.point,
+        hybrid.objective_value,
         "phases",
         hybrid.search_result.status.value,
         hybrid.refinement_result.status.value,
     )
-    print("mixed integer", population.x, population.fun)
-    return hybrid.x, population.x
+    print("mixed integer", population.point, population.objective_value)
+    return hybrid.point, population.point
 
 
 if __name__ == "__main__":

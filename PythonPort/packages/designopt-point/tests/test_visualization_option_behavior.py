@@ -98,34 +98,36 @@ def _gradient_result(
     history = (
         GradientIteration(
             iteration=1,
-            best_x=first,
-            best_fun=float(np.sum(first**2)),
+            starting_point=initial,
+            point=first,
+            objective_value=float(np.sum(first**2)),
             gradient=2.0 * initial,
-            search_direction=first - initial,
+            search_direction=2.0 * (first - initial),
             step_size=0.5,
             line_search=line_search,
         ),
         GradientIteration(
             iteration=2,
-            best_x=second,
-            best_fun=float(np.sum(second**2)),
+            starting_point=first,
+            point=second,
+            objective_value=float(np.sum(second**2)),
             gradient=2.0 * first,
-            search_direction=second - first,
+            search_direction=2.0 * (second - first),
             step_size=0.5,
             line_search=line_search,
         ),
     )
     return GradientOptimizationResult(
         problem=problem,
-        x=second,
-        fun=float(np.sum(second**2)),
+        point=second,
+        objective_value=float(np.sum(second**2)),
         status=OptimizationStatus.CONVERGED,
         success=True,
         message="fixture",
         n_iterations=2,
         counts=EvaluationCounts(objective=5, gradient=2),
-        initial_x=initial,
-        initial_fun=float(np.sum(initial**2)),
+        initial_point=initial,
+        initial_objective_value=float(np.sum(initial**2)),
         history=history,
     )
 
@@ -144,30 +146,30 @@ def _population_result(dimension: int = 3) -> PopulationOptimizationResult:
     history = (
         PopulationIteration(
             iteration=1,
-            best_x=first[1],
-            best_fun=0.0,
+            point=first[1],
+            objective_value=0.0,
             population=first,
             population_objectives=first_objective,
         ),
         PopulationIteration(
             iteration=2,
-            best_x=second[1],
-            best_fun=0.0,
+            point=second[1],
+            objective_value=0.0,
             population=second,
             population_objectives=second_objective,
         ),
     )
     return PopulationOptimizationResult(
         problem=problem,
-        x=second[1],
-        fun=0.0,
+        point=second[1],
+        objective_value=0.0,
         status=OptimizationStatus.CONVERGED,
         success=True,
         message="fixture",
         n_iterations=2,
         counts=EvaluationCounts(objective=9),
-        initial_x=initial[0],
-        initial_fun=float(np.sum(initial[0] ** 2)),
+        initial_point=initial[0],
+        initial_objective_value=float(np.sum(initial[0] ** 2)),
         history=history,
         initial_population=initial,
         initial_population_objectives=np.sum(initial**2, axis=1),
@@ -190,8 +192,8 @@ def _constrained_result() -> GradientOptimizationResult:
     history = tuple(
         ConstrainedIteration(
             iteration=index,
-            best_x=point,
-            best_fun=float(np.sum(point**2)),
+            point=point,
+            objective_value=float(np.sum(point**2)),
             constraints=constraint,
         )
         for index, (point, constraint) in enumerate(
@@ -200,15 +202,15 @@ def _constrained_result() -> GradientOptimizationResult:
     )
     return GradientOptimizationResult(
         problem=problem,
-        x=second,
-        fun=float(np.sum(second**2)),
+        point=second,
+        objective_value=float(np.sum(second**2)),
         status=OptimizationStatus.CONVERGED,
         success=True,
         message="fixture",
         n_iterations=2,
         counts=EvaluationCounts(objective=3, constraints=3),
-        initial_x=initial,
-        initial_fun=float(np.sum(initial**2)),
+        initial_point=initial,
+        initial_objective_value=float(np.sum(initial**2)),
         history=history,
     )
 

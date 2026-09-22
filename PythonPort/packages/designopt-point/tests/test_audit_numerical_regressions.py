@@ -12,29 +12,27 @@ import pytest
 
 from designopt.core.arrays import FloatArray
 from designopt.point.adapters import scipy_minimize
-from designopt.point.bayesian import GaussianProcess
 from designopt.point.differentiation import (
     finite_difference_gradient,
     finite_difference_hessian,
     finite_difference_jacobian,
 )
 from designopt.point.line_search import BacktrackingOptions, backtracking_search
-from designopt.point.local import (
-    conjugate_gradient,
-    modified_newton,
-    quasi_newton,
-    steepest_descent,
+from designopt.point.methods.active_set import solve_quadratic_program
+from designopt.point.methods.bayesian_optimization import GaussianProcess
+from designopt.point.methods.conjugate_gradient import conjugate_gradient
+from designopt.point.methods.linear_program import solve_linear_program
+from designopt.point.methods.modified_newton import modified_newton
+from designopt.point.methods.pareto_search import (
+    ParetoSearchOptions,
+    nondominated_mask,
+    pareto_search,
 )
-from designopt.point.multiobjective import nondominated_mask, pareto_search
-from designopt.point.options import ParetoSearchOptions
+from designopt.point.methods.quasi_newton import quasi_newton
+from designopt.point.methods.simplex import simplex
+from designopt.point.methods.steepest_descent import steepest_descent
 from designopt.point.problem import Bounds, LinearConstraints, OptimizationProblem
-from designopt.point.programming import (
-    LinearProgram,
-    QuadraticProgram,
-    simplex,
-    solve_linear_program,
-    solve_quadratic_program,
-)
+from designopt.point.program_models import LinearProgram, QuadraticProgram
 from designopt.point.results import OptimizationResult, OptimizationStatus
 
 
@@ -46,7 +44,7 @@ def test_near_equal_pareto_vectors_have_an_acyclic_front() -> None:
     result = pareto_search(
         problem, options=ParetoSearchOptions(population_size=3, max_iterations=1)
     )
-    assert np.all(np.isfinite(result.x))
+    assert np.all(np.isfinite(result.pareto_designs))
     np.testing.assert_array_equal(nondominated_mask([[0.0, 0.0], [1.0, 1.0]]), [True, False])
 
 
@@ -64,8 +62,8 @@ def test_simplex_recovers_the_optimal_basic_design(
     """Positive nonbasic costs cannot be confused with basic slack columns."""
     result = simplex(cost, 0.0, None, None, None, None, lower, upper)
     assert result.success
-    np.testing.assert_allclose(result.x, expected, atol=1e-9)
-    assert result.fun == pytest.approx(np.dot(cost, expected), abs=1e-9)
+    np.testing.assert_allclose(result.point, expected, atol=1e-9)
+    assert result.objective_value == pytest.approx(np.dot(cost, expected), abs=1e-9)
 
 
 def test_semidefinite_qp_follows_a_null_space_descent_direction() -> None:
@@ -74,8 +72,8 @@ def test_semidefinite_qp_follows_a_null_space_descent_direction() -> None:
         QuadraticProgram(np.zeros((1, 1)), np.array([-1.0]), 0.0, Bounds([0.0], [1.0])), [0.5]
     )
     assert result.success
-    np.testing.assert_allclose(result.x, [1.0], atol=1e-9)
-    assert result.fun == pytest.approx(-1.0, abs=1e-9)
+    np.testing.assert_allclose(result.point, [1.0], atol=1e-9)
+    assert result.objective_value == pytest.approx(-1.0, abs=1e-9)
 
 
 def test_integer_projection_respects_fractional_endpoints() -> None:
@@ -108,8 +106,8 @@ def test_local_solver_can_improve_a_free_coordinate_at_an_active_bound(
 
     problem = OptimizationProblem(objective, [[0.0, 0.0]], Bounds([0.0, 0.0], [2.0, 2.0]))
     result = solver(problem)
-    np.testing.assert_allclose(result.x, [0.0, 1.0], atol=2e-3)
-    assert result.fun == pytest.approx(1.0, abs=1e-5)
+    np.testing.assert_allclose(result.point, [0.0, 1.0], atol=2e-3)
+    assert result.objective_value == pytest.approx(1.0, abs=1e-5)
 
 
 @pytest.mark.parametrize(
@@ -141,7 +139,7 @@ def test_free_unbounded_lp_retains_its_status() -> None:
     result = solve_linear_program(LinearProgram(np.array([1.0]), 0.0, Bounds([-np.inf], [np.inf])))
     assert result.status is OptimizationStatus.UNBOUNDED
     assert not result.success
-    assert np.all(np.isfinite(result.x))
+    assert np.all(np.isfinite(result.point))
 
 
 def test_constraint_composition_survives_dataclass_replacement() -> None:
@@ -167,7 +165,7 @@ def test_trust_constr_records_its_two_argument_callback() -> None:
         method="trust-constr",
     )
     assert result.success
-    assert result.fun < 1e-8
+    assert result.objective_value < 1e-8
     assert result.history
 
 
@@ -198,15 +196,14 @@ def test_gp_rejects_nonfinite_configuration_and_bad_queries() -> None:
 
 def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
     """An explicit sampling sweep pairs its initial point with that row's value."""
-    from designopt.point.options import SamplingOptions
-    from designopt.point.sampling import sampling_optimization
+    from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 
     problem = OptimizationProblem(lambda points: -points[:, 0], [[0.5]], Bounds([0.0], [1.0]))
     result = sampling_optimization(
         problem, options=SamplingOptions(points=np.array([[0.0], [0.8]]))
     )
-    np.testing.assert_allclose(result.initial_x, [0.0], atol=1e-12)
-    assert result.initial_fun == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(result.initial_point, [0.0], atol=1e-12)
+    assert result.initial_objective_value == pytest.approx(0.0, abs=1e-12)
 
 
 def test_rank_deficient_equalities_preserve_the_convex_optimum() -> None:
@@ -221,7 +218,7 @@ def test_rank_deficient_equalities_preserve_the_convex_optimum() -> None:
     )
     result = solve_quadratic_program(program, [1.0, 0.0])
     assert result.success
-    np.testing.assert_allclose(result.x, [0.5, 0.5], atol=1e-8)
+    np.testing.assert_allclose(result.point, [0.5, 0.5], atol=1e-8)
 
 
 def test_program_coefficients_are_independent_of_caller_mutation() -> None:
@@ -234,7 +231,7 @@ def test_program_coefficients_are_independent_of_caller_mutation() -> None:
     linear[0] = -1.0
     matrix[0, 0] = -1.0
     result = solve_linear_program(program)
-    np.testing.assert_allclose(result.x, [0.0], atol=1e-9)
+    np.testing.assert_allclose(result.point, [0.0], atol=1e-9)
     with pytest.raises(ValueError):
         program.linear[0] = 3.0
 
@@ -262,7 +259,7 @@ def test_history_decimation_keeps_results_and_callback_observations() -> None:
         problem, options=LocalOptions(history_stride=3, stop_callback=observe)
     )
     full = steepest_descent(problem)
-    np.testing.assert_allclose(reduced.x, full.x, atol=1e-9)
+    np.testing.assert_allclose(reduced.point, full.point, atol=1e-9)
     assert reduced.n_iterations == full.n_iterations
     assert observed[-1] == reduced.n_iterations
     assert len(observed) == reduced.n_iterations
@@ -283,5 +280,5 @@ def test_standard_quadratic_conversion_preserves_the_objective() -> None:
     )
     program = QuadraticProgram.from_coefficients(coefficients, Bounds([0.0], [2.0]))
     result = solve_quadratic_program(program, [0.2])
-    np.testing.assert_allclose(result.x, [1.0], atol=1e-9)
-    assert result.fun == pytest.approx(0.0, abs=1e-9)
+    np.testing.assert_allclose(result.point, [1.0], atol=1e-9)
+    assert result.objective_value == pytest.approx(0.0, abs=1e-9)

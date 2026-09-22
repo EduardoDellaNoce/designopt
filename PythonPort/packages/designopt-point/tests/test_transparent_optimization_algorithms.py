@@ -61,13 +61,11 @@ from designopt.point import (
     solve_quadratic_program,
     steepest_descent,
 )
-from designopt.point.results import (
-    DifferentialEvolutionIteration,
-    GeneticIteration,
-    IterationRecord,
-    ParticleSwarmIteration,
-    SimplexIteration,
-)
+from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
+from designopt.point.methods.genetic_algorithm import GeneticIteration
+from designopt.point.methods.particle_swarm import ParticleSwarmIteration
+from designopt.point.methods.simplex import SimplexIteration
+from designopt.point.results import IterationRecord
 
 
 def _quadratic_problem(initial: object = np.array([[-1.5, 1.5]])) -> OptimizationProblem:
@@ -111,10 +109,10 @@ class LocalOptimizationTests(unittest.TestCase):
         for optimizer, options in cases:
             with self.subTest(optimizer=optimizer.__name__):
                 result = optimizer(_quadratic_problem(), options=options)
-                self.assertLess(result.fun, result.initial_fun)
+                self.assertLess(result.objective_value, result.initial_objective_value)
                 self.assertGreater(result.n_iterations, 0)
                 self.assertEqual(result.point_history.shape[0], result.n_iterations + 1)
-                self.assertTrue(result.problem.bounds.contains(result.x)[0])
+                self.assertTrue(result.problem.bounds.contains(result.point)[0])
                 self.assertGreater(result.counts.objective, result.n_iterations)
 
 
@@ -161,7 +159,7 @@ class PopulationOptimizationTests(unittest.TestCase):
             ),
         )
         for result in (de_result, swarm_result):
-            self.assertLessEqual(result.fun, result.initial_fun)
+            self.assertLessEqual(result.objective_value, result.initial_objective_value)
             self.assertTrue(np.all(result.problem.bounds.contains(result.final_population)))
             self.assertEqual(result.n_iterations, 4)
         de_iteration = de_result.history[0]
@@ -190,8 +188,8 @@ class MathematicalProgrammingTests(unittest.TestCase):
         )
         result = solve_linear_program(program)
         self.assertEqual(result.status, OptimizationStatus.OPTIMAL)
-        assert_allclose(result.x, np.array([0.0, 2.0]), atol=1e-9)
-        self.assertAlmostEqual(result.fun, -1.0)
+        assert_allclose(result.point, np.array([0.0, 2.0]), atol=1e-9)
+        self.assertAlmostEqual(result.objective_value, -1.0)
         self.assertTrue(np.all(result.slack_values >= -1e-9))
 
     def test_linear_program_reports_infeasible_model(self) -> None:
@@ -225,8 +223,8 @@ class MathematicalProgrammingTests(unittest.TestCase):
             options=ActiveSetOptions(max_iterations=20),
         )
         self.assertEqual(result.status, OptimizationStatus.OPTIMAL)
-        assert_allclose(result.x, np.array([1.0]), atol=1e-8)
-        self.assertAlmostEqual(result.fun, 1.0, places=8)
+        assert_allclose(result.point, np.array([1.0]), atol=1e-8)
+        self.assertAlmostEqual(result.objective_value, 1.0, places=8)
 
     def test_dense_simplex_returns_an_optimal_feasible_design(self) -> None:
         """The simplex result satisfies the analytic objective and primal constraints."""
@@ -242,13 +240,13 @@ class MathematicalProgrammingTests(unittest.TestCase):
             None,
         )
         self.assertEqual(result.status, OptimizationStatus.OPTIMAL)
-        self.assertAlmostEqual(result.fun, -1.0, places=8)
-        self.assertTrue(np.all(result.x >= -1e-9))
-        self.assertLessEqual(float(np.sum(result.x)), 1.0 + 1e-9)
+        self.assertAlmostEqual(result.objective_value, -1.0, places=8)
+        self.assertTrue(np.all(result.point >= -1e-9))
+        self.assertLessEqual(float(np.sum(result.point)), 1.0 + 1e-9)
         self.assertTrue(result.history)
         for iteration in result.history:
             self.assertIsInstance(iteration, SimplexIteration)
-            self.assertTrue(np.all(np.isfinite(iteration.best_x)))
+            self.assertTrue(np.all(np.isfinite(iteration.point)))
 
     def test_dense_simplex_uses_phase_one_and_removes_dependent_artificials(self) -> None:
         """Dependent equalities retain a feasible real basis after Phase I cleanup."""
@@ -267,7 +265,7 @@ class MathematicalProgrammingTests(unittest.TestCase):
         self.assertEqual(result.status, OptimizationStatus.OPTIMAL)
         self.assertEqual(result.phase_one_status, OptimizationStatus.OPTIMAL)
         self.assertEqual(result.phase_two_status, OptimizationStatus.OPTIMAL)
-        assert_allclose(result.x, np.array([0.0, 1.0]), atol=1e-10)
+        assert_allclose(result.point, np.array([0.0, 1.0]), atol=1e-10)
         self.assertIn(1, [item.phase for item in result.history])
 
     def test_dense_simplex_reports_infeasible_and_unbounded_models(self) -> None:
@@ -315,7 +313,7 @@ class MathematicalProgrammingTests(unittest.TestCase):
             options=SimplexOptions(max_iterations=10),
         )
         self.assertEqual(result.status, OptimizationStatus.OPTIMAL)
-        assert_allclose(result.x, np.array([1.0, 0.0]))
+        assert_allclose(result.point, np.array([1.0, 0.0]))
         assert_allclose(result.objective_history[1:], np.array([-1.0, -1.0]))
         self.assertTrue(np.all(np.diff(result.objective_history[1:]) <= 1e-12))
 
@@ -354,9 +352,9 @@ class ConstrainedOptimizationTests(unittest.TestCase):
         )
         for result in cases:
             with self.subTest(status=result.status):
-                self.assertLessEqual(result.x[0], 1.0 + 2e-3)
-                self.assertGreaterEqual(result.x[0], 0.25 - 1e-9)
-                self.assertLess(result.fun, result.initial_fun)
+                self.assertLessEqual(result.point[0], 1.0 + 2e-3)
+                self.assertGreaterEqual(result.point[0], 0.25 - 1e-9)
+                self.assertLess(result.objective_value, result.initial_objective_value)
                 self.assertEqual(result.final_constraints.feasible(2e-3).tolist(), [True])
 
     def test_penalty_controller_composes_with_base_optimizer(self) -> None:
@@ -378,7 +376,7 @@ class ConstrainedOptimizationTests(unittest.TestCase):
                 update=lambda _initial, current, _iteration: current / 2.0,
             ),
         )
-        self.assertLessEqual(result.x[0], 1.0 + 2e-2)
+        self.assertLessEqual(result.point[0], 1.0 + 2e-2)
         self.assertTrue(result.final_constraints.feasible(2e-2)[0])
         self.assertGreater(result.n_iterations, 0)
 
@@ -394,7 +392,7 @@ class ConstrainedOptimizationTests(unittest.TestCase):
                 update=lambda _initial, current, _iteration: current / 2.0,
             ),
         )
-        self.assertTrue(np.isfinite(result.fun))
+        self.assertTrue(np.isfinite(result.objective_value))
         self.assertGreater(result.n_iterations, 0)
 
     def test_slp_move_limit_function_overrides_built_in_selection(self) -> None:
@@ -417,7 +415,7 @@ class ConstrainedOptimizationTests(unittest.TestCase):
             move_limit_function=custom_move_limit,
         )
         self.assertTrue(calls)
-        self.assertLessEqual(result.x[0], 1.0 + 2e-3)
+        self.assertLessEqual(result.point[0], 1.0 + 2e-3)
 
 
 class SamplingBayesianAndAdapterTests(unittest.TestCase):
@@ -438,7 +436,7 @@ class SamplingBayesianAndAdapterTests(unittest.TestCase):
             ),
         )
         self.assertEqual(result.status, OptimizationStatus.OBJECTIVE_THRESHOLD)
-        self.assertLessEqual(result.x[0], 1.0)
+        self.assertLessEqual(result.point[0], 1.0)
         self.assertEqual(result.evaluated_points.shape[0], 2)
 
     def test_bayesian_optimizer_expands_training_data_and_returns_surrogate(self) -> None:
@@ -560,7 +558,7 @@ class EarlyStopTests(unittest.TestCase):
             self.assertFalse(result.success)
             self.assertEqual(result.n_iterations, 1)
             self.assertIs(result.history[-1], callback_record)
-            assert_allclose(result.x, callback_record.best_x)
+            assert_allclose(result.point, callback_record.point)
 
     def test_scipy_adapters_share_the_base_result_contract(self) -> None:
         """Local and global SciPy wrappers expose common histories and counts."""
@@ -571,9 +569,9 @@ class EarlyStopTests(unittest.TestCase):
             seed=60,
             options={"maxiter": 2, "popsize": 4, "polish": False},
         )
-        self.assertLess(local.fun, local.initial_fun)
+        self.assertLess(local.objective_value, local.initial_objective_value)
         self.assertTrue(local.success)
-        self.assertTrue(np.isfinite(global_result.fun))
+        self.assertTrue(np.isfinite(global_result.objective_value))
         self.assertGreater(global_result.counts.objective, 0)
 
 

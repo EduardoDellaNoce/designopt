@@ -16,10 +16,11 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from designopt.core.plotting import color_palette_tol
-from designopt.point.bayesian import GaussianProcess, expected_improvement
-from designopt.point.results import (
+from designopt.point.methods.bayesian_optimization import (
     BayesianIteration,
     BayesianOptimizationResult,
+    GaussianProcess,
+    expected_improvement,
 )
 
 from .base import (
@@ -251,7 +252,9 @@ def plot_bayesian_progress_1d(
             offset += record.evaluated_points.shape[0]
             continue
         previous_model = result.initial_surrogate if index == 0 else iterations[index - 1].surrogate
-        previous_best = result.initial_fun if index == 0 else iterations[index - 1].best_fun
+        previous_best = (
+            result.initial_objective_value if index == 0 else iterations[index - 1].objective_value
+        )
         if not hasattr(previous_model, "predict"):
             raise ValueError(
                 "the result does not retain a surrogate for this frame; rerun the optimization "

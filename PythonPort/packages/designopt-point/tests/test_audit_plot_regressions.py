@@ -58,18 +58,18 @@ def _result(problem: OptimizationProblem) -> OptimizationResult:
     end[-1] = 0.5
     return OptimizationResult(
         problem=problem,
-        x=end,
-        fun=0.5,
+        point=end,
+        objective_value=0.5,
         status=OptimizationStatus.CONVERGED,
         success=True,
         message="done",
         n_iterations=2,
         counts=EvaluationCounts(),
-        initial_x=start,
-        initial_fun=2.0,
+        initial_point=start,
+        initial_objective_value=2.0,
         history=(
-            IterationRecord(iteration=1, best_x=end, best_fun=1.0),
-            IterationRecord(iteration=2, best_x=end, best_fun=0.5),
+            IterationRecord(iteration=1, point=end, objective_value=1.0),
+            IterationRecord(iteration=2, point=end, objective_value=0.5),
         ),
     )
 
@@ -179,8 +179,8 @@ def test_disabled_constraint_backgrounds_do_not_evaluate_the_objective() -> None
         history=(
             ConstrainedIteration(
                 iteration=1,
-                best_x=base.x,
-                best_fun=0.5,
+                point=base.point,
+                objective_value=0.5,
                 constraints=ConstraintValues(np.array([[-0.5]]), np.empty((1, 0))),
             ),
         ),
@@ -237,7 +237,7 @@ def test_failed_plot_keeps_caller_figure_and_releases_its_own() -> None:
 @pytest.mark.usefixtures("owned_figures")
 def test_animated_line_search_reveals_populated_markers() -> None:
     """Selected category points are visible when their frame is displayed."""
-    from designopt.point.local import steepest_descent
+    from designopt.point.methods.steepest_descent import steepest_descent
     from designopt.point.options import LocalOptions
     from designopt.point.plotting import plot_point_line_search_progress
 
@@ -265,9 +265,8 @@ def test_animated_line_search_reveals_populated_markers() -> None:
 @pytest.mark.usefixtures("owned_figures")
 def test_population_observed_limits_enclose_shifted_samples() -> None:
     """Observed-range population plots keep their nonzero samples on screen."""
-    from designopt.point.options import GeneticAlgorithmOptions
+    from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
     from designopt.point.plotting import plot_population_progress
-    from designopt.point.population import genetic_algorithm
 
     initial = np.array([[11.0, 12.0], [13.0, 14.0], [15.0, 16.0], [17.0, 18.0]])
     problem = OptimizationProblem(

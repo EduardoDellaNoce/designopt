@@ -104,25 +104,25 @@ class BacktrackingOptions:
 
     Attributes
     ----------
-    alpha : float
+    sufficient_decrease_fraction : float
         Armijo sufficient-decrease constant: minimum fraction of the
         predicted linear decrease that a step must achieve to be accepted.
-    beta : float
+    step_contraction_factor : float
         Contraction factor applied to the step size after each rejected
         trial.
     max_iterations : int
         Maximum number of algorithm iterations.
     """
 
-    alpha: float = 0.3
-    beta: float = 0.707
+    sufficient_decrease_fraction: float = 0.3
+    step_contraction_factor: float = 0.707
     max_iterations: int = 30
 
     def __post_init__(self) -> None:
-        if not 0.0 < self.alpha < 1.0:
-            raise ValueError("alpha must be strictly between zero and one.")
-        if not 0.0 < self.beta < 1.0:
-            raise ValueError("beta must be strictly between zero and one.")
+        if not 0.0 < self.sufficient_decrease_fraction < 1.0:
+            raise ValueError("sufficient_decrease_fraction must be strictly between zero and one.")
+        if not 0.0 < self.step_contraction_factor < 1.0:
+            raise ValueError("step_contraction_factor must be strictly between zero and one.")
         if isinstance(self.max_iterations, bool) or not isinstance(
             self.max_iterations, (int, np.integer)
         ):
@@ -471,10 +471,10 @@ def backtracking_search(
                 working_interval=(0.0, step),
             )
         )
-        if value <= initial + options.alpha * step * directional_derivative:
+        if value <= initial + options.sufficient_decrease_fraction * step * directional_derivative:
             converged = True
             break
-        step *= options.beta
+        step *= options.step_contraction_factor
     return LineSearchResult(
         step_size=step if converged else 0.0, iterations=tuple(records), converged=converged
     )

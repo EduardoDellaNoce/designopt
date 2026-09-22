@@ -15,11 +15,8 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.point.results import (
-    GradientIteration,
-    MultiobjectiveOptimizationResult,
-    OptimizationResult,
-)
+from designopt.point.methods.pareto_search import MultiobjectiveOptimizationResult
+from designopt.point.results import GradientIteration, OptimizationResult
 
 from .base import (
     HistoryRenderer,
@@ -315,7 +312,7 @@ def plot_point_optimization_results(
             _plot_history(
                 axis,
                 iterations,
-                np.column_stack((objective_values, result.fun - objective_values)),
+                np.column_stack((objective_values, result.objective_value - objective_values)),
                 line_type=renderer,
                 options=line_options,
             )

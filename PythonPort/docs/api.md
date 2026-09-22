@@ -24,10 +24,10 @@ repository-policy lane discovers exports without a hand-maintained test allowlis
 | `designopt.core.arrays.IntArray` | `numpy.int64` array type alias. |
 | `designopt.core.io.SpreadsheetValue` | Safe spreadsheet-literal result type alias. |
 | `designopt.core.plotting.SSO_COLORS` | Read-only semantic SSO color mapping. |
-| `designopt.point.workflows.SolverCallStyle` | Accepted custom-solver calling-convention literal alias. |
-| `designopt.point.workflows.SolverFunction` | Normalized custom-solver callback alias. |
-| `designopt.point.workflows.SolverOptions` | Solver-option mapping alias. |
-| `designopt.point.workflows.SolverResult` | Accepted custom-solver result union alias. |
+| `designopt.point.workflow_contracts.SolverCallStyle` | Accepted custom-solver calling-convention literal alias. |
+| `designopt.point.workflow_contracts.SolverFunction` | Normalized custom-solver callback alias. |
+| `designopt.point.workflow_contracts.SolverOptions` | Solver-option mapping alias. |
+| `designopt.point.workflow_contracts.SolverResult` | Accepted custom-solver result union alias. |
 | `designopt.sso.component.SelectionCriterion` | Named or callable criterion used to rank component-trimming candidates. |
 | `designopt.sso.family.DEFAULT_MAXIMUM_PATTERNS` | Default 100,000-pattern family-search limit. |
 | `designopt.sso.family.DEFAULT_MAXIMUM_SCHEMES` | Default 100,000-scheme family-search limit. |

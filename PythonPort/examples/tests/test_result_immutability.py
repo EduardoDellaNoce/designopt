@@ -21,13 +21,13 @@ def test_iteration_record_copies_and_freezes_array_payloads() -> None:
     """A frozen record must not retain a writable alias to caller-owned data."""
 
     source = np.array([1.0, 2.0])
-    record = IterationRecord(iteration=1, best_x=source, best_fun=3.0)
+    record = IterationRecord(iteration=1, point=source, objective_value=3.0)
 
     source[0] = 99.0
-    np.testing.assert_array_equal(record.best_x, [1.0, 2.0])
-    assert not record.best_x.flags.writeable
+    np.testing.assert_array_equal(record.point, [1.0, 2.0])
+    assert not record.point.flags.writeable
     with pytest.raises(ValueError, match="read-only"):
-        record.best_x[0] = 4.0
+        record.point[0] = 4.0
 
 
 def test_line_search_trace_point_is_read_only() -> None:

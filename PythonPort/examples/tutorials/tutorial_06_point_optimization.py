@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from designopt.point.local import steepest_descent
+from designopt.point.methods.steepest_descent import steepest_descent
 from designopt.point.options import LocalOptions
 from designopt.point.problem import Bounds, OptimizationProblem
 from designopt.point.results import OptimizationResult
@@ -56,4 +56,4 @@ def run() -> OptimizationResult:
 
 if __name__ == "__main__":
     result = run()
-    print(result.status.value, result.x, result.fun)
+    print(result.status.value, result.point, result.objective_value)

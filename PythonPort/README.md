@@ -170,10 +170,10 @@ runs, not a claim that the dependency graph is vulnerability-free.
 
 ## Compatibility evidence
 
-Package metadata accepts exactly CPython 3.12 through 3.14, NumPy 1.26 through 2.x,
-SciPy 1.11.4 through 1.x, Matplotlib 3.8 through 3.x, and scikit-learn 1.4
-through 1.x. The optional ranges are OpenPyXL 3.1 through 3.x, defusedxml 0.7
-through 0.x, and cmocean 4.x. These ranges are compatibility declarations,
+Package metadata accepts exactly CPython 3.12 through 3.14, NumPy 1.26 through 2.point,
+SciPy 1.11.4 through 1.point, Matplotlib 3.8 through 3.point, and scikit-learn 1.4
+through 1.point. The optional ranges are OpenPyXL 3.1 through 3.point, defusedxml 0.7
+through 0.point, and cmocean 4.point. These ranges are compatibility declarations,
 not evidence that every combination has been exercised.
 
 The required pre-release matrix runs library and X-Ray behavior in locked Nox

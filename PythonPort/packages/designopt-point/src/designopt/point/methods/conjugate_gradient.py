@@ -1,0 +1,269 @@
+"""Bounded nonlinear conjugate gradients with Fletcher--Reeves updates.
+
+The first direction is -g_0. Subsequently beta_k = (g_k.T g_k)/(g_(k-1).T
+g_(k-1)) and d_k = -g_k + beta_k*d_(k-1). A non-descent direction (d_k.T g_k
+>= 0) restarts with beta_k = 0 and d_k = -g_k. The denominator guard and
+alternative conjugacy_coefficient callback are visible below. The previous direction is the
+one actually used after projection and optional normalization.
+
+Bound projection removes outward components and can fall back to projected
+steepest descent. Golden-section search then selects alpha_k on the feasible
+ray. The gradient differentiates ObjectiveEvaluator's scalar, including any
+configured constraint terms. Default termination measures absolute objective
+change; it does not prove stationarity or global optimality.
+
+ConjugateGradientIteration records starting_point, its gradient, the final direction,
+accepted endpoint point, conjugacy_coefficient, and whether the explicit descent check restarted
+the recurrence. Active-bound projection is separate from that restart flag.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designopt.point import OptimizationProblem
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: (points[:, 0] - 1.0)**2,
+...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
+... )
+>>> from designopt.point import conjugate_gradient
+>>> result = conjugate_gradient(problem)
+>>> np.allclose(result.point, [1.0], atol=1e-3)
+True
+>>> first = result.history[0]
+>>> np.allclose(first.starting_point, [0.0], atol=1e-12)
+True
+>>> np.allclose(first.gradient, [-2.0], atol=1e-5)
+True
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.methods._gradient import (
+    ConvergenceFunction,
+    GradientFunction,
+    LineSearch,
+    _default_line_search,
+    _gradient,
+    _has_converged,
+    _normalize_if_requested,
+    _project_direction,
+    _single_initial_point,
+)
+from designopt.point.options import LocalOptions
+from designopt.point.problem import (
+    FloatArray,
+    OptimizationProblem,
+)
+from designopt.point.results import (
+    EvaluationCounts,
+    GradientIteration,
+    GradientOptimizationResult,
+    OptimizationStatus,
+    _retain_history,
+)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ConjugateGradientIteration(GradientIteration):
+    """Gradient iteration with a conjugacy coefficient.
+
+    Attributes
+    ----------
+    conjugacy_coefficient : float
+        Coefficient multiplying the preceding search direction. Zero for the
+        first step and after an explicit non-descent restart.
+    restarted : bool
+        Whether a previous direction existed and the unprojected conjugate
+        direction failed the descent check. Active-bound projection is separate.
+    """
+
+    conjugacy_coefficient: float = 0.0
+    restarted: bool = False
+
+
+ConjugacyCoefficientFunction = Callable[[FloatArray, FloatArray], float]
+
+
+def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: object) -> float:
+    """Return the Fletcher--Reeves nonlinear conjugacy coefficient.
+
+    Parameters
+    ----------
+    current_gradient : object
+        Objective-gradient vector at the current iterate.
+    previous_gradient : object
+        Objective-gradient vector at the preceding iterate, used in the
+        denominator of the Fletcher--Reeves ratio.
+
+    Returns
+    -------
+    float
+        Squared current-gradient norm divided by the squared previous-gradient
+        norm. Returns ``0.0`` for a negligible denominator or nonfinite ratio.
+
+    """
+
+    current = np.asarray(current_gradient, dtype=np.float64).reshape(-1)
+    previous = np.asarray(previous_gradient, dtype=np.float64).reshape(-1)
+    denominator = float(previous @ previous)
+    if denominator <= np.finfo(np.float64).eps or not np.isfinite(denominator):
+        return 0.0
+    value = float((current @ current) / denominator)
+    return value if np.isfinite(value) else 0.0
+
+
+def conjugate_gradient(
+    problem: OptimizationProblem,
+    *,
+    options: LocalOptions | None = None,
+    conjugacy_coefficient_function: ConjugacyCoefficientFunction = fletcher_reeves_coefficient,
+    line_search: LineSearch | None = None,
+    gradient_function: GradientFunction | None = None,
+    convergence_function: ConvergenceFunction | None = None,
+) -> GradientOptimizationResult:
+    """Minimize a bounded problem using nonlinear conjugate gradients.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : LocalOptions | None
+        Evaluation, line-search, convergence, and iteration controls;
+        :class:`LocalOptions` defaults are used when omitted.
+    conjugacy_coefficient_function : ConjugacyCoefficientFunction
+        Callback computing the conjugacy coefficient from the current and
+        previous gradient vectors. Defaults to the Fletcher--Reeves formula.
+    line_search : LineSearch | None
+        Line-search callback used to choose a step length.
+    gradient_function : GradientFunction | None
+        Optional analytic objective-gradient callback.
+    convergence_function : ConvergenceFunction | None
+        Optional callback implementing a custom convergence criterion.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Final design/objective, termination status, evaluation counts, and
+        conjugate-gradient direction history.
+
+    """
+
+    options = LocalOptions() if options is None else options
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    current = _single_initial_point(problem)
+    initial_value = evaluator.scalar(current)
+    current_value = initial_value
+    previous_gradient: FloatArray | None = None
+    previous_direction: FloatArray | None = None
+    history: list[ConjugateGradientIteration] = []
+    status = OptimizationStatus.MAX_ITERATIONS
+    message = "Maximum iterations reached."
+    for iteration in range(1, options.max_iterations + 1):
+        # Differentiate the scalar objective at the start of this step.
+        gradient = _gradient(
+            evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+        )
+        conjugacy_coefficient = (
+            0.0
+            if previous_gradient is None
+            else conjugacy_coefficient_function(gradient, previous_gradient)
+        )
+        direction = (
+            -gradient
+            if previous_direction is None
+            else -gradient + conjugacy_coefficient * previous_direction
+        )
+        restarted = False
+        if float(direction @ gradient) >= 0.0:
+            restarted = previous_direction is not None
+            direction = -gradient
+            conjugacy_coefficient = 0.0
+        # Keep the search ray inside the box before selecting a step length.
+        direction = _project_direction(direction, gradient, current, problem.bounds)
+        direction = _normalize_if_requested(direction, options.normalize_direction)
+        maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
+        search = (
+            _default_line_search(
+                evaluator.scalar, current, direction, maximum_step, options=options
+            )
+            if line_search is None
+            else line_search(evaluator.scalar, current, direction, maximum_step)
+        )
+        next_point = problem.bounds.clip(current + search.step_size * direction)[0]
+        next_values, records = evaluator.evaluate(next_point)
+        next_value = float(next_values[0])
+        # Record both ends of the step before advancing the current iterate.
+        history.append(
+            ConjugateGradientIteration(
+                iteration=iteration,
+                point=next_point,
+                objective_value=next_value,
+                evaluation=records[0],
+                starting_point=current,
+                gradient=gradient,
+                search_direction=direction,
+                step_size=search.step_size,
+                line_search=search,
+                conjugacy_coefficient=float(conjugacy_coefficient),
+                restarted=restarted,
+            )
+        )
+        _retain_history(history, options.history_stride)
+        # The default test measures objective change, not gradient stationarity.
+        converged = _has_converged(
+            current_value,
+            next_value,
+            iteration,
+            options.objective_tolerance,
+            convergence_function,
+        )
+        previous_gradient, previous_direction = gradient, direction
+        current, current_value = next_point, next_value
+        if options.stop_callback is not None and options.stop_callback(history[-1]):
+            status = OptimizationStatus.STOPPED
+            message = "Stopped by callback."
+            break
+        if (
+            converged
+            and search.step_size == 0.0
+            and np.linalg.norm(_project_direction(-gradient, gradient, current, problem.bounds))
+            > options.objective_tolerance
+        ):
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Line search failed to find an improving feasible step."
+            break
+        if converged:
+            status = OptimizationStatus.CONVERGED
+            message = "Objective change is within tolerance."
+            break
+    if problem.constraints is not None:
+        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        evaluator.constraint_evaluations += 1
+        if status is OptimizationStatus.CONVERGED and not feasible:
+            status = OptimizationStatus.INFEASIBLE
+            message = "The final design violates constraints."
+    return GradientOptimizationResult(
+        problem=problem,
+        point=current,
+        objective_value=current_value,
+        status=status,
+        success=status is OptimizationStatus.CONVERGED,
+        message=message,
+        n_iterations=history[-1].iteration if history else 0,
+        counts=EvaluationCounts(
+            objective=evaluator.objective_evaluations,
+            constraints=evaluator.constraint_evaluations,
+            gradient=history[-1].iteration if history else 0,
+        ),
+        initial_point=_single_initial_point(problem),
+        initial_objective_value=initial_value,
+        history=tuple(history),
+    )

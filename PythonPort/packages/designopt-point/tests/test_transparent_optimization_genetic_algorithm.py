@@ -26,7 +26,7 @@ from designopt.point import (
     uniform_mutation,
     variable_exchange_crossover,
 )
-from designopt.point.results import GeneticIteration
+from designopt.point.methods.genetic_algorithm import GeneticIteration
 
 
 def _problem() -> OptimizationProblem:

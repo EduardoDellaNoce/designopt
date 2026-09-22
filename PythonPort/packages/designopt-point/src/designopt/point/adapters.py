@@ -62,7 +62,7 @@ def scipy_minimize(
     if problem.initial_design.shape[0] != 1:
         raise ValueError("SciPy local minimization requires one initial point.")
     initial = problem.initial_design[0].copy()
-    initial_fun = _single_objective(problem, initial)
+    initial_objective_value = _single_objective(problem, initial)
     history: list[IterationRecord] = []
 
     def callback(intermediate: object, state: object | None = None) -> None:
@@ -72,7 +72,7 @@ def scipy_minimize(
         ----------
         intermediate : object
             Current SciPy iterate, provided either as an array-like design vector
-            or as a rich result exposing ``x`` and ``fun``.
+            or as a rich result exposing ``point`` and ``objective_value``.
         """
         if state is not None:
             intermediate = state
@@ -84,7 +84,7 @@ def scipy_minimize(
             point = np.asarray(intermediate, dtype=np.float64)
             value = _single_objective(problem, point)
         history.append(
-            IterationRecord(iteration=len(history) + 1, best_x=point.copy(), best_fun=value)
+            IterationRecord(iteration=len(history) + 1, point=point.copy(), objective_value=value)
         )
 
     scipy_constraints: tuple[NonlinearConstraint, ...] = ()
@@ -127,15 +127,15 @@ def scipy_minimize(
         status = OptimizationStatus.INFEASIBLE
     return OptimizationResult(
         problem=problem,
-        x=point,
-        fun=value,
+        point=point,
+        objective_value=value,
         status=status,
         success=bool(result.success) and feasible,
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
         counts=EvaluationCounts(),
-        initial_x=initial,
-        initial_fun=initial_fun,
+        initial_point=initial,
+        initial_objective_value=initial_objective_value,
         history=tuple(history),
     )
 
@@ -177,8 +177,8 @@ def scipy_differential_evolution(
         Parameters
         ----------
         intermediate_result : _IntermediateResult
-            Current SciPy result exposing the best design in ``x`` and its
-            objective value in ``fun``.
+            Current SciPy result exposing the best design in ``point`` and its
+            objective value in ``objective_value``.
 
         Returns
         -------
@@ -189,7 +189,7 @@ def scipy_differential_evolution(
         point = np.asarray(intermediate_result.x, dtype=np.float64)
         value = float(intermediate_result.fun)
         history.append(
-            IterationRecord(iteration=len(history) + 1, best_x=point.copy(), best_fun=value)
+            IterationRecord(iteration=len(history) + 1, point=point.copy(), objective_value=value)
         )
         return False
 
@@ -227,7 +227,7 @@ def scipy_differential_evolution(
         **keyword_options,
     )
     point = np.asarray(result.x, dtype=np.float64)
-    initial_fun = _single_objective(problem, problem.initial_design[0])
+    initial_objective_value = _single_objective(problem, problem.initial_design[0])
     feasible = problem.constraints is None or bool(
         problem.constraints.evaluate(point).feasible(problem.constraints.tolerance)[0]
     )
@@ -240,15 +240,15 @@ def scipy_differential_evolution(
         status = OptimizationStatus.MAX_ITERATIONS
     return OptimizationResult(
         problem=problem,
-        x=point,
-        fun=float(result.fun),
+        point=point,
+        objective_value=float(result.fun),
         status=status,
         success=bool(result.success) and feasible,
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
         counts=EvaluationCounts(),
-        initial_x=problem.initial_design[0].copy(),
-        initial_fun=initial_fun,
+        initial_point=problem.initial_design[0].copy(),
+        initial_objective_value=initial_objective_value,
         history=tuple(history),
     )
 

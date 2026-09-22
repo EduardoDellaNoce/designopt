@@ -1,0 +1,252 @@
+"""Bounded differential evolution with whole-vector crossover.
+
+For each target, choose three distinct population rows a, b, c and form a
+donor a + F*(b-c). Donor rows may include the target. Reduce F when necessary
+to stay inside the bounds, then project to the design domain. A Bernoulli
+decision selects the entire donor vector or the entire target vector. This
+implementation does not use component-wise binomial crossover.
+
+Evaluate selected donors with ObjectiveEvaluator and replace targets only on
+strict scalar improvement. The default convergence test uses the population
+objective range. DifferentialEvolutionIteration stores donor indices/vectors,
+trial vectors, the whole-row recombination mask, accepted replacements, and
+the population after selection. The source population is the preceding
+generation (or initial_population for the first generation).
+
+Examples
+--------
+>>> import numpy as np
+>>> from designopt.point import OptimizationProblem
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: (points[:, 0] - 1.0)**2,
+...     initial_design=[[0.0], [0.5], [1.5], [2.0]], lower=[-2.0], upper=[2.0],
+... )
+>>> from designopt.point import differential_evolution, DifferentialEvolutionOptions
+>>> result = differential_evolution(problem, options=DifferentialEvolutionOptions(
+...     population_size=4, max_iterations=3, generator=np.random.default_rng(7),
+... ))
+>>> bool(result.objective_value <= 0.25 + 1e-12)
+True
+>>> first_generation = result.history[0]
+>>> bool(np.all(problem.bounds.contains(first_generation.population)))
+True
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import numpy as np
+
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.methods._population import (
+    PopulationConvergence,
+    PopulationSampler,
+    _generator,
+    _initialize_population,
+    _population_has_converged,
+    _population_result,
+)
+from designopt.point.options import PopulationOptions
+from designopt.point.problem import (
+    BoolArray,
+    FloatArray,
+    IntArray,
+    OptimizationProblem,
+)
+from designopt.point.results import (
+    OptimizationStatus,
+    PopulationIteration,
+    PopulationOptimizationResult,
+    _retain_history,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class DifferentialEvolutionOptions(PopulationOptions):
+    """Differential evolution controls.
+
+    Attributes
+    ----------
+    mutation_factor : float
+        Scale factor applied to the difference vector when generating mutants.
+    crossover_probability : float
+        Per-individual probability that the complete donor row replaces the target
+        row. This is whole-row crossover, not binomial component crossover.
+    """
+
+    mutation_factor: float = 0.8
+    crossover_probability: float = 0.5
+
+    def __post_init__(self) -> None:
+        PopulationOptions.__post_init__(self)
+        if self.population_size < 3:
+            raise ValueError("differential evolution requires at least three candidates.")
+        if not 0.0 < self.mutation_factor < 1.0:
+            raise ValueError("mutation_factor must lie in (0, 1).")
+        if not 0.0 <= self.crossover_probability <= 1.0:
+            raise ValueError("crossover_probability must lie in [0, 1].")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DifferentialEvolutionIteration(PopulationIteration):
+    """Differential-evolution mutation and selection trace.
+
+    Attributes
+    ----------
+    donor_indices : IntArray
+        Three distinct source-row indices per target, shape (n_population, 3).
+    donor_vectors : FloatArray
+        Projected donor designs before crossover, shape (n_population, n_variables).
+    trial_vectors : FloatArray
+        Whole-row donor/target choices before acceptance, shape (n_population, n_variables).
+    recombination_mask : BoolArray
+        Per-individual mask recording whether the trial vector was taken
+        from the donor vector (``True``) or kept from the population
+        (``False``). Recorded explicitly rather than derived from
+        ``trial_vectors == donor_vectors``, which is ambiguous whenever a
+        donor vector coincidentally equals the population vector it was
+        not selected to replace.
+    accepted : BoolArray
+        Per-target mask of strict scalar improvements accepted into the population.
+    """
+
+    donor_indices: IntArray
+    donor_vectors: FloatArray
+    trial_vectors: FloatArray
+    recombination_mask: BoolArray
+    accepted: BoolArray
+
+
+def differential_evolution(
+    problem: OptimizationProblem,
+    *,
+    options: DifferentialEvolutionOptions | None = None,
+    sampling_function: PopulationSampler | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+    convergence_function: PopulationConvergence | None = None,
+    convergence_options: Mapping[str, object] | None = None,
+) -> PopulationOptimizationResult:
+    """Minimize a bounded problem with differential evolution.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : DifferentialEvolutionOptions | None
+        Population/generation budgets, fitness tolerance, mutation factor,
+        crossover probability, evaluation policy, and generator;
+        :class:`DifferentialEvolutionOptions` defaults are used when omitted.
+    sampling_function : PopulationSampler | None
+        Callback used to generate candidate design points.
+    sampling_options : Mapping[str, object] | None
+        Keyword options forwarded to the sampling callback.
+    convergence_function : PopulationConvergence | None
+        Optional callback implementing a custom convergence criterion.
+    convergence_options : Mapping[str, object] | None
+        Options forwarded to the convergence callback.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Best design/objective, initial and final populations/objectives,
+        termination status, evaluation counts, and differential-evolution
+        generation history.
+
+    """
+
+    options = DifferentialEvolutionOptions() if options is None else options
+    generator = _generator(options.generator)
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    population = _initialize_population(
+        problem,
+        options.population_size,
+        generator,
+        sampling_function,
+        {} if sampling_options is None else sampling_options,
+    )
+    initial_population = population.copy()
+    values, _ = evaluator.evaluate(population)
+    initial_values = values.copy()
+    best_index = int(np.argmin(values))
+    best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
+    initial_point, initial_objective_value = best_point.copy(), best_objective_value
+    history: list[DifferentialEvolutionIteration] = []
+    status = OptimizationStatus.MAX_ITERATIONS
+    for iteration in range(1, options.max_iterations + 1):
+        previous_population = population.copy()
+        previous_values = values.copy()
+        previous_best_point = best_point.copy()
+        previous_best_objective_value = best_objective_value
+        donor_indices = np.empty((options.population_size, 3), dtype=np.int64)
+        for row in range(options.population_size):
+            donor_indices[row] = generator.choice(options.population_size, size=3, replace=False)
+        initial = population[donor_indices[:, 0]]
+        direction = population[donor_indices[:, 1]] - population[donor_indices[:, 2]]
+        maximum = problem.bounds.maximum_step(initial, direction)
+        factors = np.minimum(maximum, options.mutation_factor)
+        donors = problem.project(initial + factors[:, None] * direction)
+        use_donor = generator.random(options.population_size) <= options.crossover_probability
+        trials = np.where(use_donor[:, None], donors, population)
+        trial_values = values.copy()
+        if np.any(use_donor):
+            trial_values[use_donor], _ = evaluator.evaluate(trials[use_donor])
+        accepted = trial_values < values
+        population[accepted] = trials[accepted]
+        values[accepted] = trial_values[accepted]
+        best_index = int(np.argmin(values))
+        best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
+        history.append(
+            DifferentialEvolutionIteration(
+                iteration=iteration,
+                point=best_point,
+                objective_value=best_objective_value,
+                population=population,
+                population_objectives=values,
+                donor_indices=donor_indices,
+                donor_vectors=donors,
+                trial_vectors=trials,
+                recombination_mask=use_donor,
+                accepted=accepted,
+            )
+        )
+        _retain_history(history, options.history_stride)
+        if options.stop_callback is not None and options.stop_callback(history[-1]):
+            status = OptimizationStatus.STOPPED
+            break
+        if _population_has_converged(
+            values,
+            options.population_tolerance,
+            iteration,
+            convergence_function,
+            {} if convergence_options is None else convergence_options,
+            optimum_candidate=best_point,
+            optimum_candidate_previous=previous_best_point,
+            optimum_objective_value=best_objective_value,
+            optimum_objective_value_previous=previous_best_objective_value,
+            population=population,
+            population_previous=previous_population,
+            objective_value_population_previous=previous_values,
+        ):
+            status = OptimizationStatus.CONVERGED
+            break
+    return _population_result(
+        problem,
+        best_point,
+        best_objective_value,
+        status,
+        evaluator,
+        initial_point,
+        initial_objective_value,
+        history,
+        initial_population,
+        initial_values,
+        population,
+        values,
+    )

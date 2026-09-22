@@ -32,7 +32,7 @@ from designopt.point import (
     bayesian_optimization,
     bfgs_hessian_update,
     differential_evolution,
-    fletcher_reeves_beta,
+    fletcher_reeves_coefficient,
     golden_section_search,
     modified_newton,
     optimization_genetic_algorithm_wrapper,
@@ -66,7 +66,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
                 batch_size=2,
             ),
         )
-        assert_allclose(feasible.x, np.array([1.0]))
+        assert_allclose(feasible.point, np.array([1.0]))
         self.assertEqual(feasible.evaluated_points.shape, (2, 1))
         self.assertEqual(feasible.status, OptimizationStatus.OBJECTIVE_THRESHOLD)
 
@@ -83,7 +83,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
             impossible,
             options=SamplingOptions(points=np.array([[2.0], [0.0], [1.0]])),
         )
-        assert_allclose(fallback.x, np.array([0.0]))
+        assert_allclose(fallback.point, np.array([0.0]))
         self.assertEqual(fallback.status, OptimizationStatus.INFEASIBLE)
         for invalid in (
             lambda: SamplingOptions(max_evaluations=0),
@@ -108,8 +108,8 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
             options=SamplingOptions(points=np.array([[2.0], [0.0]])),
         )
         assert_allclose(result.evaluated_points[:, 0], [2.0, 0.0])
-        assert_allclose(result.x, [2.0])
-        self.assertEqual(result.fun, 0.0)
+        assert_allclose(result.point, [2.0])
+        self.assertEqual(result.objective_value, 0.0)
 
     def test_bayesian_zero_iterations_callbacks_updates_and_infeasible_fallback(self) -> None:
         """Bayesian callbacks retain phases and constrained fallback semantics."""
@@ -201,10 +201,10 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         self.assertEqual(values.shape, (0,))
         self.assertEqual(records, ())
         self.assertAlmostEqual(
-            fletcher_reeves_beta(np.array([2.0, 0.0]), np.array([1.0, 0.0])),
+            fletcher_reeves_coefficient(np.array([2.0, 0.0]), np.array([1.0, 0.0])),
             4.0,
         )
-        self.assertEqual(fletcher_reeves_beta(np.ones(2), np.zeros(2)), 0.0)
+        self.assertEqual(fletcher_reeves_coefficient(np.ones(2), np.zeros(2)), 0.0)
         original = np.eye(2)
         unchanged, accepted = bfgs_hessian_update(
             original,
@@ -239,7 +239,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
             np.linalg.norm(fallback.history[0].search_direction),
             1.0,
         )
-        self.assertTrue(bool(problem.bounds.contains(fallback.x)[0]))
+        self.assertTrue(bool(problem.bounds.contains(fallback.point)[0]))
 
         stationary = modified_newton(
             OptimizationProblem.from_bounds(
@@ -279,8 +279,8 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         for invalid in (
             lambda: GoldenSectionOptions(max_iterations=0),
             lambda: GoldenSectionOptions(tolerance=0.0),
-            lambda: BacktrackingOptions(alpha=1.0),
-            lambda: BacktrackingOptions(beta=0.0),
+            lambda: BacktrackingOptions(sufficient_decrease_fraction=1.0),
+            lambda: BacktrackingOptions(step_contraction_factor=0.0),
         ):
             with self.subTest(invalid=invalid), self.assertRaises((TypeError, ValueError)):
                 invalid()
@@ -412,7 +412,7 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
 
         result = solve(problem, constrained_solver, call_style="auto")
         self.assertIsNotNone(observed[0])
-        assert_allclose(result.x, np.array([0.0]))
+        assert_allclose(result.point, np.array([0.0]))
         with self.assertRaisesRegex(ValueError, "cannot discard"):
             solve(problem, constrained_solver, call_style="unconstrained")
 

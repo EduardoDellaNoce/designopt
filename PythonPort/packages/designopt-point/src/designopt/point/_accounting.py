@@ -11,13 +11,14 @@ from dataclasses import replace
 from functools import wraps
 from typing import Concatenate, cast
 
+from designopt.point.methods.pareto_search import MultiobjectiveOptimizationResult
 from designopt.point.problem import (
     NonlinearConstraints,
     OptimizationProblem,
     _CombinedConstraints,
     as_points,
 )
-from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
+from designopt.point.results import OptimizationResult
 
 
 def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationResult](

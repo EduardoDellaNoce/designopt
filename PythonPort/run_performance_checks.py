@@ -29,7 +29,11 @@ from designopt.core.geometry import Box
 from designopt.core.numdiff import signal_derivative
 from designopt.core.regions import closest_points_with_different_labels
 from designopt.core.sampling import random_sample
-from designopt.point import Bounds, DifferentialEvolutionOptions, OptimizationProblem, solve
+from designopt.point.methods.differential_evolution import (
+    DifferentialEvolutionOptions,
+    differential_evolution,
+)
+from designopt.point.problem import Bounds, OptimizationProblem
 from designopt.sso import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 from designopt.sso.evaluation import _minimum_distance_path
 from designopt.sso.family import iter_assignment_schemes
@@ -636,9 +640,8 @@ def _probes() -> list[dict[str, Any]]:
         problem = OptimizationProblem(
             objective, np.array([[0.5, 0.5]]), Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
         )
-        result = solve(
+        result = differential_evolution(
             problem,
-            "differential-evolution",
             options=DifferentialEvolutionOptions(
                 population_size=20,
                 max_iterations=iterations,
@@ -652,10 +655,12 @@ def _probes() -> list[dict[str, Any]]:
             "work_units": measured_rows,
             "correctness": _correctness(
                 reference="nonnegative sphere objective; final best improves the initial design",
-                maximum_absolute_error=max(float(np.sum(result.x**2) - 0.5), 0.0),
+                maximum_absolute_error=max(float(np.sum(result.point**2) - 0.5), 0.0),
                 tolerance=1e-10,
-                checksum_sha256=_checksum(result.x),
-                conditions_passed=bool(np.all(np.abs(result.x) <= 1.0) and result.fun >= 0.0),
+                checksum_sha256=_checksum(result.point),
+                conditions_passed=bool(
+                    np.all(np.abs(result.point) <= 1.0) and result.objective_value >= 0.0
+                ),
             ),
         }
 

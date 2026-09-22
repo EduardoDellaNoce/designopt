@@ -262,7 +262,7 @@ def plot_point_gradient_progress(
         vector_artists.clear()
         step = gradient_steps[frame]
         previous = path[frame]
-        current = np.asarray(step.best_x, dtype=np.float64).reshape(-1)
+        current = np.asarray(step.point, dtype=np.float64).reshape(-1)
         _set_spatial_line(previous_point, previous.reshape(1, -1))
         _set_spatial_line(current_point, current.reshape(1, -1))
         _set_spatial_line(
@@ -396,7 +396,9 @@ def plot_point_line_search_progress(
     maximum_step = max(float(np.max(step_sizes)), float(step.line_search.step_size), 0.0)
     if plot_objective_value_along_line:
         current_design = (
-            result.initial_x if selected_index == 0 else gradient_steps[selected_index - 1].best_x
+            result.initial_point
+            if selected_index == 0
+            else gradient_steps[selected_index - 1].point
         )
         line_steps = np.linspace(0.0, maximum_step, objective_value_along_line_discretization)
         line_designs = current_design + line_steps[:, None] * step.search_direction

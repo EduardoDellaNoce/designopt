@@ -719,7 +719,7 @@ def _objective_grid(
         result.problem.bounds.upper[second],
     )
     x_grid, y_grid = np.meshgrid(x_values, y_values)
-    grid = np.repeat(result.initial_x.reshape(1, -1), x_grid.size, axis=0)
+    grid = np.repeat(result.initial_point.reshape(1, -1), x_grid.size, axis=0)
     grid[:, first] = x_grid.reshape(-1)
     grid[:, second] = y_grid.reshape(-1)
     values = (

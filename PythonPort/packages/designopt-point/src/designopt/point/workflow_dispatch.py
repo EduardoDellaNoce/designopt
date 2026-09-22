@@ -11,42 +11,39 @@ from dataclasses import dataclass
 from inspect import Parameter, signature
 
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
-from designopt.point.bayesian import bayesian_optimization
-from designopt.point.constrained import (
+from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
+from designopt.point.methods.conjugate_gradient import conjugate_gradient
+from designopt.point.methods.differential_evolution import (
+    DifferentialEvolutionOptions,
+    differential_evolution,
+)
+from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designopt.point.methods.method_of_moving_asymptotes import (
+    MmaOptions,
     method_of_moving_asymptotes,
+)
+from designopt.point.methods.modified_newton import ModifiedNewtonOptions, modified_newton
+from designopt.point.methods.pareto_search import (
+    MultiobjectiveOptimizationResult,
+    ParetoSearchOptions,
+    pareto_search,
+)
+from designopt.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
+from designopt.point.methods.pattern_search import PatternSearchOptions, pattern_search
+from designopt.point.methods.quasi_newton import quasi_newton
+from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
+from designopt.point.methods.sequential_linear_programming import (
+    SlpOptions,
     sequential_linear_programming,
+)
+from designopt.point.methods.sequential_quadratic_programming import (
+    SqpOptions,
     sequential_quadratic_programming,
 )
-from designopt.point.local import (
-    conjugate_gradient,
-    modified_newton,
-    quasi_newton,
-    steepest_descent,
-)
-from designopt.point.multiobjective import pareto_search
-from designopt.point.options import (
-    BayesianOptions,
-    DifferentialEvolutionOptions,
-    GeneticAlgorithmOptions,
-    LocalOptions,
-    MmaOptions,
-    ModifiedNewtonOptions,
-    ParetoSearchOptions,
-    ParticleSwarmOptions,
-    PatternSearchOptions,
-    SamplingOptions,
-    SlpOptions,
-    SqpOptions,
-)
-from designopt.point.pattern import pattern_search
-from designopt.point.population import (
-    differential_evolution,
-    genetic_algorithm,
-    particle_swarm,
-)
+from designopt.point.methods.steepest_descent import steepest_descent
+from designopt.point.options import LocalOptions
 from designopt.point.problem import OptimizationProblem
-from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
-from designopt.point.sampling import sampling_optimization
+from designopt.point.results import OptimizationResult
 from designopt.point.workflow_contracts import (
     SolverCallStyle,
     SolverFunction,

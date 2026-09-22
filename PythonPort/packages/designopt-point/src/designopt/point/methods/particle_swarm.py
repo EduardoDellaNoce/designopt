@@ -1,0 +1,312 @@
+"""Bounded particle swarm with personal and global best memories.
+
+Update each velocity as v = w*v + a*(pbest-x) + b*(gbest-x). By default a and b
+are fixed cognitive/social weights. Optional randomization draws signed weights
+uniformly from [-cognitive, cognitive] and [-social, social] per particle, with
+one weight shared across its coordinates. Coefficient normalization is optional.
+Clip velocities to configured limits, shorten
+each ray to stay in the box, and project the resulting design. Store the
+actual displacement as the velocity after projection.
+
+Evaluate ObjectiveEvaluator's scalar, update improving personal bests, and
+choose the global best from those memories. The default convergence test
+uses the current population's objective range. ParticleSwarmIteration records
+the moved population, actual displacements, updated personal bests, and the
+global incumbent, which need not be a member of the current population.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designopt.point import OptimizationProblem
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: (points[:, 0] - 1.0)**2,
+...     initial_design=[[0.0], [0.5], [1.5], [2.0]], lower=[-2.0], upper=[2.0],
+... )
+>>> from designopt.point import particle_swarm, ParticleSwarmOptions
+>>> result = particle_swarm(problem, options=ParticleSwarmOptions(
+...     population_size=4, max_iterations=3, generator=np.random.default_rng(7),
+... ))
+>>> bool(result.objective_value <= 0.25 + 1e-12)
+True
+>>> first_generation = result.history[0]
+>>> bool(np.all(problem.bounds.contains(first_generation.population)))
+True
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import numpy as np
+
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.methods._population import (
+    PopulationConvergence,
+    PopulationSampler,
+    _generator,
+    _initialize_population,
+    _population_has_converged,
+    _population_result,
+)
+from designopt.point.options import PopulationOptions
+from designopt.point.problem import (
+    BoolArray,
+    FloatArray,
+    OptimizationProblem,
+)
+from designopt.point.results import (
+    OptimizationStatus,
+    PopulationIteration,
+    PopulationOptimizationResult,
+    _retain_history,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ParticleSwarmOptions(PopulationOptions):
+    """Particle swarm controls.
+
+    Attributes
+    ----------
+    population_size : int
+        Number of particles in the swarm.
+    inertia : float
+        Weight applied to a particle's previous velocity when updating its velocity.
+    cognitive : float
+        Weight applied to the pull toward a particle's own best-known position.
+    social : float
+        Weight applied to the pull toward the swarm's best-known position.
+    normalize_coefficients : bool
+        Whether the inertia/cognitive/social vector is rescaled to unit
+        Euclidean norm before use.
+    velocity_bounds : FloatArray | float
+        Per-dimension (or scalar) absolute velocity magnitude in design-coordinate
+        units, or an explicit two-row [lower; upper] matrix.
+    randomize_coefficients : bool
+        Whether the cognitive/social weights are redrawn per particle per
+        iteration instead of held fixed.
+    """
+
+    population_size: int = 10
+    inertia: float = 0.5
+    cognitive: float = 0.5
+    social: float = 0.5
+    normalize_coefficients: bool = False
+    velocity_bounds: FloatArray | float = 0.3
+    randomize_coefficients: bool = False
+
+    def __post_init__(self) -> None:
+        PopulationOptions.__post_init__(self)
+        for name, value in (
+            ("inertia", self.inertia),
+            ("cognitive", self.cognitive),
+            ("social", self.social),
+        ):
+            if value < 0.0 or not np.isfinite(value):
+                raise ValueError(f"{name} must be finite and nonnegative.")
+        velocity = np.asarray(self.velocity_bounds, dtype=np.float64)
+        if velocity.size == 0 or not np.all(np.isfinite(velocity)):
+            raise ValueError("velocity_bounds must contain finite values.")
+        if velocity.ndim > 2:
+            raise ValueError("velocity_bounds must be a scalar, vector, or two-row matrix.")
+        if velocity.ndim == 2 and (velocity.shape[0] != 2 or np.any(velocity[0] > velocity[1])):
+            raise ValueError("matrix velocity_bounds must contain ordered lower and upper rows.")
+        if velocity.ndim < 2 and np.any(velocity < 0.0):
+            raise ValueError("scalar or vector velocity_bounds must be nonnegative.")
+        if not isinstance(self.normalize_coefficients, bool):
+            raise TypeError("normalize_coefficients must be a boolean.")
+        if not isinstance(self.randomize_coefficients, bool):
+            raise TypeError("randomize_coefficients must be a boolean.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ParticleSwarmIteration(PopulationIteration):
+    """Particle-swarm velocity and personal-best trace.
+
+    Attributes
+    ----------
+    velocities : FloatArray
+        Actual displacement from the preceding population after clipping and projection.
+    personal_best : FloatArray
+        Best design remembered by each particle after evaluating this movement.
+    personal_best_objectives : FloatArray
+        Scalar objective for each updated personal best, shape (n_population,).
+    improved : BoolArray
+        Per-particle mask indicating a strict improvement to its personal best.
+    """
+
+    velocities: FloatArray
+    personal_best: FloatArray
+    personal_best_objectives: FloatArray
+    improved: BoolArray
+
+
+def particle_swarm(
+    problem: OptimizationProblem,
+    *,
+    options: ParticleSwarmOptions | None = None,
+    sampling_function: PopulationSampler | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+    convergence_function: PopulationConvergence | None = None,
+    convergence_options: Mapping[str, object] | None = None,
+) -> PopulationOptimizationResult:
+    """Minimize a bounded problem using particle swarm optimization.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Optimization problem defining the objective, constraints, and bounds.
+    options : ParticleSwarmOptions | None
+        Swarm/generation budgets, inertia and cognitive/social coefficients,
+        velocity bounds, evaluation policy, and generator;
+        :class:`ParticleSwarmOptions` defaults are used when omitted.
+    sampling_function : PopulationSampler | None
+        Callback used to generate candidate design points.
+    sampling_options : Mapping[str, object] | None
+        Keyword options forwarded to the sampling callback.
+    convergence_function : PopulationConvergence | None
+        Optional callback implementing a custom convergence criterion.
+    convergence_options : Mapping[str, object] | None
+        Options forwarded to the convergence callback.
+
+    Returns
+    -------
+    PopulationOptimizationResult
+        Global-best design/objective, initial and final swarm states,
+        termination status, evaluation counts, and particle-best history.
+
+    """
+
+    options = ParticleSwarmOptions() if options is None else options
+    generator = _generator(options.generator)
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    population = _initialize_population(
+        problem,
+        options.population_size,
+        generator,
+        sampling_function,
+        {} if sampling_options is None else sampling_options,
+    )
+    initial_population = population.copy()
+    values, _ = evaluator.evaluate(population)
+    initial_values = values.copy()
+    personal_best = population.copy()
+    personal_values = values.copy()
+    best_index = int(np.argmin(personal_values))
+    best_point, best_objective_value = (
+        personal_best[best_index].copy(),
+        float(personal_values[best_index]),
+    )
+    initial_point, initial_objective_value = best_point.copy(), best_objective_value
+    velocity_lower, velocity_upper = _velocity_bounds(options.velocity_bounds, problem)
+    velocities = generator.uniform(velocity_lower, velocity_upper, size=population.shape)
+    history: list[ParticleSwarmIteration] = []
+    status = OptimizationStatus.MAX_ITERATIONS
+    for iteration in range(1, options.max_iterations + 1):
+        previous_population = population.copy()
+        previous_values = values.copy()
+        previous_best_point = best_point.copy()
+        previous_best_objective_value = best_objective_value
+        if options.randomize_coefficients:
+            cognitive = generator.uniform(
+                -options.cognitive, options.cognitive, (options.population_size, 1)
+            )
+            social = generator.uniform(
+                -options.social, options.social, (options.population_size, 1)
+            )
+        else:
+            cognitive = np.full((options.population_size, 1), options.cognitive)
+            social = np.full((options.population_size, 1), options.social)
+        inertia = np.full((options.population_size, 1), options.inertia)
+        if options.normalize_coefficients:
+            norm = np.sqrt(inertia**2 + cognitive**2 + social**2)
+            norm[norm == 0.0] = 1.0
+            inertia, cognitive, social = inertia / norm, cognitive / norm, social / norm
+        velocities = (
+            inertia * velocities
+            + cognitive * (personal_best - population)
+            + social * (best_point - population)
+        )
+        velocities = np.clip(velocities, velocity_lower, velocity_upper)
+        maximum = problem.bounds.maximum_step(population, velocities)
+        velocities *= np.minimum(maximum, 1.0)[:, None]
+        population = problem.project(population + velocities)
+        velocities = population - previous_population
+        values, _ = evaluator.evaluate(population)
+        improved = values < personal_values
+        personal_best[improved] = population[improved]
+        personal_values[improved] = values[improved]
+        best_index = int(np.argmin(personal_values))
+        best_point, best_objective_value = (
+            personal_best[best_index].copy(),
+            float(personal_values[best_index]),
+        )
+        history.append(
+            ParticleSwarmIteration(
+                iteration=iteration,
+                point=best_point,
+                objective_value=best_objective_value,
+                population=population,
+                population_objectives=values,
+                velocities=velocities,
+                personal_best=personal_best,
+                personal_best_objectives=personal_values,
+                improved=improved,
+            )
+        )
+        _retain_history(history, options.history_stride)
+        if options.stop_callback is not None and options.stop_callback(history[-1]):
+            status = OptimizationStatus.STOPPED
+            break
+        if _population_has_converged(
+            values,
+            options.population_tolerance,
+            iteration,
+            convergence_function,
+            {} if convergence_options is None else convergence_options,
+            optimum_candidate=best_point,
+            optimum_candidate_previous=previous_best_point,
+            optimum_objective_value=best_objective_value,
+            optimum_objective_value_previous=previous_best_objective_value,
+            population=population,
+            population_previous=previous_population,
+            objective_value_population_previous=previous_values,
+        ):
+            status = OptimizationStatus.CONVERGED
+            break
+    return _population_result(
+        problem,
+        best_point,
+        best_objective_value,
+        status,
+        evaluator,
+        initial_point,
+        initial_objective_value,
+        history,
+        initial_population,
+        initial_values,
+        population,
+        values,
+    )
+
+
+def _velocity_bounds(
+    value: FloatArray | float, problem: OptimizationProblem
+) -> tuple[FloatArray, FloatArray]:
+    """Convert particle velocity limits to per-variable lower and upper arrays."""
+    array = np.asarray(value, dtype=np.float64)
+    if array.ndim == 0:
+        magnitude = np.full(problem.bounds.dimension, abs(float(array)))
+        return -magnitude, magnitude
+    if array.shape == (problem.bounds.dimension,):
+        magnitude = np.abs(array)
+        return -magnitude, magnitude
+    if array.shape == (2, problem.bounds.dimension) and np.all(array[0] <= array[1]):
+        return array[0].copy(), array[1].copy()
+    raise ValueError("velocity_bounds must be scalar, dimension-vector, or 2-by-dimension.")

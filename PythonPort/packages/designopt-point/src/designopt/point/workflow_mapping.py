@@ -11,6 +11,7 @@ from collections.abc import Callable
 import numpy as np
 
 from designopt.core.evaluation import ScoreFunction, ScoreOptions, deficit_to_label_score
+from designopt.point.methods.pareto_search import MultiobjectiveOptimizationResult
 from designopt.point.problem import (
     Bounds,
     FloatArray,
@@ -18,7 +19,6 @@ from designopt.point.problem import (
     OptimizationProblem,
     as_points,
 )
-from designopt.point.results import MultiobjectiveOptimizationResult
 from designopt.point.workflow_contracts import (
     DeficitEvaluator,
     MappedOptimizationResult,
@@ -111,10 +111,10 @@ def optimize_quantities_of_interest(
     optimization = solve(free_problem, solver, options=options)
     if isinstance(optimization, MultiobjectiveOptimizationResult):
         raise ValueError("mapped scalar optimization cannot use pareto-search.")
-    design = cache.expand(optimization.x.reshape(1, -1))[0]
+    design = cache.expand(optimization.point.reshape(1, -1))[0]
     return MappedOptimizationResult(
         design=design,
-        objective=optimization.fun,
+        objective=optimization.objective_value,
         optimization=optimization,
         evaluations=tuple(cache.history),
     )

@@ -13,14 +13,17 @@ import numpy as np
 
 from designopt.point._accounting import account_evaluations
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
-from designopt.point.multiobjective import pareto_search
-from designopt.point.options import (
-    GeneticAlgorithmOptions,
+from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designopt.point.methods.pareto_search import (
+    MultiobjectiveOptimizationResult,
     ParetoSearchOptions,
-    PatternSearchOptions,
+    pareto_search,
 )
-from designopt.point.pattern import pattern_search
-from designopt.point.population import genetic_algorithm
+from designopt.point.methods.pattern_search import (
+    PatternSearchOptions,
+    PatternSearchResult,
+    pattern_search,
+)
 from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
@@ -32,9 +35,7 @@ from designopt.point.problem import (
 from designopt.point.results import (
     ConstrainedOptimizationResult,
     EvaluationCounts,
-    MultiobjectiveOptimizationResult,
     OptimizationResult,
-    PatternSearchResult,
     SequentialOptimizationResult,
 )
 from designopt.point.workflow_logging import (
@@ -285,7 +286,7 @@ def optimization_pattern_search_local_wrapper(
         find_feasible_initial_point=find_feasible_initial_point,
         return_best_feasible=return_best_feasible,
     )
-    refinement_problem = _problem_with_initial(problem, search.x)
+    refinement_problem = _problem_with_initial(problem, search.point)
     refinement = optimization_constrained_local_wrapper(
         refinement_problem,
         options=local_solver_options,
@@ -295,8 +296,8 @@ def optimization_pattern_search_local_wrapper(
     )
     return SequentialOptimizationResult(
         problem=problem,
-        x=refinement.x.copy(),
-        fun=refinement.fun,
+        point=refinement.point.copy(),
+        objective_value=refinement.objective_value,
         status=refinement.status,
         success=refinement.success,
         message=refinement.message,
@@ -308,8 +309,8 @@ def optimization_pattern_search_local_wrapper(
             hessian=search.counts.hessian + refinement.counts.hessian,
             subproblems=search.counts.subproblems + refinement.counts.subproblems,
         ),
-        initial_x=problem.initial_design[0].copy(),
-        initial_fun=search.initial_fun,
+        initial_point=problem.initial_design[0].copy(),
+        initial_objective_value=search.initial_objective_value,
         history=(*search.history, *refinement.history),
         objective_log=_merge_objective_logs(search.objective_log, refinement.objective_log),
         constraint_log=_merge_constraint_logs(search.constraint_log, refinement.constraint_log),
@@ -392,7 +393,9 @@ def optimization_pareto_search_wrapper(
         initial_feasible_design=prepared.initial_design.copy(),
         objective_log=None if objective_logger is None else objective_logger.history,
         constraint_log=None if constraint_logger is None else constraint_logger.history,
-        constraint_violation_feasible=(None if feasibility is None else feasibility.fun),
+        constraint_violation_feasible=(
+            None if feasibility is None else feasibility.objective_value
+        ),
         feasibility_result=feasibility,
     )
 
@@ -587,7 +590,7 @@ def _find_feasible_initial(
             method="SLSQP",
             options={"maxiter": 200, "ftol": max(tolerance, 1e-12), "disp": False},
         )
-    return _problem_with_initial(problem, feasibility.x), feasibility
+    return _problem_with_initial(problem, feasibility.point), feasibility
 
 
 @account_evaluations
@@ -629,8 +632,12 @@ def _return_best_feasible(
 ) -> OptimizationResult:
     """Select the best feasible point retained by logs or normalized history."""
 
-    points = [result.initial_x, *(item.best_x for item in result.history), result.x]
-    values = [result.initial_fun, *(item.best_fun for item in result.history), result.fun]
+    points = [result.initial_point, *(item.point for item in result.history), result.point]
+    values = [
+        result.initial_objective_value,
+        *(item.objective_value for item in result.history),
+        result.objective_value,
+    ]
     if isinstance(result.objective_log, ObjectiveLog):
         logged_values = result.objective_log.objectives
         if logged_values.ndim == 2 and logged_values.shape[1] == 1:
@@ -650,15 +657,17 @@ def _return_best_feasible(
         return result
     indices = np.flatnonzero(feasible)
     best = int(indices[np.argmin(objectives[feasible])])
-    if objectives[best] >= result.fun and (
+    if objectives[best] >= result.objective_value and (
         problem.constraints is None
-        or bool(problem.constraints.evaluate(result.x).feasible(problem.constraints.tolerance)[0])
+        or bool(
+            problem.constraints.evaluate(result.point).feasible(problem.constraints.tolerance)[0]
+        )
     ):
         return result
     selected = replace(
         result,
-        x=samples[best].copy(),
-        fun=float(objectives[best]),
+        point=samples[best].copy(),
+        objective_value=float(objectives[best]),
         message=result.message + " Selected the best retained feasible design.",
     )
     if isinstance(selected, (PatternSearchResult, ConstrainedOptimizationResult)):

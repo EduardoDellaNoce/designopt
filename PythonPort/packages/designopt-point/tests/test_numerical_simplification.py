@@ -25,7 +25,9 @@ def test_history_retains_first_checkpoints_and_last(
     """Retention keeps final iterations even between checkpoint boundaries."""
     history: list[IterationRecord] = []
     for iteration in range(1, count + 1):
-        history.append(IterationRecord(iteration=iteration, best_x=np.array([0.0]), best_fun=0.0))
+        history.append(
+            IterationRecord(iteration=iteration, point=np.array([0.0]), objective_value=0.0)
+        )
         _retain_history(history, stride)
     assert [record.iteration for record in history] == expected
 

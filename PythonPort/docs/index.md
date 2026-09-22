@@ -18,9 +18,9 @@ problem = OptimizationProblem(
 result = solve(problem, "scipy-minimize")
 if not result.success:
     raise RuntimeError(f"{result.status}: {result.message}")
-np.testing.assert_allclose(result.x, [1.0, -2.0], atol=1e-3)
-assert result.fun < 1e-6
-print(np.round(result.x, 3))  # [ 1. -2.]
+np.testing.assert_allclose(result.point, [1.0, -2.0], atol=1e-3)
+assert result.objective_value < 1e-6
+print(np.round(result.point, 3))  # [ 1. -2.]
 ```
 
 The objective is a sum of squares, so its analytic minimum is zero at
@@ -42,8 +42,8 @@ result = solve(
         max_iterations=100,
     ),
 )
-print(result.status, result.fun)  # Small objective; exact floating output varies.
-assert result.fun < 1e-4
+print(result.status, result.objective_value)  # Small objective; exact floating output varies.
+assert result.objective_value < 1e-4
 ```
 
 Continue with [point optimization](point-optimization.md), the

@@ -75,12 +75,12 @@ def finite_difference_gradient(
 
     """
 
-    x = np.asarray(point, dtype=np.float64).reshape(-1)
+    evaluation_point = np.asarray(point, dtype=np.float64).reshape(-1)
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
     jacobian = finite_difference_jacobian(
         lambda value: np.atleast_1d(function(value)),
-        x,
+        evaluation_point,
         relative_step=relative_step,
         bounds=bounds,
     )
@@ -115,19 +115,19 @@ def finite_difference_jacobian(
 
     """
 
-    x = np.asarray(point, dtype=np.float64).reshape(-1)
+    evaluation_point = np.asarray(point, dtype=np.float64).reshape(-1)
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
-    if not np.all(np.isfinite(x)):
+    if not np.all(np.isfinite(evaluation_point)):
         raise ValueError("point must contain finite values.")
-    initial = np.asarray(function(x), dtype=np.float64).reshape(-1)
-    jacobian = np.empty((initial.size, x.size), dtype=np.float64)
-    for index in range(x.size):
-        offsets, weights, _ = _stencil(x, index, relative_step, bounds)
+    initial = np.asarray(function(evaluation_point), dtype=np.float64).reshape(-1)
+    jacobian = np.empty((initial.size, evaluation_point.size), dtype=np.float64)
+    for index in range(evaluation_point.size):
+        offsets, weights, _ = _stencil(evaluation_point, index, relative_step, bounds)
         jacobian[:, index] = 0.0
         for offset, weight in zip(offsets, weights, strict=True):
             if weight != 0.0:
-                trial = x.copy()
+                trial = evaluation_point.copy()
                 trial[index] += offset
                 if bounds is not None:
                     trial = bounds.clip(trial)[0]
@@ -163,28 +163,30 @@ def finite_difference_hessian(
 
     """
 
-    x = np.asarray(point, dtype=np.float64).reshape(-1)
+    evaluation_point = np.asarray(point, dtype=np.float64).reshape(-1)
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
-    if not np.all(np.isfinite(x)):
+    if not np.all(np.isfinite(evaluation_point)):
         raise ValueError("point must contain finite values.")
-    stencils = [_stencil(x, i, relative_step, bounds) for i in range(x.size)]
-    hessian = np.zeros((x.size, x.size))
-    center_value = function(x)
+    stencils = [
+        _stencil(evaluation_point, i, relative_step, bounds) for i in range(evaluation_point.size)
+    ]
+    hessian = np.zeros((evaluation_point.size, evaluation_point.size))
+    center_value = function(evaluation_point)
     for i, (offsets, first, second) in enumerate(stencils):
         for offset, weight in zip(offsets, second, strict=True):
             if weight != 0.0 and offset != 0.0:
-                trial = x.copy()
+                trial = evaluation_point.copy()
                 trial[i] += offset
                 hessian[i, i] += weight * (
                     function(trial if bounds is None else bounds.clip(trial)[0]) - center_value
                 )
-        for j in range(i + 1, x.size):
+        for j in range(i + 1, evaluation_point.size):
             other_offsets, other_first, _ = stencils[j]
             for offset, weight in zip(offsets, first, strict=True):
                 for other_offset, other_weight in zip(other_offsets, other_first, strict=True):
                     if weight * other_weight != 0.0:
-                        trial = x.copy()
+                        trial = evaluation_point.copy()
                         trial[i] += offset
                         trial[j] += other_offset
                         hessian[i, j] += (
@@ -230,16 +232,16 @@ def bfgs_inverse_update(
     """
 
     matrix = np.asarray(inverse_hessian, dtype=np.float64)
-    s = np.asarray(step, dtype=np.float64).reshape(-1)
-    y = np.asarray(gradient_change, dtype=np.float64).reshape(-1)
-    curvature = float(y @ s)
-    scale = np.linalg.norm(y) * np.linalg.norm(s)
+    step_vector = np.asarray(step, dtype=np.float64).reshape(-1)
+    gradient_difference = np.asarray(gradient_change, dtype=np.float64).reshape(-1)
+    curvature = float(gradient_difference @ step_vector)
+    scale = np.linalg.norm(gradient_difference) * np.linalg.norm(step_vector)
     if not np.isfinite(curvature) or curvature <= curvature_tolerance * max(1.0, scale):
         return matrix.copy(), False
-    rho = 1.0 / curvature
-    identity = np.eye(s.size)
-    left = identity - rho * np.outer(s, y)
-    updated = left @ matrix @ left.T + rho * np.outer(s, s)
+    inverse_curvature = 1.0 / curvature
+    identity = np.eye(step_vector.size)
+    left = identity - inverse_curvature * np.outer(step_vector, gradient_difference)
+    updated = left @ matrix @ left.T + inverse_curvature * np.outer(step_vector, step_vector)
     if not np.all(np.isfinite(updated)):
         return matrix.copy(), False
     return 0.5 * (updated + updated.T), True
@@ -276,20 +278,24 @@ def bfgs_hessian_update(
     """
 
     matrix = np.asarray(hessian, dtype=np.float64)
-    s = np.asarray(step, dtype=np.float64).reshape(-1)
-    y = np.asarray(gradient_change, dtype=np.float64).reshape(-1)
-    ys = float(y @ s)
-    bs = matrix @ s
-    sbs = float(s @ bs)
-    scale = np.linalg.norm(y) * np.linalg.norm(s)
+    step_vector = np.asarray(step, dtype=np.float64).reshape(-1)
+    gradient_difference = np.asarray(gradient_change, dtype=np.float64).reshape(-1)
+    gradient_curvature = float(gradient_difference @ step_vector)
+    hessian_step = matrix @ step_vector
+    hessian_curvature = float(step_vector @ hessian_step)
+    scale = np.linalg.norm(gradient_difference) * np.linalg.norm(step_vector)
     if (
-        not np.isfinite(ys)
-        or not np.isfinite(sbs)
-        or ys <= curvature_tolerance * max(1.0, scale)
-        or sbs <= curvature_tolerance
+        not np.isfinite(gradient_curvature)
+        or not np.isfinite(hessian_curvature)
+        or gradient_curvature <= curvature_tolerance * max(1.0, scale)
+        or hessian_curvature <= curvature_tolerance
     ):
         return matrix.copy(), False
-    updated = matrix - np.outer(bs, bs) / sbs + np.outer(y, y) / ys
+    updated = (
+        matrix
+        - np.outer(hessian_step, hessian_step) / hessian_curvature
+        + np.outer(gradient_difference, gradient_difference) / gradient_curvature
+    )
     if not np.all(np.isfinite(updated)):
         return matrix.copy(), False
     return 0.5 * (updated + updated.T), True

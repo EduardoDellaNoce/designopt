@@ -13,9 +13,12 @@ import pytest
 
 from designopt.point import Bounds, NonlinearConstraints, OptimizationProblem
 from designopt.point.adapters import scipy_minimize
-from designopt.point.constrained import penalty_barrier, sequential_linear_programming
 from designopt.point.evaluation import ScalarizationOptions, scalarize_linear
-from designopt.point.options import SlpOptions
+from designopt.point.methods.penalty_barrier import penalty_barrier
+from designopt.point.methods.sequential_linear_programming import (
+    SlpOptions,
+    sequential_linear_programming,
+)
 from designopt.point.results import OptimizationResult, OptimizationStatus
 
 
@@ -95,5 +98,5 @@ def test_constrained_stationarity_uses_scalarized_vector_objective() -> None:
     )
     result = sequential_linear_programming(problem)
     assert result.success
-    np.testing.assert_allclose(result.x, [0.0], atol=1e-8)
-    assert result.fun == pytest.approx(0.0, abs=1e-8)
+    np.testing.assert_allclose(result.point, [0.0], atol=1e-8)
+    assert result.objective_value == pytest.approx(0.0, abs=1e-8)
