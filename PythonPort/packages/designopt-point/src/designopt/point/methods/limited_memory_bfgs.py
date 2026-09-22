@@ -1,0 +1,402 @@
+"""Projected limited-memory BFGS with an explicit two-loop recursion.
+
+Store at most m displacement pairs s = x_new - x and y = g_new - g.
+The first loop removes gradient components using alpha_i = rho_i s_i.T q,
+where rho_i = 1/(s_i.T y_i). Scale the residual by gamma = s.T y/(y.T y),
+then the second loop reconstructs the inverse-Hessian product. This costs
+O(m*n) storage/work and never constructs an n-by-n inverse Hessian.
+
+Project the proposed direction at active bounds, including points within eight
+relative machine epsilons of a bound. If it is no longer a descent
+direction, clear the memory and use projected steepest descent. A feasible
+Armijo backtracking search then finds sufficient decrease. Add the new pair
+only when its relative curvature is positive enough. Armijo alone does not
+guarantee positive curvature, making this guard part of the algorithm.
+If a direction built from stored pairs fails the search, clear those pairs and
+retry once with projected steepest descent. Projection can otherwise leave a
+tiny nominal descent direction despite a large projected gradient.
+
+This is projected L-BFGS, not L-BFGS-B: it has no generalized Cauchy-point or
+bound-constrained subspace minimization machinery. It is intended for teaching
+and smooth problems in finite boxes. Stop on the infinity norm of
+x - clip(x - g), rather than declaring tiny objective changes converged.
+Analytic gradients must differentiate the complete evaluator scalar, including
+configured constraint terms. Final constraint feasibility is checked separately.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designopt.point.problem import OptimizationProblem
+>>> from designopt.point.methods.limited_memory_bfgs import limited_memory_bfgs
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: (points[:, 0] - 1.0)**2,
+...     initial_design=[0.0], lower=[-2.0], upper=[2.0])
+>>> result = limited_memory_bfgs(problem)
+>>> np.allclose(result.point, [1.0], atol=1e-4)
+True
+>>> result.history[0].update_applied
+True
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
+from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+from designopt.point.methods._gradient import GradientFunction, _gradient, _single_initial_point
+from designopt.point.options import _validate_integer
+from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.results import (
+    EvaluationCounts,
+    GradientIteration,
+    GradientOptimizationResult,
+    LineSearchIteration,
+    LineSearchResult,
+    OptimizationStatus,
+    StopCallback,
+    _retain_history,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
+    """Memory, sufficient-decrease, and stationarity controls.
+
+    Attributes
+    ----------
+    memory_size : int
+        Maximum retained displacement/gradient-change pairs, at least one.
+    max_iterations : int
+        Maximum attempted optimization steps.
+    gradient_tolerance : float
+        Infinity-norm tolerance on the projected gradient mapping.
+    gradient_step : float
+        Relative step for bound-aware numerical gradients.
+    curvature_tolerance : float
+        Require s.T y > tolerance * ||s|| * ||y|| before storing a pair.
+    sufficient_decrease_fraction : float
+        Sufficient-decrease fraction in (0, 1).
+    step_contraction_factor : float
+        Step reduction factor in (0, 1).
+    max_line_search_iterations : int
+        Maximum trials per Armijo search, at least one. A failed search with
+        stored curvature pairs permits one restarted steepest-descent search.
+    history_stride : int
+        Retain first, latest, and each stride-th iteration.
+    evaluation : EvaluationOptions
+        Scalarization and optional constraint terms.
+    stop_callback : StopCallback | None
+        Invoked after each completed step, including unsuccessful searches.
+    """
+
+    memory_size: int = 10
+    max_iterations: int = 200
+    gradient_tolerance: float = 1e-6
+    gradient_step: float = np.sqrt(np.finfo(np.float64).eps)
+    curvature_tolerance: float = 1e-10
+    sufficient_decrease_fraction: float = 1e-4
+    step_contraction_factor: float = 0.5
+    max_line_search_iterations: int = 40
+    history_stride: int = 1
+    evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
+    stop_callback: StopCallback | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("memory_size", "max_line_search_iterations", "history_stride"):
+            _validate_integer(getattr(self, name), name, 1)
+        _validate_integer(self.max_iterations, "max_iterations", 0)
+        if not np.isfinite(self.gradient_tolerance) or self.gradient_tolerance < 0.0:
+            raise ValueError("gradient_tolerance must be finite and nonnegative.")
+        if not np.isfinite(self.gradient_step) or self.gradient_step <= 0.0:
+            raise ValueError("gradient_step must be finite and positive.")
+        if not 0.0 <= self.curvature_tolerance < 1.0:
+            raise ValueError("curvature_tolerance must lie in [0, 1).")
+        for name in ("sufficient_decrease_fraction", "step_contraction_factor"):
+            if not 0.0 < getattr(self, name) < 1.0:
+                raise ValueError(f"{name} must lie strictly between zero and one.")
+        if not isinstance(self.evaluation, EvaluationOptions):
+            raise TypeError("evaluation must be EvaluationOptions.")
+        if self.stop_callback is not None and not callable(self.stop_callback):
+            raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LimitedMemoryBFGSIteration(GradientIteration):
+    """One limited-memory step with enough state to follow both loops.
+
+    ``memory_steps`` and ``memory_gradient_changes`` contain the pairs used
+    for this direction, oldest first, with shape (stored_pairs, n_variables).
+    ``initial_inverse_scale`` is gamma in the two-loop recursion.
+    ``memory_reset`` reports a descent safeguard or a restart after search failure.
+    ``discarded_search_direction`` and ``discarded_line_search`` preserve the
+    failed limited-memory search when a projected-gradient retry was needed;
+    both are None otherwise. The regular direction and line-search fields
+    describe the final attempt, and the memory fields describe its pairs.
+    ``curvature`` is the accepted step's s.T y, or None when no step was found.
+    ``update_applied`` says whether that new pair passed the curvature guard.
+    ``next_memory_size`` reports storage after the update and oldest-pair eviction.
+    All arrays, including those in the Armijo trace, are immutable snapshots.
+    """
+
+    memory_steps: FloatArray
+    memory_gradient_changes: FloatArray
+    initial_inverse_scale: float
+    memory_reset: bool
+    curvature: float | None
+    update_applied: bool
+    next_memory_size: int
+    discarded_search_direction: FloatArray | None = None
+    discarded_line_search: LineSearchResult | None = None
+
+
+@account_evaluations
+def limited_memory_bfgs(
+    problem: OptimizationProblem,
+    *,
+    options: LimitedMemoryBFGSOptions | None = None,
+    gradient_function: GradientFunction | None = None,
+) -> GradientOptimizationResult:
+    """Minimize a bounded evaluator scalar with projected limited-memory BFGS.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Continuous problem with one initial design and finite box bounds.
+    options : LimitedMemoryBFGSOptions | None
+        Memory, Armijo search, evaluation, stationarity, and history controls.
+    gradient_function : GradientFunction | None
+        Optional ``(scalar, point, relative_step) -> gradient`` callback;
+        bound-aware finite differences are used when omitted.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Retained design and evaluator scalar, termination status, evaluation
+        accounting, and immutable two-loop/curvature/search history.
+    """
+    options = LimitedMemoryBFGSOptions() if options is None else options
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    current = _single_initial_point(problem)
+    initial_point = current.copy()
+    values, records = evaluator.evaluate(current)
+    initial_value = current_value = float(values[0])
+    current_record = records[0]
+    steps: list[FloatArray] = []
+    gradient_changes: list[FloatArray] = []
+    history: list[LimitedMemoryBFGSIteration] = []
+    gradient_count = 0
+    gradient: FloatArray | None = None
+    status = OptimizationStatus.MAX_ITERATIONS
+    message = "Maximum iterations reached."
+
+    for iteration in range(1, options.max_iterations + 1):
+        if gradient is None:
+            gradient = _gradient(
+                evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+            )
+            gradient_count += 1
+        projected_mapping = current - problem.bounds.clip(current - gradient)[0]
+        if np.linalg.norm(projected_mapping, ord=np.inf) <= options.gradient_tolerance:
+            status = OptimizationStatus.CONVERGED
+            message = "Projected gradient is within tolerance."
+            break
+
+        # Loop one moves backward through the stored pairs.
+        reduced_gradient = gradient.copy()
+        coefficients = np.empty(len(steps))
+        reciprocal_curvatures = np.empty(len(steps))
+        for pair_index in range(len(steps) - 1, -1, -1):
+            reciprocal_curvatures[pair_index] = 1.0 / float(
+                steps[pair_index] @ gradient_changes[pair_index]
+            )
+            coefficients[pair_index] = reciprocal_curvatures[pair_index] * float(
+                steps[pair_index] @ reduced_gradient
+            )
+            reduced_gradient -= coefficients[pair_index] * gradient_changes[pair_index]
+
+        # A scalar matrix supplies curvature not represented by stored pairs.
+        inverse_scale = 1.0
+        if steps:
+            inverse_scale = float(steps[-1] @ gradient_changes[-1]) / float(
+                gradient_changes[-1] @ gradient_changes[-1]
+            )
+        inverse_product = inverse_scale * reduced_gradient
+        # Loop two restores components in chronological order.
+        for pair_index in range(len(steps)):
+            correction = reciprocal_curvatures[pair_index] * float(
+                gradient_changes[pair_index] @ inverse_product
+            )
+            inverse_product += steps[pair_index] * (coefficients[pair_index] - correction)
+        direction = -inverse_product
+        bound_roundoff = 8.0 * np.finfo(np.float64).eps
+        at_lower = current <= problem.bounds.lower + bound_roundoff * np.maximum(
+            np.abs(current), np.abs(problem.bounds.lower)
+        )
+        at_upper = current >= problem.bounds.upper - bound_roundoff * np.maximum(
+            np.abs(current), np.abs(problem.bounds.upper)
+        )
+        direction[(at_lower & (direction < 0.0)) | (at_upper & (direction > 0.0))] = 0.0
+        memory_reset = not np.all(np.isfinite(direction)) or float(direction @ gradient) >= 0.0
+        if memory_reset:
+            steps.clear()
+            gradient_changes.clear()
+            inverse_scale = 1.0
+            direction = -gradient.copy()
+            direction[(at_lower & (direction < 0.0)) | (at_upper & (direction > 0.0))] = 0.0
+        memory_steps = np.asarray(steps, dtype=np.float64).reshape(-1, current.size)
+        memory_changes = np.asarray(gradient_changes, dtype=np.float64).reshape(-1, current.size)
+
+        # Backtracking follows a feasible ray and tests the actual displacement.
+        search_history: list[LineSearchIteration] = []
+        accepted = False
+        next_point, next_value, next_record = current, current_value, current_record
+        discarded_direction: FloatArray | None = None
+        discarded_search: LineSearchResult | None = None
+        for search_attempt in range(2):
+            step_size = min(1.0, float(problem.bounds.maximum_step(current, direction)[0]))
+            search_history = []
+            for search_iteration in range(1, options.max_line_search_iterations + 1):
+                trial_point = problem.bounds.clip(current + step_size * direction)[0]
+                if np.array_equal(trial_point, current):
+                    break
+                trial_values, trial_records = evaluator.evaluate(trial_point)
+                trial_value = float(trial_values[0])
+                search_history.append(
+                    LineSearchIteration(
+                        iteration=search_iteration,
+                        search_type="armijo",
+                        step_size=step_size,
+                        point=trial_point,
+                        objective=trial_value,
+                        working_interval=(0.0, step_size),
+                    )
+                )
+                sufficient_decrease = current_value + options.sufficient_decrease_fraction * float(
+                    gradient @ (trial_point - current)
+                )
+                if trial_value < current_value and trial_value <= sufficient_decrease:
+                    accepted = True
+                    next_point, next_value, next_record = trial_point, trial_value, trial_records[0]
+                    break
+                step_size *= options.step_contraction_factor
+            if accepted or not steps or search_attempt == 1:
+                break
+            # Bound projection can destroy useful inverse-curvature scaling.
+            # A failed limited-memory search gets one fresh-gradient attempt.
+            discarded_direction = direction.copy()
+            discarded_search = LineSearchResult(
+                step_size=0.0, iterations=tuple(search_history), converged=False
+            )
+            steps.clear()
+            gradient_changes.clear()
+            memory_steps = np.empty((0, current.size))
+            memory_changes = np.empty((0, current.size))
+            memory_reset = True
+            inverse_scale = 1.0
+            direction = -gradient.copy()
+            direction[(at_lower & (direction < 0.0)) | (at_upper & (direction > 0.0))] = 0.0
+
+        curvature: float | None = None
+        update_applied = False
+        next_gradient = gradient
+        if accepted:
+            next_gradient = _gradient(
+                evaluator.scalar,
+                next_point,
+                options.gradient_step,
+                gradient_function,
+                problem.bounds,
+            )
+            gradient_count += 1
+            displacement = next_point - current
+            gradient_change = next_gradient - gradient
+            curvature = float(displacement @ gradient_change)
+            pair_scale = float(np.linalg.norm(displacement) * np.linalg.norm(gradient_change))
+            update_applied = bool(
+                np.isfinite(curvature)
+                and np.isfinite(pair_scale)
+                and curvature > options.curvature_tolerance * pair_scale
+                and curvature > np.finfo(np.float64).tiny
+                and float(gradient_change @ gradient_change) > np.finfo(np.float64).tiny
+            )
+            if update_applied:
+                steps.append(displacement)
+                gradient_changes.append(gradient_change)
+                if len(steps) > options.memory_size:
+                    del steps[0]
+                    del gradient_changes[0]
+        record = LimitedMemoryBFGSIteration(
+            iteration=iteration,
+            point=next_point,
+            objective_value=next_value,
+            evaluation=next_record,
+            starting_point=current,
+            gradient=gradient,
+            search_direction=direction,
+            step_size=step_size if accepted else 0.0,
+            line_search=LineSearchResult(
+                step_size=step_size if accepted else 0.0,
+                iterations=tuple(search_history),
+                converged=accepted,
+            ),
+            memory_steps=memory_steps,
+            memory_gradient_changes=memory_changes,
+            initial_inverse_scale=inverse_scale,
+            memory_reset=memory_reset,
+            discarded_search_direction=discarded_direction,
+            discarded_line_search=discarded_search,
+            curvature=curvature,
+            update_applied=update_applied,
+            next_memory_size=len(steps),
+        )
+        history.append(record)
+        _retain_history(history, options.history_stride)
+        current, current_value, current_record = next_point, next_value, next_record
+        gradient = next_gradient
+        if options.stop_callback is not None and options.stop_callback(record):
+            status = OptimizationStatus.STOPPED
+            message = "Stopped by callback."
+            break
+        if not accepted:
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Armijo search found no improving feasible step before stationarity."
+            break
+        projected_mapping = current - problem.bounds.clip(current - gradient)[0]
+        if np.linalg.norm(projected_mapping, ord=np.inf) <= options.gradient_tolerance:
+            status = OptimizationStatus.CONVERGED
+            message = "Projected gradient is within tolerance."
+            break
+
+    if (
+        status is OptimizationStatus.CONVERGED
+        and current_record.constraints is not None
+        and problem.constraints is not None
+        and not bool(current_record.constraints.feasible(problem.constraints.tolerance)[0])
+    ):
+        status = OptimizationStatus.INFEASIBLE
+        message = "The final design violates constraints."
+    return GradientOptimizationResult(
+        problem=problem,
+        point=current,
+        objective_value=current_value,
+        status=status,
+        success=status is OptimizationStatus.CONVERGED,
+        message=message,
+        n_iterations=history[-1].iteration if history else 0,
+        counts=EvaluationCounts(
+            objective=evaluator.objective_evaluations,
+            constraints=evaluator.constraint_evaluations,
+            gradient=gradient_count,
+        ),
+        initial_point=initial_point,
+        initial_objective_value=initial_value,
+        history=tuple(history),
+    )

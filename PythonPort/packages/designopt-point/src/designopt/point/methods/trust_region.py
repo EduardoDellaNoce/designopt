@@ -1,0 +1,400 @@
+"""Newton trust regions with Steihaug conjugate-gradient subproblems.
+
+The local model is m(p) = f(x) + g.T p + p.T B p / 2. Conjugate
+gradients approximately solves B p = -g, stopping at negative curvature or
+the Euclidean trust-region boundary. The ratio of actual to predicted decrease
+decides whether to accept the trial and whether to shrink or enlarge the radius.
+
+Bounds receive an explicit, deliberately simple treatment: hold outward-gradient
+active coordinates fixed (within eight relative machine epsilons of a bound),
+truncate the CG displacement at the first box boundary,
+and compare it with a feasible Cauchy step along projected steepest descent.
+The better model decrease wins. This is a safeguarded bounded Newton variant,
+not an exact solver for the box-constrained quadratic subproblem. The dense
+Hessian makes this an educational small/moderate-dimensional implementation.
+Stationarity uses the infinity norm of x - clip(x - g), including at bounds.
+It establishes first-order stationarity; a zero-gradient saddle can terminate.
+
+Derivatives are of ObjectiveEvaluator's scalar, including configured constraint
+terms. General constraints need an appropriate evaluation policy; final
+feasibility is checked before success is reported. Rejected trials remain in
+history with their own reductions while ``point`` stays at the accepted design.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designopt.point.problem import OptimizationProblem
+>>> from designopt.point.methods.trust_region import trust_region
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: (points[:, 0] - 1.0)**2,
+...     initial_design=[0.0], lower=[-2.0], upper=[2.0])
+>>> result = trust_region(problem)
+>>> np.allclose(result.point, [1.0], atol=1e-4)
+True
+>>> result.history[0].predicted_reduction > 0.0
+True
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
+from designopt.point.differentiation import finite_difference_hessian
+from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+from designopt.point.methods._gradient import GradientFunction, _gradient, _single_initial_point
+from designopt.point.methods.modified_newton import HessianFunction
+from designopt.point.options import _validate_integer
+from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.results import (
+    EvaluationCounts,
+    GradientIteration,
+    GradientOptimizationResult,
+    OptimizationStatus,
+    StopCallback,
+    _retain_history,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TrustRegionOptions(ImmutableArrayRecord):
+    """Controls for bounded Newton trust regions.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum number of model trials, including rejected trials.
+    gradient_tolerance : float
+        Infinity-norm tolerance on the projected gradient mapping.
+    gradient_step : float
+        Relative step for bound-aware numerical gradients.
+    initial_radius, maximum_radius, minimum_radius : float
+        Positive Euclidean radii. A rejected trial that shrinks below the minimum
+        terminates without claiming convergence.
+    acceptance_threshold : float
+        Required actual/predicted reduction ratio, strictly between zero and 0.25.
+        Ratios below 0.25 shrink the radius; ratios above 0.75 can double it.
+    cg_tolerance : float
+        Relative residual tolerance for the truncated CG solve, in (0, 1).
+    history_stride : int
+        Retain first, latest, and each stride-th iteration.
+    evaluation : EvaluationOptions
+        Scalarization and optional constraint terms.
+    stop_callback : StopCallback | None
+        Called on every completed trial, including rejected trials.
+    """
+
+    max_iterations: int = 100
+    gradient_tolerance: float = 1e-6
+    gradient_step: float = np.sqrt(np.finfo(np.float64).eps)
+    initial_radius: float = 1.0
+    maximum_radius: float = 100.0
+    minimum_radius: float = 1e-12
+    acceptance_threshold: float = 0.1
+    cg_tolerance: float = 0.1
+    history_stride: int = 1
+    evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
+    stop_callback: StopCallback | None = None
+
+    def __post_init__(self) -> None:
+        _validate_integer(self.max_iterations, "max_iterations", 0)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        for name in ("gradient_step", "initial_radius", "maximum_radius", "minimum_radius"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be finite and positive.")
+        if not self.minimum_radius <= self.initial_radius <= self.maximum_radius:
+            raise ValueError("initial_radius must lie between minimum_radius and maximum_radius.")
+        if not np.isfinite(self.gradient_tolerance) or self.gradient_tolerance < 0.0:
+            raise ValueError("gradient_tolerance must be finite and nonnegative.")
+        if not 0.0 < self.acceptance_threshold < 0.25:
+            raise ValueError("acceptance_threshold must lie strictly between zero and 0.25.")
+        if not 0.0 < self.cg_tolerance < 1.0:
+            raise ValueError("cg_tolerance must lie strictly between zero and one.")
+        if not isinstance(self.evaluation, EvaluationOptions):
+            raise TypeError("evaluation must be EvaluationOptions.")
+        if self.stop_callback is not None and not callable(self.stop_callback):
+            raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TrustRegionIteration(GradientIteration):
+    """One trust-region trial and its model agreement.
+
+    ``gradient`` and ``hessian`` belong to ``starting_point``. ``trial_point``
+    and ``trial_step`` describe the proposal; ``point`` is the retained endpoint.
+    ``search_direction`` is the trial displacement, with ``step_size`` one if
+    accepted and zero otherwise. ``trust_radius`` is the radius used to build
+    the trial; ``next_trust_radius`` is the radius after the agreement test.
+    ``predicted_reduction`` and ``actual_reduction`` describe the trial even
+    when it is rejected. ``reduction_ratio`` is None when the model predicts no
+    positive decrease. ``cg_stop_reason`` identifies residual convergence,
+    negative curvature, the trust boundary, or the dimension limit.
+    ``used_cauchy_step`` reports the bounded model-decrease safeguard.
+    """
+
+    hessian: FloatArray
+    trial_point: FloatArray
+    trial_step: FloatArray
+    trial_objective_value: float
+    trust_radius: float
+    next_trust_radius: float
+    predicted_reduction: float
+    actual_reduction: float
+    reduction_ratio: float | None
+    step_accepted: bool
+    cg_iterations: int
+    cg_stop_reason: str
+    used_cauchy_step: bool
+
+
+@account_evaluations
+def trust_region(
+    problem: OptimizationProblem,
+    *,
+    options: TrustRegionOptions | None = None,
+    gradient_function: GradientFunction | None = None,
+    hessian_function: HessianFunction | None = None,
+) -> GradientOptimizationResult:
+    """Minimize an evaluator scalar using bounded Newton trust-region trials.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Continuous problem with one starting point and finite box bounds.
+    options : TrustRegionOptions | None
+        Radius, stationarity, evaluation, retention, and stopping controls.
+    gradient_function : GradientFunction | None
+        Optional ``(scalar, point, relative_step) -> gradient`` callback.
+    hessian_function : HessianFunction | None
+        Optional ``(scalar, point) -> Hessian`` callback. Numerical derivatives
+        are bound-aware. Analytic derivatives must differentiate the complete
+        evaluator scalar. A finite symmetric matrix is required.
+
+    Returns
+    -------
+    GradientOptimizationResult
+        Accepted point, evaluator value, exact evaluation accounting, and
+        immutable model/acceptance history. ``subproblems`` counts CG solves.
+    """
+    options = TrustRegionOptions() if options is None else options
+    evaluator = ObjectiveEvaluator(problem, options.evaluation)
+    current = _single_initial_point(problem)
+    initial_point = current.copy()
+    values, records = evaluator.evaluate(current)
+    initial_value = current_value = float(values[0])
+    current_record = records[0]
+    radius = options.initial_radius
+    history: list[TrustRegionIteration] = []
+    gradient_count = hessian_count = 0
+    status = OptimizationStatus.MAX_ITERATIONS
+    message = "Maximum iterations reached."
+    gradient: FloatArray | None = None
+
+    for iteration in range(1, options.max_iterations + 1):
+        if gradient is None:
+            gradient = _gradient(
+                evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+            )
+            gradient_count += 1
+        projected_mapping = current - problem.bounds.clip(current - gradient)[0]
+        if np.linalg.norm(projected_mapping, ord=np.inf) <= options.gradient_tolerance:
+            status = OptimizationStatus.CONVERGED
+            message = "Projected gradient is within tolerance."
+            break
+
+        hessian = np.asarray(
+            finite_difference_hessian(evaluator.scalar, current, bounds=problem.bounds)
+            if hessian_function is None
+            else hessian_function(evaluator.scalar, current.copy()),
+            dtype=np.float64,
+        )
+        hessian_count += 1
+        if (
+            hessian.shape != (current.size, current.size)
+            or not np.all(np.isfinite(hessian))
+            or not np.allclose(hessian, hessian.T, rtol=1e-8, atol=1e-12)
+        ):
+            raise ValueError("hessian_function must return a finite symmetric variable matrix.")
+        hessian = (hessian + hessian.T) / 2.0
+
+        # Relative roundoff bands prevent a coordinate one representable value
+        # inside a bound from truncating useful motion in all other coordinates.
+        bound_roundoff = 8.0 * np.finfo(np.float64).eps
+        at_lower = current <= problem.bounds.lower + bound_roundoff * np.maximum(
+            np.abs(current), np.abs(problem.bounds.lower)
+        )
+        at_upper = current >= problem.bounds.upper - bound_roundoff * np.maximum(
+            np.abs(current), np.abs(problem.bounds.upper)
+        )
+        # Solve only on coordinates whose negative gradient can enter the box.
+        free = ~(
+            (at_lower & (gradient > 0.0))
+            | (at_upper & (gradient < 0.0))
+            | (problem.bounds.lower == problem.bounds.upper)
+        )
+        residual = gradient.copy()
+        residual[~free] = 0.0
+        projected_gradient = residual.copy()
+        if not np.any(projected_gradient):
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Only roundoff-sized bound motion remains before stationarity."
+            break
+        direction = -residual
+        displacement = np.zeros_like(current)
+        residual_squared = float(residual @ residual)
+        residual_target = options.cg_tolerance * np.sqrt(residual_squared)
+        cg_stop_reason = "dimension_limit"
+        cg_iterations = 0
+        for cg_iteration in range(1, int(np.count_nonzero(free)) + 1):
+            cg_iterations = cg_iteration
+            hessian_direction = hessian @ direction
+            hessian_direction[~free] = 0.0
+            curvature = float(direction @ hessian_direction)
+            direction_squared = float(direction @ direction)
+            cross = float(displacement @ direction)
+            # Positive root of ||p + tau*d||^2 = radius^2.
+            discriminant = cross**2 + direction_squared * max(
+                0.0, radius**2 - float(displacement @ displacement)
+            )
+            boundary_length = (-cross + np.sqrt(discriminant)) / direction_squared
+            if curvature <= 0.0:
+                displacement = displacement + boundary_length * direction
+                cg_stop_reason = "negative_curvature"
+                break
+            step_length = residual_squared / curvature
+            if step_length >= boundary_length:
+                displacement = displacement + boundary_length * direction
+                cg_stop_reason = "trust_boundary"
+                break
+            displacement = displacement + step_length * direction
+            residual = residual + step_length * hessian_direction
+            next_residual_squared = float(residual @ residual)
+            if np.sqrt(next_residual_squared) <= residual_target:
+                cg_stop_reason = "residual_tolerance"
+                break
+            direction = -residual + (next_residual_squared / residual_squared) * direction
+            residual_squared = next_residual_squared
+
+        # Truncation is feasible but can damage model quality; the Cauchy
+        # candidate guarantees at least a projected-gradient model decrease.
+        box_fraction = min(1.0, float(problem.bounds.maximum_step(current, displacement)[0]))
+        displacement = box_fraction * displacement
+        cauchy_direction = -projected_gradient
+        cauchy_norm = float(np.linalg.norm(cauchy_direction))
+        cauchy_length = min(
+            radius / cauchy_norm,
+            float(problem.bounds.maximum_step(current, cauchy_direction)[0]),
+        )
+        cauchy_curvature = float(cauchy_direction @ hessian @ cauchy_direction)
+        if cauchy_curvature > 0.0:
+            cauchy_length = min(
+                cauchy_length, float(projected_gradient @ projected_gradient) / cauchy_curvature
+            )
+        cauchy_step = cauchy_length * cauchy_direction
+        predicted_reduction = -float(
+            gradient @ displacement + displacement @ hessian @ displacement / 2
+        )
+        cauchy_reduction = -float(gradient @ cauchy_step + cauchy_step @ hessian @ cauchy_step / 2)
+        used_cauchy_step = cauchy_reduction > predicted_reduction
+        if used_cauchy_step:
+            displacement = cauchy_step
+        trial_point = problem.bounds.clip(current + displacement)[0]
+        displacement = trial_point - current
+        predicted_reduction = -float(
+            gradient @ displacement + displacement @ hessian @ displacement / 2
+        )
+        trial_values, trial_records = evaluator.evaluate(trial_point)
+        trial_value = float(trial_values[0])
+        actual_reduction = current_value - trial_value
+        ratio = actual_reduction / predicted_reduction if predicted_reduction > 0.0 else None
+        accepted = ratio is not None and ratio > options.acceptance_threshold
+        next_radius = radius
+        if ratio is None or ratio < 0.25:
+            next_radius = radius * 0.25
+        elif ratio > 0.75 and np.linalg.norm(displacement) >= 0.9 * radius:
+            next_radius = min(2.0 * radius, options.maximum_radius)
+
+        next_point = trial_point if accepted else current
+        next_value = trial_value if accepted else current_value
+        next_record = trial_records[0] if accepted else current_record
+        record = TrustRegionIteration(
+            iteration=iteration,
+            point=next_point,
+            objective_value=next_value,
+            evaluation=next_record,
+            starting_point=current,
+            gradient=gradient,
+            search_direction=displacement,
+            step_size=1.0 if accepted else 0.0,
+            hessian=hessian,
+            trial_point=trial_point,
+            trial_step=displacement,
+            trial_objective_value=trial_value,
+            trust_radius=radius,
+            next_trust_radius=next_radius,
+            predicted_reduction=predicted_reduction,
+            actual_reduction=actual_reduction,
+            reduction_ratio=ratio,
+            step_accepted=accepted,
+            cg_iterations=cg_iterations,
+            cg_stop_reason=cg_stop_reason,
+            used_cauchy_step=used_cauchy_step,
+        )
+        history.append(record)
+        _retain_history(history, options.history_stride)
+        current, current_value, current_record = next_point, next_value, next_record
+        radius = next_radius
+        if options.stop_callback is not None and options.stop_callback(record):
+            status = OptimizationStatus.STOPPED
+            message = "Stopped by callback."
+            break
+        if accepted:
+            gradient = _gradient(
+                evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
+            )
+            gradient_count += 1
+            projected_mapping = current - problem.bounds.clip(current - gradient)[0]
+            if np.linalg.norm(projected_mapping, ord=np.inf) <= options.gradient_tolerance:
+                status = OptimizationStatus.CONVERGED
+                message = "Projected gradient is within tolerance."
+                break
+        if radius < options.minimum_radius:
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            message = "Trust radius fell below minimum_radius before stationarity."
+            break
+
+    if (
+        status is OptimizationStatus.CONVERGED
+        and current_record.constraints is not None
+        and problem.constraints is not None
+        and not bool(current_record.constraints.feasible(problem.constraints.tolerance)[0])
+    ):
+        status = OptimizationStatus.INFEASIBLE
+        message = "The final design violates constraints."
+    return GradientOptimizationResult(
+        problem=problem,
+        point=current,
+        objective_value=current_value,
+        status=status,
+        success=status is OptimizationStatus.CONVERGED,
+        message=message,
+        n_iterations=history[-1].iteration if history else 0,
+        counts=EvaluationCounts(
+            objective=evaluator.objective_evaluations,
+            constraints=evaluator.constraint_evaluations,
+            gradient=gradient_count,
+            hessian=hessian_count,
+            subproblems=hessian_count,
+        ),
+        initial_point=initial_point,
+        initial_objective_value=initial_value,
+        history=tuple(history),
+    )
