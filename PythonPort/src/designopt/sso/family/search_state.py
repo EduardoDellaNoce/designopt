@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 import numpy as np
@@ -240,24 +240,10 @@ class SearchDiagnostics:
         Returns
         -------
         SearchDiagnostics
-            Immutable snapshot of the current genetic-search state.
+            Independent snapshot of the current search counters.
         """
 
-        return SearchDiagnostics(
-            assignment_evaluations=self.assignment_evaluations,
-            common_design_evaluations=self.common_design_evaluations,
-            design_point_evaluations=self.design_point_evaluations,
-            cache_hits=self.cache_hits,
-            failed_superset_prunes=self.failed_superset_prunes,
-            backtracking_steps=self.backtracking_steps,
-            singleton_fallbacks=self.singleton_fallbacks,
-            cache_entries=self.cache_entries,
-            requested_method=self.requested_method,
-            selected_method=self.selected_method,
-            number_product_variants=self.number_product_variants,
-            number_component_variants=self.number_component_variants,
-            elapsed_seconds=self.elapsed_seconds,
-        )
+        return replace(self)
 
 
 @dataclass(slots=True)

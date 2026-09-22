@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from itertools import combinations
 from numbers import Real
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 
@@ -392,6 +392,21 @@ class XRayDomain:
             Axis-aligned lower/upper design bounds.
         """
 
+        self.variables = self._solution_variables(box)
+
+    def _solution_variables(self, box: Box | object) -> tuple[DesignVariable, ...]:
+        """Validate a solution-box proposal without changing domain state.
+
+        Parameters
+        ----------
+        box : Box or object
+            Proposed lower and upper bounds in the current design space.
+
+        Returns
+        -------
+        tuple of DesignVariable
+            Validated variable records ready for an atomic domain update.
+        """
         candidate = box if isinstance(box, Box) else _box_from_array(box)
         if candidate.dimension != len(self.variables):
             raise ValueError("solution box dimension differs from domain")
@@ -399,7 +414,7 @@ class XRayDomain:
             candidate.upper > self.design_space.upper
         ):
             raise ValueError("solution box must remain inside the design space")
-        self.variables = tuple(
+        return tuple(
             replace(
                 variable,
                 box_lower=float(candidate.lower[i]),
@@ -441,13 +456,7 @@ class XRayDomain:
             Zero-based indices.
         """
 
-        selected = _indices(indices, len(self.variables), "design variable")
-        updates = _numeric_updates(values, len(selected))
-        variables = list(self.variables)
-        for index, value in zip(selected, updates, strict=True):
-            current = variables[index]
-            variables[index] = replace(current, box_lower=float(value))
-        self.variables = tuple(variables)
+        self._update_variable_bound(values, indices, "box_lower")
 
     def update_design_box_upper_bounds(
         self,
@@ -464,13 +473,7 @@ class XRayDomain:
             Zero-based indices.
         """
 
-        selected = _indices(indices, len(self.variables), "design variable")
-        updates = _numeric_updates(values, len(selected))
-        variables = list(self.variables)
-        for index, value in zip(selected, updates, strict=True):
-            current = variables[index]
-            variables[index] = replace(current, box_upper=float(value))
-        self.variables = tuple(variables)
+        self._update_variable_bound(values, indices, "box_upper")
 
     def update_design_space_lower_bounds(
         self,
@@ -487,13 +490,7 @@ class XRayDomain:
             Zero-based indices.
         """
 
-        selected = _indices(indices, len(self.variables), "design variable")
-        updates = _numeric_updates(values, len(selected))
-        variables = list(self.variables)
-        for index, value in zip(selected, updates, strict=True):
-            current = variables[index]
-            variables[index] = replace(current, lower=float(value))
-        self.variables = tuple(variables)
+        self._update_variable_bound(values, indices, "lower")
 
     def update_design_space_upper_bounds(
         self,
@@ -510,12 +507,31 @@ class XRayDomain:
             Zero-based indices.
         """
 
+        self._update_variable_bound(values, indices, "upper")
+
+    def _update_variable_bound(
+        self,
+        values: object,
+        indices: object | None,
+        bound: Literal["lower", "upper", "box_lower", "box_upper"],
+    ) -> None:
+        """Validate selected finite variable bounds, then commit them atomically.
+
+        Parameters
+        ----------
+        values : object
+            Scalar or one finite replacement per selected variable.
+        indices : object or None
+            Zero-based variable indices; None selects every variable.
+        bound : {"lower", "upper", "box_lower", "box_upper"}
+            The single design-space or solution-box endpoint to update.
+        """
         selected = _indices(indices, len(self.variables), "design variable")
         updates = _numeric_updates(values, len(selected))
         variables = list(self.variables)
         for index, value in zip(selected, updates, strict=True):
-            current = variables[index]
-            variables[index] = replace(current, upper=float(value))
+            replacement: dict[str, Any] = {bound: float(value)}
+            variables[index] = replace(variables[index], **replacement)
         self.variables = tuple(variables)
 
     def update_points_per_figure(self, value: object) -> None:

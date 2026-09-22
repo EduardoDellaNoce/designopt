@@ -61,7 +61,7 @@ class ComponentLayout(ImmutableArrayRecord):
         )
         if not is_valid:
             raise ValueError(message)
-        converted = tuple(np.asarray(index, dtype=np.int64).copy() for index in self.indices)
+        converted = tuple(np.asarray(index, dtype=np.int64) for index in self.indices)
         if any(index.size == 0 for index in converted):
             raise ValueError("each component must contain at least one index")
         object.__setattr__(self, "indices", converted)

@@ -30,7 +30,11 @@ from designopt.sso.family.assignment_enumeration import (
     canonicalize_assignment,
 )
 from designopt.sso.family.assignment_models import AssignmentScheme
-from designopt.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
+from designopt.sso.family.search_adapters import (
+    BoundedOptimizer,
+    _validate_optimizer_candidate,
+    scipy_bounded_optimizer,
+)
 from designopt.sso.family.search_state import (
     BoxExhaustiveResult,
     ExhaustiveFamilyResult,
@@ -475,7 +479,7 @@ def optimize_box_product_family_exhaustive(
                     constraint,
                     **dict(optimizer_options or {}),
                 )
-                optimization = _validate_box_optimization(
+                optimization = _validate_optimizer_candidate(
                     optimization,
                     lower,
                     upper,
@@ -559,28 +563,6 @@ def _box_constraint(
         return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)
 
     return evaluate
-
-
-def _validate_box_optimization(
-    result: OptimizationResult,
-    lower_bounds: FloatArray,
-    upper_bounds: FloatArray,
-    constraint: Callable[[FloatArray], FloatArray] | None,
-) -> OptimizationResult:
-    """Validate box optimization and raise on contract violations."""
-    if result.design is None:
-        return result
-    design = result.design
-    if design.size != lower_bounds.size:
-        raise ValueError("optimizer design width does not match the box subproblem")
-    feasible = bool(
-        np.isfinite(result.cost)
-        and np.all(np.isfinite(design))
-        and np.all(design >= lower_bounds - 1e-10)
-        and np.all(design <= upper_bounds + 1e-10)
-        and (constraint is None or np.all(constraint(design) <= 1e-8))
-    )
-    return result if feasible else OptimizationResult(None, np.inf, result.output)
 
 
 def _validate_components(components: tuple[tuple[int, ...], ...], dimension: int) -> None:

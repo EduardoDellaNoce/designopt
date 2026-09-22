@@ -1,4 +1,4 @@
-"""Tests for the postprocessed box and component metric series.
+"""Literal trace fixtures for box and component postprocessing behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -7,304 +7,257 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 import numpy as np
+import pytest
 
 from designopt.sso import (
     Box,
     BoxSsoOptions,
-    ComponentLayout,
     ComponentSsoOptions,
-    LeannessPolicy,
     OptimizationPhase,
     box_measure_minimum_length,
     make_box_lean,
     optimize_box,
-    optimize_components,
     postprocess_box,
     postprocess_components,
     trimming_order,
 )
+from designopt.sso.models import (
+    BoxIterationRecord,
+    BoxOptimizationResult,
+    ComponentIterationRecord,
+    ComponentOptimizationResult,
+    IterationTimings,
+)
 
 
-def _box_evaluator(samples: object) -> tuple[np.ndarray, np.ndarray]:
-    """Return deficits accepting a centered cube of half-width 0.3."""
-    points = np.asarray(samples, dtype=float)
-    performance = (np.max(np.abs(points - 0.5), axis=1) - 0.3).reshape(-1, 1)
-    return performance, np.full((points.shape[0], 1), -1.0)
-
-
-def _useless_evaluator(samples: object) -> tuple[np.ndarray, np.ndarray]:
-    """Return deficits where high first coordinates are physically infeasible."""
-    points = np.asarray(samples, dtype=float)
-    performance = (np.max(np.abs(points - 0.5), axis=1) - 0.3).reshape(-1, 1)
-    physical = (points[:, :1] - 0.6).reshape(-1, 1)
-    return performance, physical
-
-
-def _small_box_run(**overrides: object) -> object:
-    """Run a short box optimization used by the postprocessing assertions."""
-    options = BoxSsoOptions(
-        maximum_exploration_iterations=3,
-        maximum_consolidation_iterations=2,
-        number_samples=40,
-        random_state=7,
-        **overrides,
+def _records(record_type: type[BoxIterationRecord] | type[ComponentIterationRecord]) -> tuple:
+    """Build three measured iterations with unequal counts and phase lengths."""
+    return tuple(
+        record_type(
+            phase=phase,
+            growth_rate=rate,
+            number_evaluated_samples=count,
+            number_good_designs=good,
+            number_physically_feasible_designs=physical,
+            number_acceptable_and_useful_designs=joint,
+            number_acceptable_designs=good,
+            number_useful_designs=physical,
+            measure_before_trim=before,
+            measure_after_trim=after,
+            purity=purity,
+            timings=IterationTimings(grow=grow, total=total),
+        )
+        for phase, rate, count, good, physical, joint, before, after, purity, grow, total in (
+            (OptimizationPhase.EXPLORATION, 0.1, 4, 2, 4, 2, 1.5, 0.5, 0.5, 0.1, 1.0),
+            (OptimizationPhase.EXPLORATION, 0.2, 6, 3, 5, 2, 3.0, 1.0, 0.5, 0.2, 2.0),
+            (OptimizationPhase.CONSOLIDATION, 0.0, 8, 6, 6, 5, 6.0, 2.0, 0.75, 0.3, 3.0),
+        )
     )
-    return optimize_box(
-        _box_evaluator,
-        Box(np.full(2, 0.45), np.full(2, 0.55)),
-        Box(np.zeros(2), np.ones(2)),
-        options=options,
+
+
+def _box_trace(*, custom_measure: bool = False) -> BoxOptimizationResult:
+    """Build a trace in a 2-by-3 domain, including retained interval sizes."""
+    records = tuple(
+        replace(record, interval_size_before_trim=before, interval_size_after_trim=after)
+        for record, before, after in zip(
+            _records(BoxIterationRecord),
+            ([1.0, 1.5], [1.5, 2.0], [2.0, 3.0]),
+            ([0.5, 1.0], [1.0, 1.0], [1.0, 2.0]),
+            strict=True,
+        )
+    )
+    return BoxOptimizationResult(
+        initial_design=Box([0.0, 0.0], [0.5, 1.0]),
+        design_space=Box([0.0, 0.0], [2.0, 3.0]),
+        options=BoxSsoOptions(measure=box_measure_minimum_length if custom_measure else None),
+        initial_rng_state={},
+        iterations=records,
+        candidate_box=Box([0.0, 0.0], [1.0, 2.0]),
     )
 
 
-class BoxPostprocessingSeriesTest(unittest.TestCase):
-    """The box metrics hold the postprocessing series of a box run."""
-
-    def test_phase_bookkeeping_and_label_counts(self) -> None:
-        """Phase indices, phase ordinals, and label counts are populated."""
-
-        result = _small_box_run()
-        metrics = postprocess_box(result)
-        iterations = len(result.iterations)
-        exploration = [
-            index
-            for index, phase in enumerate(metrics.phase)
-            if phase is OptimizationPhase.EXPLORATION
-        ]
-        consolidation = [
-            index
-            for index, phase in enumerate(metrics.phase)
-            if phase is OptimizationPhase.CONSOLIDATION
-        ]
-        self.assertEqual(metrics.index_exploration_start, exploration[0])
-        self.assertEqual(metrics.index_exploration_end, exploration[-1])
-        self.assertEqual(metrics.index_consolidation_start, consolidation[0])
-        self.assertEqual(metrics.index_consolidation_end, consolidation[-1])
-        self.assertEqual(metrics.index_consolidation_end, iterations - 1)
-        expected_ordinal = np.concatenate(
-            (
-                np.arange(1, len(exploration) + 1),
-                np.arange(1, len(consolidation) + 1),
-            )
+def _component_trace() -> ComponentOptimizationResult:
+    """Build two unequal-volume components with explicit padding diagnostics."""
+    records = tuple(
+        replace(
+            record,
+            component_measure_before_trim=before,
+            component_measure_after_trim=after,
+            number_padding_samples_generated=generated,
+            number_padding_samples_used=used,
+            number_shape_samples_used=shape,
         )
-        np.testing.assert_array_equal(metrics.phase_iteration_number, expected_ordinal)
-        np.testing.assert_array_equal(
-            metrics.number_good_designs,
-            [item.number_good_designs for item in result.iterations],
+        for record, before, after, generated, used, shape in zip(
+            _records(ComponentIterationRecord),
+            ([1.0, 1.5], [1.5, 2.0], [2.0, 3.0]),
+            ([0.5, 1.0], [1.0, 1.0], [1.0, 2.0]),
+            (3, 4, 0),
+            (1, 2, 0),
+            (2, 0, 1),
+            strict=True,
         )
-        np.testing.assert_array_equal(
-            metrics.number_physically_feasible_designs,
-            [item.number_physically_feasible_designs for item in result.iterations],
-        )
-        np.testing.assert_array_equal(
-            metrics.number_acceptable_designs,
-            [item.number_acceptable_designs for item in result.iterations],
-        )
-        np.testing.assert_array_equal(
-            metrics.number_useful_designs,
-            [item.number_useful_designs for item in result.iterations],
-        )
-        np.testing.assert_array_equal(
-            metrics.number_acceptable_and_useful_designs,
-            [item.number_acceptable_and_useful_designs for item in result.iterations],
-        )
-        self.assertFalse(metrics.is_using_requirement_spaces)
-
-    def test_requirement_space_flag_detects_useless_designs(self) -> None:
-        """Any useless design marks the run as using requirement spaces."""
-
-        result = optimize_box(
-            _useless_evaluator,
-            Box(np.full(2, 0.45), np.full(2, 0.55)),
-            Box(np.zeros(2), np.ones(2)),
-            options=BoxSsoOptions(
-                maximum_exploration_iterations=2,
-                maximum_consolidation_iterations=1,
-                number_samples=40,
-                random_state=3,
-            ),
-        )
-        metrics = postprocess_box(result)
-        self.assertTrue(metrics.is_using_requirement_spaces)
-
-    def test_normalization_uses_the_configured_measure(self) -> None:
-        """Both normalized measures divide by the configured design-space measure."""
-
-        result = _small_box_run(measure=box_measure_minimum_length)
-        metrics = postprocess_box(result)
-        full = box_measure_minimum_length(result.design_space, 1.0)
-        self.assertAlmostEqual(full, 1.0)
-        np.testing.assert_allclose(
-            metrics.normalized_measure_before_trim, metrics.measure_before_trim / full
-        )
-        np.testing.assert_allclose(metrics.normalized_measure, metrics.measure_after_trim / full)
-        np.testing.assert_allclose(
-            metrics.normalized_measure_after_trim, metrics.normalized_measure
-        )
-        volume_metrics = postprocess_box(_small_box_run())
-        self.assertFalse(np.allclose(volume_metrics.normalized_measure, metrics.normalized_measure))
-
-    def test_interval_sizes_and_change_ratios(self) -> None:
-        """Per-variable interval sizes and their change ratios are exposed."""
-
-        result = _small_box_run(save_spaces=True)
-        metrics = postprocess_box(result)
-        iterations = len(result.iterations)
-        self.assertEqual(metrics.interval_size_before_trim.shape, (iterations, 2))
-        self.assertEqual(metrics.interval_size_after_trim.shape, (iterations, 2))
-        for index, record in enumerate(result.iterations):
-            np.testing.assert_allclose(
-                metrics.interval_size_before_trim[index], record.box_before_trim.lengths
-            )
-            np.testing.assert_allclose(
-                metrics.interval_size_after_trim[index], record.box_after_trim.lengths
-            )
-        lengths = result.design_space.lengths
-        np.testing.assert_allclose(
-            metrics.normalized_interval_size_before_trim,
-            metrics.interval_size_before_trim / lengths,
-        )
-        np.testing.assert_allclose(
-            metrics.normalized_interval_size_after_trim,
-            metrics.interval_size_after_trim / lengths,
-        )
-        self.assertTrue(np.isinf(metrics.ratio_measure_change_before_trim[0]))
-        self.assertTrue(np.isinf(metrics.ratio_measure_change_after_trim[0]))
-        np.testing.assert_allclose(
-            metrics.ratio_measure_change_after_trim[1:],
-            metrics.measure_after_trim[1:] / metrics.measure_after_trim[:-1],
-        )
-        self.assertTrue(np.all(np.isinf(metrics.ratio_interval_size_change_before_trim[0])))
-        np.testing.assert_allclose(
-            metrics.ratio_interval_size_change_after_trim[1:],
-            metrics.interval_size_after_trim[1:] / metrics.interval_size_after_trim[:-1],
-        )
-
-    def test_per_stage_timings_include_count_and_measure(self) -> None:
-        """Every stage timing series is present and consistent with the total."""
-
-        result = _small_box_run()
-        metrics = postprocess_box(result)
-        iterations = len(result.iterations)
-        stages = (
-            metrics.time_elapsed_adapt_growth_rate,
-            metrics.time_elapsed_grow,
-            metrics.time_elapsed_generate,
-            metrics.time_elapsed_evaluate,
-            metrics.time_elapsed_label,
-            metrics.time_elapsed_count,
-            metrics.time_elapsed_measure,
-            metrics.time_elapsed_trim,
-            metrics.time_elapsed_convergence,
-            metrics.time_elapsed_iteration,
-        )
-        for series in stages:
-            self.assertEqual(series.shape, (iterations,))
-            self.assertTrue(np.all(series >= 0.0))
-        partial = (
-            metrics.time_elapsed_adapt_growth_rate
-            + metrics.time_elapsed_grow
-            + metrics.time_elapsed_generate
-            + metrics.time_elapsed_evaluate
-            + metrics.time_elapsed_label
-            + metrics.time_elapsed_count
-            + metrics.time_elapsed_measure
-            + metrics.time_elapsed_trim
-            + metrics.time_elapsed_convergence
-        )
-        self.assertTrue(np.all(partial <= metrics.time_elapsed_iteration + 1e-9))
-        np.testing.assert_allclose(
-            metrics.cumulative_time, np.cumsum(metrics.time_elapsed_iteration)
-        )
+    )
+    return ComponentOptimizationResult(
+        initial_design=Box([0.0, 0.0], [0.5, 1.0]),
+        design_space=Box([0.0, 0.0], [2.0, 3.0]),
+        options=ComponentSsoOptions(),
+        initial_rng_state={},
+        iterations=records,
+        candidate_regions=(),
+        component_indices=(np.array([0]), np.array([1])),
+    )
 
 
-class ComponentPostprocessingSeriesTest(unittest.TestCase):
-    """The component metrics hold the postprocessing series of a component run."""
+@pytest.mark.parametrize("component", [False, True])
+def test_trace_phase_counts_and_timings(component: bool) -> None:
+    """Metrics align cumulative values and reset ordinals at consolidation."""
+    metrics = (
+        postprocess_components(_component_trace()) if component else postprocess_box(_box_trace())
+    )
+    assert (
+        metrics.index_exploration_start,
+        metrics.index_exploration_end,
+        metrics.index_consolidation_start,
+        metrics.index_consolidation_end,
+    ) == (0, 1, 2, 2)
+    np.testing.assert_array_equal(metrics.phase_iteration_number, [1, 2, 1])
+    np.testing.assert_array_equal(metrics.cumulative_evaluations, [4, 10, 18])
+    np.testing.assert_array_equal(metrics.number_good_designs, [2, 3, 6])
+    np.testing.assert_array_equal(metrics.number_physically_feasible_designs, [4, 5, 6])
+    np.testing.assert_array_equal(metrics.number_acceptable_designs, [2, 3, 6])
+    np.testing.assert_array_equal(metrics.number_useful_designs, [4, 5, 6])
+    np.testing.assert_array_equal(metrics.number_acceptable_and_useful_designs, [2, 2, 5])
+    assert metrics.is_using_requirement_spaces
+    np.testing.assert_allclose(metrics.cumulative_time, [1.0, 3.0, 6.0], atol=1e-12)
+    np.testing.assert_allclose(metrics.time_elapsed_grow, [0.1, 0.2, 0.3], atol=1e-12)
+    np.testing.assert_allclose(metrics.purity, [0.5, 0.5, 0.75], atol=1e-12)
 
-    def _run(self) -> object:
-        """Run a short component optimization used by the assertions."""
-        return optimize_components(
-            _box_evaluator,
-            Box(np.full(2, 0.45), np.full(2, 0.55)),
-            Box(np.zeros(2), np.ones(2)),
-            ComponentLayout((np.array([0]), np.array([1])), 2),
-            options=ComponentSsoOptions(
-                maximum_exploration_iterations=3,
-                maximum_consolidation_iterations=1,
-                number_samples=40,
-                random_state=5,
-                apply_leanness=LeannessPolicy.ALWAYS,
-            ),
-        )
 
-    def test_normalized_component_measures_and_ratios(self) -> None:
-        """Component measures are normalized per component and ratioed in time."""
+@pytest.mark.parametrize("component", [False, True])
+def test_total_measures_use_nonunit_domain_volume(component: bool) -> None:
+    """A volume-six domain normalizes trace measures by six."""
+    metrics = (
+        postprocess_components(_component_trace()) if component else postprocess_box(_box_trace())
+    )
+    np.testing.assert_allclose(metrics.normalized_measure_before_trim, [0.25, 0.5, 1.0], atol=1e-12)
+    np.testing.assert_allclose(metrics.normalized_measure, [1 / 12, 1 / 6, 1 / 3], atol=1e-12)
+    np.testing.assert_allclose(
+        metrics.ratio_measure_change_before_trim, [np.inf, 2.0, 2.0], atol=1e-12
+    )
+    np.testing.assert_allclose(
+        metrics.ratio_measure_change_after_trim, [np.inf, 2.0, 2.0], atol=1e-12
+    )
 
-        result = self._run()
-        metrics = postprocess_components(result)
-        lengths = result.design_space.lengths
-        component_full = np.asarray(
-            [
-                float(np.prod(lengths[np.asarray(index, dtype=int)]))
-                for index in result.component_indices
-            ]
-        )
-        np.testing.assert_allclose(
-            metrics.normalized_component_measure_before_trim,
-            metrics.component_measure_before_trim / component_full,
-        )
-        np.testing.assert_allclose(
-            metrics.normalized_component_measure_after_trim,
-            metrics.component_measure_after_trim / component_full,
-        )
-        self.assertTrue(np.all(np.isinf(metrics.ratio_component_measure_change_after_trim[0])))
-        np.testing.assert_allclose(
-            metrics.ratio_component_measure_change_after_trim[1:],
-            metrics.component_measure_after_trim[1:] / metrics.component_measure_after_trim[:-1],
-        )
-        full = float(np.prod(lengths))
-        np.testing.assert_allclose(
-            metrics.normalized_measure_before_trim, metrics.measure_before_trim / full
-        )
-        np.testing.assert_allclose(
-            metrics.ratio_measure_change_before_trim[1:],
-            metrics.measure_before_trim[1:] / metrics.measure_before_trim[:-1],
-        )
 
-    def test_phase_indices_counts_and_stage_timings(self) -> None:
-        """Phase bookkeeping, label counts, and every stage series are present."""
+def test_box_normalization_uses_the_configured_measure() -> None:
+    """A minimum-length domain measure of two differs from its volume of six."""
+    metrics = postprocess_box(_box_trace(custom_measure=True))
+    np.testing.assert_allclose(metrics.normalized_measure_before_trim, [0.75, 1.5, 3.0], atol=1e-12)
+    np.testing.assert_allclose(metrics.normalized_measure, [0.25, 0.5, 1.0], atol=1e-12)
 
-        result = self._run()
-        metrics = postprocess_components(result)
-        iterations = len(result.iterations)
-        self.assertEqual(metrics.index_exploration_start, 0)
-        self.assertEqual(metrics.index_consolidation_end, iterations - 1)
-        self.assertEqual(metrics.index_exploration_end + 1, metrics.index_consolidation_start)
-        self.assertEqual(metrics.phase_iteration_number[0], 1)
-        np.testing.assert_array_equal(
-            metrics.number_acceptable_and_useful_designs,
-            [item.number_acceptable_and_useful_designs for item in result.iterations],
-        )
-        np.testing.assert_array_equal(
-            metrics.number_good_designs,
-            [item.number_good_designs for item in result.iterations],
-        )
-        self.assertFalse(metrics.is_using_requirement_spaces)
-        stages = (
-            metrics.time_elapsed_count,
-            metrics.time_elapsed_shape,
-            metrics.time_elapsed_prepare,
-            metrics.time_elapsed_trimming_order,
-            metrics.time_elapsed_leanness,
-            metrics.time_elapsed_measure,
-            metrics.time_elapsed_convergence,
-            metrics.time_elapsed_iteration,
-        )
-        for series in stages:
-            self.assertEqual(series.shape, (iterations,))
-            self.assertTrue(np.all(series >= 0.0))
+
+def test_box_interval_normalization_and_ratios() -> None:
+    """Each interval uses its own domain length and previous iteration."""
+    metrics = postprocess_box(_box_trace())
+    np.testing.assert_allclose(
+        metrics.normalized_interval_size_before_trim,
+        [[0.5, 0.5], [0.75, 2 / 3], [1.0, 1.0]],
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        metrics.normalized_interval_size_after_trim,
+        [[0.25, 1 / 3], [0.5, 1 / 3], [0.5, 2 / 3]],
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        metrics.ratio_interval_size_change_after_trim,
+        [[np.inf, np.inf], [2.0, 1.0], [1.0, 2.0]],
+        atol=1e-12,
+    )
+
+
+def test_component_normalization_and_padding() -> None:
+    """Component volumes two and three normalize independently of total volume."""
+    metrics = postprocess_components(_component_trace())
+    np.testing.assert_allclose(
+        metrics.normalized_component_measure_before_trim,
+        [[0.5, 0.5], [0.75, 2 / 3], [1.0, 1.0]],
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        metrics.normalized_component_measure_after_trim,
+        [[0.25, 1 / 3], [0.5, 1 / 3], [0.5, 2 / 3]],
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        metrics.ratio_component_measure_change_after_trim,
+        [[np.inf, np.inf], [2.0, 1.0], [1.0, 2.0]],
+        atol=1e-12,
+    )
+    np.testing.assert_array_equal(metrics.generated_padding, [3, 4, 0])
+    np.testing.assert_array_equal(metrics.used_padding, [1, 2, 0])
+    np.testing.assert_array_equal(metrics.shape_samples, [2, 0, 1])
+    np.testing.assert_allclose(metrics.padding_ratio, [0.2, 0.25, 0.0], atol=1e-12)
+
+
+@pytest.mark.parametrize("component", [False, True])
+def test_empty_trace_preserves_absent_phases_and_matrix_width(component: bool) -> None:
+    """Empty traces retain zero rows, geometry width, and unavailable indices."""
+    if component:
+        metrics = postprocess_components(replace(_component_trace(), iterations=()))
+        assert metrics.component_measure_after_trim.shape == (0, 2)
+    else:
+        metrics = postprocess_box(replace(_box_trace(), iterations=()))
+        assert metrics.interval_size_after_trim.shape == (0, 2)
+    assert metrics.normalized_measure.size == 0
+    assert metrics.index_exploration_start is None
+    assert metrics.index_consolidation_end is None
+    assert not metrics.is_using_requirement_spaces
+
+
+@pytest.mark.parametrize("component", [False, True])
+def test_zero_measure_preserves_zero_normalization_and_undefined_ratio(component: bool) -> None:
+    """Zero domain measures normalize to zero while initial 0/0 remains NaN."""
+    trace = _component_trace() if component else _box_trace()
+    record = replace(
+        trace.iterations[0],
+        phase=OptimizationPhase.CONSOLIDATION,
+        measure_before_trim=0.0,
+        measure_after_trim=0.0,
+    )
+    trace = replace(trace, iterations=(record,), design_space=Box([0.0, 0.0], [0.0, 3.0]))
+    metrics = postprocess_components(trace) if component else postprocess_box(trace)
+    np.testing.assert_allclose(metrics.normalized_measure, [0.0], atol=1e-12)
+    np.testing.assert_allclose(metrics.normalized_measure_before_trim, [0.0], atol=1e-12)
+    assert np.isnan(metrics.ratio_measure_change_after_trim[0])
+    assert metrics.index_exploration_start is None
+    assert metrics.index_consolidation_start == 0
+
+
+def test_optimizer_trace_can_be_postprocessed() -> None:
+    """One real run keeps the optimizer-to-metrics integration covered."""
+
+    def evaluator(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Accept every supplied sample in the test domain."""
+        return -np.ones((len(samples), 1)), np.empty((len(samples), 0))
+
+    result = optimize_box(
+        evaluator,
+        Box([0.4], [0.6]),
+        Box([0.0], [1.0]),
+        options=BoxSsoOptions(
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=1,
+            number_samples=4,
+            random_state=7,
+        ),
+    )
+    metrics = postprocess_box(result)
+    np.testing.assert_array_equal(metrics.cumulative_evaluations, [4, 8])
+    assert not metrics.is_using_requirement_spaces
 
 
 class LeanBoxDefaultCandidateTest(unittest.TestCase):

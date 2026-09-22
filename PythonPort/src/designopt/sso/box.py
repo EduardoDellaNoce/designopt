@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from time import perf_counter
 
 import numpy as np
@@ -24,6 +24,7 @@ import numpy as np
 from designopt.core.geometry import bounding_boxes
 from designopt.core.geometry import grow_box as grow_box
 
+from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
 from .evaluation import DesignEvaluator, evaluate, label_evaluation
 from .models import (
     BoolArray,
@@ -36,11 +37,9 @@ from .models import (
     DesignEvaluation,
     DesignLabels,
     FloatArray,
-    IntArray,
     IterationTimings,
     LeannessPolicy,
     OptimizationPhase,
-    SsoIterationRecord,
     SsoTerminationReason,
     TrimmingOrderMode,
     TrimmingPasses,
@@ -615,37 +614,7 @@ def _record(
         measure_before_trim=measure_before,
         measure_after_trim=measure_after,
         purity=purity,
-        evaluated_samples=(
-            samples.copy() if options.save_evaluated_samples or options.save_samples else None
-        ),
-        evaluation=evaluation_data if options.save_evaluation else None,
-        labels=labels if options.save_labels else None,
-        evaluation_output=(
-            evaluation_data.metadata
-            if options.save_evaluation_output or options.save_evaluation
-            else None
-        ),
-        design_score=(
-            labels.score.copy() if options.save_design_score or options.save_labels else None
-        ),
-        is_good_performance=(
-            labels.is_good_performance.copy()
-            if options.save_is_good_performance or options.save_labels
-            else None
-        ),
-        is_physically_feasible=(
-            labels.is_physically_feasible.copy()
-            if options.save_is_physically_feasible or options.save_labels
-            else None
-        ),
-        is_acceptable=(
-            labels.is_acceptable.copy()
-            if options.save_is_acceptable or options.save_labels
-            else None
-        ),
-        is_useful=(
-            labels.is_useful.copy() if options.save_is_useful or options.save_labels else None
-        ),
+        **_retained_fields(samples, evaluation_data, labels, options),
         timings=timings,
         box_before_trim=(
             before if options.save_candidate_box_before_trim or options.save_spaces else None
@@ -653,8 +622,8 @@ def _record(
         box_after_trim=(
             after if options.save_candidate_box_after_trim or options.save_spaces else None
         ),
-        interval_size_before_trim=before.lengths.copy(),
-        interval_size_after_trim=after.lengths.copy(),
+        interval_size_before_trim=before.lengths,
+        interval_size_after_trim=after.lengths,
     )
 
 
@@ -1032,97 +1001,6 @@ def optimize_box(
     )
 
 
-def _phase_indices(
-    phases: Sequence[OptimizationPhase],
-) -> tuple[int | None, int | None, int | None, int | None]:
-    """Return zero-based first/last indices of both algorithm phases.
-
-    Parameters
-    ----------
-    phases : sequence of OptimizationPhase
-        Chronological phase of every recorded iteration.
-
-    Returns
-    -------
-    tuple of (int or None)
-        ``(exploration_start, exploration_end, consolidation_start,
-        consolidation_end)``; an entry is ``None`` when its phase is absent.
-    """
-    exploration = [
-        index for index, phase in enumerate(phases) if phase is OptimizationPhase.EXPLORATION
-    ]
-    consolidation = [
-        index for index, phase in enumerate(phases) if phase is OptimizationPhase.CONSOLIDATION
-    ]
-    return (
-        exploration[0] if exploration else None,
-        exploration[-1] if exploration else None,
-        consolidation[0] if consolidation else None,
-        consolidation[-1] if consolidation else None,
-    )
-
-
-def _phase_iteration_number(phases: Sequence[OptimizationPhase]) -> IntArray:
-    """Return the one-based iteration ordinal restarting at each phase.
-
-    Parameters
-    ----------
-    phases : sequence of OptimizationPhase
-        Chronological phase of every recorded iteration.
-
-    Returns
-    -------
-    IntArray
-        Ordinals with shape ``(n_iterations,)``.
-    """
-    numbers: list[int] = []
-    counters: dict[OptimizationPhase, int] = {}
-    for phase in phases:
-        counters[phase] = counters.get(phase, 0) + 1
-        numbers.append(counters[phase])
-    return np.asarray(numbers, dtype=int)
-
-
-def _change_ratio(values: FloatArray) -> FloatArray:
-    """Return each row divided by its predecessor, with a zero predecessor first.
-
-    Parameters
-    ----------
-    values : FloatArray
-        Series with shape ``(n_iterations,)`` or ``(n_iterations, n_columns)``.
-
-    Returns
-    -------
-    FloatArray
-        Ratios of the same shape.  The first entry is ``inf`` for a positive
-        value and ``nan`` for a zero value.
-    """
-    series = np.asarray(values, dtype=float)
-    if series.shape[0] == 0:
-        return series
-    previous = np.concatenate((np.zeros_like(series[:1]), series[:-1]), axis=0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return np.asarray(series / previous, dtype=float)
-
-
-def _stage_times(records: Sequence[SsoIterationRecord], stage: str) -> FloatArray:
-    """Return the per-iteration seconds recorded for one timing stage.
-
-    Parameters
-    ----------
-    records : sequence of SsoIterationRecord
-        Chronological iteration records.
-    stage : str
-        Attribute name on :class:`IterationTimings`.
-
-    Returns
-    -------
-    FloatArray
-        Seconds with shape ``(n_iterations,)``.
-    """
-    return np.asarray([getattr(item.timings, stage) for item in records], dtype=float)
-
-
 def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     """Convert a box optimization trace into aligned cumulative metrics.
 
@@ -1147,16 +1025,10 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     """
 
     records = result.iterations
-    phases = tuple(item.phase for item in records)
     options = result.options
     configured = options.measure if isinstance(options, BoxSsoOptions) else None
     measure_fn = box_measure_volume if configured is None else configured
-    evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)
-    before = np.asarray([item.measure_before_trim for item in records], dtype=float)
-    after = np.asarray([item.measure_after_trim for item in records], dtype=float)
     full = float(measure_fn(result.design_space, 1.0))
-    normalized_before = np.divide(before, full, out=np.zeros_like(before), where=full != 0)
-    normalized_after = np.divide(after, full, out=np.zeros_like(after), where=full != 0)
     design_space_intervals = result.design_space.lengths
     dimension = design_space_intervals.size
     interval_before = (
@@ -1170,61 +1042,12 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
         else np.empty((0, dimension), dtype=float)
     )
     scale = np.where(design_space_intervals != 0.0, design_space_intervals, 1.0)
-    exploration_start, exploration_end, consolidation_start, consolidation_end = _phase_indices(
-        phases
-    )
-    times = _stage_times(records, "total")
     return BoxRunMetrics(
-        phase=phases,
-        evaluations=evaluations,
-        cumulative_evaluations=np.cumsum(evaluations),
-        purity=np.asarray([item.purity for item in records], dtype=float),
-        measure_before_trim=before,
-        measure_after_trim=after,
-        normalized_measure=normalized_after,
-        growth_rate=np.asarray([item.growth_rate for item in records], dtype=float),
-        cumulative_time=np.cumsum(times),
-        index_exploration_start=exploration_start,
-        index_exploration_end=exploration_end,
-        index_consolidation_start=consolidation_start,
-        index_consolidation_end=consolidation_end,
-        is_using_requirement_spaces=bool(
-            np.any(
-                np.asarray([item.number_useful_designs for item in records], dtype=int)
-                != evaluations
-            )
-        ),
-        phase_iteration_number=_phase_iteration_number(phases),
-        number_good_designs=np.asarray([item.number_good_designs for item in records], dtype=int),
-        number_physically_feasible_designs=np.asarray(
-            [item.number_physically_feasible_designs for item in records], dtype=int
-        ),
-        number_acceptable_designs=np.asarray(
-            [item.number_acceptable_designs for item in records], dtype=int
-        ),
-        number_useful_designs=np.asarray(
-            [item.number_useful_designs for item in records], dtype=int
-        ),
-        number_acceptable_and_useful_designs=np.asarray(
-            [item.number_acceptable_and_useful_designs for item in records], dtype=int
-        ),
-        normalized_measure_before_trim=normalized_before,
+        **_common_metric_fields(records, full),
         interval_size_before_trim=interval_before,
         normalized_interval_size_before_trim=interval_before / scale,
         interval_size_after_trim=interval_after,
         normalized_interval_size_after_trim=interval_after / scale,
-        ratio_measure_change_before_trim=_change_ratio(before),
-        ratio_measure_change_after_trim=_change_ratio(after),
         ratio_interval_size_change_before_trim=_change_ratio(interval_before),
         ratio_interval_size_change_after_trim=_change_ratio(interval_after),
-        time_elapsed_adapt_growth_rate=_stage_times(records, "adapt_growth_rate"),
-        time_elapsed_grow=_stage_times(records, "grow"),
-        time_elapsed_generate=_stage_times(records, "generate"),
-        time_elapsed_evaluate=_stage_times(records, "evaluate"),
-        time_elapsed_label=_stage_times(records, "label"),
-        time_elapsed_count=_stage_times(records, "count"),
-        time_elapsed_measure=_stage_times(records, "measure"),
-        time_elapsed_trim=_stage_times(records, "trim"),
-        time_elapsed_convergence=_stage_times(records, "convergence"),
-        time_elapsed_iteration=times,
     )

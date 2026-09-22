@@ -31,12 +31,9 @@ from ._component_trimming import (
     preserve_viable_cut_cost,
     trim_components,
 )
+from ._iteration import _change_ratio, _common_metric_fields, _retained_fields, _stage_times
 from .box import (
     _adapt_growth,
-    _change_ratio,
-    _phase_indices,
-    _phase_iteration_number,
-    _stage_times,
     sample_box,
     trimming_order,
 )
@@ -184,41 +181,11 @@ def _component_iteration_record(
         measure_before_trim=float(np.prod(before_measure)),
         measure_after_trim=float(np.prod(after_measure)),
         purity=purity,
-        evaluated_samples=(
-            samples.copy() if options.save_evaluated_samples or options.save_samples else None
-        ),
-        evaluation=evaluation_data if options.save_evaluation else None,
-        labels=labels if options.save_labels else None,
-        evaluation_output=(
-            evaluation_data.metadata
-            if options.save_evaluation_output or options.save_evaluation
-            else None
-        ),
-        design_score=(
-            labels.score.copy() if options.save_design_score or options.save_labels else None
-        ),
-        is_good_performance=(
-            labels.is_good_performance.copy()
-            if options.save_is_good_performance or options.save_labels
-            else None
-        ),
-        is_physically_feasible=(
-            labels.is_physically_feasible.copy()
-            if options.save_is_physically_feasible or options.save_labels
-            else None
-        ),
-        is_acceptable=(
-            labels.is_acceptable.copy()
-            if options.save_is_acceptable or options.save_labels
-            else None
-        ),
-        is_useful=(
-            labels.is_useful.copy() if options.save_is_useful or options.save_labels else None
-        ),
+        **_retained_fields(samples, evaluation_data, labels, options),
         timings=timings,
         component_measure_before_trim=before_measure,
         component_measure_after_trim=after_measure,
-        padding_samples=(padding_used.copy() if options.save_padding_samples else None),
+        padding_samples=(padding_used if options.save_padding_samples else None),
         sampling_box_before_trim=(
             before_box if options.save_sampling_box_before_trim or options.save_spaces else None
         ),
@@ -800,11 +767,7 @@ def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunM
     """
 
     records = result.iterations
-    phases = tuple(item.phase for item in records)
     evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)
-    useful = np.asarray([item.number_useful_designs for item in records], dtype=int)
-    before = np.asarray([item.measure_before_trim for item in records], dtype=float)
-    after = np.asarray([item.measure_after_trim for item in records], dtype=float)
     lengths = result.design_space.lengths
     full = float(np.prod(lengths))
     component_full = np.asarray(
@@ -834,52 +797,8 @@ def postprocess_components(result: ComponentOptimizationResult) -> ComponentRunM
         dtype=int,
     )
     padding_denominator = evaluations + used_padding
-    exploration_start, exploration_end, consolidation_start, consolidation_end = _phase_indices(
-        phases
-    )
-    times = _stage_times(records, "total")
     return ComponentRunMetrics(
-        phase=phases,
-        evaluations=evaluations,
-        cumulative_evaluations=np.cumsum(evaluations),
-        purity=np.asarray([item.purity for item in records]),
-        measure_before_trim=before,
-        measure_after_trim=after,
-        normalized_measure=np.divide(after, full, out=np.zeros_like(after), where=full != 0),
-        growth_rate=np.asarray([item.growth_rate for item in records]),
-        cumulative_time=np.cumsum(times),
-        index_exploration_start=exploration_start,
-        index_exploration_end=exploration_end,
-        index_consolidation_start=consolidation_start,
-        index_consolidation_end=consolidation_end,
-        is_using_requirement_spaces=bool(np.any(useful != evaluations)),
-        phase_iteration_number=_phase_iteration_number(phases),
-        number_good_designs=np.asarray([item.number_good_designs for item in records], dtype=int),
-        number_physically_feasible_designs=np.asarray(
-            [item.number_physically_feasible_designs for item in records], dtype=int
-        ),
-        number_acceptable_designs=np.asarray(
-            [item.number_acceptable_designs for item in records], dtype=int
-        ),
-        number_useful_designs=useful,
-        number_acceptable_and_useful_designs=np.asarray(
-            [item.number_acceptable_and_useful_designs for item in records], dtype=int
-        ),
-        normalized_measure_before_trim=np.divide(
-            before, full, out=np.zeros_like(before), where=full != 0
-        ),
-        ratio_measure_change_before_trim=_change_ratio(before),
-        ratio_measure_change_after_trim=_change_ratio(after),
-        time_elapsed_adapt_growth_rate=_stage_times(records, "adapt_growth_rate"),
-        time_elapsed_grow=_stage_times(records, "grow"),
-        time_elapsed_generate=_stage_times(records, "generate"),
-        time_elapsed_evaluate=_stage_times(records, "evaluate"),
-        time_elapsed_label=_stage_times(records, "label"),
-        time_elapsed_count=_stage_times(records, "count"),
-        time_elapsed_measure=_stage_times(records, "measure"),
-        time_elapsed_trim=_stage_times(records, "trim"),
-        time_elapsed_convergence=_stage_times(records, "convergence"),
-        time_elapsed_iteration=times,
+        **_common_metric_fields(records, full),
         generated_padding=generated_padding,
         used_padding=used_padding,
         padding_ratio=np.divide(

@@ -46,7 +46,11 @@ from designopt.sso.family.component_search import (
     _resolve_search_cache,
     _result_bounds,
 )
-from designopt.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
+from designopt.sso.family.search_adapters import (
+    BoundedOptimizer,
+    _validate_optimizer_candidate,
+    scipy_bounded_optimizer,
+)
 from designopt.sso.family.search_state import (
     CommonDesignResult,
     ExhaustiveFamilyResult,
@@ -688,17 +692,7 @@ def _validated_optimization_result(
     """Validate an injected optimizer result before using its design and cost."""
     if result.design is None:
         return OptimizationResult(None, np.inf, result.output)
-    design = result.design
-    if design.size != lower_bounds.size:
-        raise ValueError("optimizer design width does not match the subproblem")
-    feasible = bool(
-        np.isfinite(result.cost)
-        and np.all(np.isfinite(design))
-        and np.all(design >= lower_bounds - 1e-10)
-        and np.all(design <= upper_bounds + 1e-10)
-        and np.all(constraint(design) <= 1e-8)
-    )
-    return result if feasible else OptimizationResult(None, np.inf, result.output)
+    return _validate_optimizer_candidate(result, lower_bounds, upper_bounds, constraint)
 
 
 def _assignment_from_metaheuristic(

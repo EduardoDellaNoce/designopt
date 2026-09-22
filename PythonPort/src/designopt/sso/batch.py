@@ -925,54 +925,17 @@ def _configure_callback(
             )
         return mapping
 
-    if isinstance(raw_options, Mapping):
-        mapping_keywords = _callback_keywords(raw_options, callback_name=callback_name)
-        assert mapping_keywords is not None
-        mapping_keywords = bind_nested(mapping_keywords)
+    keywords = _callback_keywords(raw_options, callback_name=callback_name)
+    if keywords is not None:
+        keywords = bind_nested(keywords)
 
-        def configured_mapping(*args: object, **kwargs: object) -> object:
-            """Invoke the callback with configured mapping keywords.
+        def configured_keywords(*args: object, **kwargs: object) -> object:
+            """Invoke the callback with normalized bound keyword options."""
+            return invoke(args, kwargs, keywords)
 
-            Parameters
-            ----------
-            *args : object
-                Positional arguments supplied by the batch algorithm at call time.
-            **kwargs : object
-                Call-site keywords; configured options override duplicate names.
-
-            Returns
-            -------
-            object
-                Value returned by the configured callback.
-            """
-            return invoke(args, kwargs, mapping_keywords)
-
-        return configured_mapping
+        return configured_keywords
     if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)):
         options = tuple(raw_options)
-        if len(options) % 2 == 0 and all(isinstance(name, str) for name in options[::2]):
-            pair_keywords = _callback_keywords(options, callback_name=callback_name)
-            assert pair_keywords is not None
-            pair_keywords = bind_nested(pair_keywords)
-
-            def configured_pairs(*args: object, **kwargs: object) -> object:
-                """Invoke the callback with configured name/value-pair keywords.
-
-                Parameters
-                ----------
-                *args : object
-                    Positional arguments supplied by the batch algorithm at call time.
-                **kwargs : object
-                    Call-site keywords; configured options override duplicate names.
-
-                Returns
-                -------
-                object
-                    Value returned by the configured callback.
-                """
-                return invoke(args, kwargs, pair_keywords)
-
-            return configured_pairs
 
         def configured_positional(*args: object, **kwargs: object) -> object:
             """Append an explicitly positional callback option sequence.

@@ -95,3 +95,41 @@ def scipy_bounded_optimizer(
     design = np.asarray(result.x, dtype=np.float64)
     cost = float(objective(design))
     return OptimizationResult(design, cost, result)
+
+
+def _validate_optimizer_candidate(
+    result: OptimizationResult,
+    lower_bounds: FloatArray,
+    upper_bounds: FloatArray,
+    constraint: Callable[[FloatArray], FloatArray] | None,
+) -> OptimizationResult:
+    """Accept a finite, in-bounds family optimizer candidate satisfying its constraints.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Backend proposal; an unavailable design is retained unchanged.
+    lower_bounds, upper_bounds : FloatArray
+        Subproblem bounds. Designs may exceed a bound by at most ``1e-10``.
+    constraint : callable or None
+        Optional nonpositive residuals, accepted through ``1e-8``.
+
+    Returns
+    -------
+    OptimizationResult
+        The accepted proposal, or an unavailable design with infinite cost and
+        the original opaque backend output. Wrong design width raises ValueError.
+    """
+    if result.design is None:
+        return result
+    design = result.design
+    if design.size != lower_bounds.size:
+        raise ValueError("optimizer design width does not match the subproblem")
+    feasible = bool(
+        np.isfinite(result.cost)
+        and np.all(np.isfinite(design))
+        and np.all(design >= lower_bounds - 1e-10)
+        and np.all(design <= upper_bounds + 1e-10)
+        and (constraint is None or np.all(constraint(design) <= 1e-8))
+    )
+    return result if feasible else OptimizationResult(None, np.inf, result.output)

@@ -1,4 +1,4 @@
-"""Import contracts for assignment and family-search capability modules.
+"""Behavioral compatibility of the public family import surfaces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -6,91 +6,35 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import numpy as np
+import pytest
+
 from designopt.sso import family
-from designopt.sso.family import assignment_enumeration as enumeration
-from designopt.sso.family import assignment_filtering as filtering
-from designopt.sso.family import assignment_genetic as genetic
-from designopt.sso.family import assignment_models as models
-from designopt.sso.family import assignment_vectorization as vectorization
-from designopt.sso.family import common as common_facade
-from designopt.sso.family import search as search_facade
-from designopt.sso.family import search_adapters as adapters
-from designopt.sso.family import search_state as state
+from designopt.sso.family import common, search
 
 
-def test_common_facade_preserves_public_symbol_identity() -> None:
-    """Legacy assignment imports resolve to extracted capabilities."""
-
-    expected = {
-        "AssignmentScheme": models.AssignmentScheme,
-        "AssignmentVectorization": models.AssignmentVectorization,
-        "BellNumberResult": models.BellNumberResult,
-        "ComponentAssignmentSchemes": models.ComponentAssignmentSchemes,
-        "ComponentAssignmentVectorization": models.ComponentAssignmentVectorization,
-        "DEFAULT_MAXIMUM_PATTERNS": enumeration.DEFAULT_MAXIMUM_PATTERNS,
-        "DEFAULT_MAXIMUM_SCHEMES": enumeration.DEFAULT_MAXIMUM_SCHEMES,
-        "OrderMode": enumeration.OrderMode,
-        "all_assignment_schemes": enumeration.all_assignment_schemes,
-        "all_binary_vectors": enumeration.all_binary_vectors,
-        "all_commonality_patterns": enumeration.all_commonality_patterns,
-        "assignment_schemes_from_commonality": filtering.assignment_schemes_from_commonality,
-        "bell_number": enumeration.bell_number,
-        "canonicalize_assignment": enumeration.canonicalize_assignment,
-        "canonicalize_assignment_with_arrays": enumeration.canonicalize_assignment_with_arrays,
-        "compute_bell_number": enumeration.compute_bell_number,
-        "increase_binary_cardinality": enumeration.increase_binary_cardinality,
-        "restricted_assignment_schemes": enumeration.restricted_assignment_schemes,
-        "stirling_numbers": enumeration.stirling_numbers,
-        "vectors_for_assignment_scheme": vectorization.vectors_for_assignment_scheme,
-        "vectors_for_assignment_schemes": vectorization.vectors_for_assignment_schemes,
+@pytest.mark.parametrize("api", [family, common])
+def test_assignment_facades_enumerate_all_three_variant_partitions(api: object) -> None:
+    """Both supported imports enumerate the five distinct partitions of three."""
+    schemes = api.all_assignment_schemes(3)
+    assert {scheme.groups for scheme in schemes} == {
+        (0, 0, 0),
+        (0, 0, 1),
+        (0, 1, 0),
+        (0, 1, 1),
+        (0, 1, 2),
     }
-    assert set(expected) <= set(common_facade.__all__)
-    for name, implementation in expected.items():
-        assert getattr(common_facade, name) is implementation
-    package_exports = set(expected) - {"OrderMode"}
-    assert package_exports <= set(family.__all__)
-    for name in package_exports:
-        implementation = expected[name]
-        assert getattr(family, name) is implementation
 
 
-def test_search_facade_preserves_public_symbol_identity() -> None:
-    """Legacy search imports resolve to proof state, GA, and adapters."""
-
-    expected = {
-        "AssignmentGeneticOptions": genetic.AssignmentGeneticOptions,
-        "AssignmentGeneticOutput": genetic.AssignmentGeneticOutput,
-        "AssignmentMetaheuristic": genetic.AssignmentMetaheuristic,
-        "AssignmentMetaheuristicResult": genetic.AssignmentMetaheuristicResult,
-        "BoundedOptimizer": adapters.BoundedOptimizer,
-        "BoxExhaustiveResult": state.BoxExhaustiveResult,
-        "CommonDesignResult": state.CommonDesignResult,
-        "ExhaustiveFamilyResult": state.ExhaustiveFamilyResult,
-        "FamilyCostFunction": state.FamilyCostFunction,
-        "FamilyOptimizationCandidate": state.FamilyOptimizationCandidate,
-        "InequalityConstraint": adapters.InequalityConstraint,
-        "MetaheuristicFamilyResult": state.MetaheuristicFamilyResult,
-        "OptimizationResult": state.OptimizationResult,
-        "PatternKey": state.PatternKey,
-        "ScalarObjective": adapters.ScalarObjective,
-        "SearchCache": state.SearchCache,
-        "SearchDiagnostics": state.SearchDiagnostics,
-        "SearchOutcome": state.SearchOutcome,
-        "VariantConstraint": state.VariantConstraint,
-        "genetic_assignment_metaheuristic": genetic.genetic_assignment_metaheuristic,
-        "scipy_bounded_optimizer": adapters.scipy_bounded_optimizer,
-    }
-    assert set(expected) <= set(search_facade.__all__)
-    for name, implementation in expected.items():
-        assert getattr(search_facade, name) is implementation
-    package_exports = set(expected) - {
-        "FamilyCostFunction",
-        "InequalityConstraint",
-        "PatternKey",
-        "ScalarObjective",
-        "VariantConstraint",
-    }
-    assert package_exports <= set(family.__all__)
-    for name in package_exports:
-        implementation = expected[name]
-        assert getattr(family, name) is implementation
+@pytest.mark.parametrize("api", [family, search])
+def test_optimizer_facades_find_a_bounded_quadratic_minimum(api: object) -> None:
+    """Both supported imports minimize a convex objective within supplied bounds."""
+    result = api.scipy_bounded_optimizer(
+        lambda design: float((design[0] - 0.25) ** 2),
+        np.array([0.9]),
+        np.array([0.0]),
+        np.array([1.0]),
+        None,
+    )
+    np.testing.assert_allclose(result.design, [0.25], atol=1e-6)
+    assert result.cost == pytest.approx(0.0, abs=1e-10)

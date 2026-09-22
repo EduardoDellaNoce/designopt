@@ -368,6 +368,57 @@ def _sample_region_measure(points: FloatArray, selected: BoolArray) -> float:
     return density * float(np.prod(upper - lower))
 
 
+def _named_removal_cost(
+    criterion: str,
+    points: FloatArray,
+    viable: BoolArray,
+    exclude: BoolArray,
+    inside_component: BoolArray,
+    inside_all: BoolArray,
+    removal: BoolArray,
+) -> np.ndarray:
+    """Reduce a named trimming criterion over active removal candidates.
+
+    Parameters
+    ----------
+    criterion : str
+        Criterion name, ignoring case and underscores.
+    points : FloatArray
+        Full sample matrix used by the optional retained-volume estimate.
+    viable, exclude, inside_all : BoolArray
+        Row masks for viability, exclusion, and membership in all components.
+    inside_component : BoolArray
+        Membership columns aligned with candidates, or one broadcast column
+        when all candidates trim the same component.
+    removal : BoolArray
+        One removal-mask column per active candidate.
+
+    Returns
+    -------
+    numpy.ndarray
+        Negative integer counts or retained-volume estimates, minimized by the caller.
+    """
+    name = criterion.casefold().replace("_", "")
+    if name == "numberinsideviable":
+        return -np.sum((viable & inside_all)[:, None] & ~removal, axis=0)
+    if name == "numberviable":
+        return -np.sum(viable[:, None] & inside_component & ~removal, axis=0)
+    if name == "numberinsideexclude":
+        return -np.sum((exclude & inside_all)[:, None] & removal, axis=0)
+    if name == "numberexclude":
+        return -np.sum(exclude[:, None] & inside_component & removal, axis=0)
+    if name == "numberinsidenotexclude":
+        return -np.sum(inside_component & (~exclude)[:, None] & ~removal, axis=0)
+    if name == "volumeinsideviable":
+        return np.asarray(
+            [
+                -_sample_region_measure(points, viable & inside_all & ~removal[:, index])
+                for index in range(removal.shape[1])
+            ]
+        )
+    raise ValueError(f"unknown selection criterion: {criterion}")
+
+
 def component_trimming_cost(
     samples: object,
     is_viable: object,
@@ -460,25 +511,9 @@ def component_trimming_cost(
                 ),
                 dtype=float,
             )
-        name = criterion.casefold().replace("_", "")
-        if name == "numberinsideviable":
-            return -np.sum((viable & inside_all)[:, None] & ~current, axis=0)
-        if name == "numberviable":
-            return -np.sum((viable & inside_component)[:, None] & ~current, axis=0)
-        if name == "numberinsideexclude":
-            return -np.sum((exclude & inside_all)[:, None] & current, axis=0)
-        if name == "numberexclude":
-            return -np.sum((exclude & inside_component)[:, None] & current, axis=0)
-        if name == "numberinsidenotexclude":
-            return -np.sum((inside_component & ~exclude)[:, None] & ~current, axis=0)
-        if name == "volumeinsideviable":
-            return np.asarray(
-                [
-                    -_sample_region_measure(points, viable & inside_all & ~current[:, index])
-                    for index in range(current.shape[1])
-                ]
-            )
-        raise ValueError(f"unknown selection criterion: {criterion}")
+        return _named_removal_cost(
+            criterion, points, viable, exclude, inside_component[:, None], inside_all, current
+        )
 
     return _candidate_selection(
         removal.shape[1],
@@ -582,28 +617,9 @@ def component_trimming_component_choice(
                 ),
                 dtype=float,
             )
-        name = criterion.casefold().replace("_", "")
-        if name == "numberinsideviable":
-            return -np.sum((viable & inside_all)[:, None] & ~current_removal, axis=0)
-        if name == "numberviable":
-            return -np.sum(viable[:, None] & current_inside & ~current_removal, axis=0)
-        if name == "numberinsideexclude":
-            return -np.sum((exclude & inside_all)[:, None] & current_removal, axis=0)
-        if name == "numberexclude":
-            return -np.sum(exclude[:, None] & current_inside & current_removal, axis=0)
-        if name == "numberinsidenotexclude":
-            return -np.sum(current_inside & (~exclude)[:, None] & ~current_removal, axis=0)
-        if name == "volumeinsideviable":
-            return np.asarray(
-                [
-                    -_sample_region_measure(
-                        points,
-                        viable & inside_all & ~current_removal[:, index],
-                    )
-                    for index in range(current_removal.shape[1])
-                ]
-            )
-        raise ValueError(f"unknown selection criterion: {criterion}")
+        return _named_removal_cost(
+            criterion, points, viable, exclude, current_inside, inside_all, current_removal
+        )
 
     return _candidate_selection(
         removal.shape[1],

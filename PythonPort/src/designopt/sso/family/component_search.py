@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
+from dataclasses import replace
 
 import numpy as np
 
@@ -63,12 +64,8 @@ def _configured_subproblem_finder(
             )
         return finder
     settings = options or CommonDesignOptions()
-    configured = CommonDesignOptions(
-        known_designs=settings.known_designs,
-        score_function=settings.score_function,
-        check_existing_samples=settings.check_existing_samples,
-        stop_when_existing_feasible=settings.stop_when_existing_feasible,
-        check_score_optimization=settings.check_score_optimization,
+    configured = replace(
+        settings,
         score_optimizer=optimizer if optimizer is not None else settings.score_optimizer,
         score_optimizer_options=(
             optimizer_options if optimizer_options is not None else settings.score_optimizer_options
@@ -77,7 +74,6 @@ def _configured_subproblem_finder(
         constraint_function=constraint_function,
         constraint_options=constraint_options,
         rng=rng if settings.rng is None else settings.rng,
-        maximum_iterations=settings.maximum_iterations,
     )
     return configured.bind()
 

@@ -1,0 +1,219 @@
+"""Shared retention and metric assembly for stochastic SSO iteration traces.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
+
+from .models import (
+    CommonSsoOptions,
+    DesignEvaluation,
+    DesignLabels,
+    FloatArray,
+    IntArray,
+    OptimizationPhase,
+    SsoIterationRecord,
+)
+
+
+def _retained_fields(
+    samples: FloatArray,
+    evaluation_data: DesignEvaluation,
+    labels: DesignLabels,
+    options: CommonSsoOptions,
+) -> dict[str, Any]:
+    """Select retained arrays and metadata for an immutable iteration record.
+
+    The receiving record owns defensive snapshotting. Disabled fields remain
+    ``None``; grouped options enable the corresponding independent fields.
+    """
+    return dict(
+        evaluated_samples=(
+            samples if options.save_evaluated_samples or options.save_samples else None
+        ),
+        evaluation=evaluation_data if options.save_evaluation else None,
+        labels=labels if options.save_labels else None,
+        evaluation_output=(
+            evaluation_data.metadata
+            if options.save_evaluation_output or options.save_evaluation
+            else None
+        ),
+        design_score=(labels.score if options.save_design_score or options.save_labels else None),
+        is_good_performance=(
+            labels.is_good_performance
+            if options.save_is_good_performance or options.save_labels
+            else None
+        ),
+        is_physically_feasible=(
+            labels.is_physically_feasible
+            if options.save_is_physically_feasible or options.save_labels
+            else None
+        ),
+        is_acceptable=(
+            labels.is_acceptable if options.save_is_acceptable or options.save_labels else None
+        ),
+        is_useful=(labels.is_useful if options.save_is_useful or options.save_labels else None),
+    )
+
+
+def _phase_indices(
+    phases: Sequence[OptimizationPhase],
+) -> tuple[int | None, int | None, int | None, int | None]:
+    """Return zero-based first/last indices of both algorithm phases.
+
+    Parameters
+    ----------
+    phases : sequence of OptimizationPhase
+        Chronological phase of every recorded iteration.
+
+    Returns
+    -------
+    tuple of (int or None)
+        ``(exploration_start, exploration_end, consolidation_start,
+        consolidation_end)``; an entry is ``None`` when its phase is absent.
+    """
+    exploration = [
+        index for index, phase in enumerate(phases) if phase is OptimizationPhase.EXPLORATION
+    ]
+    consolidation = [
+        index for index, phase in enumerate(phases) if phase is OptimizationPhase.CONSOLIDATION
+    ]
+    return (
+        exploration[0] if exploration else None,
+        exploration[-1] if exploration else None,
+        consolidation[0] if consolidation else None,
+        consolidation[-1] if consolidation else None,
+    )
+
+
+def _phase_iteration_number(phases: Sequence[OptimizationPhase]) -> IntArray:
+    """Return the one-based iteration ordinal restarting at each phase.
+
+    Parameters
+    ----------
+    phases : sequence of OptimizationPhase
+        Chronological phase of every recorded iteration.
+
+    Returns
+    -------
+    IntArray
+        Ordinals with shape ``(n_iterations,)``.
+    """
+    numbers: list[int] = []
+    counters: dict[OptimizationPhase, int] = {}
+    for phase in phases:
+        counters[phase] = counters.get(phase, 0) + 1
+        numbers.append(counters[phase])
+    return np.asarray(numbers, dtype=int)
+
+
+def _change_ratio(values: FloatArray) -> FloatArray:
+    """Return each row divided by its predecessor, with a zero predecessor first.
+
+    Parameters
+    ----------
+    values : FloatArray
+        Series with shape ``(n_iterations,)`` or ``(n_iterations, n_columns)``.
+
+    Returns
+    -------
+    FloatArray
+        Ratios of the same shape.  The first entry is ``inf`` for a positive
+        value and ``nan`` for a zero value.
+    """
+    series = np.asarray(values, dtype=float)
+    if series.shape[0] == 0:
+        return series
+    previous = np.concatenate((np.zeros_like(series[:1]), series[:-1]), axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.asarray(series / previous, dtype=float)
+
+
+def _stage_times(records: Sequence[SsoIterationRecord], stage: str) -> FloatArray:
+    """Return the per-iteration seconds recorded for one timing stage.
+
+    Parameters
+    ----------
+    records : sequence of SsoIterationRecord
+        Chronological iteration records.
+    stage : str
+        Attribute name on :class:`IterationTimings`.
+
+    Returns
+    -------
+    FloatArray
+        Seconds with shape ``(n_iterations,)``.
+    """
+    return np.asarray([getattr(item.timings, stage) for item in records], dtype=float)
+
+
+def _common_metric_fields(
+    records: Sequence[SsoIterationRecord],
+    full_measure: float,
+) -> dict[str, Any]:
+    """Assemble phase, count, measure, and timing series shared by both solvers.
+
+    ``full_measure`` is the caller's domain measure. Zero-measure domains
+    normalize to zero; change ratios retain the leading infinity/NaN contract.
+    Geometry-specific and padding series remain with the caller.
+    """
+    phases = tuple(item.phase for item in records)
+    evaluations = np.asarray([item.number_evaluated_samples for item in records], dtype=int)
+    useful = np.asarray([item.number_useful_designs for item in records], dtype=int)
+    before = np.asarray([item.measure_before_trim for item in records], dtype=float)
+    after = np.asarray([item.measure_after_trim for item in records], dtype=float)
+    exploration_start, exploration_end, consolidation_start, consolidation_end = _phase_indices(
+        phases
+    )
+    times = _stage_times(records, "total")
+    return dict(
+        phase=phases,
+        evaluations=evaluations,
+        cumulative_evaluations=np.cumsum(evaluations),
+        purity=np.asarray([item.purity for item in records], dtype=float),
+        measure_before_trim=before,
+        measure_after_trim=after,
+        normalized_measure=np.divide(
+            after, full_measure, out=np.zeros_like(after), where=full_measure != 0
+        ),
+        normalized_measure_before_trim=np.divide(
+            before, full_measure, out=np.zeros_like(before), where=full_measure != 0
+        ),
+        growth_rate=np.asarray([item.growth_rate for item in records], dtype=float),
+        cumulative_time=np.cumsum(times),
+        index_exploration_start=exploration_start,
+        index_exploration_end=exploration_end,
+        index_consolidation_start=consolidation_start,
+        index_consolidation_end=consolidation_end,
+        is_using_requirement_spaces=bool(np.any(useful != evaluations)),
+        phase_iteration_number=_phase_iteration_number(phases),
+        number_good_designs=np.asarray([item.number_good_designs for item in records], dtype=int),
+        number_physically_feasible_designs=np.asarray(
+            [item.number_physically_feasible_designs for item in records], dtype=int
+        ),
+        number_acceptable_designs=np.asarray(
+            [item.number_acceptable_designs for item in records], dtype=int
+        ),
+        number_useful_designs=useful,
+        number_acceptable_and_useful_designs=np.asarray(
+            [item.number_acceptable_and_useful_designs for item in records], dtype=int
+        ),
+        ratio_measure_change_before_trim=_change_ratio(before),
+        ratio_measure_change_after_trim=_change_ratio(after),
+        time_elapsed_adapt_growth_rate=_stage_times(records, "adapt_growth_rate"),
+        time_elapsed_grow=_stage_times(records, "grow"),
+        time_elapsed_generate=_stage_times(records, "generate"),
+        time_elapsed_evaluate=_stage_times(records, "evaluate"),
+        time_elapsed_label=_stage_times(records, "label"),
+        time_elapsed_count=_stage_times(records, "count"),
+        time_elapsed_measure=_stage_times(records, "measure"),
+        time_elapsed_trim=_stage_times(records, "trim"),
+        time_elapsed_convergence=_stage_times(records, "convergence"),
+        time_elapsed_iteration=times,
+    )
