@@ -14,6 +14,10 @@
   functions.
 
 # Behavior and refactoring
+- API design does not need to preserve compatibility with older versions.
+  Do not add aliases or shims solely for backward compatibility.
+  When an interface changes, update all maintained callers, tests, and
+  documentation together so the current version remains internally consistent.
 - Preserve behavior and semantic signals while refactoring. Preserve existing
   defaults. If documentation and behavior conflict and the intended contract
   is unclear, ask before changing behavior.
