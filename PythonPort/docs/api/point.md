@@ -38,9 +38,50 @@ the initial state. Method overviews explain population and acquisition timing.
       show_root_heading: true
       members_order: source
 
+
+::: designopt.point.least_squares
+    options:
+      show_root_heading: true
+      members_order: source
+
 ## Methods
 
 Each module starts with its mathematical interpretation and an executable example.
+
+::: designopt.point.methods.trust_region
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.methods.limited_memory_bfgs
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.methods.nelder_mead
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.methods.covariance_matrix_adaptation
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.methods.augmented_lagrangian
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.methods.gauss_newton
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.methods.levenberg_marquardt
+    options:
+      show_root_heading: true
+      members_order: source
 
 ::: designopt.point.methods.steepest_descent
     options:
@@ -143,4 +184,3 @@ Each module starts with its mathematical interpretation and an executable exampl
     options:
       show_root_heading: true
       members_order: source
-

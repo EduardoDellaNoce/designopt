@@ -22,6 +22,13 @@ explicit so you can compare methods directly.
 | Fletcher–Reeves conjugate gradient | [conjugate_gradient.py](src/designopt/point/methods/conjugate_gradient.py) |
 | Inverse BFGS | [quasi_newton.py](src/designopt/point/methods/quasi_newton.py) |
 | Newton with gradient fallback | [modified_newton.py](src/designopt/point/methods/modified_newton.py) |
+| Newton trust regions with truncated conjugate gradients | [trust_region.py](src/designopt/point/methods/trust_region.py) |
+| Projected limited-memory BFGS | [limited_memory_bfgs.py](src/designopt/point/methods/limited_memory_bfgs.py) |
+| Nelder–Mead | [nelder_mead.py](src/designopt/point/methods/nelder_mead.py) |
+| Covariance matrix adaptation evolution strategy (CMA-ES) | [covariance_matrix_adaptation.py](src/designopt/point/methods/covariance_matrix_adaptation.py) |
+| Augmented Lagrangian | [augmented_lagrangian.py](src/designopt/point/methods/augmented_lagrangian.py) |
+| Gauss–Newton for residual problems | [gauss_newton.py](src/designopt/point/methods/gauss_newton.py) |
+| Levenberg–Marquardt for residual problems | [levenberg_marquardt.py](src/designopt/point/methods/levenberg_marquardt.py) |
 | Genetic algorithm and its operators | [genetic_algorithm.py](src/designopt/point/methods/genetic_algorithm.py) |
 | Differential evolution | [differential_evolution.py](src/designopt/point/methods/differential_evolution.py) |
 | Particle swarm | [particle_swarm.py](src/designopt/point/methods/particle_swarm.py) |
@@ -42,6 +49,34 @@ gradient, inverse BFGS, and Newton. Each overview explains the implemented varia
 bound handling, safeguards, and stopping criterion. For a concrete calculation,
 [test_method_steps.py](tests/test_method_steps.py) checks steps on a quadratic with
 hand-computed endpoints and demonstrates restart and curvature-update decisions.
+
+Next, compare a line search with `trust_region`: a trial can be rejected when
+the local quadratic model predicts improvement poorly, causing the radius to
+shrink. `limited_memory_bfgs` replaces the dense inverse Hessian with a short
+history of displacement and gradient-change pairs and an explicit two-loop
+recursion. It is projected L-BFGS, not the distinct L-BFGS-B algorithm.
+
+For derivative-free methods, follow the simplex reflection/expansion/contraction
+decisions in `nelder_mead`, then the changing sampling distribution and evolution
+paths in `covariance_matrix_adaptation`. These methods use finite box bounds,
+remove fixed coordinates from the search, and reject general constraints.
+Nelder–Mead's geometric simplex is unrelated to the LP method named `simplex`.
+
+Compare `augmented_lagrangian` with `penalty_barrier` to see why multiplier
+updates matter. Its outer records retain the inner solve, original objective,
+multiplier changes, and feasibility, stationarity, and complementarity residuals.
+All three residual tests must pass before it reports success.
+
+`gauss_newton` and `levenberg_marquardt` accept the explicit
+[`LeastSquaresProblem`](src/designopt/point/least_squares.py) contract: a
+sample-major residual matrix, one initial design, and an optional single-point
+Jacobian. They minimize half the sum of squared residuals and currently support
+unconstrained continuous variables. Compare the Gauss–Newton step with LM's
+damped step and inspect rejected trials; a small gradient does not imply that
+the residuals themselves are zero.
+
+The [decision-history example](../../examples/simple_examples/inspect_optimization_decisions.py)
+runs these seven methods on known problems and prints selected decisions.
 
 The public API offers `from designopt.point import conjugate_gradient` for concise
 examples. Internal code imports from the definition's owning module, such as
@@ -86,6 +121,8 @@ model. History length can be smaller than the number of completed iterations.
 - [`problem.py`](src/designopt/point/problem.py) defines design bounds, objectives,
   and the `c(x) <= 0`, `h(x) = 0` constraint convention. Design batches use rows for
   samples and columns for variables.
+- [`least_squares.py`](src/designopt/point/least_squares.py) owns the residual
+  problem, shared residual evaluation, and least-squares result contract.
 - [`evaluation.py`](src/designopt/point/evaluation.py) explains scalarization and
   constraint terms. A method using `ObjectiveEvaluator` differentiates and reports
   that configured scalar, which can differ from the raw objective callback.

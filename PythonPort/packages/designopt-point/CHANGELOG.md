@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add native trust-region Newton, projected limited-memory BFGS, Nelder–Mead,
+  CMA-ES, augmented Lagrangian, Gauss–Newton, and Levenberg–Marquardt methods.
+  Each owns its options and decision history, with executable explanations and
+  analytic numerical tests. Least-squares methods use an explicit residual
+  problem contract; solver dispatch validates the problem family.
+
 - Organize optimizers into individual `methods` modules with their own options,
   iteration records, mathematical overviews, and runnable examples. Remove old
   forwarding modules and update workspace imports, examples, and API references.

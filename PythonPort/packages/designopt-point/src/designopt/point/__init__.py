@@ -31,6 +31,11 @@ if TYPE_CHECKING:
         squared_equality_penalty,
         squared_inequality_penalty,
     )
+    from designopt.point.least_squares import (
+        LeastSquaresOptions,
+        LeastSquaresProblem,
+        LeastSquaresResult,
+    )
     from designopt.point.line_search import (
         BacktrackingOptions,
         GoldenSectionOptions,
@@ -46,6 +51,11 @@ if TYPE_CHECKING:
         QuadraticProgrammingResult,
         solve_quadratic_program,
     )
+    from designopt.point.methods.augmented_lagrangian import (
+        AugmentedLagrangianIteration,
+        AugmentedLagrangianOptions,
+        augmented_lagrangian,
+    )
     from designopt.point.methods.bayesian_optimization import (
         BayesianOptimizationResult,
         BayesianOptions,
@@ -59,9 +69,19 @@ if TYPE_CHECKING:
         conjugate_gradient,
         fletcher_reeves_coefficient,
     )
+    from designopt.point.methods.covariance_matrix_adaptation import (
+        CovarianceMatrixAdaptationIteration,
+        CovarianceMatrixAdaptationOptions,
+        covariance_matrix_adaptation,
+    )
     from designopt.point.methods.differential_evolution import (
         DifferentialEvolutionOptions,
         differential_evolution,
+    )
+    from designopt.point.methods.gauss_newton import (
+        GaussNewtonIteration,
+        GaussNewtonOptions,
+        gauss_newton,
     )
     from designopt.point.methods.genetic_algorithm import (
         GeneticAlgorithmOptions,
@@ -75,6 +95,16 @@ if TYPE_CHECKING:
         uniform_mutation,
         variable_exchange_crossover,
     )
+    from designopt.point.methods.levenberg_marquardt import (
+        LevenbergMarquardtIteration,
+        LevenbergMarquardtOptions,
+        levenberg_marquardt,
+    )
+    from designopt.point.methods.limited_memory_bfgs import (
+        LimitedMemoryBFGSIteration,
+        LimitedMemoryBFGSOptions,
+        limited_memory_bfgs,
+    )
     from designopt.point.methods.linear_program import solve_linear_program
     from designopt.point.methods.method_of_moving_asymptotes import (
         MmaOptions,
@@ -82,6 +112,11 @@ if TYPE_CHECKING:
         mma_subproblem,
     )
     from designopt.point.methods.modified_newton import ModifiedNewtonOptions, modified_newton
+    from designopt.point.methods.nelder_mead import (
+        NelderMeadIteration,
+        NelderMeadOptions,
+        nelder_mead,
+    )
     from designopt.point.methods.pareto_search import (
         MultiobjectiveOptimizationResult,
         ParetoSearchOptions,
@@ -117,6 +152,11 @@ if TYPE_CHECKING:
     )
     from designopt.point.methods.simplex import SimplexOptions, simplex
     from designopt.point.methods.steepest_descent import steepest_descent
+    from designopt.point.methods.trust_region import (
+        TrustRegionIteration,
+        TrustRegionOptions,
+        trust_region,
+    )
     from designopt.point.options import LocalOptions, PopulationOptions
     from designopt.point.plotting import (
         AnimationController,
@@ -186,6 +226,30 @@ if TYPE_CHECKING:
     )
 
 _EXPORT_MODULES = {
+    "LeastSquaresOptions": "designopt.point.least_squares",
+    "LeastSquaresProblem": "designopt.point.least_squares",
+    "LeastSquaresResult": "designopt.point.least_squares",
+    "AugmentedLagrangianOptions": "designopt.point.methods.augmented_lagrangian",
+    "AugmentedLagrangianIteration": "designopt.point.methods.augmented_lagrangian",
+    "augmented_lagrangian": "designopt.point.methods.augmented_lagrangian",
+    "TrustRegionOptions": "designopt.point.methods.trust_region",
+    "TrustRegionIteration": "designopt.point.methods.trust_region",
+    "trust_region": "designopt.point.methods.trust_region",
+    "LimitedMemoryBFGSOptions": "designopt.point.methods.limited_memory_bfgs",
+    "LimitedMemoryBFGSIteration": "designopt.point.methods.limited_memory_bfgs",
+    "limited_memory_bfgs": "designopt.point.methods.limited_memory_bfgs",
+    "NelderMeadOptions": "designopt.point.methods.nelder_mead",
+    "NelderMeadIteration": "designopt.point.methods.nelder_mead",
+    "nelder_mead": "designopt.point.methods.nelder_mead",
+    "CovarianceMatrixAdaptationOptions": "designopt.point.methods.covariance_matrix_adaptation",
+    "CovarianceMatrixAdaptationIteration": "designopt.point.methods.covariance_matrix_adaptation",
+    "covariance_matrix_adaptation": "designopt.point.methods.covariance_matrix_adaptation",
+    "GaussNewtonOptions": "designopt.point.methods.gauss_newton",
+    "GaussNewtonIteration": "designopt.point.methods.gauss_newton",
+    "gauss_newton": "designopt.point.methods.gauss_newton",
+    "LevenbergMarquardtOptions": "designopt.point.methods.levenberg_marquardt",
+    "LevenbergMarquardtIteration": "designopt.point.methods.levenberg_marquardt",
+    "levenberg_marquardt": "designopt.point.methods.levenberg_marquardt",
     "scipy_differential_evolution": "designopt.point.adapters",
     "scipy_minimize": "designopt.point.adapters",
     "GaussianProcess": "designopt.point.methods.bayesian_optimization",
@@ -347,6 +411,8 @@ __all__: list[str] = [
     "ActiveSetOptions",
     "AnimationController",
     "AnimationOptions",
+    "AugmentedLagrangianIteration",
+    "AugmentedLagrangianOptions",
     "BacktrackingOptions",
     "BayesianOptimizationResult",
     "BayesianOptions",
@@ -354,13 +420,24 @@ __all__: list[str] = [
     "ConstrainedOptimizationResult",
     "ConstraintLogger",
     "ConstraintValues",
+    "CovarianceMatrixAdaptationIteration",
+    "CovarianceMatrixAdaptationOptions",
     "DifferentialEvolutionOptions",
     "EvaluationOptions",
+    "GaussNewtonIteration",
+    "GaussNewtonOptions",
     "GaussianProcess",
     "GaussianProcessPrediction",
     "GeneticAlgorithmOptions",
     "GoldenSectionOptions",
     "GradientOptimizationResult",
+    "LeastSquaresOptions",
+    "LeastSquaresProblem",
+    "LeastSquaresResult",
+    "LevenbergMarquardtIteration",
+    "LevenbergMarquardtOptions",
+    "LimitedMemoryBFGSIteration",
+    "LimitedMemoryBFGSOptions",
     "LineSearchResult",
     "LinearConstraints",
     "LinearProgram",
@@ -370,6 +447,8 @@ __all__: list[str] = [
     "MmaOptions",
     "ModifiedNewtonOptions",
     "MultiobjectiveOptimizationResult",
+    "NelderMeadIteration",
+    "NelderMeadOptions",
     "NonlinearConstraints",
     "ObjectiveEvaluation",
     "ObjectiveEvaluator",
@@ -397,9 +476,12 @@ __all__: list[str] = [
     "SliderOptions",
     "SlpOptions",
     "SqpOptions",
+    "TrustRegionIteration",
+    "TrustRegionOptions",
     "absolute_move_limits",
     "animate_population",
     "arithmetic_crossover",
+    "augmented_lagrangian",
     "backtracking_search",
     "bayesian_optimization",
     "bfgs_hessian_update",
@@ -408,6 +490,7 @@ __all__: list[str] = [
     "conjugate_gradient",
     "convergence_criterion_max_population_variance",
     "convergence_criterion_optimum_candidate_variance",
+    "covariance_matrix_adaptation",
     "differential_evolution",
     "evaluate_optimization_constraint",
     "expected_improvement",
@@ -415,16 +498,20 @@ __all__: list[str] = [
     "finite_difference_hessian",
     "finite_difference_jacobian",
     "fletcher_reeves_coefficient",
+    "gauss_newton",
     "genetic_algorithm",
     "golden_section_search",
     "heuristic_crossover",
     "inverse_barrier",
     "inverse_fitness",
     "is_negligible_step",
+    "levenberg_marquardt",
+    "limited_memory_bfgs",
     "logarithmic_barrier",
     "method_of_moving_asymptotes",
     "mma_subproblem",
     "modified_newton",
+    "nelder_mead",
     "nondominated_mask",
     "nonlinear_constraint_violation",
     "normalized_fitness",
@@ -481,6 +568,7 @@ __all__: list[str] = [
     "squared_equality_penalty",
     "squared_inequality_penalty",
     "steepest_descent",
+    "trust_region",
     "uniform_mutation",
     "variable_exchange_crossover",
 ]

@@ -11,18 +11,37 @@ from dataclasses import dataclass
 from inspect import Parameter, signature
 
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
+from designopt.point.least_squares import LeastSquaresProblem
+from designopt.point.methods.augmented_lagrangian import (
+    AugmentedLagrangianOptions,
+    augmented_lagrangian,
+)
 from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
 from designopt.point.methods.conjugate_gradient import conjugate_gradient
+from designopt.point.methods.covariance_matrix_adaptation import (
+    CovarianceMatrixAdaptationOptions,
+    covariance_matrix_adaptation,
+)
 from designopt.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
+from designopt.point.methods.gauss_newton import GaussNewtonOptions, gauss_newton
 from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designopt.point.methods.levenberg_marquardt import (
+    LevenbergMarquardtOptions,
+    levenberg_marquardt,
+)
+from designopt.point.methods.limited_memory_bfgs import (
+    LimitedMemoryBFGSOptions,
+    limited_memory_bfgs,
+)
 from designopt.point.methods.method_of_moving_asymptotes import (
     MmaOptions,
     method_of_moving_asymptotes,
 )
 from designopt.point.methods.modified_newton import ModifiedNewtonOptions, modified_newton
+from designopt.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
 from designopt.point.methods.pareto_search import (
     MultiobjectiveOptimizationResult,
     ParetoSearchOptions,
@@ -41,6 +60,7 @@ from designopt.point.methods.sequential_quadratic_programming import (
     sequential_quadratic_programming,
 )
 from designopt.point.methods.steepest_descent import steepest_descent
+from designopt.point.methods.trust_region import TrustRegionOptions, trust_region
 from designopt.point.options import LocalOptions
 from designopt.point.problem import OptimizationProblem
 from designopt.point.results import OptimizationResult
@@ -64,6 +84,16 @@ class _SolverRegistration:
 
 
 _SOLVERS = (
+    _SolverRegistration("trust-region", trust_region, TrustRegionOptions),
+    _SolverRegistration("limited-memory-bfgs", limited_memory_bfgs, LimitedMemoryBFGSOptions),
+    _SolverRegistration("augmented-lagrangian", augmented_lagrangian, AugmentedLagrangianOptions),
+    _SolverRegistration("nelder-mead", nelder_mead, NelderMeadOptions),
+    _SolverRegistration(
+        "covariance-matrix-adaptation",
+        covariance_matrix_adaptation,
+        CovarianceMatrixAdaptationOptions,
+        aliases=("cma-es",),
+    ),
     _SolverRegistration("steepest-descent", steepest_descent, LocalOptions),
     _SolverRegistration("conjugate-gradient", conjugate_gradient, LocalOptions),
     _SolverRegistration("quasi-newton", quasi_newton, LocalOptions),
@@ -104,10 +134,16 @@ _SOLVERS = (
     _SolverRegistration("scipy-differential-evolution", scipy_differential_evolution, None, True),
 )
 _SOLVER_NAMES = {name: entry for entry in _SOLVERS for name in (entry.name, *entry.aliases)}
+_LEAST_SQUARES_SOLVERS = {
+    "gauss-newton": _SolverRegistration("gauss-newton", gauss_newton, GaussNewtonOptions),
+    "levenberg-marquardt": _SolverRegistration(
+        "levenberg-marquardt", levenberg_marquardt, LevenbergMarquardtOptions
+    ),
+}
 
 
 def solve(
-    problem: OptimizationProblem,
+    problem: OptimizationProblem | LeastSquaresProblem,
     solver: str | SolverFunction = "scipy-minimize",
     *,
     options: SolverOptions | None = None,
@@ -124,8 +160,10 @@ def solve(
 
     Parameters
     ----------
-    problem : OptimizationProblem
-        Optimization problem defining the objective, constraints, and bounds.
+    problem : OptimizationProblem | LeastSquaresProblem
+        Objective/constraint problem, or an explicit residual problem for
+        ``gauss-newton`` and ``levenberg-marquardt``. Residual solvers require
+        LeastSquaresProblem; they never infer residuals from scalar objectives.
     solver : str | SolverFunction
         Optimization backend invoked by the workflow.
     options : SolverOptions | None
@@ -147,6 +185,28 @@ def solve(
 
     """
 
+    if isinstance(problem, LeastSquaresProblem):
+        if (
+            callable(solver)
+            or call_style != "problem"
+            or solver_arguments
+            or solver_keyword_arguments
+        ):
+            raise ValueError(
+                "LeastSquaresProblem dispatch requires a named residual solver; "
+                "call custom residual solvers directly."
+            )
+        residual_name = solver.casefold().replace("_", "-")
+        residual_entry = _LEAST_SQUARES_SOLVERS.get(residual_name)
+        if residual_entry is None:
+            raise ValueError("LeastSquaresProblem requires gauss-newton or levenberg-marquardt.")
+        if (
+            options is not None
+            and residual_entry.options_type is not None
+            and not isinstance(options, residual_entry.options_type)
+        ):
+            raise TypeError(f"solver options must be {residual_entry.options_type.__name__}.")
+        return residual_entry.function(problem, options=options)
     if callable(solver):
         return _call_custom_solver(
             solver,
@@ -159,6 +219,8 @@ def solve(
     if call_style != "problem" or solver_arguments or solver_keyword_arguments:
         raise ValueError("call_style and solver argument forwarding apply only to custom solvers.")
     name = solver.casefold().replace("_", "-")
+    if name in _LEAST_SQUARES_SOLVERS:
+        raise TypeError(f"{name} requires LeastSquaresProblem.")
     entry = _SOLVER_NAMES.get(name)
     if entry is None:
         supported = ", ".join(item.name for item in _SOLVERS)

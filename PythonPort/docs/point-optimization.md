@@ -30,6 +30,10 @@ Use `solve(problem, solver, options=...)`. Supported names are:
 
 - `steepest-descent`, `conjugate-gradient`, `quasi-newton`, and
   `modified-newton`;
+- `trust-region` and `limited-memory-bfgs`;
+- `nelder-mead` and `covariance-matrix-adaptation` (alias `cma-es`);
+- `augmented-lagrangian`;
+- `gauss-newton` and `levenberg-marquardt`, for `LeastSquaresProblem`;
 - `genetic-algorithm`, `differential-evolution`, and `particle-swarm`;
 - `sampling` and `bayesian`;
 - `slp`, `sqp`, and `mma`;
@@ -51,7 +55,7 @@ problem.
 
 ## Extension points
 
-Local methods accept injected gradient, Hessian, line-search, beta-update, and
+Local methods accept injected gradient, Hessian, line-search, conjugacy-coefficient, and
 convergence functions where applicable. Population methods accept injected
 population samplers and convergence criteria, with an optional mapping payload.
 SLP/SQP accept derivative, line-search and LP/QP subproblem solvers. MMA accepts
@@ -62,6 +66,29 @@ exploration updates and model trainers.
 Python closures and `functools.partial` are preferred when a callback needs
 configuration. Mapping payloads are retained for population callbacks where
 sharing one callback with multiple option sets is useful.
+
+## Least-squares problems
+
+Gauss–Newton and Levenberg–Marquardt exploit the residual vector, rather than
+numerically differentiating a precomputed scalar sum of squares. Define a
+`LeastSquaresProblem(residual=..., initial_design=..., jacobian=...)`. The
+residual callback takes `(n_samples, n_variables)` and returns
+`(n_samples, n_residuals)`; the optional Jacobian takes one design vector and
+returns `(n_residuals, n_variables)`. The minimized objective is
+`0.5 * sum(residuals**2)`.
+
+Call `solve(problem, "gauss-newton")` or
+`solve(problem, "levenberg-marquardt")`, or call either method directly.
+These methods support unconstrained continuous problems. Passing an ordinary
+`OptimizationProblem` to a residual solver is an error: objective columns are
+not silently reinterpreted as residuals. Custom residual solvers are called
+directly. `to_optimization_problem()` explicitly exposes the scalar cost with
+unbounded variables for consumers that need it.
+
+Both methods record linearization data at the starting point and residuals at
+the accepted endpoint. Their method modules explain rank handling and step
+acceptance. Least-squares success means a stopping criterion was met; noisy or
+inconsistent data can leave a nonzero residual at a valid optimum.
 
 ## Workflow wrappers
 
@@ -127,6 +154,10 @@ stencils use one-sided differences at endpoints and skip fixed coordinates.
 | Solver family | Bounds | General constraints | Integers | Objective | Trace |
 | --- | --- | --- | --- | --- | --- |
 | Native local (descent/CG/BFGS/Newton) | Finite box, projected directions | Explicit merit/penalty policy; final feasibility checked | No | Scalar or scalarized | Accepted iterations and line searches |
+| Trust-region Newton / projected L-BFGS | Finite box | Explicit merit/penalty policy; final feasibility checked | No | Scalar or scalarized | Model agreement / memory pairs and line search |
+| Nelder–Mead / CMA-ES | Finite box; fixed variables removed | Rejected | No | Scalar or scalarized | Simplex operations / sampling distribution and population |
+| Augmented Lagrangian | Finite box | Linear and nonlinear equalities/inequalities | No | Scalar or sum of objective columns | Inner solves, multipliers, penalty, KKT residuals |
+| Gauss–Newton / Levenberg–Marquardt | Unbounded | Rejected by problem contract | No | Half sum of squared residuals | Linearizations, residuals, trial acceptance and damping |
 | Native GA/DE/PSO | Finite box | Explicit merit/penalty policy; final feasibility checked | Yes | Scalar or scalarized | Full population per iteration |
 | Pattern search | Finite box | Feasibility-aware | No | Scalar | Poll/accepted iterations |
 | Generated sampling | Finite box | Best feasible sample | Yes | Scalar or scalarized | Batches and evaluated rows |
@@ -140,8 +171,10 @@ stencils use one-sided differences at endpoints and skip fixed coordinates.
 | SciPy differential evolution | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations |
 
 `status` describes why a run stopped; `success` uses the solver's documented
-criterion. A finite `point` alone is not a convergence certificate. Local/population
-convergence requires their objective criterion and final feasibility, while
+criterion. A finite `point` alone is not a convergence certificate. The original
+local/population methods use objective-change/spread criteria and final feasibility;
+trust-region Newton and projected L-BFGS instead check projected stationarity.
+Augmented Lagrangian checks feasibility, stationarity and complementarity, while
 sampling can return a usable feasible sample when its budget is exhausted.
 `MAX_ITERATIONS`/`MAX_EVALUATIONS` indicate budgets, `STOPPED` a requested stop,
 `INFEASIBLE` an unsuccessful feasibility outcome, and `NUMERICAL_ERROR` a failed
@@ -162,6 +195,18 @@ arrays own read-only snapshots; explicitly supplied random generators remain
 stateful collaborators.
 
 ## Plotting and scale
+
+Least-squares results work with the common history, gradient, and result plots.
+When bounds are infinite, result contours use finite display extents derived
+from the recorded trajectory. These extents do not change the optimization
+problem. Optional normalized-history panels use the observed range for an
+unbounded coordinate and identify that convention in the legend. CMA-ES
+returns a population result for the existing population plots; its initial
+population is the single evaluated starting mean.
+
+From `PythonPort`, run
+`python examples/simple_examples/inspect_optimization_decisions.py` to compare
+all seven additional methods on problems with known solutions.
 
 Public point exports are loaded on first use, so importing numerical submodules
 does not eagerly import Matplotlib. Contours are new objective evaluations, not
