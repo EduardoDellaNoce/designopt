@@ -28,6 +28,7 @@ from designopt.point.results import (
     OptimizationStatus,
     ParticleSwarmIteration,
     PopulationOptimizationResult,
+    _retain_history,
 )
 
 IndexArray = NDArray[np.int64]
@@ -637,28 +638,23 @@ def genetic_algorithm(
         history.append(
             GeneticIteration(
                 iteration=iteration,
-                best_x=best_x.copy(),
+                best_x=best_x,
                 best_fun=best_fun,
-                fitness=np.asarray(fitness, dtype=np.float64).copy(),
-                parent_indices=parent_indices.copy(),
-                crossover_factors=crossover_factors.copy(),
+                fitness=np.asarray(fitness, dtype=np.float64),
+                parent_indices=parent_indices,
+                crossover_factors=crossover_factors,
                 crossover_is_offspring=is_offspring,
-                offspring=offspring.copy(),
-                mutation_factors=mutation_factors.copy(),
-                mutation_is_mutated=mutate.copy(),
-                mutated=mutated.copy(),
-                survivor_is_new=use_new.copy(),
-                population_age=ages.copy(),
-                population=population.copy(),
-                population_objectives=values.copy(),
+                offspring=offspring,
+                mutation_factors=mutation_factors,
+                mutation_is_mutated=mutate,
+                mutated=mutated,
+                survivor_is_new=use_new,
+                population_age=ages,
+                population=population,
+                population_objectives=values,
             )
         )
-        if (
-            len(history) > 1
-            and history[-2].iteration != 1
-            and history[-2].iteration % options.history_stride
-        ):
-            del history[-2]
+        _retain_history(history, options.history_stride)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -775,23 +771,18 @@ def differential_evolution(
         history.append(
             DifferentialEvolutionIteration(
                 iteration=iteration,
-                best_x=best_x.copy(),
+                best_x=best_x,
                 best_fun=best_fun,
-                population=population.copy(),
-                population_objectives=values.copy(),
-                donor_indices=donor_indices.copy(),
-                donor_vectors=donors.copy(),
-                trial_vectors=trials.copy(),
-                recombination_mask=use_donor.copy(),
-                accepted=accepted.copy(),
+                population=population,
+                population_objectives=values,
+                donor_indices=donor_indices,
+                donor_vectors=donors,
+                trial_vectors=trials,
+                recombination_mask=use_donor,
+                accepted=accepted,
             )
         )
-        if (
-            len(history) > 1
-            and history[-2].iteration != 1
-            and history[-2].iteration % options.history_stride
-        ):
-            del history[-2]
+        _retain_history(history, options.history_stride)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -924,22 +915,17 @@ def particle_swarm(
         history.append(
             ParticleSwarmIteration(
                 iteration=iteration,
-                best_x=best_x.copy(),
+                best_x=best_x,
                 best_fun=best_fun,
-                population=population.copy(),
-                population_objectives=values.copy(),
-                velocities=velocities.copy(),
-                personal_best=personal_best.copy(),
-                personal_best_objectives=personal_values.copy(),
-                improved=improved.copy(),
+                population=population,
+                population_objectives=values,
+                velocities=velocities,
+                personal_best=personal_best,
+                personal_best_objectives=personal_values,
+                improved=improved,
             )
         )
-        if (
-            len(history) > 1
-            and history[-2].iteration != 1
-            and history[-2].iteration % options.history_stride
-        ):
-            del history[-2]
+        _retain_history(history, options.history_stride)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -1168,7 +1154,7 @@ def _population_result(
             status = OptimizationStatus.INFEASIBLE
     return PopulationOptimizationResult(
         problem=problem,
-        x=best_x.copy(),
+        x=best_x,
         fun=best_fun,
         status=status,
         success=status is OptimizationStatus.CONVERGED,
@@ -1189,8 +1175,8 @@ def _population_result(
         initial_x=initial_x,
         initial_fun=initial_fun,
         history=tuple(history),
-        initial_population=initial_population.copy(),
-        initial_population_objectives=initial_values.copy(),
-        final_population=final_population.copy(),
-        final_population_objectives=final_values.copy(),
+        initial_population=initial_population,
+        initial_population_objectives=initial_values,
+        final_population=final_population,
+        final_population_objectives=final_values,
     )

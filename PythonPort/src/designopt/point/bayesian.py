@@ -463,8 +463,6 @@ def bayesian_optimization(
     points = np.vstack((problem.initial_design, sampled))
     objectives = _objective_values(problem, points)
     constraints = _constraint_values(problem, points)
-    objective_count = points.shape[0]
-    constraint_count = points.shape[0] if problem.constraints is not None else 0
     best_index, feasible_exists = _best_index(objectives, constraints, options.constraint_tolerance)
     best_x, best_fun = points[best_index].copy(), float(objectives[best_index])
     initial_x, initial_fun = best_x.copy(), best_fun
@@ -584,8 +582,6 @@ def bayesian_optimization(
         evaluate_points = np.unique(candidate_points[selected], axis=0)
         evaluate_objectives = _objective_values(problem, evaluate_points)
         evaluate_constraints = _constraint_values(problem, evaluate_points)
-        objective_count += evaluate_points.shape[0]
-        constraint_count += evaluate_points.shape[0] if problem.constraints is not None else 0
         points = np.vstack((points, evaluate_points))
         objectives = np.concatenate((objectives, evaluate_objectives))
         constraints = ConstraintValues(
@@ -653,7 +649,7 @@ def bayesian_optimization(
             )
         ),
         n_iterations=len(history),
-        counts=EvaluationCounts(objective=objective_count, constraints=constraint_count),
+        counts=EvaluationCounts(),
         initial_x=initial_x,
         initial_fun=initial_fun,
         history=tuple(history),

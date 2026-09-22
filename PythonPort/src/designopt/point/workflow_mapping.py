@@ -437,16 +437,9 @@ def _workflow_inputs(
 def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
     """Aggregate positive normalized deficits into one score per sample."""
     weights = _weights(weight, deficits.shape[1])
-    labels = np.max(deficits, axis=1) <= 0.0
-    scores = np.empty(deficits.shape[0], dtype=np.float64)
-    violated = np.maximum(deficits[~labels], 0.0) * weights
-    scores[~labels] = np.sqrt(np.sum(violated**2, axis=1))
-    if np.any(labels):
-        finite = np.where(np.isneginf(deficits[labels]), np.nan, np.abs(deficits[labels]))
-        exponents = weights / np.sum(weights)
-        scores[labels] = -np.nanprod(finite**exponents, axis=1)
-    if not np.all(np.isfinite(scores)):
-        raise ValueError("deficit score calculation produced a non-finite value.")
+    if deficits.shape[1] == 0:
+        raise ValueError("performance deficits must contain at least one requirement")
+    _, scores = deficit_to_label_score(deficits, weights)
     return scores
 
 

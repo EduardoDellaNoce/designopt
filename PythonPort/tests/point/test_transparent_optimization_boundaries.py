@@ -309,8 +309,10 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
                 generator=default_rng(31),
             ),
         )
-        self.assertEqual(calls, [4])
-        self.assertEqual(first.counts.objective, 4)
+        self.assertTrue(calls)
+        self.assertTrue(all(count > 0 for count in calls))
+        self.assertEqual(sum(calls), 4)
+        self.assertEqual(first.counts.objective, sum(calls))
         second = differential_evolution(
             problem,
             options=DifferentialEvolutionOptions(

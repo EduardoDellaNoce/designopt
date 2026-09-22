@@ -17,6 +17,7 @@ from designopt.point.results import (
     MultiobjectiveOptimizationResult,
     OptimizationStatus,
     ParetoIteration,
+    _retain_history,
 )
 
 
@@ -148,12 +149,7 @@ def pareto_search(
                 pareto_objectives=archive_objectives.copy(),
             )
         )
-        if (
-            len(history) > 1
-            and history[-2].iteration != 1
-            and history[-2].iteration % options.history_stride
-        ):
-            del history[-2]
+        _retain_history(history, options.history_stride)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."

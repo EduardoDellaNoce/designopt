@@ -1298,8 +1298,6 @@ def _constrained_result(
         message=message,
         n_iterations=len(history),
         counts=EvaluationCounts(
-            objective=evaluator.objective_evaluations,
-            constraints=evaluator.constraint_evaluations,
             gradient=len(history),
             subproblems=len(history),
         ),

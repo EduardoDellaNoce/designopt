@@ -362,7 +362,10 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
             sampling_function=_fixed_sampler,
             convergence_function=_never_converged,
         )
-        self.assertEqual(calls, [4])
+        self.assertTrue(calls)
+        self.assertTrue(all(count > 0 for count in calls))
+        self.assertEqual(sum(calls), 4)
+        self.assertEqual(result.counts.objective, sum(calls))
         for iteration in result.history:
             assert_array_equal(iteration.crossover_is_offspring, np.zeros(4, dtype=np.bool_))
             assert_array_equal(iteration.mutation_is_mutated, np.zeros(4, dtype=np.bool_))

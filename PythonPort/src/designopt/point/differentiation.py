@@ -43,7 +43,7 @@ def _stencil(
     return (
         offsets * step,
         np.linalg.solve(matrix, np.array([0.0, 1.0, 0.0])) / step,
-        np.linalg.solve(matrix, np.array([0.0, 0.0, 2.0])) / step**2,
+        np.linalg.solve(matrix, np.array([0.0, 0.0, 2.0])) / step / step,
     )
 
 
@@ -168,61 +168,34 @@ def finite_difference_hessian(
         raise ValueError("relative_step must be finite and positive.")
     if not np.all(np.isfinite(x)):
         raise ValueError("point must contain finite values.")
-    if bounds is not None:
-        stencils = [_stencil(x, i, relative_step, bounds) for i in range(x.size)]
-        bounded_hessian = np.zeros((x.size, x.size))
-        center_value = function(x)
-        for i, (offsets, first, second) in enumerate(stencils):
-            for offset, weight in zip(offsets, second, strict=True):
-                if weight != 0.0:
-                    trial = x.copy()
-                    trial[i] += offset
-                    bounded_hessian[i, i] += weight * (
-                        function(bounds.clip(trial)[0]) - center_value
-                    )
-            for j in range(i + 1, x.size):
-                other_offsets, other_first, _ = stencils[j]
-                for offset, weight in zip(offsets, first, strict=True):
-                    for other_offset, other_weight in zip(other_offsets, other_first, strict=True):
-                        if weight * other_weight != 0.0:
-                            trial = x.copy()
-                            trial[i] += offset
-                            trial[j] += other_offset
-                            bounded_hessian[i, j] += (
-                                weight
-                                * other_weight
-                                * (function(bounds.clip(trial)[0]) - center_value)
+    stencils = [_stencil(x, i, relative_step, bounds) for i in range(x.size)]
+    hessian = np.zeros((x.size, x.size))
+    center_value = function(x)
+    for i, (offsets, first, second) in enumerate(stencils):
+        for offset, weight in zip(offsets, second, strict=True):
+            if weight != 0.0 and offset != 0.0:
+                trial = x.copy()
+                trial[i] += offset
+                hessian[i, i] += weight * (
+                    function(trial if bounds is None else bounds.clip(trial)[0]) - center_value
+                )
+        for j in range(i + 1, x.size):
+            other_offsets, other_first, _ = stencils[j]
+            for offset, weight in zip(offsets, first, strict=True):
+                for other_offset, other_weight in zip(other_offsets, other_first, strict=True):
+                    if weight * other_weight != 0.0:
+                        trial = x.copy()
+                        trial[i] += offset
+                        trial[j] += other_offset
+                        hessian[i, j] += (
+                            weight
+                            * other_weight
+                            * (
+                                function(trial if bounds is None else bounds.clip(trial)[0])
+                                - center_value
                             )
-                bounded_hessian[j, i] = bounded_hessian[i, j]
-        return bounded_hessian
-    dimension = x.size
-    steps = relative_step * np.maximum(1.0, np.abs(x))
-    hessian = np.empty((dimension, dimension), dtype=np.float64)
-    center = function(x)
-    for i in range(dimension):
-        forward = x.copy()
-        backward = x.copy()
-        forward[i] += steps[i]
-        backward[i] -= steps[i]
-        hessian[i, i] = (function(forward) - 2.0 * center + function(backward)) / (steps[i] ** 2)
-        for j in range(i + 1, dimension):
-            pp = x.copy()
-            pm = x.copy()
-            mp = x.copy()
-            mm = x.copy()
-            pp[i] += steps[i]
-            pp[j] += steps[j]
-            pm[i] += steps[i]
-            pm[j] -= steps[j]
-            mp[i] -= steps[i]
-            mp[j] += steps[j]
-            mm[i] -= steps[i]
-            mm[j] -= steps[j]
-            value = (function(pp) - function(pm) - function(mp) + function(mm)) / (
-                4.0 * steps[i] * steps[j]
-            )
-            hessian[i, j] = value
-            hessian[j, i] = value
+                        )
+            hessian[j, i] = hessian[i, j]
     return hessian
 
 

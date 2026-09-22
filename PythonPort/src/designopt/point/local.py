@@ -28,6 +28,7 @@ from designopt.point.results import (
     NewtonIteration,
     OptimizationStatus,
     QuasiNewtonIteration,
+    _retain_history,
 )
 
 LineSearch = Callable[
@@ -142,21 +143,16 @@ def steepest_descent(
         history.append(
             GradientIteration(
                 iteration=iteration,
-                best_x=next_point.copy(),
+                best_x=next_point,
                 best_fun=next_value,
                 evaluation=records[0],
-                gradient=gradient.copy(),
-                search_direction=direction.copy(),
+                gradient=gradient,
+                search_direction=direction,
                 step_size=search.step_size,
                 line_search=search,
             )
         )
-        if (
-            len(history) > 1
-            and history[-2].iteration != 1
-            and history[-2].iteration % options.history_stride
-        ):
-            del history[-2]
+        _retain_history(history, options.history_stride)
         converged = _has_converged(
             current_value,
             next_value,
@@ -190,7 +186,7 @@ def steepest_descent(
             message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
-        x=current.copy(),
+        x=current,
         fun=current_value,
         status=status,
         success=status is OptimizationStatus.CONVERGED,
@@ -280,22 +276,17 @@ def conjugate_gradient(
         history.append(
             ConjugateGradientIteration(
                 iteration=iteration,
-                best_x=next_point.copy(),
+                best_x=next_point,
                 best_fun=next_value,
                 evaluation=records[0],
-                gradient=gradient.copy(),
-                search_direction=direction.copy(),
+                gradient=gradient,
+                search_direction=direction,
                 step_size=search.step_size,
                 line_search=search,
                 beta=float(beta),
             )
         )
-        if (
-            len(history) > 1
-            and history[-2].iteration != 1
-            and history[-2].iteration % options.history_stride
-        ):
-            del history[-2]
+        _retain_history(history, options.history_stride)
         converged = _has_converged(
             current_value,
             next_value,
@@ -330,7 +321,7 @@ def conjugate_gradient(
             message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
-        x=current.copy(),
+        x=current,
         fun=current_value,
         status=status,
         success=status is OptimizationStatus.CONVERGED,
@@ -418,22 +409,17 @@ def quasi_newton(
         history.append(
             QuasiNewtonIteration(
                 iteration=iteration,
-                best_x=next_point.copy(),
+                best_x=next_point,
                 best_fun=next_value,
                 evaluation=records[0],
-                gradient=gradient.copy(),
-                search_direction=direction.copy(),
+                gradient=gradient,
+                search_direction=direction,
                 step_size=search.step_size,
                 line_search=search,
-                inverse_hessian=inverse_hessian.copy(),
+                inverse_hessian=inverse_hessian,
             )
         )
-        if (
-            len(history) > 1
-            and history[-2].iteration != 1
-            and history[-2].iteration % options.history_stride
-        ):
-            del history[-2]
+        _retain_history(history, options.history_stride)
         converged = _has_converged(
             current_value,
             next_value,
@@ -468,7 +454,7 @@ def quasi_newton(
             message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
-        x=current.copy(),
+        x=current,
         fun=current_value,
         status=status,
         success=status is OptimizationStatus.CONVERGED,
@@ -573,23 +559,18 @@ def modified_newton(
         history.append(
             NewtonIteration(
                 iteration=iteration,
-                best_x=next_point.copy(),
+                best_x=next_point,
                 best_fun=next_value,
                 evaluation=records[0],
-                gradient=gradient.copy(),
-                search_direction=direction.copy(),
+                gradient=gradient,
+                search_direction=direction,
                 step_size=search.step_size,
                 line_search=search,
-                hessian=hessian.copy(),
+                hessian=hessian,
                 used_gradient_fallback=fallback,
             )
         )
-        if (
-            len(history) > 1
-            and history[-2].iteration != 1
-            and history[-2].iteration % options.history_stride
-        ):
-            del history[-2]
+        _retain_history(history, options.history_stride)
         converged = _has_converged(
             current_value,
             next_value,
@@ -623,7 +604,7 @@ def modified_newton(
             message = "The final design violates constraints."
     return GradientOptimizationResult(
         problem=problem,
-        x=current.copy(),
+        x=current,
         fun=current_value,
         status=status,
         success=status is OptimizationStatus.CONVERGED,

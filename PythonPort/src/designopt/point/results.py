@@ -22,6 +22,21 @@ from designopt.point.problem import (
 )
 
 
+def _retain_history[T: IterationRecord | ParetoIteration](history: list[T], stride: int) -> None:
+    """Retain the first, stride-aligned, and latest appended iteration records.
+
+    Parameters
+    ----------
+    history : list
+        Mutable retained history after appending its newest record.
+    stride : int
+        Validated positive iteration spacing. The first and latest records
+        are retained regardless of this spacing.
+    """
+    if len(history) > 1 and history[-2].iteration != 1 and history[-2].iteration % stride:
+        del history[-2]
+
+
 class OptimizationStatus(StrEnum):
     """Normalized solver termination states."""
 

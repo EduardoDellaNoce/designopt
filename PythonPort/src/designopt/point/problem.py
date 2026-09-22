@@ -52,7 +52,7 @@ def _constraint_matrix(value: object | None, dimension: int, name: str) -> Float
         raise ValueError(f"{name} must have one column per design variable.")
     if not np.all(np.isfinite(matrix)):
         raise ValueError(f"{name} must contain only finite values.")
-    return matrix.copy()
+    return matrix
 
 
 def _constraint_rhs(value: object | None, rows: int, name: str) -> FloatArray:
@@ -66,7 +66,7 @@ def _constraint_rhs(value: object | None, rows: int, name: str) -> FloatArray:
         raise ValueError(f"{name} must contain one value per constraint row.")
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values.")
-    return result.copy()
+    return result
 
 
 def as_float_array(value: object, *, ndim: int | None = None, name: str = "value") -> FloatArray:
