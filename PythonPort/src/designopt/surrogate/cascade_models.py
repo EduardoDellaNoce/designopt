@@ -19,6 +19,7 @@ from scipy.optimize import minimize
 from designopt.core.arrays import FloatArray
 from designopt.surrogate.model_protocols import (
     Prediction,
+    _appended_training_matrices,
     _matrix,
     _OptimizerConvergenceError,
     _training_matrices,
@@ -348,12 +349,10 @@ class CascadeForwardSurrogate:
         Self
             This retrained network.
         """
-        x, y = _training_matrices(design_samples, measures)
-        if self.design_samples is None or self.measures is None:
-            return self.fit(x, y)
-        if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
-            raise ValueError("new data dimensions must match the fitted data")
-        return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
+        x, y = _appended_training_matrices(
+            design_samples, measures, self.design_samples, self.measures
+        )
+        return self.fit(x, y)
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Predict outputs with the fitted cascade-forward network.

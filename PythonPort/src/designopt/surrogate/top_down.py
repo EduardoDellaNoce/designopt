@@ -924,9 +924,9 @@ def train_top_down(
             TopDownIteration(
                 iteration,
                 mode,
-                proposed.copy(),
-                selected_measures.copy(),
-                acquisition.copy(),
+                proposed,
+                selected_measures,
+                acquisition,
                 tuple(selections),
                 acquisition_parameters,
                 model_before,

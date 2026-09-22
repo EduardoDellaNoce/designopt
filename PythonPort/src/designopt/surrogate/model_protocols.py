@@ -52,6 +52,36 @@ def _training_matrices(
     return x, y
 
 
+def _appended_training_matrices(
+    design_samples: FloatArray,
+    measures: FloatArray,
+    previous_designs: FloatArray | None,
+    previous_measures: FloatArray | None,
+) -> tuple[FloatArray, FloatArray]:
+    """Normalize a new training batch and append compatible fitted observations.
+
+    Parameters
+    ----------
+    design_samples, measures : ndarray
+        New paired observations. Rows containing nonfinite values are removed;
+        at least one finite new row is required.
+    previous_designs, previous_measures : ndarray or None
+        Previously accepted training matrices. If either is unavailable, return
+        only the normalized new batch.
+
+    Returns
+    -------
+    tuple of ndarray
+        Combined sample-major designs and measures with matching widths.
+    """
+    x, y = _training_matrices(design_samples, measures)
+    if previous_designs is None or previous_measures is None:
+        return x, y
+    if x.shape[1] != previous_designs.shape[1] or y.shape[1] != previous_measures.shape[1]:
+        raise ValueError("new data dimensions must match the fitted data")
+    return np.vstack((previous_designs, x)), np.vstack((previous_measures, y))
+
+
 @dataclass(frozen=True, slots=True)
 class Prediction(ImmutableArrayRecord):
     """Mean predictions and optional marginal standard deviations."""

@@ -613,10 +613,10 @@ def train_active(
         records.append(
             ActiveLearningIteration(
                 iteration=iteration,
-                selected_design=selected[0].copy(),
-                selected_measure=measured[0].copy(),
+                selected_design=selected[0],
+                selected_measure=measured[0],
                 acquisition=float(acquisition[selected_index]),
-                candidate_acquisition=acquisition.copy() if save_candidate_acquisition else None,
+                candidate_acquisition=acquisition if save_candidate_acquisition else None,
                 repeated_evaluations=int(np.count_nonzero(_existing_rows(selected, x))),
             )
         )

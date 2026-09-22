@@ -15,7 +15,7 @@ from typing import Self
 import numpy as np
 
 from designopt.core.arrays import FloatArray
-from designopt.surrogate.model_protocols import Prediction, _matrix, _training_matrices
+from designopt.surrogate.model_protocols import Prediction, _appended_training_matrices, _matrix
 
 
 @dataclass(slots=True)
@@ -134,16 +134,10 @@ class LinearSurrogate:
         Self
             This refitted model.
         """
-        x, y = _training_matrices(design_samples, measures)
-        if self.design_samples is None or self.measures is None:
-            return self.fit(x, y, sample_weights=sample_weights)
-        if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
-            raise ValueError("new data dimensions must match the fitted data")
-        return self.fit(
-            np.vstack((self.design_samples, x)),
-            np.vstack((self.measures, y)),
-            sample_weights=sample_weights,
+        x, y = _appended_training_matrices(
+            design_samples, measures, self.design_samples, self.measures
         )
+        return self.fit(x, y, sample_weights=sample_weights)
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Predict outputs from the fitted linear coefficients.
