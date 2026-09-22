@@ -26,6 +26,7 @@ from .base import (
     _artist_options,
     _close_new_figures_on_error,
     _constraint_grids,
+    _design_limits,
     _finalize_plot,
     _finite_limits,
     _history_renderer,
@@ -56,7 +57,8 @@ def plot_results(
     variable_names : tuple[str, ...] | None
         Optional labels for design variables.
     show_contour : bool
-        Whether to draw the objective contour background.
+        Whether to draw the objective contour background. Missing bounds use
+        finite display limits derived from the recorded trajectory.
 
     Returns
     -------
@@ -218,9 +220,12 @@ def plot_point_optimization_results(
     contour_resolution : int
         Number of grid samples per plotted design dimension.
     contour_use_design_space_limits : bool
-        Evaluate contours over problem bounds instead of history limits.
+        Evaluate contours over finite problem bounds instead of history limits.
+        Missing bounds use the recorded trajectory with five percent padding;
+        constant trajectories receive a small finite fallback span.
     use_design_space_as_axis_limits : bool
-        Use problem bounds instead of observed data to set axis limits.
+        Use finite problem bounds to set axis limits, substituting finite
+        trajectory extents for missing bounds without changing the problem.
     line_type : HistoryRenderer
         Requested Matplotlib line or trajectory representation.
     subplot_structure : Literal['horizontal', 'vertical', 'grid', 'separate']
@@ -231,7 +236,10 @@ def plot_point_optimization_results(
     make_individual_design_variable_plots : bool
         Add value and relative-error panels for every design variable.
     make_normalized_design_variable_plots : bool
-        Add combined normalized-value and normalized-error panels.
+        Add combined normalized-value and normalized-error panels. Coordinates
+        with two finite bounds use the bound interval. Other coordinates use
+        their observed history range, identified in the legend. Fixed bounds
+        and constant unbounded histories map to zero.
     style_options : ProgressStyleOptions | None
         Per-artist overrides for paths, points, gradients, populations, and contours.
     plot_options : PlotOptions | None
@@ -279,12 +287,18 @@ def plot_point_optimization_results(
     figure = plt.figure(figsize=(5.0 * columns, 4.0 * rows))
     axes_list: list[Axes] = []
     iterations = np.arange(history.shape[0], dtype=np.float64)
-    width = result.problem.bounds.width.copy()
-    variable_dimension = width != 0.0
-    safe_width = width.copy()
-    safe_width[~variable_dimension] = 1.0
-    normalized = (history - result.problem.bounds.lower) / safe_width
-    normalized[:, ~variable_dimension] = 0.0
+    normalized = np.zeros_like(history)
+    normalized_names = list(names)
+    if make_normalized_design_variable_plots:
+        for coordinate in range(dimension):
+            lower = result.problem.bounds.lower[coordinate]
+            upper = result.problem.bounds.upper[coordinate]
+            if not (np.isfinite(lower) and np.isfinite(upper)):
+                lower = float(np.min(history[:, coordinate]))
+                upper = float(np.max(history[:, coordinate]))
+                normalized_names[coordinate] += " (history range)"
+            if upper > lower:
+                normalized[:, coordinate] = (history[:, coordinate] - lower) / (upper - lower)
     contour_data: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
     if dimension == 2 and (show_contour or show_surface or has_constraints):
         contour_data = _objective_grid(
@@ -322,7 +336,7 @@ def plot_point_optimization_results(
             axis.legend()
         elif panel == "normalized":
             _plot_history(axis, iterations, normalized, line_type=renderer, options=line_options)
-            for line, name in zip(axis.lines, names, strict=False):
+            for line, name in zip(axis.lines, normalized_names, strict=False):
                 line.set_label(name)
             axis.set_ylim(0.0, 1.0)
             axis.set_ylabel("Normalized design variable")
@@ -345,12 +359,7 @@ def plot_point_optimization_results(
             else:
                 axis.set_ylabel(names[variable])
                 if use_design_space_as_axis_limits:
-                    axis.set_ylim(
-                        *_finite_limits(
-                            result.problem.bounds.lower[variable],
-                            result.problem.bounds.upper[variable],
-                        )
-                    )
+                    axis.set_ylim(*_design_limits(result, variable))
             _plot_history(axis, iterations, values, line_type=renderer, options=line_options)
         elif panel == "contour":
             assert contour_data is not None
@@ -389,8 +398,9 @@ def plot_point_optimization_results(
                             styles.equality_constraint,
                         ),
                     )
-            span = result.problem.bounds.width[:2]
-            start = result.problem.bounds.lower[:2] + 0.1 * span
+            grid_lower = np.array([np.min(x_grid), np.min(y_grid)])
+            span = np.array([np.ptp(x_grid), np.ptp(y_grid)])
+            start = grid_lower + 0.1 * span
             gradient = (
                 _objective_gradient(result, start)[:2]
                 if show_contour and gradient_arrow_scale > 0.0
@@ -435,12 +445,8 @@ def plot_point_optimization_results(
             axis.set_ylabel(names[1])
             axis.set_zlabel("Objective")
             if use_design_space_as_axis_limits:
-                axis.set_xlim(
-                    *_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0])
-                )
-                axis.set_ylim(
-                    *_finite_limits(result.problem.bounds.lower[1], result.problem.bounds.upper[1])
-                )
+                axis.set_xlim(*_design_limits(result, 0))
+                axis.set_ylim(*_design_limits(result, 1))
 
         if panel not in {"contour", "surface"}:
             axis.set_xlabel("Iteration")

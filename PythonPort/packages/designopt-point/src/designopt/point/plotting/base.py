@@ -693,21 +693,8 @@ def _objective_grid(
         raise TypeError("contour_resolution must be an integer.")
     if resolution < 2:
         raise ValueError("contour_resolution must be at least two.")
-    if use_design_space_limits:
-        x_limits = _finite_limits(
-            result.problem.bounds.lower[first], result.problem.bounds.upper[first]
-        )
-        y_limits = _finite_limits(
-            result.problem.bounds.lower[second], result.problem.bounds.upper[second]
-        )
-    else:
-        history = result.point_history
-        x_limits = _finite_limits(
-            float(np.min(history[:, first])), float(np.max(history[:, first]))
-        )
-        y_limits = _finite_limits(
-            float(np.min(history[:, second])), float(np.max(history[:, second]))
-        )
+    x_limits = _design_limits(result, first, use_design_space_limits=use_design_space_limits)
+    y_limits = _design_limits(result, second, use_design_space_limits=use_design_space_limits)
     x_values = np.clip(
         np.linspace(*x_limits, int(resolution)),
         result.problem.bounds.lower[first],
@@ -736,11 +723,41 @@ def _set_design_axis_limits(
     axis: Axes, result: OptimizationResult, first: int, second: int
 ) -> None:
     """Set padded finite limits for the selected design coordinate."""
-    axis.set_xlim(
-        *_finite_limits(result.problem.bounds.lower[first], result.problem.bounds.upper[first])
-    )
-    axis.set_ylim(
-        *_finite_limits(result.problem.bounds.lower[second], result.problem.bounds.upper[second])
+    axis.set_xlim(*_design_limits(result, first))
+    axis.set_ylim(*_design_limits(result, second))
+
+
+def _design_limits(
+    result: OptimizationResult,
+    coordinate: int,
+    *,
+    use_design_space_limits: bool = True,
+) -> tuple[float, float]:
+    """Return display limits from finite bounds and the observed trajectory.
+
+    A missing bound uses the corresponding history extreme with five percent
+    padding. Constant histories use the existing constant-data fallback span.
+    Finite supplied bounds are retained; fixed bounds receive display padding,
+    while callers evaluating grids still clip points to the actual domain.
+    These are visualization extents only and never replace optimization bounds.
+    With ``use_design_space_limits=False``, use the history range directly.
+    """
+    history = result.point_history[:, coordinate]
+    history_lower, history_upper = float(np.min(history)), float(np.max(history))
+    if not use_design_space_limits:
+        return _finite_limits(history_lower, history_upper)
+    lower = float(result.problem.bounds.lower[coordinate])
+    upper = float(result.problem.bounds.upper[coordinate])
+    if np.isfinite(lower) and np.isfinite(upper):
+        return _finite_limits(lower, upper)
+    if history_lower == history_upper:
+        fallback_lower, fallback_upper = _finite_limits(history_lower, history_upper)
+    else:
+        padding = 0.05 * (history_upper - history_lower)
+        fallback_lower, fallback_upper = history_lower - padding, history_upper + padding
+    return (
+        lower if np.isfinite(lower) else fallback_lower,
+        upper if np.isfinite(upper) else fallback_upper,
     )
 
 
@@ -890,13 +907,11 @@ def _label_spatial_axis(axis: Axes, names: tuple[str, ...]) -> None:
 
 def _set_spatial_limits(axis: Axes, result: OptimizationResult) -> None:
     """Set padded limits for each visible spatial coordinate."""
-    axis.set_xlim(*_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0]))
-    axis.set_ylim(*_finite_limits(result.problem.bounds.lower[1], result.problem.bounds.upper[1]))
+    axis.set_xlim(*_design_limits(result, 0))
+    axis.set_ylim(*_design_limits(result, 1))
     if result.problem.bounds.dimension == 3:
         assert isinstance(axis, Axes3D)
-        axis.set_zlim(
-            *_finite_limits(result.problem.bounds.lower[2], result.problem.bounds.upper[2])
-        )
+        axis.set_zlim(*_design_limits(result, 2))
 
 
 def _finalize_plot(
