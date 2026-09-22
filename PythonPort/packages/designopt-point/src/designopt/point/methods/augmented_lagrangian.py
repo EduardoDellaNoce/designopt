@@ -1,0 +1,374 @@
+"""Powell-Hestenes-Rockafellar augmented Lagrangian with box subproblems.
+
+For inequalities c <= 0, equalities h = 0, penalty p > 0 and multipliers
+lambda >= 0 and mu, minimize the following function over the original box:
+
+    f + mu @ h + p/2 * ||h||**2
+      + (||max(0, lambda + p*c)||**2 - ||lambda||**2)/(2*p).
+
+Then update lambda = max(0, lambda + p*c) and mu = mu + p*h. Unlike a
+quadratic penalty method, multiplier updates can enforce constraints without
+continually increasing the penalty. Increase it only when the combined
+feasibility/complementarity progress measure fails to decrease sufficiently.
+This is a local method; it does not certify global optimality or infeasibility.
+
+The inner optimizer is injectable; by default it is the native inverse BFGS.
+Every outer record retains the inner result, the penalty and multipliers used,
+the updated multipliers, and endpoint KKT residuals. Objective values always
+refer to the original objective (sum of columns for a vector objective), not
+the augmented objective. Success requires feasibility, complementarity and
+box-projected Lagrangian stationarity, not merely small objective change.
+Derivatives for this final check use bound-aware finite differences.
+
+Examples
+--------
+>>> import numpy as np
+>>> from designopt.point.problem import OptimizationProblem, NonlinearConstraints
+>>> problem = OptimizationProblem.from_bounds(
+...     objective=lambda points: (points[:, 0] - 2.0)**2,
+...     initial_design=[0.0], lower=[-3.0], upper=[3.0],
+...     constraints=NonlinearConstraints(equality=lambda points: points[:, :1] - 1.0),
+... )
+>>> result = augmented_lagrangian(problem)
+>>> np.allclose(result.point, [1.0], atol=1e-5)
+True
+>>> result.history[-1].constraint_violation < 1e-6
+True
+
+References
+----------
+NEOS Guide, Augmented Lagrangian Methods:
+https://neos-guide.org/guide/algorithms/augmented-lagrangian/
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
+from designopt.point.differentiation import finite_difference_gradient
+from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.methods._gradient import _single_initial_point
+from designopt.point.methods.quasi_newton import quasi_newton
+from designopt.point.options import LocalOptions, _validate_integer
+from designopt.point.problem import (
+    FloatArray,
+    NonlinearConstraints,
+    OptimizationProblem,
+)
+from designopt.point.results import (
+    ConstrainedIteration,
+    ConstrainedOptimizationResult,
+    EvaluationCounts,
+    OptimizationResult,
+    OptimizationStatus,
+    StopCallback,
+    _retain_history,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AugmentedLagrangianOptions(ImmutableArrayRecord):
+    """Controls for multiplier updates and inner box minimization.
+
+    Attributes
+    ----------
+    max_iterations : int
+        Maximum outer solves; zero returns the evaluated initial point.
+    initial_penalty, maximum_penalty : float
+        Positive starting penalty and finite cap on its growth.
+    penalty_growth : float
+        Factor greater than one used when progress is insufficient.
+    required_progress : float
+        Required residual reduction factor, strictly between zero and one.
+    feasibility_tolerance, stationarity_tolerance, complementarity_tolerance : float
+        Absolute nonnegative tolerances for all three KKT checks.
+    gradient_step : float
+        Positive relative finite-difference step for the stationarity check.
+    inner_options : LocalOptions
+        Controls for the default BFGS inner solver. An injected inner solver
+        instead owns its configuration, for example through functools.partial.
+    history_stride : int
+        Retain first, latest and stride-aligned outer records.
+    stop_callback : StopCallback | None
+        Called after each outer solve, before checking convergence.
+    """
+
+    max_iterations: int = 50
+    initial_penalty: float = 10.0
+    maximum_penalty: float = 1e12
+    penalty_growth: float = 10.0
+    required_progress: float = 0.25
+    feasibility_tolerance: float = 1e-6
+    stationarity_tolerance: float = 1e-5
+    complementarity_tolerance: float = 1e-6
+    gradient_step: float = 1e-6
+    inner_options: LocalOptions = field(
+        default_factory=lambda: LocalOptions(max_iterations=300, objective_tolerance=1e-12)
+    )
+    history_stride: int = 1
+    stop_callback: StopCallback | None = None
+
+    def __post_init__(self) -> None:
+        _validate_integer(self.max_iterations, "max_iterations", 0)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        for name in ("initial_penalty", "maximum_penalty", "gradient_step"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive.")
+        if self.maximum_penalty < self.initial_penalty:
+            raise ValueError("maximum_penalty must be at least initial_penalty.")
+        if not np.isfinite(self.penalty_growth) or self.penalty_growth <= 1:
+            raise ValueError("penalty_growth must be finite and greater than one.")
+        if not 0 < self.required_progress < 1:
+            raise ValueError("required_progress must lie strictly between zero and one.")
+        for name in (
+            "feasibility_tolerance",
+            "stationarity_tolerance",
+            "complementarity_tolerance",
+        ):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative.")
+        if not isinstance(self.inner_options, LocalOptions):
+            raise TypeError("inner_options must be LocalOptions.")
+        if self.stop_callback is not None and not callable(self.stop_callback):
+            raise TypeError("stop_callback must be callable.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AugmentedLagrangianIteration(ConstrainedIteration):
+    """One outer solve, with original objective and updated KKT residuals.
+
+    ``penalty`` and ``starting_*_multipliers`` define the inner objective.
+    ``inequality_multipliers`` and ``equality_multipliers`` are its endpoint
+    updates. ``stationarity`` is the infinity norm of point minus the box
+    projection of point minus the updated ordinary Lagrangian gradient.
+    ``constraint_violation`` is the largest positive inequality or absolute
+    equality residual; ``complementarity`` is max(abs(multiplier * inequality)).
+    ``progress_measure`` also accounts for inactive-inequality multiplier decay.
+    ``inner_result`` explains every step of the delegated box minimization.
+    """
+
+    starting_point: FloatArray
+    penalty: float
+    starting_inequality_multipliers: FloatArray
+    starting_equality_multipliers: FloatArray
+    inequality_multipliers: FloatArray
+    equality_multipliers: FloatArray
+    constraint_violation: float
+    stationarity: float
+    complementarity: float
+    progress_measure: float
+    inner_result: OptimizationResult
+
+
+@account_evaluations
+def augmented_lagrangian(
+    problem: OptimizationProblem,
+    *,
+    options: AugmentedLagrangianOptions | None = None,
+    inner_optimizer: Callable[[OptimizationProblem], OptimizationResult] | None = None,
+) -> ConstrainedOptimizationResult:
+    """Minimize a continuous, finitely bounded problem with general constraints.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        One initial point, finite box, and linear and/or nonlinear constraints.
+        Inequalities follow c <= 0 and equalities h = 0.
+    options : AugmentedLagrangianOptions | None
+        Outer controls and the default inner solver's configuration.
+    inner_optimizer : Callable | None
+        Optional solver accepting a box-only OptimizationProblem and returning
+        OptimizationResult. Its point must be finite and inside the box. A
+        nonconverged inner solve may still advance the outer method, but cannot
+        bypass its KKT checks. STOPPED and NUMERICAL_ERROR propagate outward.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Original objective, constraint residuals, complete callback accounting
+        including inner solves and probes, and immutable outer history.
+    """
+    controls = AugmentedLagrangianOptions() if options is None else options
+    starting_point = _single_initial_point(problem)
+    if problem.constraints is None:
+        raise ValueError("augmented_lagrangian requires constraints.")
+    if inner_optimizer is not None and not callable(inner_optimizer):
+        raise TypeError("inner_optimizer must be callable.")
+    constraints = problem.constraints
+    # Removing both constraint fields avoids counting a penalty twice.
+    base_problem = replace(problem, constraints=None, linear_constraints=None)
+    evaluator = ObjectiveEvaluator(base_problem)
+    initial_value = evaluator.scalar(starting_point)
+    current_point, current_value = starting_point.copy(), initial_value
+    residuals = constraints.evaluate(current_point)
+    inequality_multipliers = np.zeros(residuals.inequality.shape[1])
+    equality_multipliers = np.zeros(residuals.equality.shape[1])
+    penalty = controls.initial_penalty
+    previous_progress = float("inf")
+    history: list[AugmentedLagrangianIteration] = []
+    status = OptimizationStatus.MAX_ITERATIONS
+    message = "Maximum outer iterations reached."
+    gradient_evaluations = hessian_evaluations = completed_iterations = 0
+
+    for iteration in range(1, controls.max_iterations + 1):
+        # Freeze this subproblem's parameters: multiplier updates happen after it.
+        augmented_objective = _AugmentedObjective(
+            evaluator, constraints, penalty, inequality_multipliers, equality_multipliers
+        )
+        subproblem = OptimizationProblem(
+            objective=augmented_objective,
+            initial_design=current_point,
+            bounds=problem.bounds,
+            name="augmented_lagrangian_subproblem",
+        )
+        inner_result = (
+            quasi_newton(subproblem, options=controls.inner_options)
+            if inner_optimizer is None
+            else inner_optimizer(subproblem)
+        )
+        if not isinstance(inner_result, OptimizationResult):
+            raise TypeError("inner_optimizer must return OptimizationResult.")
+        candidate = np.asarray(inner_result.point, dtype=np.float64)
+        if candidate.shape != current_point.shape or not np.all(np.isfinite(candidate)):
+            raise ValueError(
+                "inner_optimizer must return one finite point of the problem dimension."
+            )
+        if not problem.bounds.contains(candidate)[0]:
+            raise ValueError("inner_optimizer returned a point outside bounds.")
+        candidate_value = evaluator.scalar(candidate)
+        residuals = constraints.evaluate(candidate)
+        inequality = residuals.inequality[0]
+        equality = residuals.equality[0]
+        next_inequality_multipliers = np.maximum(0.0, inequality_multipliers + penalty * inequality)
+        next_equality_multipliers = equality_multipliers + penalty * equality
+        # This measure detects feasibility AND multipliers on inactive constraints.
+        progress = max(
+            _maximum_absolute(equality),
+            _maximum_absolute(np.maximum(inequality, -inequality_multipliers / penalty)),
+        )
+        violation = max(_maximum_absolute(equality), float(np.max(inequality, initial=0.0)))
+        complementarity = _maximum_absolute(next_inequality_multipliers * inequality)
+        lagrangian = _AugmentedObjective(
+            evaluator, constraints, 0.0, next_inequality_multipliers, next_equality_multipliers
+        )
+        gradient = finite_difference_gradient(
+            lagrangian.scalar,
+            candidate,
+            relative_step=controls.gradient_step,
+            bounds=problem.bounds,
+        )
+        stationarity = _maximum_absolute(candidate - problem.bounds.clip(candidate - gradient)[0])
+        record = AugmentedLagrangianIteration(
+            iteration=iteration,
+            point=candidate,
+            objective_value=candidate_value,
+            constraints=residuals,
+            starting_point=current_point,
+            penalty=penalty,
+            starting_inequality_multipliers=inequality_multipliers,
+            starting_equality_multipliers=equality_multipliers,
+            inequality_multipliers=next_inequality_multipliers,
+            equality_multipliers=next_equality_multipliers,
+            constraint_violation=violation,
+            stationarity=stationarity,
+            complementarity=complementarity,
+            progress_measure=progress,
+            inner_result=inner_result,
+        )
+        history.append(record)
+        _retain_history(history, controls.history_stride)
+        completed_iterations = iteration
+        gradient_evaluations += inner_result.counts.gradient + 1
+        hessian_evaluations += inner_result.counts.hessian
+        current_point, current_value = candidate.copy(), candidate_value
+        inequality_multipliers, equality_multipliers = (
+            next_inequality_multipliers,
+            next_equality_multipliers,
+        )
+        if (
+            controls.stop_callback is not None and controls.stop_callback(record)
+        ) or inner_result.status is OptimizationStatus.STOPPED:
+            status, message = OptimizationStatus.STOPPED, "Stopped by outer or inner callback."
+            break
+        if inner_result.status is OptimizationStatus.NUMERICAL_ERROR:
+            status, message = (
+                OptimizationStatus.NUMERICAL_ERROR,
+                "Inner optimizer reported a numerical failure.",
+            )
+            break
+        if (
+            violation <= controls.feasibility_tolerance
+            and stationarity <= controls.stationarity_tolerance
+            and complementarity <= controls.complementarity_tolerance
+        ):
+            status, message = (
+                OptimizationStatus.CONVERGED,
+                "Feasibility, stationarity and complementarity tolerances satisfied.",
+            )
+            break
+        if progress > controls.required_progress * previous_progress:
+            penalty = min(controls.maximum_penalty, penalty * controls.penalty_growth)
+        previous_progress = progress
+
+    return ConstrainedOptimizationResult(
+        problem=problem,
+        point=current_point,
+        objective_value=current_value,
+        initial_point=starting_point,
+        initial_objective_value=initial_value,
+        status=status,
+        success=status is OptimizationStatus.CONVERGED,
+        message=message,
+        n_iterations=completed_iterations,
+        history=tuple(history),
+        final_constraints=residuals,
+        counts=EvaluationCounts(
+            gradient=gradient_evaluations,
+            hessian=hessian_evaluations,
+            subproblems=completed_iterations,
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _AugmentedObjective:
+    """Evaluate one fixed multiplier state; zero penalty gives the ordinary Lagrangian."""
+
+    evaluator: ObjectiveEvaluator
+    constraints: NonlinearConstraints
+    penalty: float
+    inequality_multipliers: FloatArray
+    equality_multipliers: FloatArray
+
+    def scalar(self, point: FloatArray) -> float:
+        """Adapt the fixed-state batch objective to a numerical-gradient callback."""
+        return float(self(point.reshape(1, -1))[0])
+
+    def __call__(self, points: FloatArray) -> FloatArray:
+        base_values, _ = self.evaluator.evaluate(points)
+        residuals = self.constraints.evaluate(points)
+        equality_terms = residuals.equality @ self.equality_multipliers
+        if self.penalty == 0.0:
+            return base_values + equality_terms + residuals.inequality @ self.inequality_multipliers
+        shifted = np.maximum(0.0, self.inequality_multipliers + self.penalty * residuals.inequality)
+        inequality_terms = np.sum(shifted**2 - self.inequality_multipliers**2, axis=1) / (
+            2.0 * self.penalty
+        )
+        equality_terms += 0.5 * self.penalty * np.sum(residuals.equality**2, axis=1)
+        return base_values + equality_terms + inequality_terms
+
+
+def _maximum_absolute(values: FloatArray) -> float:
+    """Return an infinity norm, including zero for an empty constraint family."""
+    return float(np.max(np.abs(values), initial=0.0))
