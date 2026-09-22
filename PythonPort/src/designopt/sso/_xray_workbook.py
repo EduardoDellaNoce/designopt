@@ -23,6 +23,7 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 import numpy as np
 
 from designopt.core.io import parse_spreadsheet_value
+from designopt.core.io.workbooks import _validate_archive_members
 from designopt.core.plotting.colors import (
     convert_base10hexcode_to_rgb,
     convert_color_name_or_hexcode_to_rgb,
@@ -182,32 +183,7 @@ def _validate_xlsx_members(
     limits : XRayResourceLimits
         Workbook and worksheet resource policy.
     """
-    if len(members) > limits.maximum_archive_members:
-        raise ValueError(
-            f"Box X-Ray workbook contains {len(members):,} archive members; the "
-            f"configured limit is {limits.maximum_archive_members:,}"
-        )
-    names = [member.filename for member in members]
-    if len(names) != len(set(names)):
-        raise ValueError("Box X-Ray workbook contains duplicate archive members")
-    if any(member.flag_bits & 0x1 for member in members):
-        raise ValueError("encrypted XLSX members are not supported")
-    expanded = sum(member.file_size for member in members)
-    if expanded > limits.maximum_archive_expanded_bytes:
-        raise ValueError(
-            f"Box X-Ray workbook declares {expanded:,} expanded bytes; the configured "
-            f"limit is {limits.maximum_archive_expanded_bytes:,}"
-        )
-    for member in members:
-        if member.file_size == 0:
-            continue
-        ratio = np.inf if member.compress_size == 0 else member.file_size / member.compress_size
-        if ratio > limits.maximum_archive_compression_ratio:
-            raise ValueError(
-                f"Box X-Ray workbook member {member.filename!r} declares compression "
-                f"ratio {ratio:.1f}; the configured limit is "
-                f"{limits.maximum_archive_compression_ratio:.1f}"
-            )
+    _validate_archive_members(members, limits)
     theme_members = [
         member for member in members if re.fullmatch(r"xl/theme/[^/]+\.xml", member.filename)
     ]

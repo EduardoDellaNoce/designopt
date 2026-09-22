@@ -285,18 +285,25 @@ def test_shutdown_cancels_active_work_joins_worker_and_closes_service() -> None:
     evaluator = _BlockingEvaluator()
     session = _session(evaluator, dimensions=2)
     service = XRayJobService()
-    handle = service.submit_projection_evaluation(session, number_samples=2)
-    assert evaluator.started.wait(5)
-    shutdown = Thread(target=service.shutdown)
-    shutdown.start()
-    evaluator.release.set()
-    shutdown.join(5)
-    assert not shutdown.is_alive()
-    assert service.wait(handle, 0)
-    assert any(isinstance(event, XRayJobCancelled) for event in service.poll_events())
-    with pytest.raises(RuntimeError):
-        service.submit_projection_evaluation(session)
-    service.shutdown()
+    shutdown: Thread | None = None
+    try:
+        handle = service.submit_projection_evaluation(session, number_samples=2)
+        assert evaluator.started.wait(5)
+        shutdown = Thread(target=service.shutdown)
+        shutdown.start()
+        assert service.wait_for_cancellation(handle, 5)
+        evaluator.release.set()
+        shutdown.join(5)
+        assert not shutdown.is_alive()
+        assert service.wait(handle, 0)
+        assert any(isinstance(event, XRayJobCancelled) for event in service.poll_events())
+        with pytest.raises(RuntimeError):
+            service.submit_projection_evaluation(session)
+    finally:
+        evaluator.release.set()
+        if shutdown is not None:
+            shutdown.join(5)
+        service.shutdown()
 
 
 def test_controller_commits_worker_result_only_during_owner_thread_poll() -> None:
@@ -374,21 +381,92 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
     evaluator = _BlockingEvaluator(block_after=1)
     session = _session(evaluator, dimensions=2)
     controller = create_xray_gui(session.domain, session, show=False)
-    controller._on_update(SimpleNamespace())  # type: ignore[arg-type]
-    handle = controller.active_job
-    assert handle is not None
-    assert evaluator.started.wait(5)
+    release: Thread | None = None
+    try:
+        controller._on_update(SimpleNamespace())  # type: ignore[arg-type]
+        handle = controller.active_job
+        assert handle is not None
+        assert evaluator.started.wait(5)
+        cancellation_observed = Event()
 
-    def _release_after_cancel() -> None:
-        """Release model work only after close has requested cancellation."""
-        assert controller.job_service.wait_for_cancellation(handle, 5)
+        def _release_after_cancel() -> None:
+            """Release work after close requests cancellation, without thread assertions."""
+            if controller.job_service.wait_for_cancellation(handle, 5):
+                cancellation_observed.set()
+            evaluator.release.set()
+
+        release = Thread(target=_release_after_cancel)
+        release.start()
+        controller.close()
+        release.join(5)
+        assert not release.is_alive()
+        assert cancellation_observed.is_set()
+        assert controller.job_service.wait(handle, 0)
+        assert not controller.job_service.is_running(handle)
+        controller.close()
+    finally:
         evaluator.release.set()
+        if release is not None:
+            release.join(5)
+        controller.close()
 
-    release = Thread(target=_release_after_cancel)
-    release.start()
-    controller.close()
-    release.join(5)
-    assert not release.is_alive()
-    assert controller.job_service.wait(handle, 0)
-    assert not controller.job_service.is_running(handle)
-    controller.close()
+
+@pytest.mark.parametrize("operation", ["projection", "optimization"])
+def test_sync_and_worker_results_share_numerical_and_commit_behavior(operation: str) -> None:
+    """Seeded synchronous and isolated jobs produce the same retained model results."""
+    synchronous = _session(_DeficitEvaluator(), dimensions=2)
+    queued = _session(_DeficitEvaluator(), dimensions=2)
+    options = BoxSsoOptions(
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=1,
+        number_samples=20,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    service = XRayJobService()
+    try:
+        if operation == "projection":
+            synchronous.evaluate_projections(rng=np.random.default_rng(17))
+            handle = service.submit_projection_evaluation(queued, rng=np.random.default_rng(17))
+        else:
+            synchronous.optimize(options=options, rng=np.random.default_rng(17))
+            handle = service.submit_optimization(
+                queued, options=options, rng=np.random.default_rng(17)
+            )
+        assert service.wait(handle, 10)
+        completed = next(
+            event for event in service.poll_events() if isinstance(event, XRayJobCompleted)
+        )
+        assert queued.projections == ()
+        assert queued.optimization is None
+        np.testing.assert_allclose(queued.domain.solution_box.lower, [-0.25, -0.25], atol=1e-12)
+        queued._apply_result(completed.result)
+        np.testing.assert_allclose(
+            queued.domain.solution_box.as_array(),
+            synchronous.domain.solution_box.as_array(),
+            atol=1e-12,
+        )
+        if operation == "projection":
+            assert queued.last_work_plan == synchronous.last_work_plan
+            assert queued.projection_revision == queued.domain.revision
+            np.testing.assert_allclose(
+                queued.projections[0].samples, synchronous.projections[0].samples, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                queued.projections[0].score, synchronous.projections[0].score, atol=1e-12
+            )
+            np.testing.assert_allclose(
+                queued.evaluation_data[0].performance_deficit,
+                synchronous.evaluation_data[0].performance_deficit,
+                atol=1e-12,
+            )
+        else:
+            assert queued.last_optimization_work_plan == synchronous.last_optimization_work_plan
+            assert queued.optimization_revision == queued.domain.revision
+            assert queued.optimization is not None and synchronous.optimization is not None
+            np.testing.assert_allclose(
+                [item.measure_after_trim for item in queued.optimization.iterations],
+                [item.measure_after_trim for item in synchronous.optimization.iterations],
+                atol=1e-12,
+            )
+    finally:
+        service.shutdown()

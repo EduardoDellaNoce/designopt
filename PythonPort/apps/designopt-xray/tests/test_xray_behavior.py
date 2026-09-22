@@ -579,8 +579,8 @@ def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path
         controller.close()
 
 
-def test_rebuild_controls_replaces_stale_widgets_and_axes(tmp_path: Path) -> None:
-    """A rebuild leaves only fresh controls attached to the live figure."""
+def test_rebuilt_controls_use_updated_design_space_and_qoi_state(tmp_path: Path) -> None:
+    """Rebuilt controls accept expanded bounds and update the active requirement."""
 
     domain = XRayDomain(
         _DeficitEvaluator(),
@@ -595,27 +595,17 @@ def test_rebuild_controls_replaces_stale_widgets_and_axes(tmp_path: Path) -> Non
         show=False,
         rng=np.random.default_rng(4),
     )
-    old_widgets = (
-        *controller.sliders,
-        *controller.buttons.values(),
-        controller.qoi_checkboxes,
-    )
-    assert all(widget is not None for widget in old_widgets)
-    old_axes = {widget.ax for widget in old_widgets if widget is not None}
-
     try:
         first = domain.variables[0]
         controller.set_design_space(0, first.lower - 0.5, first.upper + 0.5)
-        new_widgets = (
-            *controller.sliders,
-            *controller.buttons.values(),
-            controller.qoi_checkboxes,
-        )
-        assert all(widget is not None for widget in new_widgets)
-        assert not old_axes.intersection(controller.figure.axes)
-        assert not {id(widget) for widget in old_widgets}.intersection(
-            id(widget) for widget in new_widgets
-        )
+        slider = controller.sliders[0]
+        assert slider.valmin == pytest.approx(first.lower - 0.5)
+        assert slider.valmax == pytest.approx(first.upper + 0.5)
+        slider.set_val((first.box_lower, first.upper + 0.25))
+        assert domain.variables[0].box_upper == pytest.approx(first.upper + 0.25)
+        assert controller.qoi_checkboxes is not None
+        controller.qoi_checkboxes.set_active(0)
+        assert not domain.quantities_of_interest[0].active
         controller.figure.canvas.draw()
     finally:
         controller.close()

@@ -19,19 +19,21 @@ from threading import Event, Lock, Timer
 
 import numpy as np
 
+from designopt.sso._xray_runtime import (
+    XRayOptimizationResult,
+    XRayProjectionResult,
+)
 from designopt.sso.models import (
-    Box,
-    BoxOptimizationResult,
     BoxSsoOptions,
     RequirementSpace,
 )
-from designopt.sso.plotting import ProjectionEvaluation
 from designopt.sso.xray import (
     XRayEvaluationCancelledError,
-    XRayOptimizationWorkPlan,
     XRaySession,
-    XRayWorkPlan,
 )
+
+XRayOptimizationJobResult = XRayOptimizationResult
+XRayProjectionJobResult = XRayProjectionResult
 
 
 class XRayJobKind(Enum):
@@ -55,44 +57,6 @@ class XRayJobHandle:
 
     identifier: int
     kind: XRayJobKind
-
-
-@dataclass(frozen=True, slots=True)
-class XRayProjectionJobResult:
-    """Projection data produced against an isolated session snapshot.
-
-    Attributes
-    ----------
-    projections : tuple[ProjectionEvaluation, ...]
-        Completed projections in configured pair order.
-    evaluation_data : tuple[object, ...]
-        Evaluation records aligned with ``projections``.
-    work_plan : XRayWorkPlan
-        Validated estimate that preceded every allocation in this result.
-    """
-
-    projections: tuple[ProjectionEvaluation, ...]
-    evaluation_data: tuple[object, ...]
-    work_plan: XRayWorkPlan
-
-
-@dataclass(frozen=True, slots=True)
-class XRayOptimizationJobResult:
-    """Optimization result and proposed solution box from a snapshot session.
-
-    Attributes
-    ----------
-    optimization : BoxOptimizationResult
-        Completed box-SSO result.
-    solution_box : Box
-        Candidate box proposed by the completed optimization.
-    work_plan : XRayOptimizationWorkPlan
-        Validated estimate that preceded optimizer submission.
-    """
-
-    optimization: BoxOptimizationResult
-    solution_box: Box
-    work_plan: XRayOptimizationWorkPlan
 
 
 type XRayJobResult = XRayProjectionJobResult | XRayOptimizationJobResult
@@ -261,18 +225,12 @@ class XRayJobService:
         ) -> XRayJobResult:
             """Evaluate projections on an isolated runtime."""
             isolated = XRaySession(domain)
-            projections = isolated.evaluate_projections(
+            return isolated._compute_projections(
                 number_samples=number_samples,
                 requirement_space=requirement_space,
                 rng=worker_rng,
                 cancel_requested=cancel_requested,
                 progress_callback=progress_callback,
-            )
-            assert isolated.last_work_plan is not None
-            return XRayProjectionJobResult(
-                projections,
-                isolated.evaluation_data,
-                isolated.last_work_plan,
             )
 
         return self._submit(
@@ -305,7 +263,7 @@ class XRayJobService:
         XRayJobHandle
             Handle used for cancellation and completion waiting.
         """
-        work_plan = session.plan_optimization(options)
+        session.plan_optimization(options)
         domain = replace(session.domain)
         worker_rng = np.random.default_rng() if rng is None else rng
 
@@ -315,14 +273,9 @@ class XRayJobService:
         ) -> XRayJobResult:
             """Optimize an isolated runtime and return its proposed state."""
             isolated = XRaySession(domain)
-            optimization = isolated.optimize(options=options, rng=worker_rng)
+            result = isolated._compute_optimization(options=options, rng=worker_rng)
             progress_callback(1, 1)
-            assert isolated.last_optimization_work_plan == work_plan
-            return XRayOptimizationJobResult(
-                optimization,
-                domain.solution_box,
-                work_plan,
-            )
+            return result
 
         return self._submit(
             XRayJobKind.OPTIMIZATION,

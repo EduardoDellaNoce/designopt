@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import numpy as np
 import pytest
 from openpyxl import Workbook
 
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.sso import (
     Box,
     BoxSsoOptions,
@@ -34,6 +36,25 @@ from designopt.sso import (
     trim_box,
 )
 from designopt.sso.models import SsoTerminationReason
+
+
+def test_subclass_defaults_cannot_raise_resource_limits_without_confirmation() -> None:
+    """Changing a dataclass default still requires a trusted output override."""
+    base_limit = XRayResourceLimits().maximum_output_rows
+
+    @dataclass(frozen=True)
+    class RaisedOutputDefaults(XRayResourceLimits):
+        """Represent a caller specializing the default output budget."""
+
+        maximum_output_rows: int = base_limit + 1
+
+    with pytest.raises(ValueError, match="override"):
+        RaisedOutputDefaults()
+
+    adapted = RaisedOutputDefaults.from_policy(
+        ResourceBudgetPolicy(maximum_output_rows=base_limit + 100)
+    )
+    assert adapted.maximum_output_rows == base_limit
 
 
 class _BoundaryPredictor:

@@ -573,33 +573,6 @@ class XRayResourceLimits:
     TRUSTED_ADVANCED_CONFIRMATION: ClassVar[str] = (
         "I understand this X-Ray workload may exhaust local resources"
     )
-    _DEFAULTS: ClassVar[Mapping[str, int | float]] = MappingProxyType(
-        {
-            "maximum_variables": 128,
-            "maximum_quantities": 256,
-            "maximum_pairs": 512,
-            "maximum_samples_per_plot": 250_000,
-            "maximum_total_projection_samples": 2_000_000,
-            "maximum_total_evaluations": 2_000_000,
-            "maximum_figures": 512,
-            "maximum_output_rows": 2_000_000,
-            "maximum_output_bytes": 200 * 1024 * 1024,
-            "maximum_memory_estimate_bytes": 512 * 1024 * 1024,
-            "maximum_wall_time_seconds": 3_600.0,
-            "maximum_sheets": 16,
-            "maximum_workbook_bytes": 50 * 1024 * 1024,
-            "maximum_archive_members": 2_048,
-            "maximum_archive_expanded_bytes": 200 * 1024 * 1024,
-            "maximum_archive_compression_ratio": 200.0,
-            "maximum_worksheet_rows": 50_000,
-            "maximum_worksheet_columns": 128,
-            "maximum_worksheet_cells": 1_000_000,
-            "maximum_theme_bytes": 1024 * 1024,
-            "maximum_string_length": 1_000_000,
-            "maximum_literal_depth": 32,
-            "maximum_literal_elements": 100_000,
-        }
-    )
     _ABSOLUTE_CAPS: ClassVar[Mapping[str, int | float]] = MappingProxyType(
         {
             "maximum_variables": 4_096,
@@ -677,7 +650,9 @@ class XRayResourceLimits:
             if value > absolute:
                 raise ValueError(f"{item.name} exceeds the mandatory absolute cap of {absolute:,}")
         raised = tuple(
-            name for name, default in self._DEFAULTS.items() if getattr(self, name) > default
+            item.name
+            for item in fields(XRayResourceLimits)
+            if not item.name.startswith("_trusted_") and getattr(self, item.name) > item.default
         )
         if raised and self._trusted_confirmation != self.TRUSTED_ADVANCED_CONFIRMATION:
             raise ValueError(
@@ -729,7 +704,10 @@ class XRayResourceLimits:
             "maximum_literal_depth": policy.maximum_literal_depth,
             "maximum_literal_elements": policy.maximum_literal_elements,
         }
-        conservative = {name: min(value, cls._DEFAULTS[name]) for name, value in values.items()}
+        defaults = {
+            item.name: cast(int | float, item.default) for item in fields(XRayResourceLimits)
+        }
+        conservative = {name: min(value, defaults[name]) for name, value in values.items()}
         return cls(**conservative)  # type: ignore[arg-type]
 
     def with_trusted_advanced_override(
@@ -757,7 +735,11 @@ class XRayResourceLimits:
         """
         if confirmation != self.TRUSTED_ADVANCED_CONFIRMATION:
             raise ValueError("trusted advanced override confirmation text does not match")
-        valid_names = set(self._DEFAULTS)
+        valid_names = {
+            item.name
+            for item in fields(XRayResourceLimits)
+            if not item.name.startswith("_trusted_")
+        }
         unknown = set(overrides) - valid_names
         if unknown:
             raise ValueError(f"unknown X-Ray resource limits: {sorted(unknown)!r}")

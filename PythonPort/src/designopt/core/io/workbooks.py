@@ -13,7 +13,7 @@ from itertools import islice
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Protocol, cast
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
 
@@ -288,6 +288,34 @@ def _validate_workbook_archive(path: Path, limits: WorkbookReadLimits) -> None:
             members = archive.infolist()
     except (BadZipFile, OSError) as error:
         raise ValueError(f"workbook is not a readable XLSX ZIP archive: {path}") from error
+    _validate_archive_members(members, limits)
+
+
+class _ArchiveLimits(Protocol):
+    """Read-only ZIP metadata limits shared by workbook consumers."""
+
+    @property
+    def maximum_archive_members(self) -> int:
+        """Maximum ZIP entries."""
+        ...
+
+    @property
+    def maximum_archive_expanded_bytes(self) -> int:
+        """Maximum sum of uncompressed entry sizes."""
+        ...
+
+    @property
+    def maximum_archive_compression_ratio(self) -> float:
+        """Maximum expanded-to-compressed ratio of one entry."""
+        ...
+
+
+def _validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits) -> None:
+    """Reject duplicate, encrypted, oversized, or overcompressed ZIP entries.
+
+    Consumers call this before loading workbook data, then perform their own
+    schema-specific XML and worksheet validation.
+    """
     if len(members) > limits.maximum_archive_members:
         raise ValueError(
             f"workbook contains {len(members):,} archive members; the configured limit is "

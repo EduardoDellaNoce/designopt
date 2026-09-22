@@ -671,17 +671,10 @@ class XRayController:
         result: XRayProjectionJobResult | XRayOptimizationJobResult,
     ) -> None:
         """Commit one isolated result and redraw exclusively on the UI thread."""
+        self.runtime._apply_result(result)
         if isinstance(result, XRayProjectionJobResult):
-            self.runtime.projections = result.projections
-            self.runtime.evaluation_data = result.evaluation_data
-            self.runtime.last_work_plan = result.work_plan
-            self.runtime.projection_revision = self.domain.revision
             self.refresh(evaluate=False)
             return
-        self.runtime.optimization = result.optimization
-        self.runtime.last_optimization_work_plan = result.work_plan
-        self.domain.set_solution_box(result.solution_box)
-        self.runtime.optimization_revision = self.domain.revision
         self._sync_sliders()
         self.refresh(evaluate=False)
         self._start_projection_job()

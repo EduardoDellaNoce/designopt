@@ -32,6 +32,44 @@ from .models import (
 from .plotting import ProjectionEvaluation
 
 
+@dataclass(frozen=True, slots=True)
+class XRayProjectionResult:
+    """Projection data produced against an isolated session snapshot.
+
+    Attributes
+    ----------
+    projections : tuple[ProjectionEvaluation, ...]
+        Completed projections in configured pair order.
+    evaluation_data : tuple[object, ...]
+        Evaluation records aligned with ``projections``.
+    work_plan : XRayWorkPlan
+        Validated estimate that preceded every allocation in this result.
+    """
+
+    projections: tuple[ProjectionEvaluation, ...]
+    evaluation_data: tuple[object, ...]
+    work_plan: XRayWorkPlan
+
+
+@dataclass(frozen=True, slots=True)
+class XRayOptimizationResult:
+    """Optimization result and proposed solution box from a snapshot session.
+
+    Attributes
+    ----------
+    optimization : BoxOptimizationResult
+        Completed box-SSO result.
+    solution_box : Box
+        Candidate box proposed by the completed optimization.
+    work_plan : XRayOptimizationWorkPlan
+        Validated estimate that preceded optimizer submission.
+    """
+
+    optimization: BoxOptimizationResult
+    solution_box: Box
+    work_plan: XRayOptimizationWorkPlan
+
+
 @dataclass(slots=True)
 class XRaySession:
     """Mutable results, selection state, save state, and GUI handles.
@@ -141,6 +179,26 @@ class XRaySession:
             Projection evaluations in the selected variable-pair order.
         """
 
+        result = self._compute_projections(
+            number_samples=number_samples,
+            requirement_space=requirement_space,
+            rng=rng,
+            cancel_requested=cancel_requested,
+            progress_callback=progress_callback,
+        )
+        self._apply_result(result)
+        return self.projections
+
+    def _compute_projections(
+        self,
+        *,
+        number_samples: int | None = None,
+        requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
+        rng: np.random.Generator | None = None,
+        cancel_requested: Callable[[], bool] | None = None,
+        progress_callback: Callable[[int, int], None] | None = None,
+    ) -> XRayProjectionResult:
+        """Compute an atomic projection result without replacing retained state."""
         count = self.domain.number_samples_per_plot if number_samples is None else number_samples
         if count is None:
             count = 3_000
@@ -206,11 +264,7 @@ class XRaySession:
             evaluations.append(evaluation)
             if progress_callback is not None:
                 progress_callback(pair_index + 1, total_pairs)
-        self.projections = tuple(output)
-        self.evaluation_data = tuple(evaluations)
-        self.last_work_plan = work_plan
-        self.projection_revision = self.domain.revision
-        return self.projections
+        return XRayProjectionResult(tuple(output), tuple(evaluations), work_plan)
 
     def plan_projection_evaluation(
         self,
@@ -253,6 +307,17 @@ class XRaySession:
             Optimization result including the best design and retained diagnostics.
         """
 
+        result = self._compute_optimization(options=options, rng=rng)
+        self._apply_result(result)
+        return result.optimization
+
+    def _compute_optimization(
+        self,
+        *,
+        options: BoxSsoOptions | None = None,
+        rng: np.random.Generator | None = None,
+    ) -> XRayOptimizationResult:
+        """Compute an optimization result without changing the owned domain."""
         selected_options = self._selected_optimization_options(options)
         work_plan = self.plan_optimization(selected_options)
         optimization = optimize_box(
@@ -262,11 +327,25 @@ class XRaySession:
             options=selected_options,
             rng=rng,
         )
-        self.domain.set_solution_box(optimization.candidate_box)
-        self.optimization = optimization
-        self.last_optimization_work_plan = work_plan
-        self.optimization_revision = self.domain.revision
-        return optimization
+        self.domain._solution_variables(optimization.candidate_box)
+        return XRayOptimizationResult(optimization, optimization.candidate_box, work_plan)
+
+    def _apply_result(self, result: XRayProjectionResult | XRayOptimizationResult) -> None:
+        """Commit completed model work on the session owner's thread.
+
+        Background callers check ownership and the originating domain revision
+        before applying. Computation errors or cancellation never reach here.
+        """
+        if isinstance(result, XRayProjectionResult):
+            self.projections = result.projections
+            self.evaluation_data = result.evaluation_data
+            self.last_work_plan = result.work_plan
+            self.projection_revision = self.domain.revision
+        else:
+            self.domain.set_solution_box(result.solution_box)
+            self.optimization = result.optimization
+            self.last_optimization_work_plan = result.work_plan
+            self.optimization_revision = self.domain.revision
 
     def plan_optimization(
         self,
