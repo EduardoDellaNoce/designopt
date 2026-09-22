@@ -1,0 +1,192 @@
+"""Explicit residual problems and common least-squares evaluation contracts.
+
+The minimized scalar is ``F(x) = 0.5 * r(x).T @ r(x)``. Residual callbacks
+take sample-major points; Jacobian callbacks take one design vector and put
+residual derivatives in rows. This contract describes unconstrained continuous
+problems. A scalar-objective adapter allows ordinary result plotting without
+discarding the residual structure used by Gauss-Newton and Levenberg-Marquardt.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point.differentiation import finite_difference_jacobian
+from designopt.point.options import _validate_integer
+from designopt.point.problem import FloatArray, OptimizationProblem, as_points
+from designopt.point.results import EvaluationCounts, OptimizationResult, StopCallback
+
+type ResidualFunction = Callable[[FloatArray], FloatArray]
+type JacobianFunction = Callable[[FloatArray], FloatArray]
+
+
+@dataclass(frozen=True, slots=True)
+class LeastSquaresProblem(ImmutableArrayRecord):
+    """Unconstrained residual minimization with one finite starting design.
+
+    Parameters
+    ----------
+    residual : callable
+        Maps points of shape ``(n_samples, n_variables)`` to finite residuals
+        of shape ``(n_samples, n_residuals)``. For a single sample a vector
+        of residuals is also accepted. The residual count must remain fixed.
+    initial_design : FloatArray
+        One design vector, or a matrix containing exactly one row.
+    jacobian : callable | None
+        Optional analytic derivative, mapping ``(n_variables,)`` to a finite
+        ``(n_residuals, n_variables)`` matrix. Otherwise use finite differences.
+    name : str | None
+        Optional descriptive name, preserved by the scalar adapter.
+    """
+
+    residual: ResidualFunction
+    initial_design: FloatArray
+    jacobian: JacobianFunction | None = None
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        if not callable(self.residual):
+            raise TypeError("residual must be callable.")
+        if self.jacobian is not None and not callable(self.jacobian):
+            raise TypeError("jacobian must be callable when supplied.")
+        points = as_points(self.initial_design, name="initial_design")
+        if points.shape[0] != 1 or points.shape[1] == 0:
+            raise ValueError("initial_design must contain exactly one nonempty design.")
+        object.__setattr__(self, "initial_design", points[0])
+        ImmutableArrayRecord.__post_init__(self)
+
+    def evaluate_residuals(self, points: object) -> FloatArray:
+        """Evaluate finite sample-major residuals, rejecting ambiguous shapes."""
+        samples = as_points(points, dimension=self.initial_design.size)
+        values = np.asarray(self.residual(samples.copy()), dtype=np.float64)
+        if values.ndim == 1 and samples.shape[0] == 1:
+            values = values.reshape(1, -1)
+        if values.ndim != 2 or values.shape[0] != samples.shape[0] or values.shape[1] == 0:
+            raise ValueError("residual must return shape (n_samples, n_residuals).")
+        if not np.all(np.isfinite(values)):
+            raise ValueError("residual must contain only finite values.")
+        return values.copy()
+
+    def objective(self, points: FloatArray) -> FloatArray:
+        """Return ``0.5 * sum(residual**2)`` per design for scalar solvers."""
+        residuals = self.evaluate_residuals(points)
+        with np.errstate(over="ignore"):
+            values = 0.5 * np.sum(residuals**2, axis=1)
+        if not np.all(np.isfinite(values)):
+            raise ValueError("residual cost must be finite.")
+        return np.asarray(values, dtype=np.float64)
+
+    def to_optimization_problem(self) -> OptimizationProblem:
+        """Adapt to the common scalar problem with explicitly infinite bounds."""
+        dimension = self.initial_design.size
+        return OptimizationProblem.from_bounds(
+            self.objective,
+            self.initial_design,
+            np.full(dimension, -np.inf),
+            np.full(dimension, np.inf),
+            name=self.name,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class LeastSquaresOptions(ImmutableArrayRecord):
+    """Shared controls for residual-based local methods.
+
+    ``gradient_tolerance`` bounds ``||J.T @ r||_inf`` and is the only success
+    criterion. ``step_tolerance`` detects stagnation relative to ``1 + ||x||``;
+    stagnation with a nonstationary gradient is a failure. ``jacobian_step``
+    controls relative finite differences. ``max_iterations`` counts attempted
+    steps (including rejected ones). ``history_stride`` retains first, latest,
+    and stride-aligned records; ``stop_callback`` observes every attempt.
+    """
+
+    max_iterations: int = 100
+    gradient_tolerance: float = 1e-8
+    step_tolerance: float = 1e-12
+    jacobian_step: float = np.cbrt(np.finfo(np.float64).eps)
+    history_stride: int = 1
+    stop_callback: StopCallback | None = None
+
+    def __post_init__(self) -> None:
+        _validate_integer(self.max_iterations, "max_iterations", 0)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        for name in ("gradient_tolerance", "step_tolerance"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and nonnegative.")
+        if not np.isfinite(self.jacobian_step) or self.jacobian_step <= 0.0:
+            raise ValueError("jacobian_step must be finite and positive.")
+        if self.stop_callback is not None and not callable(self.stop_callback):
+            raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LeastSquaresResult(OptimizationResult):
+    """Standard scalar result retaining the residual problem and final residuals.
+
+    ``problem`` is the scalar adapter; ``least_squares_problem`` retains the
+    original residual/Jacobian callbacks. ``counts.objective`` counts residual
+    design evaluations, including finite-difference probes; ``counts.gradient``
+    counts Jacobian evaluations, analytic or numerical.
+    """
+
+    least_squares_problem: LeastSquaresProblem
+    final_residuals: FloatArray
+
+
+class _LeastSquaresEvaluator:
+    """Count residual probes and validate a fixed residual/Jacobian dimension."""
+
+    def __init__(self, problem: LeastSquaresProblem, relative_step: float) -> None:
+        self.problem = problem
+        self.relative_step = relative_step
+        self.residual_count: int | None = None
+        self.residual_evaluations = 0
+        self.jacobian_evaluations = 0
+
+    def residual(self, point: FloatArray) -> FloatArray:
+        """Evaluate one residual vector, including numerical-derivative probes."""
+        self.residual_evaluations += 1
+        value = np.asarray(self.problem.evaluate_residuals(point)[0], dtype=np.float64)
+        if self.residual_count is not None and value.size != self.residual_count:
+            raise ValueError("residual count must remain constant.")
+        self.residual_count = value.size
+        return value
+
+    def jacobian(self, point: FloatArray) -> FloatArray:
+        """Evaluate or approximate the residual derivative with outputs in rows."""
+        self.jacobian_evaluations += 1
+        if self.problem.jacobian is None:
+            value = finite_difference_jacobian(
+                self.residual, point, relative_step=self.relative_step
+            )
+        else:
+            value = np.asarray(self.problem.jacobian(point.copy()), dtype=np.float64)
+        if value.shape != (self.residual_count, point.size) or not np.all(np.isfinite(value)):
+            raise ValueError("jacobian must be finite with shape (n_residuals, n_variables).")
+        return value.copy()
+
+    def counts(self) -> EvaluationCounts:
+        """Expose sample and batch counts under the common result convention."""
+        return EvaluationCounts(
+            objective=self.residual_evaluations,
+            objective_batches=self.residual_evaluations,
+            gradient=self.jacobian_evaluations,
+        )
+
+
+def _residual_cost(residual: FloatArray) -> float:
+    """Compute the half-squared residual norm, rejecting arithmetic overflow."""
+    with np.errstate(over="ignore"):
+        cost = 0.5 * float(residual @ residual)
+    if not np.isfinite(cost):
+        raise ValueError("residual cost must be finite.")
+    return cost
