@@ -17,38 +17,20 @@ from typing import IO
 
 import nox
 
+from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity
+
 nox.options.default_venv_backend = "uv"
 PYTHON_ROOT = Path(__file__).resolve().parent
 
 PACKAGE_INSTALLS: dict[str, tuple[str, ...]] = {
-    "designopt": (".[all]",),
-    "xray": (
-        ".[all]",
-        "apps/designopt-xray",
-    ),
+    item.target: (".[all]",) if item.project == "." else (".[all]", item.project)
+    for item in RELEASE_DISTRIBUTIONS
 }
-
-TEST_PATHS: dict[str, tuple[str, ...]] = {
-    "designopt": (
-        "tests/core",
-        "tests/point",
-        "tests/surrogate",
-        "tests/sso",
-        "tests/truss",
-        "tests/test_metadata.py",
-    ),
-    "xray": ("apps/designopt-xray/tests",),
-}
-
-WORKSPACE_INSTALLS = (
-    ".[all]",
-    "apps/designopt-xray",
+TEST_PATHS = {item.target: item.tests for item in RELEASE_DISTRIBUTIONS}
+WORKSPACE_INSTALLS = tuple(
+    ".[all]" if item.project == "." else item.project for item in RELEASE_DISTRIBUTIONS
 )
-
-PUBLISHABLE_DISTRIBUTIONS = (
-    "designopt",
-    "designopt-xray",
-)
+PUBLISHABLE_DISTRIBUTIONS = tuple(item.name for item in RELEASE_DISTRIBUTIONS)
 
 SDIST_METADATA_ALLOWLISTS: dict[str, frozenset[str]] = {
     "designopt": frozenset(
@@ -79,15 +61,6 @@ SDIST_METADATA_ALLOWLISTS: dict[str, frozenset[str]] = {
         }
     ),
 }
-
-WHEEL_IMPORTS = (
-    "designopt.core",
-    "designopt.point",
-    "designopt.surrogate",
-    "designopt.sso",
-    "designopt.truss",
-    "designopt.xray",
-)
 
 WHEEL_DIST_INFO_ALLOWLISTS: dict[str, frozenset[str]] = {
     "designopt": frozenset({"METADATA", "RECORD", "WHEEL", "licenses/LICENSE-MIT", "licenses/LICENSE-APACHE", "licenses/NOTICE"}),
@@ -234,16 +207,10 @@ def _pytest_arguments(session: nox.Session, label: str) -> tuple[str, ...]:
     return f"--basetemp={root}", "-o", f"cache_dir={root / 'cache'}"
 
 
-def _wheel_import_statement() -> str:
-    """Return a smoke statement importing every namespace from the built wheels."""
-
-    return "; ".join(f"import {module}" for module in WHEEL_IMPORTS)
-
-
 def _artifact_distribution(path: Path) -> str:
     """Return the normalized distribution name encoded in an artifact filename."""
 
-    return "designopt-xray" if path.name.startswith("designopt_xray-") else "designopt"
+    return artifact_identity(path.name)[0]
 
 
 def _artifact_members(path: Path) -> tuple[str, ...]:
@@ -302,11 +269,10 @@ def _expected_tree_members(root: Path, relative_tree: str) -> set[str]:
 def _project_source_root(workspace_root: Path, distribution: str) -> Path:
     """Return the source project that owns one publishable distribution."""
 
-    return (
-        workspace_root
-        if distribution == "designopt"
-        else workspace_root / "apps" / "designopt-xray"
-    )
+    for item in RELEASE_DISTRIBUTIONS:
+        if item.name == distribution:
+            return workspace_root / item.project
+    raise ValueError(f"Unsupported artifact distribution: {distribution}")
 
 
 def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
@@ -516,10 +482,10 @@ def release_tools(session: nox.Session) -> None:
         "--cov-report=term-missing",
         f"--cov-report=xml:{coverage_xml}",
         f"--cov-fail-under={RELEASE_TOOL_COVERAGE_FLOOR}",
-        "tests/test_release_management.py",
-        "tests/test_publish_qualified_artifacts.py",
-        "tests/test_local_check_scripts.py",
-        "tests/test_qualification_boundaries.py",
+        *(
+            str(path.relative_to(PYTHON_ROOT))
+            for path in sorted((PYTHON_ROOT / "tests").glob("test_*.py"))
+        ),
     )
 
 
@@ -576,7 +542,7 @@ def isolated(session: nox.Session, target: str) -> None:
     """
 
     _configure_headless_environment(session)
-    distribution = "designopt-xray" if target == "xray" else "designopt"
+    distribution = next(item.name for item in RELEASE_DISTRIBUTIONS if item.target == target)
     selection: tuple[str, ...] = ("--package", distribution, "--no-dev")
     if target == "designopt":
         selection += ("--all-extras",)

@@ -28,6 +28,8 @@ from typing import Protocol, TextIO, cast
 
 from packaging.version import InvalidVersion, Version
 
+from tooling.distributions import complete_artifact_set
+
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ARTIFACT_ROOT = (
     PYTHON_ROOT / "artifacts" / ("pre-release-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
@@ -724,111 +726,128 @@ def _write_provenance(
     _atomic_json(provenance_file, payload)
 
 
-def retained_evidence_inventory(
-    report_root: Path,
-    stages: Sequence[StageResult],
-) -> list[dict[str, str | int]]:
-    """Return hashes and sizes for logs and primary qualification evidence."""
+def _stage_evidence_declarations(stage: StageResult) -> tuple[str, ...]:
+    """Return the log and output declarations, with logs anchored to their path."""
+    log = (str(Path(stage.log_file).absolute()),) if stage.log_file is not None else ()
+    return (*log, *stage.declared_outputs)
 
-    candidates = {
-        report_root / "coverage.xml",
-        report_root / "performance" / "performance.html",
-        report_root / "performance" / "performance.json",
-        report_root / "test-results.xml",
-    }
-    for stage in stages:
-        if stage.log_file is not None:
-            candidates.add(Path(stage.log_file))
-        for declared in stage.declared_outputs:
-            if declared.startswith("distributions/"):
-                continue
-            if any(character in declared for character in "*?["):
-                candidates.update(report_root.glob(declared))
-            else:
-                candidates.add(report_root / declared)
-    inventory: list[dict[str, str | int]] = []
-    root = report_root.resolve()
-    for candidate in sorted(candidates):
-        path = candidate.resolve()
-        if not path.is_relative_to(root) or not path.is_file():
-            continue
-        inventory.append(
+
+@dataclass(frozen=True)
+class _EvidenceSnapshot:
+    """One contained evidence inventory reused for freshness and final reporting."""
+
+    files: dict[str, _EvidenceFingerprint]
+    matches: dict[str, tuple[str, ...] | None]
+
+    def inventory(self, *, artifacts: bool = False) -> list[dict[str, str | int]]:
+        """Project retained-file or distribution records from the captured bytes."""
+        return [
             {
-                "file": path.relative_to(root).as_posix(),
-                "sha256": _sha256(path),
-                "size": path.stat().st_size,
+                "file": name.removeprefix("distributions/") if artifacts else name,
+                "sha256": fingerprint[3],
+                "size": fingerprint[0],
+            }
+            for name, fingerprint in sorted(self.files.items())
+            if name.startswith("distributions/") == artifacts
+        ]
+
+    def fresh_files(
+        self, stages: Sequence[StageResult], baseline: Mapping[str, _EvidenceFingerprint]
+    ) -> list[str]:
+        """Return required evidence that is new or changed since the initial snapshot."""
+        return sorted(
+            {
+                name
+                for stage in stages
+                if stage.required
+                for declared in _stage_evidence_declarations(stage)
+                for name in self.matches.get(declared) or ()
+                if self.files[name] != baseline.get(name)
             }
         )
-    return inventory
+
+    def is_complete(
+        self, stages: Sequence[StageResult], baseline: Mapping[str, _EvidenceFingerprint]
+    ) -> bool:
+        """Require the declared stage contract, contained log, and fresh outputs."""
+        for stage in stages:
+            if not stage.required:
+                continue
+            expected_log = f"logs/{stage.stage_id}.log"
+            expected_outputs = (
+                expected_log,
+                *REQUIRED_STAGE_PRIMARY_OUTPUTS.get(stage.stage_id, ()),
+            )
+            if (
+                stage.log_file is None
+                or stage.stage_id not in REQUIRED_STAGE_PRIMARY_OUTPUTS
+                or stage.declared_outputs != expected_outputs
+            ):
+                return False
+            declarations = _stage_evidence_declarations(stage)
+            log_matches = self.matches.get(declarations[0])
+            if not log_matches or log_matches != self.matches.get(expected_log):
+                return False
+            for declared in declarations:
+                names = self.matches.get(declared)
+                if not names or any(self.files[name] == baseline.get(name) for name in names):
+                    return False
+        return True
 
 
-def _evidence_fingerprint(path: Path) -> _EvidenceFingerprint:
-    """Return a content and filesystem-identity fingerprint for one evidence file."""
+def _capture_evidence(report_root: Path, stages: Sequence[StageResult]) -> _EvidenceSnapshot:
+    """Resolve each declaration once and fingerprint each contained file once.
 
-    metadata = path.stat()
-    return (
-        metadata.st_size,
-        metadata.st_mtime_ns,
-        metadata.st_ctime_ns,
-        _sha256(path),
-    )
+    A missing declaration has no matches. An escaping or unreadable declaration
+    has invalid matches, so a required glob cannot pass by hiding an unsafe file.
+    """
+    root = report_root.resolve()
+    files: dict[str, _EvidenceFingerprint] = {}
+    matches: dict[str, tuple[str, ...] | None] = {}
+    declarations = {item for stage in stages for item in _stage_evidence_declarations(stage)}
+    for declared in sorted(declarations):
+        names: set[str] = set()
+        try:
+            candidates = (
+                tuple(path for path in root.glob(declared) if path.is_file())
+                if not Path(declared).is_absolute()
+                and any(character in declared for character in "*?[")
+                else (root / declared,)
+            )
+            for candidate in candidates:
+                if not candidate.is_file():
+                    continue
+                path = candidate.resolve(strict=True)
+                if not path.is_relative_to(root):
+                    raise ValueError("evidence escapes the report root")
+                name = path.relative_to(root).as_posix()
+                if name not in files:
+                    metadata = path.stat()
+                    files[name] = (
+                        metadata.st_size,
+                        metadata.st_mtime_ns,
+                        metadata.st_ctime_ns,
+                        _sha256(path),
+                    )
+                names.add(name)
+            matches[declared] = tuple(sorted(names))
+        except (OSError, RuntimeError, ValueError):
+            matches[declared] = None
+    return _EvidenceSnapshot(files, matches)
 
 
-def _declared_evidence_paths(
-    report_root: Path,
-    stages: Sequence[StageResult],
-) -> tuple[Path, ...]:
-    """Return existing files named by stage logs and declared-output patterns."""
-
-    candidates: set[Path] = set()
-    for stage in stages:
-        if stage.log_file is not None:
-            candidates.add(Path(stage.log_file))
-        for declared in stage.declared_outputs:
-            if any(character in declared for character in "*?["):
-                candidates.update(path for path in report_root.glob(declared) if path.is_file())
-            else:
-                candidate = report_root / declared
-                if candidate.is_file():
-                    candidates.add(candidate)
-    return tuple(sorted(candidates))
+def retained_evidence_inventory(
+    report_root: Path, stages: Sequence[StageResult]
+) -> list[dict[str, str | int]]:
+    """Return hashes and sizes for contained logs and declared primary evidence."""
+    return _capture_evidence(report_root, stages).inventory()
 
 
 def evidence_snapshot(
-    report_root: Path,
-    stages: Sequence[StageResult],
+    report_root: Path, stages: Sequence[StageResult]
 ) -> dict[str, _EvidenceFingerprint]:
-    """Fingerprint pre-existing declared evidence before a qualification transaction."""
-
-    root = report_root.resolve()
-    snapshot: dict[str, _EvidenceFingerprint] = {}
-    for candidate in _declared_evidence_paths(report_root, stages):
-        try:
-            resolved = candidate.resolve(strict=True)
-        except (OSError, RuntimeError):
-            continue
-        if not resolved.is_relative_to(root):
-            continue
-        snapshot[resolved.relative_to(root).as_posix()] = _evidence_fingerprint(resolved)
-    return snapshot
-
-
-def _is_fresh_evidence(
-    report_root: Path,
-    path: Path,
-    baseline: Mapping[str, _EvidenceFingerprint],
-) -> bool:
-    """Return whether *path* is contained and new or changed since *baseline*."""
-
-    root = report_root.resolve()
-    try:
-        resolved = path.resolve(strict=True)
-    except (OSError, RuntimeError):
-        return False
-    if not resolved.is_file() or not resolved.is_relative_to(root):
-        return False
-    name = resolved.relative_to(root).as_posix()
-    return baseline.get(name) != _evidence_fingerprint(resolved)
+    """Fingerprint declared evidence before a qualification transaction."""
+    return _capture_evidence(report_root, stages).files
 
 
 def required_evidence_is_complete(
@@ -837,75 +856,7 @@ def required_evidence_is_complete(
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
 ) -> bool:
     """Return whether every required output is contained and fresh for this run."""
-
-    for stage in stages:
-        if stage.required:
-            if stage.log_file is None:
-                return False
-            expected_log = report_root / "logs" / f"{stage.stage_id}.log"
-            expected_outputs = (
-                f"logs/{stage.stage_id}.log",
-                *REQUIRED_STAGE_PRIMARY_OUTPUTS.get(stage.stage_id, ()),
-            )
-            if (
-                stage.stage_id not in REQUIRED_STAGE_PRIMARY_OUTPUTS
-                or stage.declared_outputs != expected_outputs
-            ):
-                return False
-            try:
-                if Path(stage.log_file).resolve(strict=True) != expected_log.resolve(strict=True):
-                    return False
-            except (OSError, RuntimeError):
-                return False
-            if not _is_fresh_evidence(
-                report_root,
-                Path(stage.log_file),
-                evidence_baseline,
-            ):
-                return False
-            for declared in stage.declared_outputs:
-                if any(character in declared for character in "*?["):
-                    matches = tuple(path for path in report_root.glob(declared) if path.is_file())
-                    if not matches or not all(
-                        _is_fresh_evidence(report_root, path, evidence_baseline) for path in matches
-                    ):
-                        return False
-                else:
-                    if not _is_fresh_evidence(
-                        report_root,
-                        report_root / declared,
-                        evidence_baseline,
-                    ):
-                        return False
-    return True
-
-
-def _fresh_required_evidence_files(
-    report_root: Path,
-    stages: Sequence[StageResult],
-    evidence_baseline: Mapping[str, _EvidenceFingerprint],
-) -> list[str]:
-    """Return required file names proven fresh against the transaction baseline."""
-
-    root = report_root.resolve()
-    fresh: set[str] = set()
-    for stage in stages:
-        if not stage.required:
-            continue
-        candidates: list[Path] = []
-        if stage.log_file is not None:
-            candidates.append(Path(stage.log_file))
-        for declared in stage.declared_outputs:
-            if any(character in declared for character in "*?["):
-                candidates.extend(path for path in report_root.glob(declared) if path.is_file())
-            else:
-                candidates.append(report_root / declared)
-        for candidate in candidates:
-            if not _is_fresh_evidence(report_root, candidate, evidence_baseline):
-                continue
-            resolved = candidate.resolve(strict=True)
-            fresh.add(resolved.relative_to(root).as_posix())
-    return sorted(fresh)
+    return _capture_evidence(report_root, stages).is_complete(stages, evidence_baseline)
 
 
 def write_report(
@@ -950,7 +901,8 @@ def write_report(
         )
         return
 
-    artifacts = _artifact_inventory(report_file.parent / "distributions")
+    snapshot = _capture_evidence(report_file.parent, stages)
+    artifacts = snapshot.inventory(artifacts=True)
     repository = _repository_identity()
     current_lock = _sha256(PYTHON_ROOT / "uv.lock")
     current_source = {**repository, "uv_lock_sha256": current_lock}
@@ -958,17 +910,9 @@ def write_report(
     sbom_file = report_file.parent / "qualification-sbom.cdx.json"
     provenance_file = report_file.parent / "qualification-provenance.intoto.json"
     _write_sbom(sbom_file)
-    retained_evidence = retained_evidence_inventory(report_file.parent, stages)
-    fresh_required_files = _fresh_required_evidence_files(
-        report_file.parent,
-        stages,
-        evidence_baseline,
-    )
-    required_evidence_is_fresh = required_evidence_is_complete(
-        report_file.parent,
-        stages,
-        evidence_baseline,
-    )
+    retained_evidence = snapshot.inventory()
+    fresh_required_files = snapshot.fresh_files(stages, evidence_baseline)
+    required_evidence_is_fresh = snapshot.is_complete(stages, evidence_baseline)
     release_qualified = (
         is_release_qualified(mode, stages, artifacts)
         and repository.get("commit") is not None
@@ -1053,25 +997,6 @@ def _nox_command(nox_environment_root: Path, session: str) -> tuple[str, ...]:
     )
 
 
-def _artifact_inventory(distribution_root: Path) -> list[dict[str, str | int]]:
-    """Return hashes for retained publishable archives below ``distribution_root``."""
-
-    if not distribution_root.is_dir():
-        return []
-    inventory: list[dict[str, str | int]] = []
-    for path in sorted(distribution_root.iterdir()):
-        if not path.is_file() or not (path.name.endswith(".whl") or path.name.endswith(".tar.gz")):
-            continue
-        inventory.append(
-            {
-                "file": path.name,
-                "sha256": _sha256(path),
-                "size": path.stat().st_size,
-            }
-        )
-    return inventory
-
-
 def is_release_qualified(
     mode: str,
     stages: Sequence[StageResult],
@@ -1090,17 +1015,7 @@ def is_release_qualified(
         for stage in required_stages
     ):
         return False
-    filenames = {str(artifact["file"]) for artifact in artifacts}
-    expected_kinds = (
-        ("designopt-", ".whl"),
-        ("designopt-", ".tar.gz"),
-        ("designopt_xray-", ".whl"),
-        ("designopt_xray-", ".tar.gz"),
-    )
-    return len(filenames) == len(expected_kinds) and all(
-        any(name.startswith(prefix) and name.endswith(suffix) for name in filenames)
-        for prefix, suffix in expected_kinds
-    )
+    return complete_artifact_set(str(artifact["file"]) for artifact in artifacts)
 
 
 def stage_commands(

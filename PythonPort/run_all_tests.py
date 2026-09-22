@@ -16,8 +16,6 @@ import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 
-from defusedxml import ElementTree
-
 PYTHON_ROOT = Path(__file__).resolve().parent
 
 
@@ -63,9 +61,7 @@ def _parser() -> argparse.ArgumentParser:
         "--fail-on-skips",
         action="store_true",
         help=(
-            "Fail if any collected test is skipped, so a passing run has run every test. "
-            "Requires a JUnit report; one is "
-            "written to a temporary location when --junit-file is omitted."
+            "Fail if collection or execution skips a test, so a passing run has run every test."
         ),
     )
     return parser
@@ -166,12 +162,16 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         "-m",
         "pytest",
         "-q",
+        "-p",
+        "tooling.pytest_policy",
         f"--basetemp={base_temp}",
         "-o",
         f"cache_dir={base_temp / 'pytest-cache'}",
     ]
     if options.junit_file is not None or options.fail_on_skips:
         command.append(f"--junitxml={_junit_file(options, base_temp)}")
+    if options.fail_on_skips:
+        command.append("--fail-on-skips")
     if options.markers is not None:
         command.extend(("-o", "addopts=--strict-config --strict-markers", "-m", options.markers))
 
@@ -193,29 +193,6 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
 
     command.extend(options.test_paths)
     return tuple(command)
-
-
-def _skipped_test_count(junit_file: Path) -> int:
-    """Return the number of skipped test cases recorded in a JUnit report.
-
-    Parameters
-    ----------
-    junit_file : pathlib.Path
-        JUnit XML report written by pytest's ``--junitxml`` flag.
-
-    Returns
-    -------
-    int
-        Sum of the ``skipped`` attribute across every ``<testsuite>`` element,
-        or ``0`` when the report is missing (for example, a pytest crash that
-        prevented any report from being written).
-    """
-
-    if not junit_file.is_file():
-        return 0
-    root = ElementTree.parse(junit_file).getroot()
-    suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
-    return sum(int(suite.get("skipped", 0)) for suite in suites)
 
 
 def _branch_coverage_percent(coverage_json_file: Path) -> float | None:
@@ -284,8 +261,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     int
         Zero when every selected test passes and all requested coverage gates
         are satisfied; otherwise pytest's nonzero process status. With
-        ``--fail-on-skips``, a nonzero status is also returned when pytest
-        passed but the JUnit report recorded at least one skipped test.
+        ``--fail-on-skips``, pytest rejects collection and runtime skips
+        using the same policy as qualification lanes.
     """
 
     options = _parser().parse_args(argv)
@@ -297,14 +274,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             check=False,
             env=_pytest_environment(options, base_temp_path),
         )
-        if completed.returncode == 0 and options.fail_on_skips:
-            skipped = _skipped_test_count(_junit_file(options, base_temp_path))
-            if skipped:
-                print(
-                    f"FAIL {skipped} test(s) skipped; --fail-on-skips requires zero skips.",
-                    file=sys.stderr,
-                )
-                return 1
         if completed.returncode == 0 and _coverage_requested(options):
             coverage_json = _coverage_json_file(base_temp_path)
             branch_percent = _branch_coverage_percent(coverage_json)

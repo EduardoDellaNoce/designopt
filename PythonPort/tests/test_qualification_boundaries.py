@@ -117,7 +117,7 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
         log_file.write_text("Controlled stage completed.\n", encoding="utf-8")
         for output in declared_outputs:
             if "*" in output:
-                suffix = ".whl" if output.endswith("*.whl") else ".tar.gz"
+                suffix = "-py3-none-any.whl" if output.endswith("*.whl") else ".tar.gz"
                 for package in ("designopt", "designopt_xray"):
                     path = tmp_path / "distributions" / (package + "-1.0" + suffix)
                     path.parent.mkdir(parents=True, exist_ok=True)

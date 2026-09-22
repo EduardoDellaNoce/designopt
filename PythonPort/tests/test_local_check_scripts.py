@@ -517,3 +517,92 @@ def test_invalid_stage_selection_overwrites_stale_qualification(tmp_path: Path) 
     assert report["passed"] is False
     assert report["release_qualified"] is False
     assert all(stage["status"] == "not_run" for stage in report["stages"])
+
+
+def test_evidence_globs_require_every_existing_match_to_be_fresh(tmp_path: Path) -> None:
+    """Fresh logs and one fresh archive cannot conceal a stale sibling archive."""
+    log = tmp_path / "logs" / "artifacts.log"
+    stage = run_pre_release_checks.StageResult(
+        name="Artifacts",
+        command=("controlled",),
+        duration_seconds=0.0,
+        return_code=0,
+        stage_id="artifacts",
+        log_file=str(log),
+        declared_outputs=("logs/artifacts.log", "distributions/*.whl", "distributions/*.tar.gz"),
+    )
+    log.parent.mkdir()
+    distributions = tmp_path / "distributions"
+    distributions.mkdir()
+    stale = distributions / "designopt-1.0.tar.gz"
+    stale.write_bytes(b"old source archive")
+    baseline = run_pre_release_checks.evidence_snapshot(tmp_path, (stage,))
+    log.write_text("completed", encoding="utf-8")
+    wheel = distributions / "designopt-1.0-py3-none-any.whl"
+    wheel.write_bytes(b"new wheel")
+    assert not run_pre_release_checks.required_evidence_is_complete(tmp_path, (stage,), baseline)
+    stale.write_bytes(b"new source archive")
+    assert run_pre_release_checks.required_evidence_is_complete(tmp_path, (stage,), baseline)
+    wheel.unlink()
+    assert not run_pre_release_checks.required_evidence_is_complete(tmp_path, (stage,), baseline)
+
+
+def test_evidence_inventory_excludes_paths_outside_the_report_root(tmp_path: Path) -> None:
+    """An existing external log cannot become contained qualification evidence."""
+    root = tmp_path / "report"
+    root.mkdir()
+    external = tmp_path / "outside.log"
+    external.write_text("external evidence", encoding="utf-8")
+    stage = run_pre_release_checks.StageResult(
+        name="Metadata",
+        command=("controlled",),
+        duration_seconds=0.0,
+        return_code=0,
+        stage_id="metadata",
+        log_file=str(external),
+        declared_outputs=("logs/metadata.log",),
+    )
+    assert not run_pre_release_checks.required_evidence_is_complete(root, (stage,), {})
+    assert not run_pre_release_checks.retained_evidence_inventory(root, (stage,))
+
+
+def test_evidence_inventory_reports_captured_contents_once(tmp_path: Path) -> None:
+    """Overlapping output declarations retain one record with the file's actual bytes."""
+    import hashlib
+
+    log = tmp_path / "metadata.log"
+    log.write_bytes(b"completed metadata")
+    stage = run_pre_release_checks.StageResult(
+        name="Metadata",
+        command=("controlled",),
+        duration_seconds=0.0,
+        return_code=0,
+        log_file=str(log),
+        declared_outputs=("metadata.log", "*.log"),
+    )
+    records = run_pre_release_checks.retained_evidence_inventory(tmp_path, (stage,))
+    assert records == [
+        {
+            "file": "metadata.log",
+            "size": 18,
+            "sha256": hashlib.sha256(b"completed metadata").hexdigest(),
+        }
+    ]
+
+
+def test_evidence_root_brackets_are_literal_path_characters(tmp_path: Path) -> None:
+    """A legal directory name cannot turn an absolute log path into a glob."""
+    root = tmp_path / "review[local]"
+    log = root / "logs" / "metadata.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("complete", encoding="utf-8")
+    stage = run_pre_release_checks.StageResult(
+        name="Metadata",
+        command=("controlled",),
+        duration_seconds=0.0,
+        return_code=0,
+        stage_id="metadata",
+        log_file=str(log),
+        declared_outputs=("logs/metadata.log",),
+    )
+    assert run_pre_release_checks.required_evidence_is_complete(root, (stage,), {})

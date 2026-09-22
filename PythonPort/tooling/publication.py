@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from tooling.distributions import complete_artifact_set
 from tooling.qualification import (
     QUALIFICATION_POLICY_VERSION,
     RELEASE_QUALIFICATION_MODE,
@@ -320,8 +321,8 @@ def verify_release(report_file: Path) -> VerifiedRelease:
 
     distribution_root = (root / "distributions").resolve(strict=True)
     entries = report.get("artifacts")
-    if not isinstance(entries, list) or len(entries) != 4:
-        raise ValueError("qualified report must contain exactly four artifact records")
+    if not isinstance(entries, list):
+        raise ValueError("qualified report must contain artifact records")
     artifacts: list[Path] = []
     artifact_digests: dict[str, str] = {}
     for index, entry in enumerate(entries):
@@ -332,17 +333,8 @@ def verify_release(report_file: Path) -> VerifiedRelease:
             raise ValueError("qualified artifact records contain duplicate names")
         artifact_digests[path.name] = digest
         artifacts.append(path)
-    kinds = sorted("wheel" if path.suffix == ".whl" else "sdist" for path in artifacts)
-    if kinds != ["sdist", "sdist", "wheel", "wheel"]:
-        raise ValueError("qualified report must retain two wheels and two sdists")
-    normalized_names = [path.name.replace("-", "_") for path in artifacts]
-    xray_count = sum(name.startswith("designopt_xray_") for name in normalized_names)
-    library_count = sum(
-        name.startswith("designopt_") and not name.startswith("designopt_xray_")
-        for name in normalized_names
-    )
-    if (library_count, xray_count) != (2, 2):
-        raise ValueError("qualified report does not contain both distribution artifact pairs")
+    if not complete_artifact_set(path.name for path in artifacts):
+        raise ValueError("qualified report must contain each distribution artifact pair")
 
     evidence = _object(report.get("evidence"), "evidence")
     transaction = _object(
