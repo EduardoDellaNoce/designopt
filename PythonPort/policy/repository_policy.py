@@ -56,7 +56,12 @@ def metadata_errors(root: Path) -> list[Diagnostic]:
 def check_repository(root: Path) -> list[Diagnostic]:
     """Run local static policy separately from numerical and behavioral tests."""
     errors: list[Diagnostic] = []
-    projects = [root, *sorted((root / "apps").glob("*")), root / "examples"]
+    projects = [
+        root,
+        *sorted((root / "packages").glob("*")),
+        *sorted((root / "apps").glob("*")),
+        root / "examples",
+    ]
     for project in projects:
         if (project / "pyproject.toml").is_file():
             errors.extend(metadata_errors(project))

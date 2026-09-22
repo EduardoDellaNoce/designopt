@@ -17,6 +17,7 @@ import pytest
 
 import publish_qualified_artifacts
 import run_pre_release_checks
+from tooling.distributions import RELEASE_DISTRIBUTIONS
 
 
 def _record(path: Path, root: Path | None = None) -> dict[str, str | int]:
@@ -41,10 +42,9 @@ def _qualified_report(
     distribution_root.mkdir(parents=True)
     log_root.mkdir()
     names = (
-        "designopt-1.0-py3-none-any.whl",
-        "designopt-1.0.tar.gz",
-        "designopt_xray-1.0-py3-none-any.whl",
-        "designopt_xray-1.0.tar.gz",
+        item.name.replace("-", "_") + suffix
+        for item in RELEASE_DISTRIBUTIONS
+        for suffix in ("-1.0-py3-none-any.whl", "-1.0.tar.gz")
     )
     artifacts: list[Path] = []
     for index, name in enumerate(names):
@@ -327,9 +327,11 @@ def test_publish_requires_a_structured_attestation(
     assert publish_qualified_artifacts.main(("--report", str(report_file), "--publish")) == 2
 
 
+@pytest.mark.parametrize("selection", [None, "designopt-point"])
 def test_publication_uses_only_attested_verified_paths(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    selection: str | None,
 ) -> None:
     """Two distinct approvals permit only exact retained archives, without rebuild."""
 
@@ -352,6 +354,7 @@ def test_publication_uses_only_attested_verified_paths(
             "--publish",
             "--publish-url",
             target,
+            *(("--distribution", selection) if selection is not None else ()),
         )
     )
 
@@ -361,7 +364,11 @@ def test_publication_uses_only_attested_verified_paths(
         "publish",
         "--publish-url",
         target,
-        *(str(path) for path in artifacts),
+        *(
+            str(path)
+            for path in artifacts
+            if selection is None or path.name.startswith("designopt_point-")
+        ),
     ]
     assert observed["cwd"] == publish_qualified_artifacts.PYTHON_ROOT
     assert observed["check"] is False
@@ -455,3 +462,17 @@ def test_template_is_bound_but_cannot_authorize_publication(tmp_path: Path) -> N
     payload = json.loads(template.read_text(encoding="utf-8"))
     assert payload["independent_review"]["approved"] is False
     assert payload["publication_owner"]["approved"] is False
+
+
+def test_select_component_artifacts_leaves_siblings_out() -> None:
+    """Independent publication selects both formats only for the requested project."""
+    point = (Path("designopt_point-1.2-py3-none-any.whl"), Path("designopt_point-1.2.tar.gz"))
+    archives = (*point, Path("designopt_core-1.0.tar.gz"))
+    assert publish_qualified_artifacts.select_artifacts(archives, ("designopt-point",)) == point
+
+
+@pytest.mark.parametrize("names", [("designopt-core",), ("unknown",)])
+def test_selection_rejects_missing_artifact_pairs(names: tuple[str, ...]) -> None:
+    """Incomplete or unknown selections cannot silently upload a partial release."""
+    with pytest.raises(ValueError):
+        publish_qualified_artifacts.select_artifacts((Path("designopt_core-1.0.tar.gz"),), names)

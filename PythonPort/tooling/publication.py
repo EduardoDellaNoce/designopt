@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from tooling.distributions import complete_artifact_set
+from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity, complete_artifact_set
 from tooling.qualification import (
     QUALIFICATION_POLICY_VERSION,
     RELEASE_QUALIFICATION_MODE,
@@ -50,6 +50,12 @@ def _parser() -> argparse.ArgumentParser:
         description="Verify or publish exact release-qualified DesignOpt artifacts."
     )
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
+    parser.add_argument(
+        "--distribution",
+        action="append",
+        choices=[item.name for item in RELEASE_DISTRIBUTIONS],
+        help="Publish only this qualified distribution; repeat to select several.",
+    )
     parser.add_argument(
         "--attestation",
         type=Path,
@@ -491,6 +497,23 @@ def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | 
         raise ValueError("publication approval target does not match the requested index")
 
 
+def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) -> tuple[Path, ...]:
+    """Select complete wheel/sdist pairs without changing the qualified evidence.
+
+    An empty selection retains the full release. Unknown names or missing pairs
+    fail before any upload can begin.
+    """
+    if not distributions:
+        return tuple(artifacts)
+    requested = set(distributions)
+    selected = tuple(path for path in artifacts if artifact_identity(path.name)[0] in requested)
+    identities = [artifact_identity(path.name) for path in selected]
+    required = {(name, kind) for name in requested for kind in ("wheel", "sdist")}
+    if len(identities) != len(required) or set(identities) != required:
+        raise ValueError("Selected distributions require one qualified wheel and sdist each")
+    return selected
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Verify bytes and publish only with two release-bound approvals."""
 
@@ -500,6 +523,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     try:
         release = verify_release(options.report)
+        selected = select_artifacts(release.artifacts, options.distribution or ())
         if options.write_attestation_template is not None:
             template_path = options.write_attestation_template.resolve()
             template_path.parent.mkdir(parents=True, exist_ok=True)
@@ -514,14 +538,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError) as error:
         print(f"Artifact verification failed: {error}", file=sys.stderr)
         return 2
-    for artifact in release.artifacts:
+    for artifact in selected:
         print(f"Verified {artifact.name}")
     if options.write_attestation_template is not None:
         print(f"Wrote attestation template to {options.write_attestation_template.resolve()}")
     if not options.publish:
         print("Verification complete; no artifacts were published.")
         return 0
-    for artifact in release.artifacts:
+    for artifact in selected:
         expected = release.artifact_digests[artifact.name]
         if _sha256(artifact) != expected:
             print(
@@ -532,7 +556,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = ["uv", "publish"]
     if options.publish_url:
         command.extend(("--publish-url", options.publish_url))
-    command.extend(str(artifact) for artifact in release.artifacts)
+    command.extend(str(artifact) for artifact in selected)
     try:
         completed = subprocess.run(command, cwd=PYTHON_ROOT, check=False)
     except OSError as error:

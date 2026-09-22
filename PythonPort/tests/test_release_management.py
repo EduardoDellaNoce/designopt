@@ -364,3 +364,19 @@ def test_dry_run_evidence_is_idempotent_and_read_only(
     assert first == second
     assert "candidate_lock_validated=true" in first
     assert all(path.read_bytes() == content for path, content in originals.items())
+
+
+@pytest.mark.parametrize("component", ["core", "point", "sso", "surrogate", "truss"])
+def test_component_release_does_not_change_umbrella_or_siblings(
+    tmp_path: Path, component: str
+) -> None:
+    """A component can advance its version without a coordinated family release."""
+    umbrella = _write_project(tmp_path, "designopt", "1.0.0")
+    name = f"designopt-{component}"
+    selected = _write_project(tmp_path / "packages" / name, name, "1.0.0")
+    _write_project(tmp_path / "apps" / "designopt-xray", "designopt-xray", "2.0.0")
+    changes = prepare_release.prepare_changes(tmp_path, name, "1.0.1", date(2026, 9, 22))
+    assert selected / "pyproject.toml" in changes
+    assert selected / "CHANGELOG.md" in changes
+    assert all(path.parent == selected for path in changes)
+    assert umbrella / "pyproject.toml" not in changes

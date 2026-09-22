@@ -141,6 +141,7 @@ def check_python_project_ranges_agree() -> None:
 
     pyprojects = (
         PYTHON_ROOT / "pyproject.toml",
+        *sorted(PYTHON_ROOT.glob("packages/*/pyproject.toml")),
         PYTHON_ROOT / "apps" / "designopt-xray" / "pyproject.toml",
         PYTHON_ROOT / "examples" / "pyproject.toml",
     )

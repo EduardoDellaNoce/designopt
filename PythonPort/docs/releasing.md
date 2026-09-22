@@ -1,59 +1,30 @@
 # Distribution and releases
 
-## The two release projects
+## Independent release projects
 
-Repository paths, distribution names, and import packages are separate naming
-layers:
+The root `designopt` project is a metadata-only umbrella. It installs
+`designopt-core[all]`, `designopt-point`, `designopt-surrogate`, `designopt-sso`,
+`designopt-truss`, and `designopt-xray`. Libraries are rooted at
+`packages/<distribution>/`; X-Ray is rooted at `apps/designopt-xray/`.
 
-| Repository path | Distribution name | Python imports |
-| --- | --- | --- |
-| repository root (`PythonPort/`) | `designopt` | `designopt.core`, `.point`, `.surrogate`, `.sso`, `.truss` |
-| `apps/designopt-xray/` | `designopt-xray` | `designopt.xray` |
-
-One Git repository may contain several distributions. In this repository the
-reusable modules intentionally form one library distribution. Building
-`designopt` creates one wheel containing all five modules, with one version and
-one dependency declaration. The modules are architectural boundaries, not
-separately installable PyPI projects.
-
-The app is separate because it has an executable entry point and may evolve on
-a different schedule. Its distribution name uses a conventional hyphen, while
-its valid Python import uses a dot. `pip` does not perform that spelling
-conversion automatically; the relationship is explicitly defined by the app's
-source layout and `pyproject.toml`.
+Each distribution has its own version, changelog, source archive, and wheel.
+Imports remain `designopt.core`, `designopt.point`, and so on. No component
+requires the umbrella. Sibling requirements use compatible version ranges,
+not synchronized exact versions.
 
 ## Installation and registry status
 
-The library declares NumPy, SciPy, Matplotlib, and scikit-learn as normal
-runtime dependencies. Optional dependencies are grouped as extras:
+See the [package overview](index.md#package-layout-and-compatibility)
+for source installs before publication. After publication, `pip install designopt`
+installs the complete family, including workbook and palette support and the
+X-Ray command. `pip install designopt-point` installs just point and core plus
+their runtime dependencies. Core exposes `io`, `colors`, and `all` extras.
+The umbrella retains those extra names for compatibility and includes their
+features by default. scikit-learn is required by `designopt-surrogate`.
 
-- `designopt[io]` adds OpenPyXL and hardened XML parsing for Excel workbooks.
-- `designopt[colors]` adds cmocean palettes.
-- `designopt[all]` adds both optional feature groups.
-
-The `designopt` and `designopt-xray` names did not resolve from PyPI when this
-documentation was verified on 2026-08-23. The metadata defines intended
-distribution names; it does not prove registry ownership or availability.
-Until an owner records a successful public release and verifies the retained
-hashes from a clean environment, use a trusted source checkout. From
-`PythonPort`:
-
-```shell
-python -m pip install ".[all]"
-python -m pip install ./apps/designopt-xray
-```
-
-After registry publication is independently verified, `pip install designopt`,
-`pip install "designopt[all]"`, and `pip install designopt-xray` will be the
-normal registry commands. Do not present those commands as currently available
-before that verification is recorded.
-
-Dependency ranges in published metadata describe versions that should work for
-users. They are deliberately broader than the exact development environment.
-scikit-learn is one of the four required runtime dependencies, not an optional
-backend. Its imports remain local to the features that use it to keep import
-costs and module boundaries narrow; a missing scikit-learn installation is a
-broken base installation, not a supported reduced-capability configuration.
+The shared development lock is separate from the published dependency ranges.
+Registry ownership and availability must be checked as part of publication;
+a project name in this checkout is not evidence of a public release.
 
 ## Declared and qualified environments
 
@@ -80,21 +51,21 @@ fail-closed report and explicit policy update.
 requires 78% combined line-plus-branch coverage and a separate 65% branch-only
 floor. Risk-module line ratchets additionally require:
 
-- 45% for `src/designopt/core/validation.py`;
-- 55% for `src/designopt/core/functions.py`;
-- 85% for `src/designopt/core/arrays.py`;
-- 70% for `src/designopt/core/geometry/convex_hull.py`;
-- 75% for `src/designopt/core/io/run_archive.py`;
-- 70% for `src/designopt/core/io/workbooks.py`;
-- 70% for `src/designopt/core/resources.py`;
-- 65% for `src/designopt/core/plotting/colors.py`;
-- 65% for `src/designopt/point/plotting/animation.py`;
-- 75% for `src/designopt/sso/_xray_domain.py`;
-- 80% for `src/designopt/sso/_xray_export.py`;
-- 85% for `src/designopt/sso/_xray_runtime.py`;
-- 75% for `src/designopt/sso/_xray_types.py`;
-- 78% for `src/designopt/surrogate/gaussian_process.py`;
-- 68% for `src/designopt/surrogate/nonlinear_models.py`; and
+- 45% for `packages/designopt-core/src/designopt/core/validation.py`;
+- 55% for `packages/designopt-core/src/designopt/core/functions.py`;
+- 85% for `packages/designopt-core/src/designopt/core/arrays.py`;
+- 70% for `packages/designopt-core/src/designopt/core/geometry/convex_hull.py`;
+- 75% for `packages/designopt-core/src/designopt/core/io/run_archive.py`;
+- 70% for `packages/designopt-core/src/designopt/core/io/workbooks.py`;
+- 70% for `packages/designopt-core/src/designopt/core/resources.py`;
+- 65% for `packages/designopt-core/src/designopt/core/plotting/colors.py`;
+- 65% for `packages/designopt-point/src/designopt/point/plotting/animation.py`;
+- 75% for `packages/designopt-sso/src/designopt/sso/_xray_domain.py`;
+- 80% for `packages/designopt-sso/src/designopt/sso/_xray_export.py`;
+- 85% for `packages/designopt-sso/src/designopt/sso/_xray_runtime.py`;
+- 75% for `packages/designopt-sso/src/designopt/sso/_xray_types.py`;
+- 78% for `packages/designopt-surrogate/src/designopt/surrogate/gaussian_process.py`;
+- 68% for `packages/designopt-surrogate/src/designopt/surrogate/nonlinear_models.py`; and
 - 80% for `apps/designopt-xray/src/designopt/xray/_jobs.py`.
 
 `run_all_tests.py --coverage` reads these values directly and fails if a named
@@ -124,15 +95,11 @@ The root `pyproject.toml` serves both roles: it contains the published
 Release automation may make a narrow version edit, but the file is otherwise
 normal project source and should not be generated blindly.
 
-The library wheel contains only `src/designopt` import packages and license
-metadata. Its source distribution additionally contains the library tests and
-reviewed release metadata (`README`, licenses/notices, changelog, citation,
-contribution/security policy, and `pyproject.toml`). The app follows the same
-shape for `designopt.xray` and its own tests/metadata. Whole-workspace docs,
-examples, another distribution's sources, local results,
-and build artifacts are excluded. The package gate enforces explicit
-per-distribution allowlists rather than accepting any file the backend happens
-to include.
+Each component wheel contains only its `designopt.<component>` subtree and
+license metadata. Its source archive adds its own tests, README, changelog,
+and build metadata. The umbrella has no import files and includes only release
+metadata. The package gate validates each archive against its owning source
+project and tests installations from both wheels and source archives.
 
 `uv.lock` is generated by `uv lock` or `uv sync`; do not edit it by hand. It
 records one exact solution for repeatable development and testing across this
@@ -149,9 +116,8 @@ The usual dependency change is therefore:
 
 ## Version policy
 
-The `designopt` library and `designopt-xray` app are independently versioned.
-The five internal library modules are not independently versioned because one
-installed wheel cannot give its subpackages separate release identities.
+All component distributions, the X-Ray app, and the umbrella are independently
+versioned. Compatible component updates do not require an umbrella release.
 
 Use canonical PEP 440 versions. Common forms include:
 
@@ -167,10 +133,10 @@ Each upload must use a version not already published for that distribution,
 because PyPI does not permit replacing an existing distribution/version file
 with different contents.
 
-A library change requires a new `designopt` version regardless of which
-internal module changed. It does not require an app release unless the app's
-code or its declared compatible library range also changes. Conversely, an
-app-only change can release `designopt-xray` without changing `designopt`.
+A library change requires a release of its owning distribution. Update and
+release a consumer only when its implementation or compatible dependency range
+changes. The umbrella's version describes its dependency selection; the root
+citation follows that version.
 
 ## Preparing a release locally
 
@@ -178,13 +144,13 @@ Keep pending notes under `## Unreleased` in the selected project's changelog.
 From `PythonPort`, preview the exact edits:
 
 ```shell
-uv run python prepare_release.py designopt 0.2.0 --dry-run
+uv run python prepare_release.py designopt-point 0.1.1 --dry-run
 ```
 
 When the diff is correct, apply it:
 
 ```shell
-uv run python prepare_release.py designopt 0.2.0
+uv run python prepare_release.py designopt-point 0.1.1
 ```
 
 Use `designopt-xray` as the first argument for an app release. The command:
@@ -197,7 +163,7 @@ Use `designopt-xray` as the first argument for an app release. The command:
    there, runs both `uv lock` and `uv lock --check`, and validates the complete
    candidate before changing the checkout;
 5. changes only the selected distribution's version, cuts its dated notes, and
-   updates `CITATION.cff` only when the library is selected;
+   updates `CITATION.cff` only when the umbrella is selected;
 6. replaces validated metadata and lock bytes atomically per file, rolling
    touched files back byte-for-byte on handled replacement failures; and
 7. reports that it did not build, tag, push, or publish anything.
@@ -271,7 +237,7 @@ freshness transaction, lists both wheels and both source
 distributions, and every archive, log, declared output, SBOM, and provenance
 size and SHA-256 digest matches. It also validates CycloneDX structure and
 binds the unsigned in-toto statement back to the source commit, `uv.lock`,
-stage records, and four archives.
+stage records, and a wheel/source pair for every distribution.
 
 After verification, create a byte-bound template without publishing:
 
@@ -326,8 +292,8 @@ Another account may register an available `designopt-somethingelse` name.
 The practical protections are to publish the names actually used, identify
 official projects and maintainers clearly, link them to a consistent source
 organization, and use PyPI's abuse or trademark process for impersonation.
-The consolidated design also reduces exposure: this project needs only two
-registry names rather than a name for every internal module.
+Verify ownership of every component distribution name before publishing the
+family. The umbrella must resolve to the intended component projects.
 
 Registry ownership and the repository's broader publication boundary remain
 release-owner decisions. Technical qualification does not authorize publishing
@@ -362,3 +328,19 @@ Source-policy scanning recognizes literal dotted calls; Bandit complements it.
 Neither scan proves absence of all vulnerable dynamic behavior. Attestation
 checks distinct strings and release hashes; the release owner must authenticate
 reviewers and establish independence from the implementation author externally.
+
+## Publishing one component
+
+The qualification gate still checks the whole workspace for compatibility.
+Build a single project with `uv build --package designopt-point`. For a public
+release, use the retained qualified archives and existing review attestation:
+
+```shell
+uv run python publish_qualified_artifacts.py --report artifacts/pre-release/pre-release-report.json --distribution designopt-point --attestation artifacts/pre-release/approval.json --publish
+```
+
+Repeat `--distribution` to select multiple projects. Omitting it selects all
+qualified projects. Verification always checks the entire evidence bundle;
+selection limits only which complete wheel/source pairs are uploaded. Publish
+new dependencies before their consumers. Existing compatible dependency versions
+can remain on the index without being re-uploaded.

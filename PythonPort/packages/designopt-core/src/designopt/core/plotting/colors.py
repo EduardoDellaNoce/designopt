@@ -820,7 +820,7 @@ def colormap_cmocean(
         import cmocean.cm as cmocean_colormaps
     except ImportError as error:
         raise ImportError(
-            "cmocean palettes require the optional dependency: pip install 'designopt[colors]'"
+            "cmocean palettes require the optional dependency: pip install 'designopt-core[colors]'"
         ) from error
     if normalized_name not in cmocean_colormaps.cmapnames:
         raise ValueError("unknown cmocean colormap")

@@ -6,8 +6,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 from packaging.utils import parse_sdist_filename, parse_wheel_filename
 
@@ -22,22 +24,38 @@ class Distribution:
     tests: tuple[str, ...]
 
 
-RELEASE_DISTRIBUTIONS = (
-    Distribution(
-        "designopt",
-        ".",
-        "designopt",
-        (
-            "tests/core",
-            "tests/point",
-            "tests/surrogate",
-            "tests/sso",
-            "tests/truss",
-            "tests/test_metadata.py",
-        ),
-    ),
-    Distribution("designopt-xray", "apps/designopt-xray", "xray", ("apps/designopt-xray/tests",)),
-)
+def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
+    """Discover buildable projects and their independently owned behavioral suites.
+
+    Parameters
+    ----------
+    workspace : pathlib.Path
+        Root containing the umbrella and component/application projects.
+
+    Returns
+    -------
+    tuple of Distribution
+        Buildable projects; development-only workspace members are excluded.
+    """
+    projects = [workspace, *sorted(workspace.glob("packages/*")), *sorted(workspace.glob("apps/*"))]
+    result = []
+    for project in projects:
+        metadata_file = project / "pyproject.toml"
+        if not metadata_file.is_file():
+            continue
+        metadata = tomllib.loads(metadata_file.read_text(encoding="utf-8"))
+        if "build-system" not in metadata:
+            continue
+        name = metadata["project"]["name"]
+        relative = project.relative_to(workspace).as_posix()
+        tests = ((project / "tests").relative_to(workspace).as_posix(),)
+        if project == workspace:
+            tests = ("tests/test_metadata.py",)
+        result.append(Distribution(name, relative, name.removeprefix("designopt-"), tests))
+    return tuple(result)
+
+
+RELEASE_DISTRIBUTIONS = discover_distributions(Path(__file__).resolve().parents[1])
 
 
 def artifact_identity(filename: str) -> tuple[str, str]:

@@ -23,6 +23,7 @@ import run_all_tests
 import run_local_quality_checks
 import run_performance_checks
 import run_pre_release_checks
+from tooling.distributions import RELEASE_DISTRIBUTIONS
 
 
 def _artifact_policy_workspace(root: Path) -> Path:
@@ -131,7 +132,7 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
     monkeypatch.setattr(run_all_tests, "module_coverage_errors", lambda _path: [])
     result = run_all_tests.main(
         (
-            "tests/core",
+            "packages/designopt-core/tests",
             "--junit-file",
             str(tmp_path / "junit.xml"),
             "--coverage",
@@ -462,10 +463,9 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
         status="passed",
     )
     artifacts = [
-        {"file": "designopt-1.0-py3-none-any.whl", "sha256": "a", "size": 1},
-        {"file": "designopt-1.0.tar.gz", "sha256": "b", "size": 1},
-        {"file": "designopt_xray-1.0-py3-none-any.whl", "sha256": "c", "size": 1},
-        {"file": "designopt_xray-1.0.tar.gz", "sha256": "d", "size": 1},
+        {"file": item.name.replace("-", "_") + suffix, "sha256": "a", "size": 1}
+        for item in RELEASE_DISTRIBUTIONS
+        for suffix in ("-1.0-py3-none-any.whl", "-1.0.tar.gz")
     ]
 
     complete_stages = [

@@ -1,6 +1,6 @@
 # Contributing
 
-Keep changes inside the owning internal module or application and preserve the
+Keep changes inside the owning component distribution or application and preserve the
 dependency graph documented in `docs/architecture.md`. Cross-module imports
 must use the public `designopt.*` namespace. Do not add
 `designopt/__init__.py`, because `designopt` is a PEP 420 namespace shared by
@@ -30,7 +30,7 @@ and run the relevant local test script while editing:
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
-uv run python run_all_tests.py tests/core
+uv run python run_all_tests.py packages/designopt-core/tests
 uv run nox -s security
 ```
 

@@ -60,6 +60,7 @@ def discover_projects(python_root: Path) -> dict[str, Project]:
 
     pyprojects = [
         python_root / "pyproject.toml",
+        *sorted(python_root.glob("packages/*/pyproject.toml")),
         *sorted(python_root.glob("apps/*/pyproject.toml")),
     ]
     projects: dict[str, Project] = {}
@@ -649,7 +650,9 @@ def parser() -> argparse.ArgumentParser:
     argument_parser = argparse.ArgumentParser(
         description="Prepare one DesignOpt distribution; never upload it.",
     )
-    argument_parser.add_argument("distribution", help="PyPI name: designopt or designopt-xray")
+    argument_parser.add_argument(
+        "distribution", help="PyPI distribution name, e.g. designopt-point"
+    )
     argument_parser.add_argument("version", help="Canonical target PEP 440 version")
     argument_parser.add_argument(
         "--date",

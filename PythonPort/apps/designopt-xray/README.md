@@ -3,13 +3,13 @@
 The interactive X-Ray application shell. It keeps the completed Matplotlib controller and delegates
 domain configuration, projection computation, session state, and Excel parsing to `designopt.sso.xray`.
 
-The `designopt-xray` name was not available from PyPI when this documentation
-was verified on 2026-08-23. From the `PythonPort` source checkout, install the
-library and app into one trusted environment with `python -m pip install .`
-followed by `python -m pip install ./apps/designopt-xray`. Do not use a
-name-only registry command until a release owner records and verifies a public
-artifact. The app deliberately owns no X-Ray computation, which keeps the
-frontend replaceable independently of the engine.
+From `PythonPort`, run `uv sync --locked --package designopt-xray --no-dev`
+to install the app with core workbook support and the SSO engine. With pip,
+pass `./packages/designopt-core`, `./packages/designopt-sso`, and
+`./apps/designopt-xray` together before these projects are published to an index.
+The `designopt` umbrella also includes this application. Verify registry
+ownership and published artifacts before using a name-only index install.
+The frontend can be released independently of the engine.
 
 ```python
 from designopt.xray import create_xray_gui

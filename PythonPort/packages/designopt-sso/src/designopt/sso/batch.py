@@ -236,7 +236,7 @@ def _workbook_rows(
         from openpyxl import load_workbook
     except ImportError as error:
         raise ImportError(
-            "Excel batch input requires the optional dependency: pip install 'designopt[io]'"
+            "Excel batch input requires the optional dependency: pip install 'designopt-core[io]'"
         ) from error
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:

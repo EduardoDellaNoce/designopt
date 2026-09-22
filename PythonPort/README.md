@@ -6,77 +6,61 @@ Start with the [complete solve-and-check example](docs/index.md#solve-and-check-
 This directory holds the idiomatic, sample-major Python implementation of
 DesignOpt: one design per row and one variable per column.
 
-The repository is a `uv` monorepo with two publishable distributions:
+The repository is a `uv` workspace with independently installable distributions:
 
-| Distribution | Import namespaces | Responsibility |
+| Distribution | Import namespace | Responsibility |
 | --- | --- | --- |
-| `designopt` | `designopt.core`, `designopt.point`, `designopt.surrogate`, `designopt.sso`, `designopt.truss` | the complete reusable optimization library |
-| `designopt-xray` | `designopt.xray` | the interactive Matplotlib X-Ray application and console command |
+| `designopt` | No code of its own | Umbrella installing the complete family and all extras |
+| `designopt-core` | `designopt.core` | Shared contracts, numerics, geometry, plotting, and I/O |
+| `designopt-point` | `designopt.point` | Point optimization |
+| `designopt-surrogate` | `designopt.surrogate` | Surrogate models and active learning |
+| `designopt-sso` | `designopt.sso` | Solution spaces, product families, and reusable X-Ray engine |
+| `designopt-truss` | `designopt.truss` | Truss analysis and models |
+| `designopt-xray` | `designopt.xray` | Interactive X-Ray application and console command |
 
-The five library modules are deliberately strong internal boundaries, not
-separate PyPI projects. They are built, installed, and versioned together in
-one `designopt` wheel. Import-linter contracts keep their dependency graph
-acyclic and prevent accidental coupling.
+Each component owns its source, tests, metadata, changelog, wheel, and source
+archive. Components and the umbrella can be versioned and published separately.
+Import-linter enforces their dependency boundaries.
 
-The X-Ray controller remains a separate application because it is a user-facing
-program with its own entry point and release cadence. Its reusable state,
-workbook parser, and computation engine live in `designopt.sso.xray`; only the
-interactive shell lives in `designopt.xray`.
-
-`examples/` is a development workspace member. `docs/` is
-development-only and is not published.
+`examples/` is a development member. `docs/` is workspace
+tooling and is not published.
 
 ## Installation and availability
 
-CPython 3.12, 3.13, or 3.14 is required. The `designopt` and `designopt-xray`
-distribution names did not resolve on PyPI when these instructions were last
-verified on 2026-08-23. Until a release owner records and verifies a public
-release, install from a trusted source checkout rather than using a name-only
-`pip install` command.
-
-From `PythonPort`, install the reusable library into the active environment:
+CPython 3.12, 3.13, or 3.14 is required. This checkout defines the intended
+package names; publication and registry ownership must be verified by the
+release owner. After the packages have been published to your index:
 
 ```shell
-python -m pip install .
-python -m pip install ".[io]"       # Excel workbooks: OpenPyXL + hardened XML parsing
-python -m pip install ".[colors]"   # cmocean palettes
-python -m pip install ".[all]"      # every supported optional dependency
+python -m pip install designopt        # all components, X-Ray, workbook and color extras
+python -m pip install designopt-point  # point optimization and its dependencies only
 ```
 
-scikit-learn is a required library dependency; it is not an extra. To add the
-interactive application from the same checkout after installing the library:
-
-```shell
-python -m pip install ./apps/designopt-xray
-```
-
-The app declares `designopt[io]>=0.1.0.dev0,<0.2`. Installing both local
-projects in one environment therefore supplies the library and workbook
-support without resolving an unrelated registry project. Install the complete
-locked development workspace with:
+For source development, run from `PythonPort`:
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
+# Or select one component and its runtime dependencies:
+uv sync --locked --package designopt-point --no-dev
 ```
 
-The name passed to `pip` is a distribution name; the name in an `import`
-statement is a Python package name. Distribution names conventionally use
-hyphens, while Python imports use identifiers and dots. Thus users install
-`designopt-xray` but run `import designopt.xray`.
+To install the complete source family with pip before registry publication,
+pass all local projects together (pip does not resolve uv workspace sources):
 
-Read an installed distribution version from packaging metadata, not from a
-source-tree `__version__` assumption:
-
-```python
-from importlib.metadata import version
-
-library_version = version("designopt")
-app_version = version("designopt-xray")
+```shell
+python -m pip install . ./packages/designopt-core ./packages/designopt-point ./packages/designopt-surrogate ./packages/designopt-sso ./packages/designopt-truss ./apps/designopt-xray
 ```
 
-There is deliberately no `designopt/__init__.py`. The top level is a PEP 420
-namespace so the separately installed X-Ray wheel can add `designopt.xray`
-beside the modules supplied by the library wheel.
+For point optimization alone, pass `./packages/designopt-core` and
+`./packages/designopt-point` together. Core offers optional `io`, `colors`, and
+`all` extras. The umbrella includes all of them by default; its existing
+`designopt[io]`, `designopt[colors]`, and `designopt[all]` spellings remain valid.
+Only the surrogate component requires scikit-learn.
+
+Read versions independently with `importlib.metadata.version("designopt-point")`
+or `version("designopt")`. Existing imports stay unchanged. There is no
+`designopt/__init__.py`: the PEP 420 namespace lets separately installed wheels
+contribute their own `designopt.*` packages without sharing source files.
 
 ## Python API conventions
 
@@ -104,7 +88,7 @@ from designopt.sso import BoxSsoOptions, optimize_box
 
 ## Internal boundaries
 
-The library ships as one artifact, but its source remains divided by domain:
+The distributions follow domain boundaries:
 
 - `designopt.core` owns shared protocols and foundations.
 - `designopt.point`, `designopt.surrogate`, `designopt.sso`, and
@@ -114,8 +98,8 @@ The library ships as one artifact, but its source remains divided by domain:
   surrogate, or truss modules.
 
 These are executable rules in `pyproject.toml`, checked by import-linter and by
-the repository quality tests. This keeps later extraction possible without
-making ordinary users manage several packages today.
+the local lint stage. Users can install one component or use the umbrella for
+the complete family.
 
 ## Local verification
 
@@ -126,11 +110,11 @@ Prepare the locked environment once:
 uv sync --locked --all-packages --group dev --group docs
 ```
 
-Run all tests or a focused internal-module suite:
+Run all tests or a focused component suite:
 
 ```shell
 uv run python run_all_tests.py
-uv run python run_all_tests.py tests/core
+uv run python run_all_tests.py packages/designopt-core/tests
 ```
 
 Create the local equivalents of hosted test artifacts with:

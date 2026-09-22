@@ -14,8 +14,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 import pytest
-from designopt.xray import create_xray_gui
-from designopt.xray.gui import main, wrap_text_to_limit
 from matplotlib.backend_bases import MouseEvent
 from matplotlib.patches import Rectangle
 from numpy.testing import assert_allclose
@@ -31,6 +29,8 @@ from designopt.sso import (
     parse_xray_workbook,
 )
 from designopt.sso.xray import _theme_colors, _worksheet_rows
+from designopt.xray import create_xray_gui
+from designopt.xray.gui import main, wrap_text_to_limit
 
 
 class _DeficitEvaluator:

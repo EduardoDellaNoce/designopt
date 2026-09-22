@@ -12,17 +12,6 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from designopt.xray import create_xray_gui
-from designopt.xray._jobs import (
-    XRayJobCancelled,
-    XRayJobCompleted,
-    XRayJobFailed,
-    XRayJobProgress,
-    XRayJobService,
-    XRayJobTimedOut,
-    XRayOptimizationJobResult,
-    XRayProjectionJobResult,
-)
 
 from designopt.sso import (
     BoxSsoOptions,
@@ -33,6 +22,17 @@ from designopt.sso import (
     XRayDomain,
     XRayResourceLimits,
     XRaySession,
+)
+from designopt.xray import create_xray_gui
+from designopt.xray._jobs import (
+    XRayJobCancelled,
+    XRayJobCompleted,
+    XRayJobFailed,
+    XRayJobProgress,
+    XRayJobService,
+    XRayJobTimedOut,
+    XRayOptimizationJobResult,
+    XRayProjectionJobResult,
 )
 
 

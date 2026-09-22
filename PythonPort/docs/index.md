@@ -51,17 +51,11 @@ Continue with [point optimization](point-optimization.md), the
 
 ## Package layout and compatibility
 
-DesignOpt is a Python library for engineering design optimization. One reusable `designopt`
-distribution contains engineering-design foundations, point optimization,
-surrogate modeling, solution-space optimization, and truss analysis. Those
-five modules are architectural boundaries, not separately installable
-projects: they share one version, dependency declaration, wheel, and source
-distribution.
+DesignOpt is a Python library for engineering design optimization.
 
-The interactive `designopt-xray` application is a second, independently
-versioned distribution. Both distributions contribute modules to the PEP 420
-`designopt` namespace: the library supplies `core`, `point`, `surrogate`,
-`sso`, and `truss`, while the app supplies `xray`.
+The `designopt` umbrella installs independently versioned core, point,
+surrogate, SSO, truss, and X-Ray distributions. Each component contributes its
+own import subtree to the shared PEP 420 `designopt` namespace.
 
 ```python
 from designopt.core.geometry import Box

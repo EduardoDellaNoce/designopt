@@ -10,6 +10,7 @@ from types import ModuleType
 from unittest.mock import patch
 
 import pytest
+
 from designopt.xray._services import _filename_component, _import_evaluator
 
 

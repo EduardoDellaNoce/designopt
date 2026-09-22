@@ -1,4 +1,8 @@
-"""Repeatable quality sessions for the DesignOpt workspace."""
+"""Repeatable quality sessions for the DesignOpt workspace.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
 
 from __future__ import annotations
 
@@ -17,63 +21,60 @@ from typing import IO
 
 import nox
 
-from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity
+from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity, discover_distributions
 
 nox.options.default_venv_backend = "uv"
 PYTHON_ROOT = Path(__file__).resolve().parent
 
-PACKAGE_INSTALLS: dict[str, tuple[str, ...]] = {
-    item.target: (".[all]",) if item.project == "." else (".[all]", item.project)
-    for item in RELEASE_DISTRIBUTIONS
-}
+
+def workspace_installs(distribution: str, workspace: Path = PYTHON_ROOT) -> tuple[str, ...]:
+    """Return a project's transitive local dependencies, including requested extras."""
+    from packaging.requirements import Requirement
+
+    projects = {item.name: item for item in discover_distributions(workspace)}
+    selected: dict[str, set[str]] = {}
+
+    def visit(name: str, extras: set[str]) -> None:
+        if name in selected and extras <= selected[name]:
+            return
+        selected.setdefault(name, set()).update(extras)
+        project = projects[name]
+        metadata = tomllib.loads(
+            (workspace / project.project / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        requirements = list(metadata["project"].get("dependencies", ()))
+        for extra in extras:
+            requirements.extend(metadata["project"].get("optional-dependencies", {}).get(extra, ()))
+        for raw in requirements:
+            requirement = Requirement(raw)
+            if requirement.name in projects:
+                visit(requirement.name, set(requirement.extras))
+
+    metadata = tomllib.loads(
+        (workspace / projects[distribution].project / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    extras = metadata["project"].get("optional-dependencies", {})
+    visit(distribution, {"all"} if "all" in extras else set())
+    return tuple(
+        projects[name].project + ("[" + ",".join(sorted(extras)) + "]" if extras else "")
+        for name, extras in selected.items()
+    )
+
+
+PACKAGE_INSTALLS = {item.target: workspace_installs(item.name) for item in RELEASE_DISTRIBUTIONS}
 TEST_PATHS = {item.target: item.tests for item in RELEASE_DISTRIBUTIONS}
-WORKSPACE_INSTALLS = tuple(
-    ".[all]" if item.project == "." else item.project for item in RELEASE_DISTRIBUTIONS
-)
+WORKSPACE_INSTALLS = workspace_installs("designopt")
 PUBLISHABLE_DISTRIBUTIONS = tuple(item.name for item in RELEASE_DISTRIBUTIONS)
 
-SDIST_METADATA_ALLOWLISTS: dict[str, frozenset[str]] = {
-    "designopt": frozenset(
-        {
-            ".gitignore",
-            "CHANGELOG.md",
-            "CITATION.cff",
-            "CONTRIBUTING.md",
-            "LICENSE-MIT",
-            "LICENSE-APACHE",
-            "NOTICE",
-            "PKG-INFO",
-            "README.md",
-            "SECURITY.md",
-            "pyproject.toml",
-        }
-    ),
-    "designopt-xray": frozenset(
-        {
-            ".gitignore",
-            "CHANGELOG.md",
-            "LICENSE-MIT",
-            "LICENSE-APACHE",
-            "NOTICE",
-            "PKG-INFO",
-            "README.md",
-            "pyproject.toml",
-        }
-    ),
+SDIST_METADATA_ALLOWLISTS = {
+    item.name: frozenset({".gitignore", "PKG-INFO"}) for item in RELEASE_DISTRIBUTIONS
 }
-
-WHEEL_DIST_INFO_ALLOWLISTS: dict[str, frozenset[str]] = {
-    "designopt": frozenset({"METADATA", "RECORD", "WHEEL", "licenses/LICENSE-MIT", "licenses/LICENSE-APACHE", "licenses/NOTICE"}),
-    "designopt-xray": frozenset(
-        {
-            "METADATA",
-            "RECORD",
-            "WHEEL",
-            "entry_points.txt",
-            "licenses/LICENSE-MIT", "licenses/LICENSE-APACHE",
-            "licenses/NOTICE",
-        }
-    ),
+WHEEL_DIST_INFO_ALLOWLISTS = {
+    item.name: frozenset(
+        {"METADATA", "RECORD", "WHEEL", "licenses/LICENSE-MIT", "licenses/LICENSE-APACHE", "licenses/NOTICE"}
+        | ({"entry_points.txt"} if item.name == "designopt-xray" else set())
+    )
+    for item in RELEASE_DISTRIBUTIONS
 }
 
 ARTIFACT_BEHAVIOR_STATEMENT = """\
@@ -294,6 +295,16 @@ def expected_wheel_package_members(workspace_root: Path, distribution: str) -> s
     """Derive the exact recursive import-package policy from its clean source."""
 
     project_root = _project_source_root(workspace_root, distribution)
+    metadata = tomllib.loads((project_root / "pyproject.toml").read_text(encoding="utf-8"))
+    if (
+        metadata.get("tool", {})
+        .get("hatch", {})
+        .get("build", {})
+        .get("targets", {})
+        .get("wheel", {})
+        .get("bypass-selection")
+    ):
+        return set()
     source_members = _expected_tree_members(project_root, "src/designopt")
     return {name.removeprefix("src/") for name in source_members}
 
@@ -350,7 +361,9 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
 
     roots = {name.split("/", maxsplit=1)[0] for name in members}
     dist_info = {root for root in roots if root.endswith(".dist-info")}
-    if roots != {"designopt", *dist_info} or len(dist_info) != 1:
+    expected_package = expected_wheel_package_members(workspace_root, distribution)
+    package_roots = {name.split("/", 1)[0] for name in expected_package}
+    if roots != package_roots | dist_info or len(dist_info) != 1:
         raise ValueError(f"{path.name} wheel roots differ from package policy: {sorted(roots)}")
     dist_info_root = next(iter(dist_info))
     actual_package = {name for name in members if not name.startswith(f"{dist_info_root}/")}
@@ -493,9 +506,9 @@ def release_tools(session: nox.Session) -> None:
 def base_install(session: nox.Session) -> None:
     """Exercise numerical use and actionable optional-feature errors in a base install."""
     _configure_headless_environment(session)
-    requirements = _export_locked(session, ("--package", "designopt", "--no-dev"))
+    requirements = _export_locked(session, ("--package", "designopt-core", "--no-dev"))
     session.install("-r", str(requirements))
-    session.install("--no-deps", ".")
+    session.install("--no-deps", "packages/designopt-core")
     session.chdir(session.create_tmp())
     session.run(
         "python",
@@ -511,8 +524,8 @@ for dependency in ('openpyxl', 'defusedxml', 'cmocean'):
         raise RuntimeError('base-install lane unexpectedly contains ' + dependency)
 deficit, _ = measure_to_deficit([[0.5]], [0.0], [1.0])
 assert np.all(deficit <= 0)
-for callback, token in ((lambda: read_workbook_model_data('unused.xlsx'), 'designopt[io]'),
-                        (lambda: colormap_cmocean('thermal'), 'designopt[colors]')):
+for callback, token in ((lambda: read_workbook_model_data('unused.xlsx'), 'designopt-core[io]'),
+                        (lambda: colormap_cmocean('thermal'), 'designopt-core[colors]')):
     try:
         callback()
     except ImportError as error:
@@ -532,7 +545,7 @@ def isolated(session: nox.Session, target: str) -> None:
     ----------
     session : nox.Session
         Nox-managed isolated environment.
-    target : {"designopt", "xray"}
+    target : str
         Distribution selected by the Nox parameterization.
 
     Notes
@@ -544,8 +557,7 @@ def isolated(session: nox.Session, target: str) -> None:
     _configure_headless_environment(session)
     distribution = next(item.name for item in RELEASE_DISTRIBUTIONS if item.target == target)
     selection: tuple[str, ...] = ("--package", distribution, "--no-dev")
-    if target == "designopt":
-        selection += ("--all-extras",)
+    selection += ("--all-extras",)
     _sync_locked(
         session,
         PACKAGE_INSTALLS[target],
@@ -576,11 +588,11 @@ def matrix(session: nox.Session) -> None:
         "pytest",
         "-q",
         *_pytest_arguments(session, f"matrix-{session.python}"),
-        "tests/core",
-        "tests/point",
-        "tests/surrogate",
-        "tests/sso",
-        "tests/truss",
+        "packages/designopt-core/tests",
+        "packages/designopt-point/tests",
+        "packages/designopt-surrogate/tests",
+        "packages/designopt-sso/tests",
+        "packages/designopt-truss/tests",
         "apps/designopt-xray/tests",
     )
 
@@ -596,20 +608,19 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
         "install",
         "--resolution",
         resolution,
-        ".[all]",
-        "apps/designopt-xray",
+        *WORKSPACE_INSTALLS,
         external=True,
     )
     session.run(
         "pytest",
         "-q",
         *_pytest_arguments(session, f"dependencies-{resolution}"),
-        "tests/core",
-        "tests/point",
-        "tests/truss",
-        "tests/surrogate/test_surrogate_family_behavior.py",
-        "tests/surrogate/test_surrogate_performance_limits.py",
-        "tests/sso/test_solution_spaces.py",
+        "packages/designopt-core/tests",
+        "packages/designopt-point/tests",
+        "packages/designopt-truss/tests",
+        "packages/designopt-surrogate/tests/test_surrogate_family_behavior.py",
+        "packages/designopt-surrogate/tests/test_surrogate_performance_limits.py",
+        "packages/designopt-sso/tests/test_solution_spaces.py",
         "apps/designopt-xray/tests",
     )
 
@@ -718,8 +729,11 @@ def security(session: nox.Session) -> None:
         "-s",
         "B101,B404,B603",
         "-r",
-        "src",
-        "apps/designopt-xray/src",
+        *(
+            str(PYTHON_ROOT / item.project / "src")
+            for item in RELEASE_DISTRIBUTIONS
+            if item.project != "."
+        ),
         "prepare_release.py",
         "publish_qualified_artifacts.py",
         "run_all_tests.py",
@@ -787,7 +801,7 @@ def package(session: nox.Session) -> None:
     session.chdir(build_root)
     locked_requirements = _export_locked(
         session,
-        ("--package", "designopt-xray", "--no-dev"),
+        ("--package", "designopt", "--no-dev"),
     )
     build_requirements = _export_locked(
         session,
@@ -831,6 +845,7 @@ def package(session: nox.Session) -> None:
         )
 
     retained_root = os.environ.get("DESIGNOPT_ARTIFACT_DIR")
+    _test_component_wheels(session, artifact_sets["wheel"])
     if retained_root is not None:
         retained = Path(retained_root)
         retained.mkdir(parents=True, exist_ok=True)
@@ -843,6 +858,56 @@ def package(session: nox.Session) -> None:
                     temporary.replace(destination)
                 finally:
                     temporary.unlink(missing_ok=True)
+
+
+def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None:
+    """Resolve each component wheel independently, without the umbrella installed.
+
+    Use only the selected project's locked runtime dependencies and the freshly
+    built sibling wheels. Public imports must work in that minimal environment.
+    This integration check belongs to the package lane, not the unit suite.
+    """
+    for wheel in wheels:
+        name = _artifact_distribution(wheel)
+        if name == "designopt":
+            continue
+        runtime = _export_locked(session, ("--package", name, "--no-dev"), name)
+        environment = (Path(session.create_tmp()) / f"installed-{name}").resolve()
+        session.run(
+            "uv",
+            "venv",
+            str(environment),
+            "--python",
+            str(_venv_python(Path(session.virtualenv.location))),
+            external=True,
+        )
+        python = _venv_python(environment)
+        session.run(
+            "uv", "pip", "install", "--python", str(python), "-r", str(runtime), external=True
+        )
+        session.run(
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            str(python),
+            "--no-index",
+            "--find-links",
+            str(wheel.parent.resolve()),
+            "--prerelease",
+            "allow",
+            str(wheel.resolve()),
+            external=True,
+        )
+        session.run(
+            str(python),
+            "-c",
+            "import importlib, importlib.metadata; "
+            f"importlib.import_module('designopt.{name.removeprefix('designopt-')}'); "
+            "assert 'designopt' not in "
+            "{d.metadata['Name'] for d in importlib.metadata.distributions()}",
+            external=True,
+        )
 
 
 def _venv_python(venv_root: Path) -> Path:
@@ -908,9 +973,17 @@ def _test_artifact_set(
         "install",
         "--python",
         str(python),
-        "--no-deps",
-        *(("--no-build-isolation",) if kind == "sdist" else ()),
-        *(str(artifact.resolve()) for artifact in artifacts),
+        "--no-index",
+        "--find-links",
+        str(artifacts[0].parent.resolve()),
+        "--prerelease",
+        "allow",
+        *(("--no-build-isolation", "--no-binary", ":all:") if kind == "sdist" else ()),
+        str(
+            next(
+                path for path in artifacts if _artifact_distribution(path) == "designopt"
+            ).resolve()
+        ),
         external=True,
     )
     session.run(str(python), "-c", ARTIFACT_BEHAVIOR_STATEMENT, external=True)
@@ -928,23 +1001,23 @@ def _test_artifact_set(
             external=True,
         )
         extraction = Path(session.create_tmp()) / "sdist-tests"
-        library_archive = next(
-            path for path in artifacts if _artifact_distribution(path) == "designopt"
-        )
-        with tarfile.open(library_archive) as archive:
-            archive.extractall(extraction, filter="data")
-        project = next(extraction.iterdir())
-        with session.chdir(project):
-            session.run(
-                str(python),
-                "-m",
-                "pytest",
-                "tests",
-                "--collect-only",
-                "-q",
-                "-o",
-                "addopts=",
-                "-o",
-                "pythonpath=",
-                external=True,
-            )
+        for archive_path in artifacts:
+            if _artifact_distribution(archive_path) == "designopt":
+                continue
+            with tarfile.open(archive_path) as archive:
+                archive.extractall(extraction, filter="data")
+        for project in sorted(extraction.iterdir()):
+            with session.chdir(project):
+                session.run(
+                    str(python),
+                    "-m",
+                    "pytest",
+                    "tests",
+                    "--collect-only",
+                    "-q",
+                    "-o",
+                    "addopts=",
+                    "-o",
+                    "pythonpath=",
+                    external=True,
+                )

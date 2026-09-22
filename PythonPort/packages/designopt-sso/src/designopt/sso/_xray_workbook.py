@@ -219,7 +219,7 @@ def _validate_workbook_sheet_count(
         from defusedxml.common import DefusedXmlException
     except ImportError as error:
         raise ImportError(
-            "Box X-Ray workbook parsing requires: pip install 'designopt[io]'"
+            "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
         ) from error
 
     class _SheetLimitError(ValueError):
@@ -333,7 +333,7 @@ def _read_workbook(
         from openpyxl import load_workbook
     except ImportError as error:
         raise ImportError(
-            "Box X-Ray workbook parsing requires: pip install 'designopt[io]'"
+            "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
         ) from error
     workbook = cast(Any, load_workbook(path, read_only=True, data_only=True))
     try:
@@ -699,7 +699,7 @@ def _theme_colors(
         from defusedxml.common import DefusedXmlException
     except ImportError as error:
         raise ImportError(
-            "Box X-Ray workbook theme parsing requires: pip install 'designopt[io]'"
+            "Box X-Ray workbook theme parsing requires: pip install 'designopt-core[io]'"
         ) from error
     try:
         root = ElementTree.fromstring(source)

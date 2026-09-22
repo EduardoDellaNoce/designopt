@@ -18,6 +18,7 @@ import pytest
 import noxfile
 import run_pre_release_checks as checks
 from tests.test_publish_qualified_artifacts import _qualified_report
+from tooling.distributions import RELEASE_DISTRIBUTIONS
 
 
 def test_qualification_does_not_inherit_test_selection(tmp_path: Path) -> None:
@@ -83,6 +84,7 @@ def test_source_drift_cannot_qualify(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 def test_wheel_source_bytes_must_match_export(tmp_path: Path) -> None:
     """Matching member names cannot conceal changed implementation bytes."""
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
     source = tmp_path / "src" / "designopt"
     source.mkdir(parents=True)
     (source / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
@@ -118,7 +120,7 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
         for output in declared_outputs:
             if "*" in output:
                 suffix = "-py3-none-any.whl" if output.endswith("*.whl") else ".tar.gz"
-                for package in ("designopt", "designopt_xray"):
+                for package in (item.name.replace("-", "_") for item in RELEASE_DISTRIBUTIONS):
                     path = tmp_path / "distributions" / (package + "-1.0" + suffix)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(b"controlled artifact bytes")

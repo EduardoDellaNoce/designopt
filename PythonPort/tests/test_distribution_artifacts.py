@@ -6,9 +6,17 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from tooling.distributions import artifact_identity, complete_artifact_set
+import noxfile
+from tooling.distributions import (
+    RELEASE_DISTRIBUTIONS,
+    artifact_identity,
+    complete_artifact_set,
+    discover_distributions,
+)
 
 
 @pytest.mark.parametrize(
@@ -37,14 +45,43 @@ def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
 
 def test_release_requires_a_wheel_and_sdist_for_each_project() -> None:
     """Duplicates, missing pairs, foreign archives and extras fail completeness."""
-    complete = (
-        "designopt-1.0-py3-none-any.whl",
-        "designopt-1.0.tar.gz",
-        "designopt_xray-1.0-py3-none-any.whl",
-        "designopt_xray-1.0.tar.gz",
+    complete = tuple(
+        item.name.replace("-", "_") + suffix
+        for item in RELEASE_DISTRIBUTIONS
+        for suffix in ("-1.0-py3-none-any.whl", "-1.0.tar.gz")
     )
     assert complete_artifact_set(reversed(complete))
     assert not complete_artifact_set(complete[:-1])
     assert not complete_artifact_set((*complete[:-1], complete[0]))
     assert not complete_artifact_set((*complete, "designopt-2.0.tar.gz"))
     assert not complete_artifact_set((*complete[:-1], "other-1.0.tar.gz"))
+
+
+def test_discovery_and_install_closure_follow_project_dependencies(tmp_path: Path) -> None:
+    """Local selection includes transitive extras without installing sibling consumers."""
+    fixtures = {
+        ".": ("designopt", '["designopt-point", "designopt-truss"]'),
+        "packages/designopt-core": ("designopt-core", "[]"),
+        "packages/designopt-point": ("designopt-point", '["designopt-core[io]"]'),
+        "packages/designopt-truss": ("designopt-truss", '["designopt-core"]'),
+        "apps/designopt-view": ("designopt-view", '["designopt-point"]'),
+    }
+    for relative, (name, dependencies) in fixtures.items():
+        project = tmp_path / relative
+        project.mkdir(parents=True, exist_ok=True)
+        (project / "pyproject.toml").write_text(
+            '[build-system]\nrequires=[]\nbuild-backend="example"\n'
+            f'[project]\nname="{name}"\nversion="1.0"\ndependencies={dependencies}\n',
+            encoding="utf-8",
+        )
+    examples = tmp_path / "examples"
+    examples.mkdir()
+    (examples / "pyproject.toml").write_text('[project]\nname="examples"\n', encoding="utf-8")
+    discovered = {item.name: item for item in discover_distributions(tmp_path)}
+    assert discovered["designopt-point"].project == "packages/designopt-point"
+    assert discovered["designopt-view"].tests == ("apps/designopt-view/tests",)
+    assert "examples" not in discovered
+    assert set(noxfile.workspace_installs("designopt-point", tmp_path)) == {
+        "packages/designopt-point",
+        "packages/designopt-core[io]",
+    }

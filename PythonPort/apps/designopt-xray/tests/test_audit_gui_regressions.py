@@ -10,11 +10,11 @@ from threading import Event, get_ident
 
 import numpy as np
 import pytest
-from designopt.xray import create_xray_gui
 from matplotlib.backend_bases import CloseEvent
 from matplotlib.colors import to_rgba
 
 from designopt.sso import DesignVariable, QuantityOfInterest, XRayDomain
+from designopt.xray import create_xray_gui
 
 
 def _domain() -> XRayDomain:

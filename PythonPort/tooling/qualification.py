@@ -231,6 +231,7 @@ def release_metadata_errors(python_root: Path) -> list[str]:
 
     package_pyprojects = [
         python_root / "pyproject.toml",
+        *sorted(python_root.glob("packages/*/pyproject.toml")),
         *sorted(python_root.glob("apps/*/pyproject.toml")),
     ]
     project_versions: dict[str, str] = {}

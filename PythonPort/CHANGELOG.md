@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Restore independently installable and publishable core, point, surrogate, SSO,
+  and truss distributions. `designopt` now installs the full family, X-Ray, and
+  optional features. Preserve existing Python imports and add component selection
+  to qualified publication.
+
 - Made common-design search outcomes explicit (`FEASIBLE`,
   `CERTIFIED_INFEASIBLE`, and `SEARCH_MISS`) so bounded misses cannot poison
   proof-backed pruning caches.

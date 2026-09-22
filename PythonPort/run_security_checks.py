@@ -13,7 +13,7 @@ from pathlib import Path
 
 PYTHON_ROOT = Path(__file__).resolve().parent
 SOURCE_ROOTS = (
-    PYTHON_ROOT / "src",
+    *sorted((PYTHON_ROOT / "packages").glob("*/src")),
     PYTHON_ROOT / "tooling",
     PYTHON_ROOT / "apps" / "designopt-xray" / "src",
 )

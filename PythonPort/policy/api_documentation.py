@@ -17,7 +17,11 @@ PYTHON_ROOT = Path(__file__).resolve().parents[1]
 def _discover_source_roots(python_root: Path) -> list[Path]:
     """Return current library and application ``src`` roots containing Python."""
 
-    candidates = [python_root / "src", *sorted((python_root / "apps").glob("*/src"))]
+    candidates = [
+        python_root / "src",
+        *sorted((python_root / "packages").glob("*/src")),
+        *sorted((python_root / "apps").glob("*/src")),
+    ]
     return [root for root in candidates if root.is_dir() and any(root.rglob("*.py"))]
 
 

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "designopt-core"
+version = "0.1.0.dev0"
+description = "DesignOpt core algorithms and utilities"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"]
+authors = [{ name = "Eduardo Rodrigues Della Noce" }]
+dependencies = [
+    "numpy>=1.26,<3",
+    "scipy>=1.11.4,<2",
+    "matplotlib>=3.8,<4",
+]
+
+[project.urls]
+Homepage = "https://github.com/EduardoDellaNoce/designopt"
+Repository = "https://github.com/EduardoDellaNoce/designopt.git"
+Documentation = "https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort/docs"
+Changelog = "https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/packages/designopt-core/CHANGELOG.md"
+Issues = "https://github.com/EduardoDellaNoce/designopt/issues"
+Security = "https://github.com/EduardoDellaNoce/designopt/issues"
+
+[project.optional-dependencies]
+io = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1"]
+colors = ["cmocean>=4,<5"]
+all = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1", "cmocean>=4,<5"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/designopt"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src/designopt", "/tests", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/NOTICE", "/CHANGELOG.md", "/pyproject.toml"]
+exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]

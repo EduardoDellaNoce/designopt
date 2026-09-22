@@ -28,7 +28,6 @@ from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
-from designopt.xray._services import _filename_component, _import_evaluator
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseEvent, TimerBase
 from matplotlib.figure import Figure
@@ -38,6 +37,7 @@ from matplotlib.widgets import Button, CheckButtons, RangeSlider
 
 from designopt.sso.plotting import ProjectionEvaluation
 from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
+from designopt.xray._services import _filename_component, _import_evaluator
 
 from ._jobs import (
     XRayJobCancelled,
