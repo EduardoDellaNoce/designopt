@@ -1,8 +1,8 @@
 """Runnable Box X-Ray walkthrough for the five-dimensional car-crash problem.
 
-The workbook ``examples/data/XRayInputCarCrash.xlsx`` configures the design variables,
-quantities of interest, and the constant initial speed. This module binds those settings to
-the :func:`engineering_applications.car_crash_5d` model.
+The workbook ``examples/application_examples/data/XRayInputCarCrash.xlsx`` configures the
+design variables, quantities of interest, and the constant initial speed. This module binds
+those settings to the :func:`engineering_applications.car_crash_5d` model.
 
 :func:`run` is headless by default -- it parses the
 workbook and evaluates the configured 2D projections directly through
@@ -25,11 +25,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-from engineering_applications import car_crash_5d
 
 from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
+
+if TYPE_CHECKING or __package__:
+    from .engineering_applications import car_crash_5d
+else:
+    from engineering_applications import car_crash_5d
 
 WORKBOOK = Path(__file__).parent / "data" / "XRayInputCarCrash.xlsx"
 

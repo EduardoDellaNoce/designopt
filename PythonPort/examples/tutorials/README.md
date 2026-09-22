@@ -1,5 +1,12 @@
 # DesignOpt Python tutorials
 
+[All examples](../README.md) · [Mathematical examples](../simple_examples/README.md) ·
+[Physical applications](../application_examples/README.md)
+
+Start here if you are new to DesignOpt. A design is a set of variable values;
+a model predicts its outputs, and requirements decide whether those outputs
+are acceptable. These lessons show how to express that workflow in Python.
+
 These tutorials use Python composition, typed dataclasses, and explicit
 `numpy.random.Generator` instances instead of a global random state.
 Every stochastic tutorial constructs its own generator; none modifies NumPy's
@@ -18,7 +25,7 @@ independent looks at point optimization, batch analysis, requirement spaces,
 and component decomposition.
 
 ### Tutorial 01: System mapping
-**File:** `tutorial_01_system_mapping.py`
+**File:** [tutorial_01_system_mapping.py](tutorial_01_system_mapping.py)
 
 **What you'll learn:**
 - How to write a vectorized system function operating on sample-major arrays
@@ -37,7 +44,7 @@ and component decomposition.
 ---
 
 ### Tutorial 02: Box solution-space optimization
-**File:** `tutorial_02_box_solution_space.py`
+**File:** [tutorial_02_box_solution_space.py](tutorial_02_box_solution_space.py)
 
 **What you'll learn:**
 - How to set up `MappingEvaluator` and `BoxSsoOptions` and call `optimize_box`
@@ -55,7 +62,7 @@ and component decomposition.
 ---
 
 ### Tutorial 03: Surrogate models
-**File:** `tutorial_03_surrogate_model.py`
+**File:** [tutorial_03_surrogate_model.py](tutorial_03_surrogate_model.py)
 
 **What you'll learn:**
 - How `PolynomialSurrogate` and `GaussianProcessSurrogate` share one `fit`/
@@ -75,7 +82,7 @@ and component decomposition.
 ---
 
 ### Tutorial 04: Multi-fidelity evaluation
-**File:** `tutorial_04_multi_fidelity.py`
+**File:** [tutorial_04_multi_fidelity.py](tutorial_04_multi_fidelity.py)
 
 **What you'll learn:**
 - How `MultiFidelityEvaluator` wraps a fast evaluator and an expensive one
@@ -94,7 +101,7 @@ and component decomposition.
 ---
 
 ### Tutorial 05: Compensation
-**File:** `tutorial_05_compensation.py`
+**File:** [tutorial_05_compensation.py](tutorial_05_compensation.py)
 
 **What you'll learn:**
 - How `CompensationEvaluator` splits variables into a fixed A-space and an
@@ -114,7 +121,7 @@ and component decomposition.
 ---
 
 ### Tutorial 06: Point optimization
-**File:** `tutorial_06_point_optimization.py`
+**File:** [tutorial_06_point_optimization.py](tutorial_06_point_optimization.py)
 
 **What you'll learn:**
 - How to define an `OptimizationProblem` with `Bounds` and call a local
@@ -134,7 +141,7 @@ and component decomposition.
 ---
 
 ### Tutorial 07: Batch analysis
-**File:** `tutorial_07_batch_analysis.py`
+**File:** [tutorial_07_batch_analysis.py](tutorial_07_batch_analysis.py)
 
 **What you'll learn:**
 - How to define `BatchCase` variants that inherit and override options
@@ -152,7 +159,7 @@ and component decomposition.
 ---
 
 ### Tutorial 08: Requirement spaces
-**File:** `tutorial_08_requirement_spaces.py`
+**File:** [tutorial_08_requirement_spaces.py](tutorial_08_requirement_spaces.py)
 
 **What you'll learn:**
 - How the four `RequirementSpace` values (Omega-0 through Omega-3) change
@@ -172,7 +179,7 @@ and component decomposition.
 ---
 
 ### Tutorial 09: Component solution spaces
-**File:** `tutorial_09_component_solution_space.py`
+**File:** [tutorial_09_component_solution_space.py](tutorial_09_component_solution_space.py)
 
 **What you'll learn:**
 - How `ComponentSsoOptions` and `optimize_components` decompose a design
@@ -212,5 +219,6 @@ uv run python examples/tutorials/tutorial_02_box_solution_space.py
   problem being solved and what the returned result means.
 - Modify the seeded `numpy.random.Generator` or option values and re-run to
   see how results change.
-- For more complex, real-world problems, see `docs/examples.md` and the
-  scripts under `examples/`.
+- Continue with [mathematical examples](../simple_examples/README.md) to
+  explore algorithms, or [physical applications](../application_examples/README.md)
+  to work with trusses, crash models, and drones.

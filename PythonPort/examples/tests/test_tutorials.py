@@ -1,7 +1,7 @@
 """Subprocess smoke tests for the shipped tutorials and example scripts.
 
-Every script under ``examples/tutorials`` and every top-level ``examples/*.py``
-module with a ``__main__`` block is run headlessly exactly as
+Every script under ``examples/tutorials``, ``examples/application_examples``,
+and ``examples/simple_examples`` is run headlessly exactly as
 ``docs/examples.md`` instructs users to run it. This guards against
 ``__main__``-only regressions (such as the tutorial 05 crash this test was
 added to catch) that an import-only test would miss, since importing a module
@@ -26,10 +26,13 @@ REPO_ROOT = EXAMPLES_ROOT.parent
 
 TUTORIAL_SCRIPTS = sorted((EXAMPLES_ROOT / "tutorials").glob("tutorial_*.py"))
 
-# Every top-level example module runnable as a script (has a ``__main__``
-# block), discovered rather than hardcoded so a new example script is
-# automatically covered by this gate.
-EXAMPLE_SCRIPTS = sorted(EXAMPLES_ROOT.glob("*.py"))
+# Discover walkthroughs in both problem categories for the dedicated slow lane.
+EXAMPLE_SCRIPTS = sorted(
+    path
+    for category in ("application_examples", "simple_examples")
+    for path in (EXAMPLES_ROOT / category).rglob("*.py")
+    if not path.name.startswith("_")
+)
 
 
 def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
@@ -80,6 +83,6 @@ def test_tutorial_runs_cleanly(script: Path) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("script", EXAMPLE_SCRIPTS, ids=lambda path: path.stem)
 def test_example_script_runs_cleanly(script: Path) -> None:
-    """Each runnable top-level example script completes without error."""
+    """Each runnable example completes from an unrelated working directory."""
 
     _assert_runs_cleanly(script)

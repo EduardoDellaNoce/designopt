@@ -1,9 +1,10 @@
-"""Small analytical engineering application models.
+"""Evaluate bead-slide travel time and simplified car-crash responses.
 
-The module collects the bead-slide, two- and five-variable car-crash, ellipsoid, and
-hollow-sphere application models.  It is
-safe to import: optimization and plotting are performed only by explicit
-calls.
+The module contains the bead-slide, two-variable crash, and five-variable crash
+physical models. Running it prints the solved bead-slide
+curve parameters and analytical/numerical travel times. The crash functions
+are also used by the neighboring ``xray_session.py`` walkthrough.
+Importing the module does not run a simulation or create figures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,7 +20,6 @@ from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import root
 
-from designopt.core.geometry import ellipse_2d
 from designopt.core.numdiff import signal_derivative
 
 type FloatArray = NDArray[np.float64]
@@ -387,90 +387,6 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
         displacement_2,
         speed,
     )
-
-
-def two_ellipses_requirement_space(
-    designs: object,
-    system_parameters: object | None = None,
-) -> tuple[FloatArray, FloatArray]:
-    """Evaluate overlapping performance and physical-feasibility ellipses.
-
-    Parameters
-    ----------
-    designs : array_like of shape (n_samples, 2)
-        Two-dimensional design coordinates.
-    system_parameters : array_like of shape (2, 5), optional
-        One ellipse per row, encoded as ``[center_x, center_y, semi_axis_x,
-        semi_axis_y, rotation_angle]``. The first row defines performance and
-        the second physical feasibility. Angles are in radians. Defaults are
-        ``[11, 5, 7, 2, 1.8]`` and ``[5, 6, 7, 2, 0.2]``.
-
-    Returns
-    -------
-    performance : ndarray of shape (n_samples,)
-        Normalized performance ellipse score.
-    physical_feasibility : ndarray of shape (n_samples,)
-        Normalized catalogue/physical ellipse score.
-
-    Raises
-    ------
-    ValueError
-        If designs or parameters have invalid dimensions or contain non-finite
-        values.
-
-    Notes
-    -----
-    A score no greater than one denotes membership in the corresponding
-    ellipse. Keeping the two scores separate supports Omega requirement-space
-    studies of performance goodness versus physical feasibility.
-    """
-
-    samples = _samples(designs, width=2, name="designs")
-    parameters = (
-        np.array([[11.0, 5.0, 7.0, 2.0, 1.8], [5.0, 6.0, 7.0, 2.0, 0.2]])
-        if system_parameters is None
-        else np.asarray(system_parameters, dtype=np.float64)
-    )
-    if parameters.shape != (2, 5) or np.any(~np.isfinite(parameters)):
-        raise ValueError("system_parameters must be a finite 2-by-5 matrix")
-    performance = ellipse_2d(samples, parameters[0])
-    feasibility = ellipse_2d(samples, parameters[1])
-    return np.asarray(performance, dtype=np.float64), np.asarray(feasibility, dtype=np.float64)
-
-
-def distance_to_centers(designs: object, centers: object | None = None) -> FloatArray:
-    """Compute the Euclidean distance from every design to every center.
-
-    Parameters
-    ----------
-    designs : array_like of shape (n_samples, n_variables)
-        Sample-major design coordinates.
-    centers : array_like of shape (n_centers, n_variables), optional
-        Reference centers. If omitted, the origin is used as a single center.
-
-    Returns
-    -------
-    ndarray of shape (n_samples, n_centers)
-        L2 distance from design row ``i`` to center row ``j`` at ``[i, j]``.
-
-    Raises
-    ------
-    ValueError
-        If designs/centers are not finite matrices with matching widths.
-
-    Notes
-    -----
-    Applying lower and upper limits to a distance column creates spherical or
-    hollow-spherical requirement regions.
-    """
-
-    samples = _samples(designs, name="designs")
-    reference = (
-        np.zeros((1, samples.shape[1]), dtype=np.float64)
-        if centers is None
-        else _samples(centers, width=samples.shape[1], name="centers")
-    )
-    return np.linalg.norm(samples[:, None, :] - reference[None, :, :], axis=2)
 
 
 def _car_crash_outputs(

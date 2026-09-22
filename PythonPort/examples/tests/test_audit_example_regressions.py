@@ -9,13 +9,19 @@ from typing import cast
 
 import numpy as np
 import pytest
-from benchmarking_solution_compensation_spaces import run_compensation_sweep
-from benchmarking_surrogate import run_surrogate_sweep
-from engineering_applications import solve_brachistochrone
 from numpy.typing import ArrayLike
-from point_optimization import ProblemFamily, make_problem
-from quadrotor_uav import drone_individual_design_model, reference_design
-from tutorials.tutorial_04_multi_fidelity import run as multi_fidelity
+
+from examples.application_examples.engineering_applications import solve_brachistochrone
+from examples.application_examples.quadrotor_uav import (
+    drone_individual_design_model,
+    reference_design,
+)
+from examples.simple_examples.benchmarking_solution_compensation_spaces import (
+    run_compensation_sweep,
+)
+from examples.simple_examples.benchmarking_surrogate import run_surrogate_sweep
+from examples.simple_examples.point_optimization import ProblemFamily, make_problem
+from examples.tutorials.tutorial_04_multi_fidelity import run as multi_fidelity
 
 #: Catalogue file name and property names, in column order, of each component. These are the
 #: names of the documented catalogue format in ``data/quadrotor_catalogues/README.md``.
@@ -117,7 +123,11 @@ def test_brachistochrone_rejects_nonfinite_endpoints() -> None:
 
 def test_component_catalogue_can_be_injected_and_refreshed(tmp_path: Path) -> None:
     """A portable square catalogue determines feasibility and reloads after edits."""
-    from quadrotor_uav import component_physical_feasibility, refresh_component_catalogues
+
+    from examples.application_examples.quadrotor_uav import (
+        component_physical_feasibility,
+        refresh_component_catalogues,
+    )
 
     normals = np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
     try:

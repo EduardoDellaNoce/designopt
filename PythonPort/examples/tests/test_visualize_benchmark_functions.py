@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
-from visualize_benchmark_functions import (
+
+from examples.simple_examples.visualize_benchmark_functions import (
     BenchmarkStatistics,
     compute_benchmark_statistics,
     plot_benchmark,

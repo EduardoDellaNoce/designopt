@@ -35,7 +35,7 @@ archive (bounds, per-projection samples/labels/deficits, and any retained
 box-optimization result) -- see `designopt.sso.xray.XRaySession.export_npz`
 and `export_results_table` for the headless, GUI-free equivalents. For a
 runnable workbook walkthrough of both, a full repository checkout
-contains `PythonPort/examples/xray_session.py`; examples and workbooks are not
+contains `PythonPort/examples/application_examples/xray_session.py`; examples and workbooks are not
 included in this application artifact.
 
 Workbook resource caps and projection-work preflight come from

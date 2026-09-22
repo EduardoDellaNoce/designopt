@@ -1,6 +1,8 @@
 # DesignOpt Python workspace
 
-Start with the [complete solve-and-check example](docs/index.md#solve-and-check-a-design).
+Start with the [example navigation guide](examples/README.md) for guided tutorials,
+mathematical examples, and physical applications, or try the
+[complete solve-and-check example](docs/index.md#solve-and-check-a-design).
 
 
 This directory holds the idiomatic, sample-major Python implementation of

@@ -11,7 +11,8 @@ import tempfile
 import unittest
 
 import numpy as np
-import xray_session as example
+
+import examples.application_examples.xray_session as example
 
 
 class XRaySessionExampleTests(unittest.TestCase):

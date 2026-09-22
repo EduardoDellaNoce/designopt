@@ -119,7 +119,7 @@ Before every candidate public release, the release maintainer runs the complete
 local qualification manifest and reviews its security, dependency, performance,
 coverage, artifact-content, and installed-behavior evidence. The XRay canary in
 `examples/tests/test_xray_session_example.py` must also pass against the committed
-`examples/data/XRayInputCarCrash.xlsx`; it exercises parsing, projections,
+`examples/application_examples/data/XRayInputCarCrash.xlsx`; it exercises parsing, projections,
 optimization, and the export bundle rather than a synthetic workbook alone.
 
 The domain owners repeat the architecture and algorithmic-performance audit at

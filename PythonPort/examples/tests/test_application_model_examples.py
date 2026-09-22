@@ -8,16 +8,16 @@ from __future__ import annotations
 
 import unittest
 
-import engineering_applications as analytical
 import numpy as np
-import point_optimization as point_examples
-import quadrotor_uav as quadrotor
 
 import designopt.truss.models as truss_examples
+import examples.application_examples.engineering_applications as analytical
+import examples.application_examples.quadrotor_uav as quadrotor
+import examples.simple_examples.point_optimization as point_examples
 
 
 class AnalyticalApplicationTests(unittest.TestCase):
-    """Check BeadSlide, CarCrash, Ellipsoid, and HollowSphere behavior."""
+    """Check bead-slide and car-crash behavior."""
 
     def test_car_crash_models_return_energy_acceleration_and_force_residuals(self) -> None:
         """Both input parameterizations produce the same three measures."""
@@ -35,20 +35,6 @@ class AnalyticalApplicationTests(unittest.TestCase):
             result_5d,
             np.array([[33_360.0, 175.0, 0.0], [-37_480.0, 266.6666666666667, -100_000.0]]),
         )
-
-    def test_ellipse_and_multicenter_distance_layouts(self) -> None:
-        """Scores retain one row per design and one distance column per center."""
-
-        performance, feasibility = analytical.two_ellipses_requirement_space(
-            np.array([[11.0, 5.0], [5.0, 6.0]])
-        )
-        self.assertAlmostEqual(float(performance[0]), 0.0)
-        self.assertAlmostEqual(float(feasibility[1]), 0.0)
-        distances = analytical.distance_to_centers(
-            np.array([[0.0, 0.0], [3.0, 4.0]]),
-            np.array([[0.0, 0.0], [3.0, 0.0]]),
-        )
-        np.testing.assert_allclose(distances, [[0.0, 3.0], [5.0, 4.0]])
 
     def test_brachistochrone_solution_connects_endpoints_and_drives_slide(self) -> None:
         """The solved cycloid has zero endpoint error and finite numerical travel time."""

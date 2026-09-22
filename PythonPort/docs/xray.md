@@ -110,10 +110,10 @@ those defenses do not sandbox callbacks. CSV exports prefix formula-like text
 (`=`, `+`, `-`, `@`, tab, or carriage return) so spreadsheet applications do
 not execute it as a formula by default.
 
-In a full source checkout, `PythonPort/examples/xray_session.py` provides a
+In a full source checkout, `PythonPort/examples/application_examples/xray_session.py` provides a
 runnable workbook walkthrough of
 both the headless session API and the GUI export path — running it directly
-(`uv run python examples/xray_session.py`) writes the combined projections
+(`uv run python examples/application_examples/xray_session.py`) writes the combined projections
 figure plus one PNG per axes under `RESULTS/XRay/`. The example and workbook
 are development assets and are not included in either distribution artifact.
 

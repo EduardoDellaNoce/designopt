@@ -1,76 +1,80 @@
-# Python examples
+# Learn DesignOpt through examples
 
-From the repository root, enter `PythonPort`, install the locked environment,
-and run a first example:
+DesignOpt helps you choose design variables that meet requirements. You can
+search for one best design (**point optimization**) or find a whole region of
+acceptable designs (**solution-space optimization**). For example, a truss
+model predicts how much a structure bends; requirements say how much bending
+is acceptable. The same workflow can be learned with a simple sphere before
+working with a physical model.
 
-```powershell
+## Choose where to start
+
+| Folder | Use it when you want to… | Start here |
+| --- | --- | --- |
+| [tutorials](tutorials/README.md) | Learn the concepts and API one step at a time. | [01: predict outputs from design choices](tutorials/tutorial_01_system_mapping.py), then [02: find acceptable regions](tutorials/tutorial_02_box_solution_space.py). |
+| [simple_examples](simple_examples/README.md) | See a method on an abstract mathematical problem, without needing engineering knowledge. | [Find a box inside a sphere](simple_examples/solution_space_sphere.py). |
+| [application_examples](application_examples/README.md) | Connect design variables and requirements to a physical system. | [Analyze a loaded truss](application_examples/truss_analysis.py), then explore car crashes or drones. |
+
+Tutorials are organized by learning objective. The other two folders are
+organized by the **problem's meaning**, not code length or difficulty:
+trusses and drones are applications; spheres, analytical functions, synthetic
+data, and abstract component-sharing intervals are simple examples. Some
+simple examples contain advanced or longer-running benchmark studies.
+
+## Run your first example
+
+You need Python 3.12–3.14 and `uv`; see the
+[workspace setup guide](../README.md#installation-and-availability).
+From the repository root:
+
+```shell
 cd PythonPort
 uv sync --locked --all-packages --group dev
-uv run python examples/point_optimization.py
 uv run python examples/tutorials/tutorial_01_system_mapping.py
+uv run python examples/simple_examples/solution_space_sphere.py
+uv run python examples/application_examples/truss_analysis.py
 ```
 
-The examples use sample-major NumPy arrays and public `designopt` APIs. Each
-module exposes callable functions as well as its documented script output.
-See [point solver capabilities](../docs/point-optimization.md) and
-[dependency setup](../README.md) for the numerical contracts and environment.
+The first script prints predicted outputs for a small set of designs. The
+sphere example prints box bounds and the fraction of independently sampled
+points that satisfy the requirement. The truss example prints displacement
+and stress arrays. These examples print results to the terminal; they do not
+open a plot window. Each folder guide explains the other scripts' outputs,
+data needs, and figure options.
 
-- Analytical objectives used by optimizer and surrogate comparisons live in
-  the library at `designopt.point.benchmarks`, including the
-  `BENCHMARK_REGISTRY` of bounds, desired-output limits, and A/B-space splits
-  for every benchmark.
-- `benchmarking_solution_compensation_spaces.py` sweeps two solution
-  compensation-space evaluator configurations across a registry selection,
-  at example
-  scale.
-- `benchmarking_surrogate.py` compares random-sampling vs. active-learning
-  Gaussian-process surrogate convergence across a registry selection,
-  at example scale.
-- `data_to_model_to_solution_space.py` trains and cross-validates a surrogate
-  from noisy data, finds a feasible seed, grows a box solution space, and
-  independently validates it against the noise-free system.
-- `engineering_applications.py` collects the deterministic bead-slide,
-  2-D/5-D car-crash, ellipsoid, and hollow-sphere application models.
-- `point_optimization.py` runs one local Rosenbrock optimization through the
-  common `OptimizationResult` contract, then demonstrates retained
-  pattern-search/SLSQP phases and a reproducible mixed-integer GA.
-- `product_family_design.py` runs exhaustive discrete assignment search and continuous
-  common-design optimization with reusable typed results.
-- `quadrotor_uav.py` evaluates the quadrotor sizing/performance model
-  and its physical-feasibility responses.
-- `solution_space_sphere.py` finds an empirical box solution space inside a
-  sphere and demonstrates independent validation sampling.
-- `truss_analysis.py` demonstrates the engineering truss model.
-- `visualize_benchmark_functions.py` computes per-benchmark summary
-  statistics and draws the 1D function-curve, 2D surface, and 2D
-  classification-projection plots for a
-  registry selection.
-- `xray_session.py` parses the committed `data/XRayInputCarCrash.xlsx`
-  workbook and evaluates its Box X-Ray
-  projections headlessly through `designopt.sso.xray.XRaySession`; pass
-  `save_directory=` to also exercise the restored per-sample results table,
-  per-axis images, and `data.npz` archive, or `show=True` to open the
-  interactive `designopt.xray` GUI.
+## Read and adapt an example
 
-Long parameter studies should write outputs below a user-selected directory;
-the library does not create result folders as an import side effect.
+1. Read the module's opening description to understand the problem.
+2. Find `run()` (or the named sweep function) and read its docstring for inputs
+   and outputs. The block at the bottom shows how the script calls it.
+3. Change one input or requirement and rerun. NumPy design arrays have one
+   design per row and one variable per column.
+4. Inspect the returned result when you need more than the printed summary.
 
-`visualize_benchmark_functions.py` prints statistics when run directly. Import
-its plotting functions to create figures, then call `plot.figure.savefig(path)`
-or display them in an interactive Python session. X-Ray's blank initial
-solution bounds select the central half of each design range. The workbook's
-NaN energy/order requirement bounds disable those requirements; the example
-therefore demonstrates acceleration requirements.
+From a Python session started in `PythonPort`, you can also import examples:
 
-The quadrotor example reads five catalogue files, `motor_facets.csv`, `frame_facets.csv`,
-`esc_facets.csv`, `battery_facets.csv`, and `propeller_facets.csv`, from the
-`data/quadrotor_catalogues` folder beside it. Keep that folder when copying the example files.
-Pass `feasibility_data_folder` to use another compatible catalogue directory;
-call `refresh_component_catalogues()` after editing files at the same path.
+```python
+from examples.simple_examples.solution_space_sphere import run
 
-Compensation Monte Carlo runs construct fresh evaluator modes so cached solver
-history does not leak between independent repetitions. Surrogate comparisons
-use nested random prefixes and paired initial designs. A single seeded curve
-is an illustration, not evidence of general algorithm superiority; repeat
-across seeds and report uncertainty for a scientific comparison. Full script
-smoke tests run in temporary working directories in the dedicated examples lane.
+box, validation_fraction = run()
+print(box.lower, box.upper, validation_fraction)
+```
+
+Imports do not run the examples. Numerical methods live in the installed
+`designopt` packages; these scripts demonstrate their public APIs.
+For algorithm options, see [point optimization](../docs/point-optimization.md)
+and the [documentation home](../docs/index.md).
+
+## Repository notes
+
+- The former flat scripts now live in the two problem folders. Update old
+  commands and imports to include the category. The ellipse and distance
+  models formerly in `engineering_applications.py` now live in
+  [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
+- [tests](tests/) contains verification code, not learning material. Full
+  script checks run headlessly in temporary directories in the dedicated
+  examples lane. See [local verification](../README.md#local-verification).
+- Application data lives beside its examples under `application_examples/data`;
+  the drone additionally uses catalogues elsewhere in the full repository.
+- Long studies should write outputs to a directory you choose. Importing the
+  library does not create result folders.

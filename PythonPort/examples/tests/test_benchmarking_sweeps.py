@@ -7,11 +7,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import pytest
-from benchmarking_solution_compensation_spaces import (
+
+from examples.simple_examples.benchmarking_solution_compensation_spaces import (
     CompensationBenchmarkResult,
     run_compensation_sweep,
 )
-from benchmarking_surrogate import (
+from examples.simple_examples.benchmarking_surrogate import (
     BenchmarkSurrogateResult,
     run_surrogate_sweep,
 )

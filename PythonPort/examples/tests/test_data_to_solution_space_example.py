@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import unittest
 
-import data_to_model_to_solution_space as example
 import numpy as np
 import pytest
+
+import examples.simple_examples.data_to_model_to_solution_space as example
 
 
 class DataToSolutionSpaceExampleTests(unittest.TestCase):
