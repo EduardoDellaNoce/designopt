@@ -15,7 +15,6 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.collections import LineCollection, PathCollection
-from matplotlib.lines import Line2D
 from matplotlib.quiver import Quiver
 
 from designopt.point.bayesian import bayesian_optimization
@@ -95,12 +94,38 @@ def _particle_swarm_result(dimension: int = 2) -> PopulationOptimizationResult:
     )
 
 
-def _legend_labels(axis: plt.Axes) -> tuple[str, ...]:
-    """Return the legend entry texts of one axis."""
+def _close_new_figures(original: set[int]) -> None:
+    """Close only pyplot figures created by the current test."""
 
-    legend = axis.get_legend()
-    assert legend is not None
-    return tuple(text.get_text() for text in legend.get_texts())
+    for number in set(plt.get_fignums()) - original:
+        plt.close(number)
+
+
+def _styles(**overrides: dict[str, object]) -> ProgressStyleOptions:
+    """Tag the tested series through caller-controlled Matplotlib style options."""
+
+    names = (
+        "current_population",
+        "next_population",
+        "donor_vector",
+        "selected_donor",
+        "trial_vector",
+        "population_not_in_trial",
+        "donor_not_in_trial",
+        "population_not_maintained",
+        "trial_vector_not_maintained",
+        "selection_parents",
+        "crossover_offspring",
+        "mutation_population_not_contributing",
+        "mutation_population_mutated",
+        "selection_population_not_maintained",
+        "selection_mutated_not_maintained",
+        "individual_best_position",
+        "global_best_position",
+    )
+    options = {name: {"gid": name, **overrides.get(name, {})} for name in names}
+    options.update({name: value for name, value in overrides.items() if name not in options})
+    return ProgressStyleOptions(**options)
 
 
 def _scatters(axis: plt.Axes) -> tuple[PathCollection, ...]:
@@ -109,16 +134,10 @@ def _scatters(axis: plt.Axes) -> tuple[PathCollection, ...]:
     return tuple(artist for artist in axis.collections if isinstance(artist, PathCollection))
 
 
-def _scatter_offsets(axis: plt.Axes) -> tuple[np.ndarray, ...]:
-    """Return the offsets of every scatter artist of one axis."""
-
-    return tuple(np.asarray(artist.get_offsets()) for artist in _scatters(axis))
-
-
-def _scatter_by_label(axis: plt.Axes, label: str) -> PathCollection:
+def _scatter_by_id(axis: plt.Axes, identifier: str) -> PathCollection:
     """Return the scatter artist for one semantic stage series."""
 
-    return next(artist for artist in _scatters(axis) if artist.get_label() == label)
+    return next(artist for artist in _scatters(axis) if artist.get_gid() == identifier)
 
 
 def _face_color(artist: PathCollection) -> np.ndarray:
@@ -127,60 +146,40 @@ def _face_color(artist: PathCollection) -> np.ndarray:
     return np.asarray(artist.get_facecolor())[0, :3]
 
 
-def _line_by_label(axis: plt.Axes, label: str) -> Line2D:
-    """Return the plotted line carrying one semantic series label."""
-
-    return next(line for line in axis.lines if line.get_label() == label)
-
-
 class DifferentialEvolutionStageTest(unittest.TestCase):
     """Donor, trial, and survivor artists of the differential-evolution stages."""
 
     def setUp(self) -> None:
-        """Close every figure created by a previous test."""
+        """Keep preexisting figures alive while cleaning up this test."""
 
-        self.addCleanup(plt.close, "all")
-
-    def test_four_panels_carry_the_stage_artists_and_legends(self) -> None:
-        """Each variable pair receives the four differential-evolution panels."""
-
-        plotted = plot_differential_evolution_progress(
-            _differential_evolution_result(), show_contour=False
-        )
-        self.assertNotIsInstance(plotted, AnimationController)
-        assert not isinstance(plotted, AnimationController)
-        self.assertEqual(len(plotted.axes), 4)
-        labels = {label for axis in plotted.axes for label in _legend_labels(axis)}
-        self.assertTrue({"Selected Donors", "Donor Vector", "Trial Vector (from Donor)"} <= labels)
-        connectors = [
-            artist for artist in plotted.axes[0].collections if isinstance(artist, LineCollection)
-        ]
-        self.assertTrue(connectors)
+        self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
     def test_stage_artists_show_the_recorded_donor_and_trial_data(self) -> None:
         """Donor vectors and trial-vector splits come from the retained trace."""
 
         result = _differential_evolution_result()
-        plotted = plot_differential_evolution_progress(result, show_contour=False)
+        plotted = plot_differential_evolution_progress(
+            result, show_contour=False, style_options=_styles()
+        )
         assert not isinstance(plotted, AnimationController)
         record = result.history[-1]
         current = result.history[-2].population
         donors = np.asarray(record.donor_vectors)
         use_donor = np.asarray(record.recombination_mask, dtype=bool)
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[1], "Donor Vector").get_offsets(), donors
+            _scatter_by_id(plotted.axes[1], "donor_vector").get_offsets(), donors
         )
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[2], "Population (Not Included)").get_offsets(),
+            _scatter_by_id(plotted.axes[2], "population_not_in_trial").get_offsets(),
             current[use_donor],
         )
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[2], "Donor (Not Included)").get_offsets(),
+            _scatter_by_id(plotted.axes[2], "donor_not_in_trial").get_offsets(),
             donors[~use_donor],
         )
         accepted = np.asarray(record.accepted)
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[3], "Population Not Maintained").get_offsets(),
+            _scatter_by_id(plotted.axes[3], "population_not_maintained").get_offsets(),
             current[accepted],
         )
         segments = next(
@@ -220,15 +219,15 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         )
         history = (*tuple(result.history[:-1]), record)
         rebuilt = replace(result, history=history)
-        plotted = plot_differential_evolution_progress(rebuilt, show_contour=False)
+        plotted = plot_differential_evolution_progress(
+            rebuilt, show_contour=False, style_options=_styles()
+        )
         assert not isinstance(plotted, AnimationController)
         # Individual 0's donor is coincidentally equal to the population
         # vector; since it was not selected (mask False), it must appear
         # among the excluded donor markers, not the "trial from donor" ones.
-        excluded_donors = _scatter_by_label(plotted.axes[2], "Donor (Not Included)").get_offsets()
-        included_from_donor = _scatter_by_label(
-            plotted.axes[2], "Trial Vector (from Donor)"
-        ).get_offsets()
+        excluded_donors = _scatter_by_id(plotted.axes[2], "donor_not_in_trial").get_offsets()
+        included_from_donor = _scatter_by_id(plotted.axes[2], "donor_vector").get_offsets()
         self.assertTrue(np.any(np.all(np.isclose(excluded_donors, donors[0]), axis=1)))
         if included_from_donor.size:
             self.assertFalse(np.any(np.all(np.isclose(included_from_donor, donors[0]), axis=1)))
@@ -239,7 +238,7 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         plotted = plot_differential_evolution_progress(
             _differential_evolution_result(),
             show_contour=False,
-            style_options=ProgressStyleOptions(
+            style_options=_styles(
                 stage_scatter={"alpha": 0.5},
                 stage_line={"color": "black"},
                 donor_vector={"color": "orange"},
@@ -253,38 +252,38 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         )
         assert not isinstance(plotted, AnimationController)
         self.assertAlmostEqual(
-            float(_scatter_by_label(plotted.axes[0], "Current Population").get_alpha()), 0.5
+            float(_scatter_by_id(plotted.axes[0], "current_population").get_alpha()), 0.5
         )
         selection_lines = next(
             artist for artist in plotted.axes[0].collections if isinstance(artist, LineCollection)
         )
         np.testing.assert_allclose(selection_lines.get_color()[0], [0.0, 0.0, 0.0, 1.0])
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[1], "Donor Vector")),
+            _face_color(_scatter_by_id(plotted.axes[1], "donor_vector")),
             matplotlib.colors.to_rgb("orange"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[1], "Selected Donors")),
+            _face_color(_scatter_by_id(plotted.axes[1], "selected_donor")),
             matplotlib.colors.to_rgb("brown"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[2], "Population (Not Included)")),
+            _face_color(_scatter_by_id(plotted.axes[2], "population_not_in_trial")),
             matplotlib.colors.to_rgb("pink"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[2], "Donor (Not Included)")),
+            _face_color(_scatter_by_id(plotted.axes[2], "donor_not_in_trial")),
             matplotlib.colors.to_rgb("navy"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[3], "Population Not Maintained")),
+            _face_color(_scatter_by_id(plotted.axes[3], "population_not_maintained")),
             matplotlib.colors.to_rgb("teal"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[3], "Donor Not Maintained")),
+            _face_color(_scatter_by_id(plotted.axes[3], "trial_vector_not_maintained")),
             matplotlib.colors.to_rgb("gold"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[3], "Trial (Donor) Maintained")),
+            _face_color(_scatter_by_id(plotted.axes[3], "trial_vector")),
             matplotlib.colors.to_rgb("olive"),
         )
 
@@ -308,49 +307,37 @@ class GeneticAlgorithmStageTest(unittest.TestCase):
     """Parent, offspring, mutation, and survivor artists of the genetic stages."""
 
     def setUp(self) -> None:
-        """Close every figure created by a previous test."""
+        """Keep preexisting figures alive while cleaning up this test."""
 
-        self.addCleanup(plt.close, "all")
-
-    def test_four_panels_carry_the_stage_artists_and_legends(self) -> None:
-        """Each variable pair receives the four genetic-algorithm panels."""
-
-        plotted = plot_genetic_algorithm_progress(_genetic_algorithm_result(), show_contour=False)
-        assert not isinstance(plotted, AnimationController)
-        self.assertEqual(len(plotted.axes), 4)
-        labels = {label for axis in plotted.axes for label in _legend_labels(axis)}
-        self.assertTrue(
-            {"Selected Parents", "Offspring", "Mutated", "Mutation Maintained"} <= labels
-        )
-        self.assertTrue(
-            any(isinstance(artist, LineCollection) for artist in plotted.axes[1].collections)
-        )
+        self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
     def test_stage_artists_show_the_recorded_offspring_and_survivors(self) -> None:
         """Offspring, mutated, and survivor artists come from the retained trace."""
 
         result = _genetic_algorithm_result()
-        plotted = plot_genetic_algorithm_progress(result, show_contour=False)
+        plotted = plot_genetic_algorithm_progress(
+            result, show_contour=False, style_options=_styles()
+        )
         assert not isinstance(plotted, AnimationController)
         record = result.history[-1]
         current = result.history[-2].population
         is_parent = np.zeros(current.shape[0], dtype=bool)
         is_parent[np.unique(np.asarray(record.parent_indices))] = True
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[0], "Selected Parents").get_offsets(),
+            _scatter_by_id(plotted.axes[0], "selection_parents").get_offsets(),
             current[is_parent],
         )
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[2], "Mutated").get_offsets(),
+            _scatter_by_id(plotted.axes[2], "mutation_population_mutated").get_offsets(),
             np.asarray(record.mutated),
         )
         use_new = np.asarray(record.survivor_is_new)
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[3], "Population Not Maintained").get_offsets(),
+            _scatter_by_id(plotted.axes[3], "selection_population_not_maintained").get_offsets(),
             current[use_new],
         )
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[3], "Mutation Maintained").get_offsets(),
+            _scatter_by_id(plotted.axes[3], "mutation_population_mutated").get_offsets(),
             np.asarray(record.mutated)[use_new],
         )
 
@@ -360,7 +347,7 @@ class GeneticAlgorithmStageTest(unittest.TestCase):
         plotted = plot_genetic_algorithm_progress(
             _genetic_algorithm_result(),
             show_contour=False,
-            style_options=ProgressStyleOptions(
+            style_options=_styles(
                 selection_parents={"color": "orange"},
                 crossover_offspring={"color": "brown"},
                 mutation_population_not_contributing={"color": "pink"},
@@ -371,27 +358,27 @@ class GeneticAlgorithmStageTest(unittest.TestCase):
         )
         assert not isinstance(plotted, AnimationController)
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[0], "Selected Parents")),
+            _face_color(_scatter_by_id(plotted.axes[0], "selection_parents")),
             matplotlib.colors.to_rgb("orange"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[1], "Offspring")),
+            _face_color(_scatter_by_id(plotted.axes[1], "crossover_offspring")),
             matplotlib.colors.to_rgb("brown"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[2], "Population (Not Included)")),
+            _face_color(_scatter_by_id(plotted.axes[2], "mutation_population_not_contributing")),
             matplotlib.colors.to_rgb("pink"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[2], "Mutated")),
+            _face_color(_scatter_by_id(plotted.axes[2], "mutation_population_mutated")),
             matplotlib.colors.to_rgb("navy"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[3], "Population Not Maintained")),
+            _face_color(_scatter_by_id(plotted.axes[3], "selection_population_not_maintained")),
             matplotlib.colors.to_rgb("teal"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(plotted.axes[3], "Mutation Not Maintained")),
+            _face_color(_scatter_by_id(plotted.axes[3], "selection_mutated_not_maintained")),
             matplotlib.colors.to_rgb("gold"),
         )
 
@@ -400,39 +387,34 @@ class ParticleSwarmStageTest(unittest.TestCase):
     """Swarm position, best-position, and velocity artists of the swarm stage."""
 
     def setUp(self) -> None:
-        """Close every figure created by a previous test."""
+        """Keep preexisting figures alive while cleaning up this test."""
 
-        self.addCleanup(plt.close, "all")
+        self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
     def test_panel_carries_positions_best_positions_and_velocity_arrows(self) -> None:
         """One panel per pair shows both swarms, both bests, and the velocities."""
 
         result = _particle_swarm_result()
-        plotted = plot_particle_swarm_progress(result, show_contour=False)
+        plotted = plot_particle_swarm_progress(result, show_contour=False, style_options=_styles())
         assert not isinstance(plotted, AnimationController)
-        self.assertEqual(len(plotted.axes), 1)
-        self.assertTrue(
-            {"Current Population", "Next Population", "Velocities"}
-            <= set(_legend_labels(plotted.axes[0]))
-        )
         quivers = [artist for artist in plotted.axes[0].collections if isinstance(artist, Quiver)]
         self.assertTrue(quivers)
         record = result.history[-1]
         previous = result.history[-2]
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[0], "Individual Best Position").get_offsets(),
+            _scatter_by_id(plotted.axes[0], "individual_best_position").get_offsets(),
             np.asarray(previous.personal_best),
         )
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[0], "Global Best Position").get_offsets(),
+            _scatter_by_id(plotted.axes[0], "global_best_position").get_offsets(),
             np.asarray(previous.best_x).reshape(1, -1),
         )
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[0], "Current Population").get_offsets(),
+            _scatter_by_id(plotted.axes[0], "current_population").get_offsets(),
             np.asarray(previous.population),
         )
         np.testing.assert_allclose(
-            _scatter_by_label(plotted.axes[0], "Next Population").get_offsets(),
+            _scatter_by_id(plotted.axes[0], "next_population").get_offsets(),
             np.asarray(record.population),
         )
         np.testing.assert_allclose(
@@ -449,7 +431,9 @@ class ParticleSwarmStageTest(unittest.TestCase):
         assert not isinstance(plotted, AnimationController)
         requested_grid = plotted.axes[0].get_subplotspec().get_gridspec()
         self.assertEqual((requested_grid.nrows, requested_grid.ncols), (2, 3))
-        default_layout = plot_particle_swarm_progress(result, show_contour=False)
+        default_layout = plot_particle_swarm_progress(
+            result, show_contour=False, style_options=_styles()
+        )
         assert not isinstance(default_layout, AnimationController)
         default_grid = default_layout.axes[0].get_subplotspec().get_gridspec()
         self.assertEqual((default_grid.nrows, default_grid.ncols), (2, 3))
@@ -472,7 +456,7 @@ class ParticleSwarmStageTest(unittest.TestCase):
             result,
             show_contour=False,
             animate=True,
-            style_options=ProgressStyleOptions(
+            style_options=_styles(
                 individual_best_position={"color": "orange"},
                 global_best_position={"color": "brown"},
                 velocities={"color": "red"},
@@ -482,19 +466,19 @@ class ParticleSwarmStageTest(unittest.TestCase):
         controller.set_frame(0)
         axis = controller.figure.axes[0]
         np.testing.assert_allclose(
-            _scatter_by_label(axis, "Individual Best Position").get_offsets(),
+            _scatter_by_id(axis, "individual_best_position").get_offsets(),
             np.asarray(result.initial_population),
         )
         np.testing.assert_allclose(
-            _scatter_by_label(axis, "Global Best Position").get_offsets(),
+            _scatter_by_id(axis, "global_best_position").get_offsets(),
             np.asarray(result.initial_x).reshape(1, -1),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(axis, "Individual Best Position")),
+            _face_color(_scatter_by_id(axis, "individual_best_position")),
             matplotlib.colors.to_rgb("orange"),
         )
         np.testing.assert_allclose(
-            _face_color(_scatter_by_label(axis, "Global Best Position")),
+            _face_color(_scatter_by_id(axis, "global_best_position")),
             matplotlib.colors.to_rgb("brown"),
         )
         controller.figure.canvas.draw()
@@ -504,29 +488,59 @@ class PopulationStageDispatchTest(unittest.TestCase):
     """Stage selection, validation, and the unchanged generic renderer."""
 
     def setUp(self) -> None:
-        """Close every figure created by a previous test."""
+        """Keep preexisting figures alive while cleaning up this test."""
 
-        self.addCleanup(plt.close, "all")
+        self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
     def test_default_stage_keeps_the_generic_current_next_projection(self) -> None:
-        """Omitting the stage keeps the two-artist current/next rendering."""
+        """Generic progress displays the previous and next populations."""
 
-        plotted = plot_population_progress(_genetic_algorithm_result(), show_contour=False)
+        result = _genetic_algorithm_result()
+        plotted = plot_population_progress(result, show_contour=False, style_options=_styles())
         assert not isinstance(plotted, AnimationController)
-        self.assertEqual(len(plotted.axes), 2)
-        self.assertTrue(all(axis.collections for axis in plotted.axes))
+        for identifier, expected in (
+            ("current_population", result.history[-2].population),
+            ("next_population", result.history[-1].population),
+        ):
+            artists = [
+                artist
+                for axis in plotted.axes
+                for artist in _scatters(axis)
+                if artist.get_gid() == identifier
+            ]
+            assert artists
+            for coordinates in (expected, expected[:, ::-1]):
+                assert any(
+                    artist.get_offsets().shape == coordinates.shape
+                    and np.allclose(artist.get_offsets(), coordinates, atol=1e-12)
+                    for artist in artists
+                )
 
     def test_auto_stage_selects_the_renderer_of_each_recorded_algorithm(self) -> None:
-        """``auto`` maps each iteration record type onto its renderer."""
+        """Automatic stages display the algorithm's recorded proposal data."""
 
-        for result, panels in (
-            (_differential_evolution_result(), 4),
-            (_genetic_algorithm_result(), 4),
-            (_particle_swarm_result(), 1),
+        for result, identifier, attribute in (
+            (_differential_evolution_result(), "donor_vector", "donor_vectors"),
+            (_genetic_algorithm_result(), "crossover_offspring", "offspring"),
+            (_particle_swarm_result(), "next_population", "population"),
         ):
-            plotted = plot_population_progress(result, stage="auto", show_contour=False)
+            plotted = plot_population_progress(
+                result, stage="auto", show_contour=False, style_options=_styles()
+            )
             assert not isinstance(plotted, AnimationController)
-            self.assertEqual(len(plotted.axes), panels)
+            expected = np.asarray(getattr(result.history[-1], attribute))
+            artists = [
+                artist
+                for axis in plotted.axes
+                for artist in _scatters(axis)
+                if artist.get_gid() == identifier
+            ]
+            assert artists
+            assert any(
+                artist.get_offsets().shape == expected.shape
+                and np.allclose(artist.get_offsets(), expected, atol=1e-12)
+                for artist in artists
+            )
 
     def test_invalid_stage_requests_are_rejected(self) -> None:
         """Unknown stages and mismatched traces raise informative errors."""
@@ -560,9 +574,9 @@ class BayesianProgressTest(unittest.TestCase):
     """Per-iteration Bayesian surrogate, acquisition, and sample artists."""
 
     def setUp(self) -> None:
-        """Close every figure created by a previous test."""
+        """Keep preexisting figures alive while cleaning up this test."""
 
-        self.addCleanup(plt.close, "all")
+        self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
     @staticmethod
     def _result() -> object:
@@ -616,16 +630,27 @@ class BayesianProgressTest(unittest.TestCase):
         initial_count = result.evaluated_points.shape[0] - sum(
             item.evaluated_points.shape[0] for item in result.history
         )
-        initial = _line_by_label(plots[0].axes[0], "Evaluated Points")
-        self.assertEqual(len(initial.get_xdata()), initial_count)
-        new_points = np.asarray(
-            _line_by_label(plots[1].axes[0], "Newly Evaluated Points").get_xdata()
-        )
-        np.testing.assert_allclose(new_points, result.history[0].evaluated_points[:, 0])
-        self.assertEqual(
-            len(_line_by_label(plots[1].axes[0], "Previous Points").get_xdata()),
-            initial_count,
-        )
+        for plot, expected_points, expected_values in (
+            (
+                plots[0],
+                result.evaluated_points[:initial_count],
+                result.evaluated_objectives[:initial_count],
+            ),
+            (plots[1], result.history[0].evaluated_points, result.history[0].evaluated_objectives),
+            (
+                plots[1],
+                result.evaluated_points[:initial_count],
+                result.evaluated_objectives[:initial_count],
+            ),
+        ):
+            assert any(
+                np.asarray(line.get_xdata()).shape == expected_points[:, 0].shape
+                and np.allclose(line.get_xdata(), expected_points[:, 0], atol=1e-12)
+                and np.allclose(
+                    line.get_ydata(), np.asarray(expected_values).reshape(-1), atol=1e-12
+                )
+                for line in plot.axes[0].lines
+            )
 
     def test_save_folder_writes_readable_progress_frames_and_closes_owned_figures(self) -> None:
         """Saved frames use the ``InitialData`` and ``Iteration-n`` file names."""

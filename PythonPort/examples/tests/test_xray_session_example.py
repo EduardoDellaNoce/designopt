@@ -69,6 +69,11 @@ class XRaySessionExampleTests(unittest.TestCase):
             with (folder / "results.csv").open(encoding="utf-8") as stream:
                 rows = list(csv.reader(stream))
             header = rows[0]
+            expected_samples = np.vstack(
+                [projection.samples for projection in result.session.projections]
+            )
+            self.assertGreater(expected_samples.shape[0], 0)
+            self.assertEqual(len(rows) - 1, expected_samples.shape[0])
             self.assertTrue(
                 {
                     "F_1",
@@ -84,6 +89,13 @@ class XRaySessionExampleTests(unittest.TestCase):
                 <= set(header)
             )
             classification = header.index("classification")
+            design_columns = [
+                header.index(name) for name in result.domain.get_design_variable_names()
+            ]
+            exported_samples = np.array(
+                [[float(row[column]) for column in design_columns] for row in rows[1:]]
+            )
+            np.testing.assert_allclose(exported_samples, expected_samples, rtol=1e-12, atol=1e-12)
             self.assertTrue(all(row[classification] in {"Good", "Bad"} for row in rows[1:]))
 
 

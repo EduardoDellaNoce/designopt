@@ -721,10 +721,15 @@ class ComponentBehaviorTests(unittest.TestCase):
 class CandidatePlotBehaviorTests(unittest.TestCase):
     """Verify explicit 1D, 2D, and 3D candidate-space plotting entry points."""
 
-    def tearDown(self) -> None:
-        """Close all figures created by headless plotting tests."""
+    def setUp(self) -> None:
+        """Remember figures owned by the caller before this plotting test."""
+        self.existing_figures = set(plt.get_fignums())
 
-        plt.close("all")
+    def tearDown(self) -> None:
+        """Close only figures created by this plotting test."""
+
+        for number in set(plt.get_fignums()) - self.existing_figures:
+            plt.close(number)
 
     def test_candidate_plots_support_step_size_and_fixed_variables(self) -> None:
         """Render 3-D region slices with step-size and fixed-variable options."""

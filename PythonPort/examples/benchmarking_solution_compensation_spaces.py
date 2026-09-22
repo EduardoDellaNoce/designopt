@@ -182,19 +182,19 @@ def run_compensation_sweep(
             performance_lower=entry.desired_output_lower_limit,
             performance_upper=entry.desired_output_upper_limit,
         )
-        modes = _compensation_evaluator_modes(base_evaluator, entry)
         mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
         a_space_box = Box(
             lower=entry.design_space_lower_bound[mask],
             upper=entry.design_space_upper_bound[mask],
         )
 
-        counters = {name: [0, 0, 0] for name in modes}
+        counters: dict[str, list[int]] = {}
         for run_index in range(n_runs):
             modes = _compensation_evaluator_modes(base_evaluator, entry)
             rng = np.random.default_rng(seed + run_index)
             a_samples = latin_hypercube_sample(a_space_box, n_points_per_run, rng=rng)
             for name, evaluator in modes.items():
+                counters.setdefault(name, [0, 0, 0])
                 evaluation = evaluator.evaluate(a_samples)
                 feasible = np.all(evaluation.performance_deficit <= 0, axis=1)
                 if evaluation.physical_feasibility_deficit.shape[1] > 0:

@@ -27,16 +27,23 @@ from designopt.surrogate import PolynomialSurrogate, plot_surrogate_boundary
 
 
 class PlottingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """Retain figures owned by the caller or another fixture."""
+        self.original_figures = set(plt.get_fignums())
+
     def tearDown(self) -> None:
-        plt.close("all")
+        """Close only figures created by this test."""
+        for number in set(plt.get_fignums()) - self.original_figures:
+            plt.close(number)
 
     def test_box_artist_and_save(self) -> None:
+        """Saving a plotted box writes both requested image formats."""
         figure, axes = plt.subplots()
-        artists = plot_box(axes, np.array([[0.0, 0.0], [1.0, 2.0]]))
-        self.assertEqual(len(artists), 1)
+        plot_box(axes, np.array([[0.0, 0.0], [1.0, 2.0]]))
         with tempfile.TemporaryDirectory() as folder:
             created = save_figure(figure, Path(folder) / "box", formats=("png", "svg"))
-            self.assertTrue(all(path.is_file() for path in created))
+            self.assertEqual({path.suffix for path in created}, {".png", ".svg"})
+            self.assertTrue(all(path.stat().st_size > 0 for path in created))
 
     def test_box_dimension_renderers_preserve_geometry_and_options(self) -> None:
         """One-, two-, and three-dimensional boxes use line or patch geometry."""

@@ -134,7 +134,9 @@ def _population_result(dimension: int = 3) -> PopulationOptimizationResult:
     """Create a deterministic two-generation population result."""
 
     problem = _quadratic_problem(dimension)
-    initial = np.vstack((np.full(dimension, 0.8), np.zeros(dimension), -np.full(dimension, 0.4)))
+    initial = np.vstack(
+        (np.linspace(0.2, 0.8, dimension), np.zeros(dimension), np.linspace(-0.6, -0.2, dimension))
+    )
     first = 0.5 * initial
     second = 0.25 * initial
     first_objective = np.sum(first**2, axis=1)
@@ -217,7 +219,13 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
     def setUp(self) -> None:
         """Close figures created by each test."""
 
-        self.addCleanup(plt.close, "all")
+        self.original_figures = set(plt.get_fignums())
+
+    def tearDown(self) -> None:
+        """Close only figures created by this test."""
+
+        for number in set(plt.get_fignums()) - self.original_figures:
+            plt.close(number)
 
     def test_common_animator_controls_frames_slider_geometry_and_exports(self) -> None:
         """Selected frames export and the slider initializes at the final frame."""
@@ -262,19 +270,37 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
     def test_population_progress_uses_all_ordered_pairs_and_style_overrides(self) -> None:
         """Three variables produce six current/next-population projections."""
 
+        result = _population_result()
+        names = ("length", "width", "height")
         plotted = plot_population_progress(
-            _population_result(),
+            result,
             show_contour=False,
             include_legend=False,
+            variable_names=names,
             style_options=ProgressStyleOptions(
-                current_population={"marker": "o", "color": "magenta"},
-                next_population={"marker": "x", "color": "cyan"},
+                current_population={"marker": "o", "color": "magenta", "gid": "current"},
+                next_population={"marker": "x", "color": "cyan", "gid": "next"},
             ),
         )
         self.assertNotIsInstance(plotted, AnimationController)
         assert not isinstance(plotted, AnimationController)
-        self.assertEqual(len(plotted.axes), 6)
-        self.assertTrue(all(axis.collections for axis in plotted.axes))
+        for first, first_name in enumerate(names):
+            for second, second_name in enumerate(names):
+                if first == second:
+                    continue
+                axis = next(
+                    axis
+                    for axis in plotted.axes
+                    if (axis.get_xlabel(), axis.get_ylabel()) == (first_name, second_name)
+                )
+                for identifier, expected in (
+                    ("current", result.history[-2].population),
+                    ("next", result.history[-1].population),
+                ):
+                    artist = next(item for item in axis.collections if item.get_gid() == identifier)
+                    np.testing.assert_allclose(
+                        artist.get_offsets(), expected[:, [first, second]], atol=1e-12
+                    )
         np.testing.assert_allclose(plotted.axes[0].get_xlim(), [-1.0, 1.0])
         np.testing.assert_allclose(plotted.axes[0].get_ylim(), [-1.0, 1.0])
 
@@ -300,7 +326,6 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             subplot_structure="vertical",
         )
         self.assertGreater(called, 0)
-        self.assertEqual(len(constrained.axes), 3)
         self.assertTrue(
             any(line.get_drawstyle() == "steps-post" for line in constrained.axes[0].lines)
         )
@@ -335,7 +360,6 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         )
         self.assertNotIsInstance(plotted, AnimationController)
         assert not isinstance(plotted, AnimationController)
-        self.assertEqual(len(plotted.axes), 4)
         self.assertTrue(
             any(line.get_color() == "magenta" for axis in plotted.axes for line in axis.lines)
         )

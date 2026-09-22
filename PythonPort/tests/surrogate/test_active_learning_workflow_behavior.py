@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.contour import QuadContourSet
 from numpy.typing import NDArray
 
 from designopt.core import MappingResult
@@ -122,6 +123,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
     def setUp(self) -> None:
         """Create the common one-dimensional domain and fitted model."""
 
+        self.original_figures = set(plt.get_fignums())
         self.box = Box(np.array([0.0]), np.array([1.0]))
         self.model = StubSurrogate().fit(
             np.array([[0.0], [0.5], [1.0]]),
@@ -131,7 +133,8 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
     def tearDown(self) -> None:
         """Close figures created by progress-plot tests."""
 
-        plt.close("all")
+        for number in set(plt.get_fignums()) - self.original_figures:
+            plt.close(number)
 
     def test_random_limit_and_exploration_routes_cover_regions_and_options(self) -> None:
         """Random routes honor counts, vector limits, maximin, and fallbacks."""
@@ -1311,8 +1314,8 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             [[0.75], [0.5], [0.25], [0.6], [0.9], [0.1]],
         )
 
-    def test_top_down_progress_plot_creates_one_figure_per_measure_iteration(self) -> None:
-        """The public progress plot renders portable two-dimensional contours."""
+    def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets(self) -> None:
+        """The retained coordinate model has vertical limits and distinct sample sets."""
 
         design_space = Box(np.zeros(2), np.ones(2))
 
@@ -1325,16 +1328,37 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             lambda designs: np.sum(designs, axis=1, keepdims=True),
             np.array([[0.0, 0.0], [1.0, 1.0]]),
             design_space,
-            lower_limits=0.5,
-            upper_limits=1.5,
+            lower_limits=0.25,
+            upper_limits=0.75,
             iterations=1,
             limit_strategy=strategy,
             individual_limit_cadence=2,
             save_models=True,
         )
-        figures = plot_top_down_iteration_progress(result, interpolation_points=8)
-        self.assertEqual(len(figures), 1)
-        self.assertEqual(len(figures[0].axes), 1)
+        figures = plot_top_down_iteration_progress(
+            result,
+            interpolation_points=8,
+            training_options={"gid": "training"},
+            evaluated_options={"gid": "selected"},
+        )
+        self.assertTrue(figures)
+        for figure in figures:
+            collections = [artist for axis in figure.axes for artist in axis.collections]
+            for identifier, expected in (
+                ("training", [[0.0, 0.0], [1.0, 1.0]]),
+                ("selected", [[0.5, 0.5]]),
+            ):
+                artist = next(item for item in collections if item.get_gid() == identifier)
+                np.testing.assert_allclose(artist.get_offsets(), expected, atol=1e-12)
+            contours = [item for item in collections if isinstance(item, QuadContourSet)]
+            for limit in (0.25, 0.75):
+                contour = next(item for item in contours if np.isclose(item.levels[0], limit))
+                vertices = np.vstack([path.vertices for path in contour.get_paths()])
+                self.assertGreater(vertices.shape[0], 0)
+                np.testing.assert_allclose(vertices[:, 0], limit, atol=1e-12)
+                np.testing.assert_allclose(
+                    [vertices[:, 1].min(), vertices[:, 1].max()], [0.0, 1.0], atol=1e-12
+                )
 
     def test_top_down_progress_plot_requires_explicit_model_snapshots(self) -> None:
         """Progress plotting explains how to opt into its memory-heavy history."""

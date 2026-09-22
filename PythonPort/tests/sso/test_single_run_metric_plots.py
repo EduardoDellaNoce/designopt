@@ -231,14 +231,22 @@ class BoxMetricFigureSetTest(unittest.TestCase):
 
         figures = plot_box_metrics(_box_metrics())
         axis = figures[0].axes[0]
-        labels = [line.get_label() for line in axis.get_lines()]
-        self.assertIn("before trimming operation", labels)
-        self.assertIn("after trimming operation", labels)
-        self.assertTrue(
-            any(
-                np.ptp(np.asarray(line.get_xdata(), dtype=float)) == 0.0
-                for line in axis.get_lines()
+        plotted = [
+            (np.asarray(line.get_xdata(), dtype=float), np.asarray(line.get_ydata(), dtype=float))
+            for line in axis.get_lines()
+        ]
+        for expected in ([1.2, 1.7], [1.0, 1.6]):
+            self.assertTrue(
+                any(
+                    x.shape == (2,)
+                    and y.shape == (2,)
+                    and np.allclose(x, [1.0, 2.0], atol=1e-12)
+                    and np.allclose(y, expected, atol=1e-12)
+                    for x, y in plotted
+                )
             )
+        self.assertTrue(
+            any(x.shape == (2,) and np.allclose(x, [1.0, 1.0], atol=1e-12) for x, _ in plotted)
         )
 
 

@@ -33,6 +33,7 @@ def _run_fresh(code: str) -> None:
         check=False,
         capture_output=True,
         text=True,
+        timeout=60,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
 

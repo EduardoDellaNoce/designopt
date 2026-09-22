@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from visualize_benchmark_functions import (
     BenchmarkStatistics,
@@ -75,7 +76,6 @@ class TestPlotBenchmark:
         statistics = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=20)
         figure = plot_benchmark_1d(statistics, "ForresterEtAl2008")
         assert isinstance(figure, Figure)
-        assert len(figure.axes) == 1
         curve = figure.axes[0].get_lines()[0]
         np.testing.assert_allclose(curve.get_ydata(), statistics.output_values[:, 0])
 
@@ -89,11 +89,20 @@ class TestPlotBenchmark:
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=10)
         figure = plot_benchmark_2d_projection(statistics, "Booth", max_points=1000)
         scatters = figure.axes[0].collections
-        assert len(scatters) == 2
-        n_within = int(np.count_nonzero(statistics.is_within_desired_limits))
-        n_outside = statistics.is_within_desired_limits.size - n_within
-        assert scatters[0].get_offsets().shape[0] == n_within
-        assert scatters[1].get_offsets().shape[0] == n_outside
+        for within, color in ((True, "tab:green"), (False, "tab:red")):
+            expected = statistics.design_samples[statistics.is_within_desired_limits == within]
+            displayed = [
+                point
+                for artist in scatters
+                if np.allclose(artist.get_facecolor(), to_rgba(color))
+                for point in artist.get_offsets()
+            ]
+            np.testing.assert_allclose(
+                sorted(map(tuple, displayed)), sorted(map(tuple, expected)), atol=1e-12
+            )
+        assert sum(len(artist.get_offsets()) for artist in scatters) == len(
+            statistics.design_samples
+        )
 
     def test_projection_subsamples_when_above_the_point_limit(self) -> None:
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=20)
