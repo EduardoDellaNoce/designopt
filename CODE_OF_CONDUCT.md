@@ -3,7 +3,7 @@
 ## Our commitment
 
 Contributors, maintainers, and users are expected to make participation in the
-LPL Optimization Toolbox community respectful, professional, and free from
+DesignOpt community respectful, professional, and free from
 harassment regardless of experience, background, identity, or affiliation.
 
 ## Expected behavior
@@ -20,10 +20,9 @@ spaces or when representing the project publicly.
 
 ## Reporting and enforcement
 
-Report conduct concerns through a **confidential** GitLab issue using the
-[new issue form](https://github.com/EduardoDellaNoce/designopt/issues/new),
-or ask the hosting organization for a private maintainer contact if that option
-is unavailable. Do not expose personal or sensitive information publicly.
+Report conduct concerns through this fork's confidential issue channel, or ask
+the hosting organization for a private maintainer contact if that option is
+unavailable. Do not expose personal or sensitive information publicly.
 
 Maintainers will review reports impartially, protect reporter privacy as far as
 possible, and may edit or remove contributions, issue a warning, temporarily
