@@ -9,8 +9,6 @@ version: "0.1.0.dev0"
 license:
   - MIT
   - Apache-2.0
-repository-code: "https://github.com/EduardoDellaNoce/designopt"
-url: "https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort"
 keywords:
   - solution-space optimization
   - engineering design

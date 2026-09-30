@@ -6,13 +6,13 @@ physical systems, with a separate tutorial path for learning the API.
 
 | Collection | What it is for | First example |
 | --- | --- | --- |
-| [Tutorials](https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/examples/tutorials/README.md) | Guided lessons: mappings, solution spaces, surrogates, multifidelity, compensation, point optimization, batch analysis, requirement spaces, and component spaces. | Tutorial 01: predict outputs from design choices. |
-| [Simple examples](https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/examples/simple_examples/README.md) | Abstract problems: spheres, ellipses, analytical minima, synthetic data, component-sharing intervals, and benchmark studies. | Find a box of acceptable points inside a sphere. |
-| [Application examples](https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/examples/application_examples/README.md) | Physical problems: trusses, bead descent, car crashes, and drones. | Compute displacement and stress in a loaded truss. |
+| [Tutorials](../examples/tutorials/README.md) | Guided lessons: mappings, solution spaces, surrogates, multifidelity, compensation, point optimization, batch analysis, requirement spaces, and component spaces. | Tutorial 01: predict outputs from design choices. |
+| [Simple examples](../examples/simple_examples/README.md) | Abstract problems: spheres, ellipses, analytical minima, synthetic data, component-sharing intervals, and benchmark studies. | Find a box of acceptable points inside a sphere. |
+| [Application examples](../examples/application_examples/README.md) | Physical problems: trusses, bead descent, car crashes, and drones. | Compute displacement and stress in a loaded truss. |
 
 Start with tutorials 01–02 if you are new to the toolbox. The distinction
 between simple and application examples is the problem's physical meaning,
-not its difficulty. See the [example navigation guide](https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/examples/README.md)
+not its difficulty. See the [example navigation guide](../examples/README.md)
 for setup, expected output, imports, and a suggested reading path.
 
 From `PythonPort`, after installing the workspace environment:

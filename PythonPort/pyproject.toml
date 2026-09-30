@@ -20,14 +20,6 @@ dependencies = [
     "designopt-xray>=0.1.0.dev0,<0.2",
 ]
 
-[project.urls]
-Homepage = "https://github.com/EduardoDellaNoce/designopt"
-Repository = "https://github.com/EduardoDellaNoce/designopt.git"
-Documentation = "https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort/docs"
-Changelog = "https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/CHANGELOG.md"
-Issues = "https://github.com/EduardoDellaNoce/designopt/issues"
-Security = "https://github.com/EduardoDellaNoce/designopt/issues"
-
 [project.optional-dependencies]
 io = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1"]
 colors = ["cmocean>=4,<5"]

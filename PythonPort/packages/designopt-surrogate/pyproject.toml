@@ -19,14 +19,6 @@ dependencies = [
     "scikit-learn>=1.4,<2",
 ]
 
-[project.urls]
-Homepage = "https://github.com/EduardoDellaNoce/designopt"
-Repository = "https://github.com/EduardoDellaNoce/designopt.git"
-Documentation = "https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort/docs"
-Changelog = "https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/packages/designopt-surrogate/CHANGELOG.md"
-Issues = "https://github.com/EduardoDellaNoce/designopt/issues"
-Security = "https://github.com/EduardoDellaNoce/designopt/issues"
-
 [tool.hatch.build.targets.wheel]
 packages = ["src/designopt"]
 

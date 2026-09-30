@@ -35,11 +35,3 @@ include = [
     "/pyproject.toml",
 ]
 exclude = ["**/.mpl-cache", "**/__pycache__", "**/*.pyc"]
-
-[project.urls]
-Homepage = "https://github.com/EduardoDellaNoce/designopt"
-Repository = "https://github.com/EduardoDellaNoce/designopt.git"
-Documentation = "https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort/docs"
-Changelog = "https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/apps/designopt-xray/CHANGELOG.md"
-Issues = "https://github.com/EduardoDellaNoce/designopt/issues"
-Security = "https://github.com/EduardoDellaNoce/designopt/issues"

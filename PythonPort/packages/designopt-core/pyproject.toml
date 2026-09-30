@@ -17,14 +17,6 @@ dependencies = [
     "matplotlib>=3.8,<4",
 ]
 
-[project.urls]
-Homepage = "https://github.com/EduardoDellaNoce/designopt"
-Repository = "https://github.com/EduardoDellaNoce/designopt.git"
-Documentation = "https://github.com/EduardoDellaNoce/designopt/tree/main/PythonPort/docs"
-Changelog = "https://github.com/EduardoDellaNoce/designopt/blob/main/PythonPort/packages/designopt-core/CHANGELOG.md"
-Issues = "https://github.com/EduardoDellaNoce/designopt/issues"
-Security = "https://github.com/EduardoDellaNoce/designopt/issues"
-
 [project.optional-dependencies]
 io = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1"]
 colors = ["cmocean>=4,<5"]
