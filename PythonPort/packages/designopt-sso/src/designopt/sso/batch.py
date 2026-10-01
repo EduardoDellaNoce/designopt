@@ -475,7 +475,12 @@ _OPTION_NAME_ALIASES = {
     "minimum_growth_adaptation_factor": "minimum_growth_factor",
     "maximum_growth_adaptation_factor": "maximum_growth_factor",
     "target_accepted_ratio_exploration": "target_accepted_fraction",
-    "tolerance_measure_change_exploration": "exploration_measure_tolerance",
+    "tolerance_geometry_change_exploration": "exploration_geometry_tolerance",
+    "tolerance_purity_exploration": "exploration_purity",
+    "max_function_evaluations_exploration": "maximum_exploration_evaluations",
+    "max_function_evaluations_consolidation": "maximum_consolidation_evaluations",
+    "maximum_trimming_passes": "maximum_trimming_passes",
+    "maximum_shape_samples": "maximum_shape_samples",
     "tolerance_purity_consolidation": "consolidation_purity",
     "max_iter": "maximum_iterations",
     "max_function_evaluations": "maximum_function_evaluations",
@@ -1048,14 +1053,18 @@ def batch_sso_stochastic_analysis(
     metrics: list[SsoMetrics] = []
     optimization_results: list[SsoResult] = []
     processed = _validate_batch_cases(processed)
-    prepared_options = tuple(
-        (
-            _build_options(BoxSsoOptions, fixed, case.options)
-            if component_layout is None
-            else _build_options(ComponentSsoOptions, fixed, case.options)
-        )
-        for case in processed
-    )
+    prepared_options = []
+    for case in processed:
+        try:
+            prepared = (
+                _build_options(BoxSsoOptions, fixed, case.options)
+                if component_layout is None
+                else _build_options(ComponentSsoOptions, fixed, case.options)
+            )
+        except (TypeError, ValueError) as error:
+            error.add_note(f"batch case ID: {case.id}")
+            raise
+        prepared_options.append(prepared)
     baseline = np.random.default_rng(seed)
     for case, prepared in zip(processed, prepared_options, strict=True):
         current_evaluator = (

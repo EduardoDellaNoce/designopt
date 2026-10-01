@@ -34,9 +34,7 @@ from .box import postprocess_box
 from .component import postprocess_components
 from .evaluation import (
     DesignEvaluator,
-    MappingEvaluationOutput,
     MappingEvaluator,
-    evaluate,
     label_evaluation,
 )
 from .models import (
@@ -414,6 +412,7 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     evaluator_output: object | None = None
     performance_active: np.ndarray | None = None
     physical_feasibility_active: np.ndarray | None = None
+    samples_are_projected: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,6 +440,10 @@ def evaluate_selective_projection(
     desired_pairs: tuple[tuple[int, int], ...] | None = None,
     number_samples: int = 3_000,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
+    maximum_evaluation_batch_size: int = 10_000,
+    maximum_total_samples: int = 2_000_000,
+    maximum_evidence_bytes: int = 512 * 1024 * 1024,
+    retain_full_evidence: bool = True,
     rng: np.random.Generator | None = None,
     sampling_method: Callable[..., object] | None = None,
     sampling_options: Mapping[str, object] | None = None,
@@ -492,12 +495,33 @@ def evaluate_selective_projection(
     physical_feasibility_upper_limit : float | FloatArray
         Upper limit, scalar or broadcast-compatible array.
 
+    maximum_evaluation_batch_size : int
+        Hard rows per evaluator call; callback channels must be row-wise.
+    maximum_total_samples : int
+        Hard total across selected pairs, checked before sampling.
+    maximum_evidence_bytes : int
+        Conservative owned sample/channel allocation cap, excluding callback internals.
+    retain_full_evidence : bool
+        False keeps only projected coordinates, labels and violation diagnostics;
+        raw channels and unrelated coordinates are explicitly unavailable.
+
     Returns
     -------
     tuple[ProjectionEvaluation, ...]
         Evaluated projection samples and row-aligned diagnostics.
     """
 
+    from ._xray_evaluator import evaluate_projection_batches
+
+    for name, value in (
+        ("maximum_evaluation_batch_size", maximum_evaluation_batch_size),
+        ("maximum_total_samples", maximum_total_samples),
+        ("maximum_evidence_bytes", maximum_evidence_bytes),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if not isinstance(retain_full_evidence, bool):
+        raise TypeError("retain_full_evidence must be bool")
     generator = np.random.default_rng() if rng is None else rng
     if (
         solution_box.dimension != design_space.dimension
@@ -505,17 +529,27 @@ def evaluate_selective_projection(
         or np.any(solution_box.upper > design_space.upper)
     ):
         raise ValueError("solution_box must be contained within design_space")
-    pairs = (
-        tuple(combinations(range(design_space.dimension), 2))
-        if desired_pairs is None
-        else desired_pairs
-    )
     if (
         isinstance(number_samples, bool)
         or not isinstance(number_samples, int)
         or number_samples < 1
     ):
         raise ValueError("number_samples must be a positive integer")
+    automatic_count = design_space.dimension * (design_space.dimension - 1) // 2
+    pair_count = automatic_count if desired_pairs is None else len(desired_pairs)
+    if number_samples * pair_count > maximum_total_samples:
+        raise ValueError("projection work exceeds maximum_total_samples")
+    retained_width = design_space.dimension if retain_full_evidence else 2
+    base_bytes = number_samples * (
+        8 * design_space.dimension + pair_count * (8 * retained_width + 32)
+    )
+    if base_bytes > maximum_evidence_bytes:
+        raise ValueError("projection allocation exceeds maximum_evidence_bytes")
+    pairs = (
+        tuple(combinations(range(design_space.dimension), 2))
+        if desired_pairs is None
+        else desired_pairs
+    )
     if marker_colors_criterion not in {"worst", "random"}:
         raise ValueError("marker_colors_criterion must be 'worst' or 'random'")
     for pair in pairs:
@@ -560,16 +594,81 @@ def evaluate_selective_projection(
             raise ValueError("sampling_method must return the requested finite sample-major array")
         if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
             raise ValueError("sampling_method samples must lie within projection bounds")
-        evaluation = evaluate(effective_evaluator, samples)
+        evaluation = evaluate_projection_batches(
+            effective_evaluator, samples, batch_size=maximum_evaluation_batch_size
+        )
+        raw_channels = {
+            name: (
+                evaluation.metadata.get(name)
+                if isinstance(evaluation.metadata, Mapping)
+                else getattr(evaluation.metadata, name, None)
+            )
+            for name in (
+                "performance_measure",
+                "physical_feasibility_measure",
+                "raw_performance_deficit",
+                "raw_physical_feasibility_deficit",
+                "performance_normalization_factor",
+                "physical_feasibility_normalization_factor",
+                "performance_prediction_range_valid",
+                "physical_prediction_range_valid",
+            )
+        }
+        owned_bytes = (
+            evaluation.performance_deficit.nbytes + evaluation.physical_feasibility_deficit.nbytes
+        )
+        if isinstance(evaluation.metadata, Mapping):
+            owned_bytes += sum(
+                value.nbytes
+                for value in evaluation.metadata.values()
+                if isinstance(value, np.ndarray)
+            )
+        else:
+            owned_bytes += sum(
+                value.nbytes for value in raw_channels.values() if isinstance(value, np.ndarray)
+            )
+        if (
+            base_bytes + owned_bytes * (pair_count if retain_full_evidence else 1)
+            > maximum_evidence_bytes
+        ):
+            raise ValueError("projection evidence exceeds maximum_evidence_bytes")
         performance = np.asarray(evaluation.performance_deficit, dtype=np.float64)
         physical = np.asarray(evaluation.physical_feasibility_deficit, dtype=np.float64)
+        projection_performance_active = performance_active
+        raw_performance = raw_channels["raw_performance_deficit"]
+        if performance_active is not None and raw_performance is not None:
+            raw_width = np.asarray(raw_performance).shape[1]
+            if (
+                np.asarray(performance_active).size == raw_width
+                and raw_width < performance.shape[1]
+            ):
+                checked_mask = _active_requirement_mask(
+                    performance_active, raw_width, "performance_active"
+                )
+                projection_performance_active = np.r_[
+                    checked_mask, np.ones(performance.shape[1] - raw_width, dtype=bool)
+                ]
+        projection_physical_active = physical_feasibility_active
+        raw_physical = raw_channels["raw_physical_feasibility_deficit"]
+        if physical_feasibility_active is not None and raw_physical is not None:
+            raw_width = np.asarray(raw_physical).shape[1]
+            if (
+                np.asarray(physical_feasibility_active).size == raw_width
+                and raw_width < physical.shape[1]
+            ):
+                checked_mask = _active_requirement_mask(
+                    physical_feasibility_active, raw_width, "physical_feasibility_active"
+                )
+                projection_physical_active = np.r_[
+                    checked_mask, np.ones(physical.shape[1] - raw_width, dtype=bool)
+                ]
         performance_mask = _active_requirement_mask(
-            performance_active,
+            projection_performance_active,
             performance.shape[1],
             "performance_active",
         )
         physical_mask = _active_requirement_mask(
-            physical_feasibility_active,
+            projection_physical_active,
             physical.shape[1],
             "physical_feasibility_active",
         )
@@ -596,28 +695,21 @@ def evaluate_selective_projection(
         output.append(
             ProjectionEvaluation(
                 pair,
-                samples,
+                samples if retain_full_evidence else samples[:, pair],
                 labels.score,
                 is_good,
                 is_feasible,
                 requirement_violated,
                 design_space,
                 solution_box,
-                (
-                    evaluation.metadata.performance_measure
-                    if isinstance(evaluation.metadata, MappingEvaluationOutput)
-                    else None
-                ),
-                (
-                    evaluation.metadata.physical_feasibility_measure
-                    if isinstance(evaluation.metadata, MappingEvaluationOutput)
-                    else None
-                ),
-                performance,
-                physical,
-                evaluation.metadata,
+                (raw_channels["performance_measure"] if retain_full_evidence else None),
+                (raw_channels["physical_feasibility_measure"] if retain_full_evidence else None),
+                performance if retain_full_evidence else None,
+                physical if retain_full_evidence else None,
+                evaluation.metadata if retain_full_evidence else None,
                 performance_mask,
                 physical_mask,
+                not retain_full_evidence,
             )
         )
     return tuple(output)
@@ -686,6 +778,7 @@ def plot_projection(
     """
 
     x, y = projection.dimensions
+    sample_x, sample_y = (0, 1) if projection.samples_are_projected else (x, y)
     infeasible = ~projection.is_feasible
     good = projection.is_good & projection.is_feasible
     artists: list[PathCollection] = []
@@ -693,8 +786,8 @@ def plot_projection(
     infeasible_style.update({} if infeasible_options is None else infeasible_options)
     artists.append(
         cast(Any, axes).scatter(
-            projection.samples[infeasible, x],
-            projection.samples[infeasible, y],
+            projection.samples[infeasible, sample_x],
+            projection.samples[infeasible, sample_y],
             **infeasible_style,
         )
     )
@@ -716,8 +809,8 @@ def plot_projection(
         }
         artists.append(
             cast(Any, axes).scatter(
-                projection.samples[mask, x],
-                projection.samples[mask, y],
+                projection.samples[mask, sample_x],
+                projection.samples[mask, sample_y],
                 **style,
             )
         )
@@ -725,8 +818,8 @@ def plot_projection(
     good_style.update({} if good_options is None else good_options)
     artists.append(
         cast(Any, axes).scatter(
-            projection.samples[good, x],
-            projection.samples[good, y],
+            projection.samples[good, sample_x],
+            projection.samples[good, sample_y],
             **good_style,
         )
     )
@@ -764,6 +857,10 @@ def plot_selective_projection(
     *,
     desired_pairs: tuple[tuple[int, int], ...] | None = None,
     number_samples: int = 3_000,
+    maximum_evaluation_batch_size: int = 10_000,
+    maximum_total_samples: int = 2_000_000,
+    maximum_evidence_bytes: int = 512 * 1024**2,
+    retain_full_evidence: bool = True,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     rng: np.random.Generator | None = None,
     sampling_method: Callable[..., object] | None = None,
@@ -803,6 +900,15 @@ def plot_selective_projection(
     number_samples : int
         Positive number of full-dimensional designs generated independently
         for each selected variable pair.
+    maximum_evaluation_batch_size : int
+        Maximum sample rows passed to a row-wise evaluator per call.
+    maximum_total_samples : int
+        Total sample-work cap across all requested pairs.
+    maximum_evidence_bytes : int
+        Bound on owned numeric sample and evaluation evidence.
+    retain_full_evidence : bool
+        False retains only projected coordinates, labels and scores; raw
+        arrays, deficits and callback metadata are explicitly unavailable.
     requirement_space : RequirementSpace
         Policy used to combine performance and feasibility labels.
     rng : np.random.Generator | None
@@ -905,116 +1011,131 @@ def plot_selective_projection(
         if rows * grid_columns < pair_count:
             raise ValueError("plot_grid does not have room for every projection")
 
-    remove_unused_axes = axes is None
-    if axes is not None:
-        if isinstance(axes, Axes):
-            axes_flat = (axes,)
+    owns_figure = figure is None and axes is None
+    target_figure = None
+    try:
+        remove_unused_axes = axes is None
+        if axes is not None:
+            if isinstance(axes, Axes):
+                axes_flat = (axes,)
+            else:
+                axes_flat = tuple(np.asarray(axes, dtype=object).reshape(-1))
+            if len(axes_flat) < pair_count or not all(isinstance(item, Axes) for item in axes_flat):
+                raise ValueError("axes must provide one Matplotlib Axes per projection")
+            target_figure = cast(Figure, axes_flat[0].figure)
+            if any(item.figure is not target_figure for item in axes_flat):
+                raise ValueError("all supplied axes must belong to the same figure")
         else:
-            axes_flat = tuple(np.asarray(axes, dtype=object).reshape(-1))
-        if len(axes_flat) < pair_count or not all(isinstance(item, Axes) for item in axes_flat):
-            raise ValueError("axes must provide one Matplotlib Axes per projection")
-        target_figure = cast(Figure, axes_flat[0].figure)
-        if any(item.figure is not target_figure for item in axes_flat):
-            raise ValueError("all supplied axes must belong to the same figure")
-    else:
-        if figure is None:
-            target_figure, axes_array = plt.subplots(
-                rows,
-                grid_columns,
-                squeeze=False,
-                **({} if figure_options is None else figure_options),
-            )
-        else:
-            target_figure = figure
-            axes_array = np.asarray(
-                target_figure.subplots(rows, grid_columns, squeeze=False),
-                dtype=object,
-            )
-        axes_flat = tuple(axes_array.flat)
-    projection_kwargs = dict({} if projection_options is None else projection_options)
-    shared_axes_labels = projection_kwargs.pop("axes_labels", None)
-    if axes_labels is not None and len(axes_labels) != design_space.dimension:
-        raise ValueError("axes_labels must contain one label per design variable")
-    if shared_axes_labels is not None and len(shared_axes_labels) != 2:
-        raise ValueError("projection axes_labels must contain two labels")
-    projections = evaluate_selective_projection(
-        evaluator,
-        solution_box,
-        design_space,
-        desired_pairs=desired_pairs,
-        number_samples=number_samples,
-        requirement_space=requirement_space,
-        rng=generator,
-        sampling_method=sampling_method,
-        sampling_options=sampling_options,
-        marker_colors_criterion=marker_colors_criterion,
-        performance_active=performance_active,
-        physical_feasibility_active=physical_feasibility_active,
-        performance_measure_lower_limit=performance_measure_lower_limit,
-        performance_measure_upper_limit=performance_measure_upper_limit,
-        physical_feasibility_lower_limit=physical_feasibility_lower_limit,
-        physical_feasibility_upper_limit=physical_feasibility_upper_limit,
-    )
-    for subplot, projection in zip(axes_flat, projections, strict=False):
-        first, second = projection.dimensions
-        if axes_labels is not None:
-            pair_labels: tuple[str, str] | None = (axes_labels[first], axes_labels[second])
-        elif shared_axes_labels is not None:
-            pair_labels = shared_axes_labels
-        else:
-            pair_labels = None
-        plot_projection(
-            subplot,
-            projection,
-            axes_labels=pair_labels,
-            **projection_kwargs,
+            if figure is None:
+                target_figure, axes_array = plt.subplots(
+                    rows,
+                    grid_columns,
+                    squeeze=False,
+                    **({} if figure_options is None else figure_options),
+                )
+            else:
+                target_figure = figure
+                axes_array = np.asarray(
+                    target_figure.subplots(rows, grid_columns, squeeze=False),
+                    dtype=object,
+                )
+            axes_flat = tuple(axes_array.flat)
+        projection_kwargs = dict({} if projection_options is None else projection_options)
+        shared_axes_labels = projection_kwargs.pop("axes_labels", None)
+        if axes_labels is not None and len(axes_labels) != design_space.dimension:
+            raise ValueError("axes_labels must contain one label per design variable")
+        if shared_axes_labels is not None and len(shared_axes_labels) != 2:
+            raise ValueError("projection axes_labels must contain two labels")
+        projections = evaluate_selective_projection(
+            evaluator,
+            solution_box,
+            design_space,
+            desired_pairs=desired_pairs,
+            number_samples=number_samples,
+            maximum_evaluation_batch_size=maximum_evaluation_batch_size,
+            maximum_total_samples=maximum_total_samples,
+            maximum_evidence_bytes=maximum_evidence_bytes,
+            retain_full_evidence=retain_full_evidence,
+            requirement_space=requirement_space,
+            rng=generator,
+            sampling_method=sampling_method,
+            sampling_options=sampling_options,
+            marker_colors_criterion=marker_colors_criterion,
+            performance_active=performance_active,
+            physical_feasibility_active=physical_feasibility_active,
+            performance_measure_lower_limit=performance_measure_lower_limit,
+            performance_measure_upper_limit=performance_measure_upper_limit,
+            physical_feasibility_lower_limit=physical_feasibility_lower_limit,
+            physical_feasibility_upper_limit=physical_feasibility_upper_limit,
         )
-        if pair_labels is None:
-            subplot.set(xlabel=f"x{first}", ylabel=f"x{second}")
-        subplot.set(
-            xlim=(design_space.lower[first], design_space.upper[first]),
-            ylim=(design_space.lower[second], design_space.upper[second]),
+        for subplot, projection in zip(axes_flat, projections, strict=False):
+            first, second = projection.dimensions
+            if axes_labels is not None:
+                pair_labels: tuple[str, str] | None = (axes_labels[first], axes_labels[second])
+            elif shared_axes_labels is not None:
+                pair_labels = shared_axes_labels
+            else:
+                pair_labels = None
+            plot_projection(
+                subplot,
+                projection,
+                axes_labels=pair_labels,
+                **projection_kwargs,
+            )
+            if pair_labels is None:
+                subplot.set(xlabel=f"x{first}", ylabel=f"x{second}")
+            subplot.set(
+                xlim=(design_space.lower[first], design_space.upper[first]),
+                ylim=(design_space.lower[second], design_space.upper[second]),
+            )
+            subplot.grid(visible=True, which="both", alpha=0.25)
+        if remove_unused_axes:
+            for unused_axes in axes_flat[len(projections) :]:
+                unused_axes.remove()
+        _emit_metric_views(
+            (("SelectiveDesignSpaceProjection", target_figure),),
+            save_folder=save_folder,
+            close_after_saving=close_after_saving,
+            save_options=save_options,
+            figure_formatter=figure_formatter,
         )
-        subplot.grid(visible=True, which="both", alpha=0.25)
-    if remove_unused_axes:
-        for unused_axes in axes_flat[len(projections) :]:
-            unused_axes.remove()
-    _emit_metric_views(
-        (("SelectiveDesignSpaceProjection", target_figure),),
-        save_folder=save_folder,
-        close_after_saving=close_after_saving,
-        save_options=save_options,
-        figure_formatter=figure_formatter,
-    )
-    if not return_result:
-        return target_figure, projections
-    evaluation_options: dict[str, object] = {
-        "desired_pairs": desired_pairs,
-        "number_samples": number_samples,
-        "requirement_space": requirement_space,
-        "sampling_method": sampling_method,
-        "sampling_options": {} if sampling_options is None else dict(sampling_options),
-        "marker_colors_criterion": marker_colors_criterion,
-        "performance_active": performance_active,
-        "physical_feasibility_active": physical_feasibility_active,
-        "performance_measure_lower_limit": performance_measure_lower_limit,
-        "performance_measure_upper_limit": performance_measure_upper_limit,
-        "physical_feasibility_lower_limit": physical_feasibility_lower_limit,
-        "physical_feasibility_upper_limit": physical_feasibility_upper_limit,
-    }
-    plot_provenance: dict[str, object] = {
-        "plot_grid": (rows, grid_columns),
-        "axes_labels": axes_labels,
-        "projection_options": {} if projection_options is None else dict(projection_options),
-    }
-    return SelectiveProjectionPlotResult(
-        target_figure,
-        axes_flat[: len(projections)],
-        projections,
-        initial_rng_state,
-        evaluation_options,
-        plot_provenance,
-    )
+        if not return_result:
+            return target_figure, projections
+        evaluation_options: dict[str, object] = {
+            "desired_pairs": desired_pairs,
+            "number_samples": number_samples,
+            "maximum_evaluation_batch_size": maximum_evaluation_batch_size,
+            "maximum_total_samples": maximum_total_samples,
+            "maximum_evidence_bytes": maximum_evidence_bytes,
+            "retain_full_evidence": retain_full_evidence,
+            "requirement_space": requirement_space,
+            "sampling_method": sampling_method,
+            "sampling_options": {} if sampling_options is None else dict(sampling_options),
+            "marker_colors_criterion": marker_colors_criterion,
+            "performance_active": performance_active,
+            "physical_feasibility_active": physical_feasibility_active,
+            "performance_measure_lower_limit": performance_measure_lower_limit,
+            "performance_measure_upper_limit": performance_measure_upper_limit,
+            "physical_feasibility_lower_limit": physical_feasibility_lower_limit,
+            "physical_feasibility_upper_limit": physical_feasibility_upper_limit,
+        }
+        plot_provenance: dict[str, object] = {
+            "plot_grid": (rows, grid_columns),
+            "axes_labels": axes_labels,
+            "projection_options": {} if projection_options is None else dict(projection_options),
+        }
+        return SelectiveProjectionPlotResult(
+            target_figure,
+            axes_flat[: len(projections)],
+            projections,
+            initial_rng_state,
+            evaluation_options,
+            plot_provenance,
+        )
+    except BaseException:
+        if owns_figure and target_figure is not None:
+            plt.close(target_figure)
+        raise
 
 
 def _plot_box_dimension(
@@ -1547,6 +1668,7 @@ def plot_component_evolution(
     plot_legend: bool = True,
     variable_names: Sequence[str] | None = None,
     plot_evaluated_points: bool = True,
+    missing_evidence_policy: Literal["error", "partial"] = "error",
     acceptable_points_color: object = "C2",
     unacceptable_points_color: object = "C3",
     scatter_point_size: float = 40.0,
@@ -1559,7 +1681,7 @@ def plot_component_evolution(
     save_options: Mapping[str, Any] | None = None,
     figure_formatter: Callable[[Figure], object] | None = None,
 ) -> tuple[Figure, ...]:
-    """Plot retained initial, grown, and trimmed component states by iteration.
+    """Plot retained component states and classified samples by iteration.
 
     Parameters
     ----------
@@ -1581,7 +1703,14 @@ def plot_component_evolution(
         Display labels aligned with the corresponding variable names entries.
     plot_evaluated_points : bool
         Scatter retained evaluated samples, split into acceptable and
-        unacceptable classes, when both samples and labels are available.
+        unacceptable classes using grouped labels or the independent retained
+        acceptable mask.
+    missing_evidence_policy : {"error", "partial"}
+        Validate every selected record before creating figures. The default
+        rejects missing requested region or sample evidence. ``"partial"``
+        warns and plots the available evidence. Initial geometry is shown
+        from the previous iteration when there is one; consolidation geometry
+        before trimming is identified without claiming it was grown.
     acceptable_points_color : object
         Matplotlib-compatible color value or aligned color sequence.
     unacceptable_points_color : object
@@ -1619,6 +1748,8 @@ def plot_component_evolution(
         raise ValueError("grid_style must be major, minor, or both")
     if not np.isfinite(scatter_point_size) or scatter_point_size <= 0:
         raise ValueError("scatter_point_size must be finite and positive")
+    if missing_evidence_policy not in {"error", "partial"}:
+        raise ValueError("missing_evidence_policy must be error or partial")
     components = _selected_indices(
         component_indices,
         len(result.component_indices),
@@ -1629,95 +1760,161 @@ def plot_component_evolution(
         len(result.iterations),
         "iteration_indices",
     )
+    missing: list[str] = []
+    for component in components:
+        dimensions = result.component_indices[component]
+        if dimensions.size not in {1, 2, 3}:
+            raise ValueError("component evolution plotting supports one to three dimensions")
+        if variable_names is not None and any(index >= len(variable_names) for index in dimensions):
+            raise ValueError("variable_names must cover the selected component dimensions")
+    for iteration in iterations:
+        record = result.iterations[iteration]
+        region_evidence = [
+            record.candidate_regions_before_trim,
+            record.candidate_regions_after_trim,
+        ]
+        if iteration > 0:
+            region_evidence.append(result.iterations[iteration - 1].candidate_regions_after_trim)
+        if any(regions is None for regions in region_evidence):
+            missing.append(f"iteration {iteration}: candidate regions")
+        for regions in region_evidence:
+            if regions is not None and len(regions) != len(result.component_indices):
+                raise ValueError("candidate regions must align with component_indices")
+        if plot_evaluated_points:
+            samples = record.evaluated_samples
+            acceptable = (
+                record.labels.is_acceptable if record.labels is not None else record.is_acceptable
+            )
+            if samples is None or acceptable is None:
+                missing.append(f"iteration {iteration}: evaluated_samples and is_acceptable")
+            if samples is not None:
+                if samples.ndim != 2 or samples.shape[1] != result.design_space.lower.size:
+                    raise ValueError("evaluated_samples must align with design_space")
+                if acceptable is not None:
+                    mask = np.asarray(acceptable)
+                    if mask.dtype.kind != "b" or mask.shape != (samples.shape[0],):
+                        raise ValueError(
+                            "is_acceptable must be a boolean mask aligned with evaluated_samples"
+                        )
+    if missing and components:
+        message = "missing retained evidence: " + "; ".join(missing)
+        if missing_evidence_policy == "error":
+            raise ValueError(message)
+        import warnings
+
+        warnings.warn(message, UserWarning, stacklevel=2)
     folder = None if save_folder is None else Path(save_folder)
     save_style = {} if save_options is None else dict(save_options)
     point_style = {} if scatter_options is None else dict(scatter_options)
     figures: list[Figure] = []
-    for component in components:
-        dimensions = result.component_indices[component]
-        count = dimensions.size
-        if count not in {1, 2, 3}:
-            raise ValueError("component evolution plotting supports one to three dimensions")
-        labels = (
-            tuple(f"x{index}" for index in dimensions)
-            if variable_names is None
-            else tuple(variable_names[index] for index in dimensions)
-        )
-        for iteration in iterations:
-            record = result.iterations[iteration]
-            subplot = {"projection": "3d"} if count == 3 else {}
-            figure, axes = plt.subplots(subplot_kw=subplot)
-            states: tuple[tuple[str, object | None, Mapping[str, Any] | None], ...] = (
-                (
-                    "initial",
-                    None
-                    if iteration == 0
-                    else result.iterations[iteration - 1].candidate_regions_after_trim,
-                    initial_options,
-                ),
-                ("grown", record.candidate_regions_before_trim, grown_options),
-                ("trimmed", record.candidate_regions_after_trim, trimmed_options),
+    owned_figures: list[Figure] = []
+    try:
+        for component in components:
+            dimensions = result.component_indices[component]
+            count = dimensions.size
+            if count not in {1, 2, 3}:
+                raise ValueError("component evolution plotting supports one to three dimensions")
+            labels = (
+                tuple(f"x{index}" for index in dimensions)
+                if variable_names is None
+                else tuple(variable_names[index] for index in dimensions)
             )
-            for name, regions, supplied in states:
-                if regions is None:
-                    continue
-                style = {} if supplied is None else dict(supplied)
-                style.setdefault("label", name)
-                plot_region(
-                    axes,
-                    cast(CandidateRegion, cast(tuple[object, ...], regions)[component]),
-                    **style,
+            for iteration in iterations:
+                record = result.iterations[iteration]
+                subplot = {"projection": "3d"} if count == 3 else {}
+                figure, axes = plt.subplots(subplot_kw=subplot)
+                owned_figures.append(figure)
+                states: tuple[
+                    tuple[str, tuple[object, ...] | None, Mapping[str, Any] | None], ...
+                ] = (
+                    (
+                        "initial",
+                        None
+                        if iteration == 0
+                        else result.iterations[iteration - 1].candidate_regions_after_trim,
+                        initial_options,
+                    ),
+                    (
+                        "grown" if record.phase is OptimizationPhase.EXPLORATION else "before trim",
+                        record.candidate_regions_before_trim,
+                        grown_options,
+                    ),
+                    ("trimmed", record.candidate_regions_after_trim, trimmed_options),
                 )
-            if (
-                plot_evaluated_points
-                and record.evaluated_samples is not None
-                and record.labels is not None
-            ):
-                samples = record.evaluated_samples[:, dimensions]
-                acceptable = record.labels.is_acceptable
-                for mask, color, name in (
-                    (acceptable, acceptable_points_color, "acceptable"),
-                    (~acceptable, unacceptable_points_color, "unacceptable"),
-                ):
-                    values = samples[mask]
-                    if values.size == 0:
+                for name, regions, supplied in states:
+                    if regions is None:
                         continue
-                    style = {"s": scatter_point_size, "c": color, "label": name, **point_style}
-                    if count == 1:
-                        axes.scatter(values[:, 0], np.zeros(values.shape[0]), **style)
-                    else:
-                        axes.scatter(*values.T, **style)
-            bounds = result.design_space
-            axes.set_xlim(bounds.lower[dimensions[0]], bounds.upper[dimensions[0]])
-            axes.set_xlabel(labels[0])
-            if count >= 2:
-                axes.set_ylim(bounds.lower[dimensions[1]], bounds.upper[dimensions[1]])
-                axes.set_ylabel(labels[1])
-            if count == 3:
-                cast(Any, axes).set_zlim(
-                    bounds.lower[dimensions[2]],
-                    bounds.upper[dimensions[2]],
+                    style = {} if supplied is None else dict(supplied)
+                    style.setdefault("label", name)
+                    plot_region(
+                        axes,
+                        cast(CandidateRegion, regions[component]),
+                        **style,
+                    )
+                acceptable = (
+                    record.labels.is_acceptable
+                    if record.labels is not None
+                    else record.is_acceptable
                 )
-                cast(Any, axes).set_zlabel(labels[2])
-            axes.grid(
-                visible=True,
-                which=cast(Literal["major", "minor", "both"], grid_style),
-                alpha=0.25,
-            )
-            if plot_title:
-                axes.set_title(
-                    f"component {component} - {record.phase.value} - iteration {iteration}"
+                if (
+                    plot_evaluated_points
+                    and record.evaluated_samples is not None
+                    and acceptable is not None
+                ):
+                    samples = record.evaluated_samples[:, dimensions]
+                    acceptable = np.asarray(acceptable)
+                    if acceptable.dtype.kind != "b" or acceptable.shape != (samples.shape[0],):
+                        plt.close(figure)
+                        raise ValueError(
+                            "is_acceptable must be a boolean mask aligned with evaluated_samples"
+                        )
+                    for mask, color, name in (
+                        (acceptable, acceptable_points_color, "acceptable"),
+                        (~acceptable, unacceptable_points_color, "unacceptable"),
+                    ):
+                        values = samples[mask]
+                        if values.size == 0:
+                            continue
+                        style = {"s": scatter_point_size, "c": color, "label": name, **point_style}
+                        if count == 1:
+                            axes.scatter(values[:, 0], np.zeros(values.shape[0]), **style)
+                        else:
+                            axes.scatter(*values.T, **style)
+                bounds = result.design_space
+                axes.set_xlim(bounds.lower[dimensions[0]], bounds.upper[dimensions[0]])
+                axes.set_xlabel(labels[0])
+                if count >= 2:
+                    axes.set_ylim(bounds.lower[dimensions[1]], bounds.upper[dimensions[1]])
+                    axes.set_ylabel(labels[1])
+                if count == 3:
+                    cast(Any, axes).set_zlim(
+                        bounds.lower[dimensions[2]],
+                        bounds.upper[dimensions[2]],
+                    )
+                    cast(Any, axes).set_zlabel(labels[2])
+                axes.grid(
+                    visible=True,
+                    which=cast(Literal["major", "minor", "both"], grid_style),
+                    alpha=0.25,
                 )
-            if plot_legend:
-                axes.legend()
-            if figure_formatter is not None:
-                figure_formatter(figure)
-            _retain_figure(
-                figures,
-                figure,
-                folder,
-                f"Component{component}/Iteration{iteration}",
-                close_after_saving,
-                save_style,
-            )
+                if plot_title:
+                    axes.set_title(
+                        f"component {component} - {record.phase.value} - iteration {iteration}"
+                    )
+                if plot_legend and axes.get_legend_handles_labels()[0]:
+                    axes.legend()
+                if figure_formatter is not None:
+                    figure_formatter(figure)
+                _retain_figure(
+                    figures,
+                    figure,
+                    folder,
+                    f"Component{component}/Iteration{iteration}",
+                    close_after_saving,
+                    save_style,
+                )
+    except BaseException:
+        for owned in owned_figures:
+            plt.close(owned)
+        raise
     return tuple(figures)

@@ -325,6 +325,8 @@ class BatchCompatibilityTests(unittest.TestCase):
                 nonexcluded_inside=2,
                 component_measure=0.5,
                 total_measure=0.5,
+                component_excluded_removed=3,
+                component_viable_inside=2,
             )
         )
         self.assertEqual(ranking, (3.0, 2.0))

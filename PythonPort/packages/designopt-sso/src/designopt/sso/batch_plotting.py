@@ -12,9 +12,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from hashlib import sha256
 from numbers import Real
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import quote
 
 import numpy as np
 from matplotlib.figure import Figure
@@ -59,6 +61,47 @@ def _require_lengths(cases: Sequence[BatchCase], metrics: Sequence[object]) -> N
         raise ValueError("at least one batch case is required")
     if len(cases) != len(metrics):
         raise ValueError("cases and metrics must have equal length")
+    if any(not isinstance(case, BatchCase) for case in cases):
+        raise TypeError("cases must contain BatchCase instances")
+    if len({case.id.casefold() for case in cases}) != len(cases):
+        raise ValueError("cases must have unique IDs")
+
+
+def _export_component(name: str) -> str:
+    """Encode one logical identifier as a portable, distinct filename component."""
+    encoded = quote(name, safe="-_").replace(".", "%2E")
+    if not encoded:
+        encoded = "%45"
+    reserved = {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+    if name.upper() in reserved:
+        encoded = "%52" + encoded
+    if len(encoded) > 180:
+        encoded = "%54" + encoded[:100] + "-" + sha256(name.encode()).hexdigest()
+    return encoded
+
+
+def _preflight_export_paths(cases: Sequence[BatchCase], folder: Path | None) -> None:
+    """Check every encoded export directory against the original trusted root."""
+    if folder is None:
+        return
+    names = tuple(dict.fromkeys(name for case in cases for name in case.options))
+    root = folder.resolve()
+    targets = [root / _export_component(case.id) for case in cases]
+    targets.extend(
+        root / "OptionSensitivity" / _export_component(name) / _export_component(case.id)
+        for name in names
+        for case in cases
+    )
+    for target in targets:
+        if not target.resolve().is_relative_to(root):
+            raise ValueError("batch export destination resolves outside save_folder")
 
 
 def _last(values: np.ndarray, name: str) -> float:
@@ -142,7 +185,8 @@ def _sensitivity_figures(
                     reference.options.get(option_name),
                 )
                 and all(
-                    _same_value(cases[index].options.get(name), reference.options.get(name))
+                    (name in cases[index].options) == (name in reference.options)
+                    and _same_value(cases[index].options.get(name), reference.options.get(name))
                     for name in other_names
                 )
             )
@@ -187,7 +231,7 @@ def _sensitivity_figures(
                         figures,
                         figure,
                         save_folder,
-                        f"OptionSensitivity/{option_name}/{reference.id}/"
+                        f"OptionSensitivity/{_export_component(option_name)}/{_export_component(reference.id)}/"
                         f"Sensitivity{suffix}{metric_name}",
                         close_after_saving,
                         save_options,
@@ -317,7 +361,8 @@ def plot_batch_box_metrics(
     results : Sequence[BoxMetricsInput]
         Optimization results aligned with the supplied batch cases.
     save_folder : str | Path | None
-        Directory in which figures are saved; ``None`` disables saving.
+        Trusted output root; case IDs and option names are encoded as portable
+        components below this root. ``None`` disables saving.
     close_after_saving : bool
         Whether figures are closed after a successful save.
     save_options : PlotOptions | None
@@ -345,6 +390,7 @@ def plot_batch_box_metrics(
     _require_lengths(cases, results)
     metrics = tuple(_box_metrics(item) for item in results)
     folder = None if save_folder is None else Path(save_folder)
+    _preflight_export_paths(cases, folder)
     save_style = {} if save_options is None else save_options
     figures: list[Figure] = []
 
@@ -355,7 +401,7 @@ def plot_batch_box_metrics(
             plot_box_metrics(
                 item,
                 line_options=individual_options,
-                save_folder=None if folder is None else folder / case.id,
+                save_folder=None if folder is None else folder / _export_component(case.id),
                 close_after_saving=close_after_saving,
                 save_options=save_style,
             )
@@ -414,6 +460,7 @@ def plot_batch_component_metrics(
     sensitivity_individual_options: PlotOptions | None = None,
     box_measure_comparison: float | None = None,
     box_result: BoxMetricsInput | None = None,
+    box_measure_stage: str = "last_sampled_before_trim",
 ) -> tuple[Figure, ...]:
     """Plot component batch metrics, optionally normalized against a box run.
 
@@ -424,7 +471,8 @@ def plot_batch_component_metrics(
     results : Sequence[ComponentMetricsInput]
         Optimization results aligned with the supplied batch cases.
     save_folder : str | Path | None
-        Directory in which figures are saved; ``None`` disables saving.
+        Trusted output root; case IDs and option names are encoded as portable
+        components below this root. ``None`` disables saving.
     close_after_saving : bool
         Whether figures are closed after a successful save.
     save_options : PlotOptions | None
@@ -445,7 +493,12 @@ def plot_batch_component_metrics(
     box_measure_comparison : float | None
         Geometric or sampled candidate-space measure in the underlying design units.
     box_result : BoxMetricsInput | None
-        Optional box-run result whose metrics are overlaid for comparison.
+        Optional box-run result whose sampled histories are overlaid.
+    box_measure_stage : str
+        ``"last_sampled_before_trim"`` (default) normalizes by the last sampled
+        box's pre-trim measure; ``"final_returned"`` requires its independently
+        retained final measure. An explicit ``box_measure_comparison`` overrides
+        the selected denominator. Purity remains associated with sampled geometry.
 
     Returns
     -------
@@ -456,18 +509,30 @@ def plot_batch_component_metrics(
     _require_lengths(cases, results)
     metrics = tuple(_component_metrics(item) for item in results)
     box_metrics = None if box_result is None else _box_metrics(box_result)
+    if box_measure_stage not in {"last_sampled_before_trim", "final_returned"}:
+        raise ValueError("box_measure_stage must select sampled or returned geometry")
     if box_measure_comparison is None:
-        normalization = (
-            1.0 if box_metrics is None else _last(box_metrics.measure_before_trim, "box measure")
-        )
+        if box_metrics is None:
+            if box_measure_stage == "final_returned":
+                raise ValueError("final returned box measure is unavailable; supply box_result")
+            normalization = 1.0
+        elif box_measure_stage == "last_sampled_before_trim":
+            normalization = _last(box_metrics.measure_before_trim, "box measure")
+        else:
+            if box_metrics.final_measure is None:
+                raise ValueError(
+                    "final returned box measure is unavailable; supply box_measure_comparison"
+                )
+            normalization = box_metrics.final_measure
         measure_label = "measure" if box_metrics is None else "normalized measure"
     else:
         normalization = float(box_measure_comparison)
         measure_label = "normalized measure"
-    if not np.isfinite(normalization) or normalization == 0:
-        raise ValueError("box_measure_comparison must be finite and nonzero")
+    if not np.isfinite(normalization) or normalization <= 0:
+        raise ValueError("box_measure_comparison must be finite and positive")
 
     folder = None if save_folder is None else Path(save_folder)
+    _preflight_export_paths(cases, folder)
     save_style = {} if save_options is None else save_options
     figures: list[Figure] = []
 
@@ -478,7 +543,7 @@ def plot_batch_component_metrics(
             plot_component_metrics(
                 item,
                 line_options=individual_options,
-                save_folder=None if folder is None else folder / case.id,
+                save_folder=None if folder is None else folder / _export_component(case.id),
                 close_after_saving=close_after_saving,
                 save_options=save_style,
             )
@@ -601,7 +666,8 @@ def plot_sso_comparison_box_component_metrics(
     component_results : Sequence[ComponentMetricsInput]
         Component data in layout order.
     save_folder : str | Path | None
-        Directory in which figures are saved; ``None`` disables saving.
+        Trusted output root; case IDs and option names are encoded as portable
+        components below this root. ``None`` disables saving.
     close_after_saving : bool
         Whether figures are closed after a successful save.
     save_options : PlotOptions | None

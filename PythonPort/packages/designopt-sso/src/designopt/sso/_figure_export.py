@@ -55,6 +55,11 @@ def _retain_figure(
         output = (root / f"{safe_name}.{suffix}").resolve()
         if not output.is_relative_to(root):
             raise ValueError("figure output must remain within save_folder")
+        counter = 1
+        original = output
+        while output.exists():
+            output = original.with_name(f"{original.stem}_{counter}{original.suffix}")
+            counter += 1
         output.parent.mkdir(parents=True, exist_ok=True)
         figure.savefig(output, **remaining)
     if close_after_saving:

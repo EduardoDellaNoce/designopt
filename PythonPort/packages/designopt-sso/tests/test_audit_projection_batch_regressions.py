@@ -187,7 +187,14 @@ def test_component_evolution_exports_into_new_nested_directory(tmp_path: Path) -
         Box([0.25], [0.75]),
         Box([0], [1]),
         ComponentLayout((np.array([0]),), 1),
-        options=ComponentSsoOptions(maximum_iterations=1, number_samples=2),
+        options=ComponentSsoOptions(
+            maximum_iterations=1,
+            number_samples=2,
+            save_evaluated_samples=True,
+            save_is_acceptable=True,
+            save_candidate_regions_before_trim=True,
+            save_candidate_regions_after_trim=True,
+        ),
         rng=np.random.default_rng(1),
     )
     folder = tmp_path / "evolution"
