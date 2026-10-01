@@ -12,7 +12,7 @@ from typing import Any, cast
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection
-from matplotlib.colors import Normalize
+from matplotlib.colors import Normalize, to_rgba_array
 from matplotlib.markers import MarkerStyle
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -248,7 +248,10 @@ def _add_markers(
     elif face_color is None:
         color = collection_options.get("colors", collection_options.get("color"))
         if color is not None:
-            scatter_options["color"] = color
+            colors = to_rgba_array(cast(Any, color))
+            if colors.shape[0]:
+                element_colors = colors[np.arange(segments.shape[0]) % colors.shape[0]]
+                scatter_options["color"] = np.repeat(element_colors, 2, axis=0)[endpoint_indices]
 
     if segments.shape[2] == 2:
         axes.scatter(endpoints[:, 0], endpoints[:, 1], **scatter_options)

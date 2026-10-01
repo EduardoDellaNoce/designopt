@@ -15,14 +15,16 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.linalg import qr
 from scipy.sparse import coo_matrix, csr_matrix
-from scipy.sparse.linalg import MatrixRankWarning, spsolve
+from scipy.sparse.linalg import LinearOperator, onenormest, splu
 
 from designopt.core.arrays import (
     BoolArray,
     FloatArray,
     ImmutableArrayRecord,
     IntArray,
+    as_float_array,
     as_samples,
 )
 
@@ -74,9 +76,9 @@ class TrussModel(ImmutableArrayRecord):
         if prescribed_raw.dtype == np.bool_:
             prescribed = np.where(prescribed_raw, 0.0, np.nan)
         else:
-            prescribed = np.asarray(prescribed_raw, dtype=np.float64)
+            prescribed = as_float_array(prescribed_raw, name="prescribed_displacements")
             if np.any(np.isinf(prescribed)):
-                raise ValueError("prescribed displacements must be finite or NaN for free DOFs")
+                raise ValueError("prescribed_displacements must be finite or NaN for free DOFs")
         object.__setattr__(self, "node_positions", positions)
         object.__setattr__(self, "connectivity", indices)
         object.__setattr__(self, "cross_section_areas", areas)
@@ -100,6 +102,13 @@ class TrussResult(ImmutableArrayRecord):
         Infinitesimal axial strain and tensile-positive stress, satisfying
         ``stress = young_moduli * strain``. Geometric extension at the returned
         displacement is available separately from :func:`truss_strain`.
+    conditioning_estimate : float
+        Estimated one-norm stiffness condition number (one with no free DOFs).
+        Estimates above 1e12 emit a conditioning warning; verified rigid
+        systems remain supported.
+    equilibrium_backward_error : float
+        Maximum dimensionless componentwise error in solved equations and
+        recovered axial-force equilibrium. Accepted responses are at most 1e-8.
     """
 
     displacements: FloatArray
@@ -107,6 +116,8 @@ class TrussResult(ImmutableArrayRecord):
     axial_forces: FloatArray
     strain: FloatArray
     stress: FloatArray
+    conditioning_estimate: float = 1.0
+    equilibrium_backward_error: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,9 +148,16 @@ def prepare_truss_geometry(model: TrussModel) -> TrussGeometry:
     connectivity = model.connectivity
     dimension = positions.shape[1]
     differences = positions[connectivity[:, 1]] - positions[connectivity[:, 0]]
-    lengths = np.linalg.norm(differences, axis=1)
-    position_scale = max(1.0, float(np.max(np.abs(positions))))
-    if np.any(lengths <= np.spacing(position_scale) * max(1, dimension)):
+    lengths = _row_norm(differences)
+    endpoint_scale = np.maximum(
+        np.abs(positions[connectivity[:, 0]]), np.abs(positions[connectivity[:, 1]])
+    )
+    _, endpoint_exponent = np.frexp(endpoint_scale)
+    endpoint_spacing = np.ldexp(
+        np.ones_like(endpoint_scale), np.maximum(endpoint_exponent - 53, -1074)
+    )
+    subtraction_tolerance = endpoint_spacing * (differences != 0.0)
+    if np.any(lengths <= _row_norm(subtraction_tolerance)):
         raise ValueError("every truss element must exceed the numerical length tolerance")
     directions = differences / lengths[:, None]
     dofs = (connectivity[:, :, None] * dimension + np.arange(dimension)).reshape(-1, 2 * dimension)
@@ -178,6 +196,10 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
     This is a small-displacement linear model; it does not solve geometric
     nonlinear equilibrium. ``TrussResult.strain`` is the linear constitutive
     strain (previous releases returned geometric extension in that field).
+    Material-independent compatibility rank detects mechanisms even with no
+    applied load. Geometry unresolved at floating-point precision is rejected
+    separately from stiffness sensitivity. Stiffness equations are diagonally
+    equilibrated; high conditioning alone does not reject a verified result.
     """
 
     positions = model.node_positions
@@ -189,44 +211,96 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
         prepared.connectivity, connectivity
     ):
         raise ValueError("geometry must match model positions and connectivity")
-    stiffness_factors = model.young_moduli * model.cross_section_areas / prepared.lengths
+    stiffness_factors = _positive_product_quotient(
+        model.young_moduli, model.cross_section_areas, prepared.lengths
+    )
     projections = np.concatenate((-prepared.directions, prepared.directions), axis=1)
     values = stiffness_factors[:, None, None] * projections[:, :, None] * projections[:, None, :]
     stiffness = coo_matrix(
         (values.reshape(-1), (prepared.rows, prepared.columns)), shape=(n_dof, n_dof)
+    ).tocsr()
+    if not np.all(np.isfinite(stiffness.data)):
+        raise ValueError("stiffness numeric range is not representable")
+    compatibility = coo_matrix(
+        (
+            projections.reshape(-1),
+            (
+                np.repeat(np.arange(connectivity.shape[0]), 2 * dimension),
+                prepared.element_dofs.reshape(-1),
+            ),
+        ),
+        shape=(connectivity.shape[0], n_dof),
     ).tocsr()
     prescribed = np.asarray(model.prescribed_displacements, dtype=np.float64).reshape(-1)
     fixed = ~np.isnan(prescribed)
     free = ~fixed
     force = model.node_forces.reshape(-1)
     displacement = prescribed.copy()
+    condition_estimate = 1.0
+    backward_error = 0.0
     if np.any(free):
         free_stiffness = csr_matrix(stiffness[free][:, free])
+        _require_rigidity(compatibility[:, free])
         right_hand_side = force[free] - stiffness[free][:, fixed] @ prescribed[fixed]
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", MatrixRankWarning)
-            try:
-                solved = np.asarray(spsolve(free_stiffness, right_hand_side), dtype=np.float64)
-            except (MatrixRankWarning, RuntimeError) as error:
-                raise ValueError(
-                    "free-degree stiffness is singular; check supports and mechanisms"
-                ) from error
+        diagonal = free_stiffness.diagonal()
+        if np.any(diagonal <= 0.0) or np.any(~np.isfinite(right_hand_side)):
+            raise ValueError("stiffness numeric range is not representable")
+        scale = np.sqrt(diagonal)
+        equilibrated = free_stiffness.multiply(1.0 / scale[:, None]).multiply(1.0 / scale)
+        try:
+            factor = splu(equilibrated.tocsc())
+            solved = factor.solve(right_hand_side / scale) / scale
+        except RuntimeError as error:
+            raise ValueError(
+                "free-degree stiffness is singular; check supports and mechanisms"
+            ) from error
         if not np.all(np.isfinite(solved)):
             raise ValueError("free-degree stiffness is singular or produced a nonfinite solution")
-        residual = free_stiffness @ solved - right_hand_side
-        if np.linalg.norm(residual) > 1e-8 * max(1.0, np.linalg.norm(right_hand_side)):
+        backward_error = _backward_error(equilibrated, solved * scale, right_hand_side / scale)
+        if backward_error > 1e-8:
             raise ValueError("stiffness solve did not satisfy equilibrium")
+        inverse = LinearOperator(
+            free_stiffness.shape,
+            matvec=lambda value: factor.solve(value / scale) / scale,
+            rmatvec=lambda value: factor.solve(value / scale, trans="T") / scale,
+            matmat=lambda value: factor.solve(value / scale[:, None]) / scale[:, None],
+        )
+        condition_estimate = float(abs(free_stiffness).sum(axis=0).max() * onenormest(inverse))
+        if condition_estimate > 1e12:
+            warnings.warn(
+                "truss conditioning: verified equilibrium has high stiffness sensitivity",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         displacement[free] = solved
     reaction = np.zeros(n_dof, dtype=np.float64)
     reaction[fixed] = stiffness[fixed] @ displacement - force[fixed]
-    extension = np.einsum("ed,ed->e", projections, displacement[prepared.element_dofs])
+    displacement_matrix = displacement.reshape(n_node, dimension)
+    relative_displacement = (
+        displacement_matrix[connectivity[:, 1]] - displacement_matrix[connectivity[:, 0]]
+    )
+    extension = np.einsum("ed,ed->e", prepared.directions, relative_displacement)
     tensile_force = stiffness_factors * extension
     axial = np.column_stack((-tensile_force, tensile_force))
-    displacement_matrix = displacement.reshape(n_node, dimension)
     stress = truss_stress(axial, model.cross_section_areas)
     strain = stress / model.young_moduli
+    internal = compatibility.T @ tensile_force
+    if np.any(free):
+        denominator = abs(compatibility[:, free]).T @ np.abs(tensile_force) + np.abs(force[free])
+        response_error = _relative_residual(internal[free] - force[free], denominator)
+        backward_error = max(backward_error, response_error)
+        if response_error > 1e-8:
+            raise ValueError("recovered axial forces did not satisfy equilibrium")
+    if any(np.any(~np.isfinite(value)) for value in (reaction, axial, strain, stress)):
+        raise ValueError("truss response numeric range is not representable")
     return TrussResult(
-        displacement_matrix, reaction.reshape(n_node, dimension), axial, strain, stress
+        displacement_matrix,
+        reaction.reshape(n_node, dimension),
+        axial,
+        strain,
+        stress,
+        condition_estimate,
+        backward_error,
     )
 
 
@@ -269,15 +343,82 @@ def truss_strain(
         require_distinct_nodes=False,
     )
     undeformed_vector = positions[indices[:, 1]] - positions[indices[:, 0]]
-    undeformed_length = np.linalg.norm(undeformed_vector, axis=1)
+    undeformed_length = _row_norm(undeformed_vector)
     if np.any(undeformed_length == 0.0):
         raise ValueError("truss elements must have nonzero undeformed length")
     deformed_vector = (
         undeformed_vector + displacements[indices[:, 1]] - displacements[indices[:, 0]]
     )
-    return np.asarray(
-        (np.linalg.norm(deformed_vector, axis=1) - undeformed_length) / undeformed_length,
+    strain = np.asarray(
+        (_row_norm(deformed_vector) - undeformed_length) / undeformed_length,
         dtype=np.float64,
+    )
+    if np.any(~np.isfinite(strain)):
+        raise ValueError("geometric strain numeric range is not representable")
+    return strain
+
+
+def _row_norm(value: FloatArray) -> FloatArray:
+    """Compute Euclidean row lengths without squaring unscaled coordinates."""
+    result = np.hypot.reduce(value, axis=1)
+    if np.any(~np.isfinite(result)):
+        raise ValueError("geometry numeric range is not representable")
+    return np.asarray(result, dtype=np.float64)
+
+
+def _positive_product_quotient(
+    first: FloatArray, second: FloatArray, divisor: FloatArray
+) -> FloatArray:
+    """Evaluate positive ``first * second / divisor`` using binary exponents."""
+    first_mantissa, first_exponent = np.frexp(first)
+    second_mantissa, second_exponent = np.frexp(second)
+    divisor_mantissa, divisor_exponent = np.frexp(divisor)
+    with np.errstate(over="ignore", under="ignore"):
+        result = np.ldexp(
+            first_mantissa * second_mantissa / divisor_mantissa,
+            first_exponent + second_exponent - divisor_exponent,
+        )
+    if np.any(~np.isfinite(result)) or np.any(result <= 0.0):
+        raise ValueError("stiffness numeric range is not representable")
+    return np.asarray(result, dtype=np.float64)
+
+
+def _require_rigidity(compatibility: csr_matrix) -> None:
+    """Reject unsupported motion independently of material and load magnitudes."""
+    number_free = compatibility.shape[1]
+    column_scale = np.sqrt(np.asarray(compatibility.power(2).sum(axis=0)).reshape(-1))
+    if compatibility.shape[0] < number_free or np.any(column_scale == 0.0):
+        raise ValueError("free-degree stiffness is singular; truss has a mechanism")
+    normalized = compatibility.multiply(1.0 / column_scale).tocsr()
+    tolerance = np.finfo(float).eps * max(normalized.shape)
+    if number_free <= 512 and normalized.shape[0] * number_free <= 262_144:
+        _, triangular, _ = qr(normalized.toarray(), mode="economic", pivoting=True)
+        if np.any(np.abs(np.diag(triangular)) <= tolerance):
+            raise ValueError("free-degree stiffness is singular; truss has an unresolved mechanism")
+    else:
+        try:
+            factor = splu((normalized.T @ normalized).tocsc())
+        except RuntimeError as error:
+            raise ValueError("free-degree stiffness is singular; truss has a mechanism") from error
+        if np.any(np.abs(factor.U.diagonal()) <= tolerance):
+            raise ValueError("free-degree stiffness is singular; truss has an unresolved mechanism")
+
+
+def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
+    """Return maximum dimensionless componentwise residual, including zero rows."""
+    if np.any(~np.isfinite(residual)) or np.any(~np.isfinite(denominator)):
+        return np.inf
+    ratios = np.zeros_like(residual)
+    np.divide(np.abs(residual), denominator, out=ratios, where=denominator != 0.0)
+    ratios[(denominator == 0.0) & (residual != 0.0)] = np.inf
+    return float(np.max(ratios, initial=0.0))
+
+
+def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: FloatArray) -> float:
+    """Measure equilibrium relative to its own force scale, without a unit floor."""
+    return _relative_residual(
+        matrix @ solution - right_hand_side,
+        abs(matrix) @ np.abs(solution) + np.abs(right_hand_side),
     )
 
 
@@ -313,7 +454,7 @@ def truss_stress(element_axial_force: object, cross_section_areas: object) -> Fl
 
 def _element_values(value: object, count: int, name: str) -> FloatArray:
     """Broadcast and validate one positive finite material value per element."""
-    array = np.asarray(value, dtype=np.float64).reshape(-1)
+    array = as_float_array(value, name=name).reshape(-1)
     if array.size == 1:
         array = np.full(count, array[0])
     if array.size != count or np.any(~np.isfinite(array)) or np.any(array <= 0.0):

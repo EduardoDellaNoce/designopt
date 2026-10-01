@@ -181,7 +181,7 @@ def test_workbook_rejects_unpaired_design_and_measure_rows(tmp_path: Path) -> No
     workbook.save(path)
     workbook.close()
     with pytest.raises(ValueError, match="row"):
-        read_workbook_model_data(path)
+        read_workbook_model_data(path, has_header=True)
 
 
 @pytest.mark.parametrize("vectorized", [True, False])
@@ -192,12 +192,21 @@ def test_single_sample_adapter_accepts_vector_outputs(vectorized: bool) -> None:
     )
 
 
-def test_ode_rejects_overflow_and_single_time_invalid_derivative() -> None:
-    """Finite derivatives cannot silently overflow states; a single time validates its callback."""
+def test_ode_rejects_overflow_in_requested_time_evolution() -> None:
+    """Finite derivatives cannot silently overflow an evolving state."""
     with np.errstate(over="ignore"), pytest.raises(ValueError, match="ODE state"):
         integrate_runge_kutta(lambda x, t: [1e308], [0, 2], [0])
-    with pytest.raises(ValueError, match="derivative"):
-        integrate_runge_kutta(lambda x, t: [np.nan], [0], [0])
+
+
+def test_single_time_ode_returns_initial_state_without_derivative_work() -> None:
+    """The selected single-time contract queries the supplied initial state."""
+
+    def unavailable_derivative(x: object, t: object) -> list[float]:
+        """Fail if an initial-state query attempts derivative evaluation."""
+        raise RuntimeError("Derivative is unavailable for this initial-state query")
+
+    result = integrate_runge_kutta(unavailable_derivative, [0], [2, 3])
+    assert_allclose(result.states, [[2, 3]])
 
 
 def test_dimensionless_box_contains_its_unique_empty_design() -> None:

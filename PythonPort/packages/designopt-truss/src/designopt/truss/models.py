@@ -17,9 +17,22 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
+from designopt.core.arrays import (
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+    as_integer_array,
+    as_samples,
+)
 from designopt.core.mapping import MappingResult
-from designopt.truss.analysis import TrussModel, analyze_truss, prepare_truss_geometry
+from designopt.truss.analysis import (
+    TrussModel,
+    _row_norm,
+    _validate_connectivity,
+    analyze_truss,
+    prepare_truss_geometry,
+)
 
 type MaterialEstimator = Callable[[FloatArray], FloatArray]
 type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArray]
@@ -144,10 +157,9 @@ def two_bar_continuous_area_stiffness(
     divisions = samples.shape[1] // 2
     area_1 = samples[:, :divisions]
     area_2 = samples[:, divisions:]
-    modulus_1 = np.full_like(area_1, float(young_moduli[0]))
-    modulus_2 = np.full_like(area_2, float(young_moduli[1]))
-    if np.any(modulus_1 <= 0.0) or np.any(modulus_2 <= 0.0):
-        raise ValueError("young_moduli must be positive")
+    fixed_moduli = _single_element_property(young_moduli, 2, "young_moduli")
+    modulus_1 = np.full_like(area_1, fixed_moduli[0])
+    modulus_2 = np.full_like(area_2, fixed_moduli[1])
     return _parallel_stiffness(
         modulus_1,
         area_1,
@@ -180,8 +192,8 @@ def evaluate_truss_bar_properties(
     Returns
     -------
     TrussBarEvaluation
-        Performance columns are loaded-degree displacement, total mass,
-        absolute stress/yield-strength ratios, and signed compression/buckling
+        Performance columns are scalar load-direction displacement, total mass,
+        absolute stress/yield-strength ratios, and compression/buckling
         ratios. Feasibility starts with ``thickness - radius`` and optionally
         appends material scores.
 
@@ -202,7 +214,6 @@ def evaluate_truss_bar_properties(
     feasibility_columns = number_elements * (2 if material_feasibility_estimator else 1)
     feasibility = np.empty((number_samples, feasibility_columns), dtype=np.float64)
     lengths = _element_lengths(definition)
-    tip_mask = np.asarray(definition.node_forces) != 0.0
     geometry = None
     for index, sample in enumerate(samples):
         properties = sample.reshape(number_elements, 5)
@@ -218,15 +229,18 @@ def evaluate_truss_bar_properties(
         total_mass = float(np.sum(density * area * lengths))
         critical_load = np.pi**2 * modulus * moment / lengths**2
         stress_ratio = np.abs(result.stress) / yield_strength
-        buckling_ratio = result.axial_forces[:, 0] / critical_load
-        tip_displacement = -result.displacements[tip_mask]
+        buckling_ratio = np.maximum(result.axial_forces[:, 0], 0.0) / critical_load
+        tip_displacement = [
+            _load_direction_displacement(result.displacements, definition.node_forces)
+        ]
         performance[index] = np.concatenate(
             (tip_displacement, [total_mass], stress_ratio, buckling_ratio)
         )
         feasibility[index, :number_elements] = thickness - radius
         if material_feasibility_estimator is not None:
-            material_score = np.asarray(
-                material_feasibility_estimator(modulus, density), dtype=np.float64
+            material_score = as_float_array(
+                material_feasibility_estimator(modulus, density),
+                name="material_feasibility_estimator",
             ).reshape(-1)
             if material_score.size != number_elements or np.any(~np.isfinite(material_score)):
                 raise ValueError(
@@ -306,8 +320,8 @@ def evaluate_truss_bar_properties_dependent_material(
     number_elements = _number_elements(definition)
     samples = _positive_samples(designs, block_count=3 * number_elements)
     modulus = samples.reshape(samples.shape[0], number_elements, 3)[:, :, 2]
-    density = np.asarray(density_estimator(modulus), dtype=np.float64)
-    strength = np.asarray(yield_strength_estimator(modulus), dtype=np.float64)
+    density = as_float_array(density_estimator(modulus), name="density_estimator")
+    strength = as_float_array(yield_strength_estimator(modulus), name="yield_strength_estimator")
     return evaluate_truss_bar_properties_fixed_material(
         samples,
         definition,
@@ -347,17 +361,19 @@ def evaluate_movable_node_truss(
     Returns
     -------
     ndarray of shape (n_samples, n_measures)
-        Negative displacements at every nonzero loaded DOF in row-major order
-        (including prescribed DOFs), total mass, absolute stresses,
-        and signed axial-force/buckling-load ratios. Mass is ``-inf`` when
+        One work-conjugate load-direction displacement, total mass, absolute
+        stresses, and nonnegative compression/buckling-load ratios. The first
+        column is ``dot(force, displacement) / norm(force)`` over the complete
+        load case and remains zero for zero load. Tension has zero buckling
+        demand. Mass is ``-inf`` when
         density is absent; every buckling value is ``-inf`` when inertia is absent.
     """
 
-    base = np.asarray(definition.node_positions, dtype=np.float64)
+    base = as_samples(definition.node_positions, name="node_positions", finite=False)
     if base.ndim != 2 or np.any(np.isinf(base)):
         raise ValueError("node_positions must be a matrix using NaN at movable coordinates")
     variable_mask = np.isnan(base)
-    samples = np.asarray(designs, dtype=np.float64)
+    samples = as_samples(designs, name="designs")
     if (
         samples.ndim != 2
         or samples.shape[1] != int(np.sum(variable_mask))
@@ -375,9 +391,8 @@ def evaluate_movable_node_truss(
         if moments_of_inertia is None
         else _single_element_property(moments_of_inertia, number_elements, "moments_of_inertia")
     )
-    tip_mask = np.asarray(definition.node_forces) != 0.0
     output = np.empty(
-        (samples.shape[0], int(np.count_nonzero(tip_mask)) + 1 + 2 * number_elements),
+        (samples.shape[0], 2 + 2 * number_elements),
         dtype=np.float64,
     )
     for index, sample in enumerate(samples):
@@ -397,16 +412,21 @@ def evaluate_movable_node_truss(
         buckling = (
             np.full(number_elements, -np.inf)
             if moments is None
-            else result.axial_forces[:, 0] / (np.pi**2 * moduli * moments / lengths**2)
+            else np.maximum(result.axial_forces[:, 0], 0.0)
+            / (np.pi**2 * moduli * moments / lengths**2)
         )
         output[index] = np.concatenate(
-            (-result.displacements[tip_mask], [total_mass], np.abs(result.stress), buckling)
+            (
+                [_load_direction_displacement(result.displacements, definition.node_forces)],
+                [total_mass],
+                np.abs(result.stress),
+                buckling,
+            )
         )
     if available_measures_only:
-        loaded_count = int(np.count_nonzero(tip_mask))
         keep = np.ones(output.shape[1], dtype=np.bool_)
-        keep[loaded_count] = density is not None
-        keep[loaded_count + 1 + number_elements :] = moments_of_inertia is not None
+        keep[1] = density is not None
+        keep[2 + number_elements :] = moments_of_inertia is not None
         return output[:, keep]
     return output
 
@@ -419,15 +439,12 @@ def truss_performance_names(
 ) -> tuple[str, ...]:
     """Describe ordered application output columns using zero-based indices.
 
-    Loaded DOFs include prescribed coordinates with nonzero applied forces.
+    The first scalar displacement column is present even for zero load.
     Disable mass/buckling names when requesting only available movable-truss
     measures and their corresponding optional properties are absent. Material
     models normalize stress by yield strength; movable models return stress.
     """
-    names = [
-        f"negative_displacement[{node},{axis}]"
-        for node, axis in np.argwhere(np.asarray(definition.node_forces) != 0.0)
-    ]
+    names = ["displacement_in_load_direction"]
     if include_mass:
         names.append("mass")
     names.extend(f"stress[{index}]" for index in range(_number_elements(definition)))
@@ -470,7 +487,11 @@ def _parallel_stiffness(
     """Integrate two spatially varying axial compliances and add stiffnesses."""
     if any(not np.isfinite(length) or length <= 0.0 for length in lengths):
         raise ValueError("lengths must be positive and finite")
-    if isinstance(interpolation_points, bool) or interpolation_points < 2:
+    if (
+        isinstance(interpolation_points, (bool, np.bool_))
+        or not isinstance(interpolation_points, (int, np.integer))
+        or interpolation_points < 2
+    ):
         raise ValueError("interpolation_points must be an integer of at least two")
     result = np.empty(area_1.shape[0], dtype=np.float64)
     for index in range(area_1.shape[0]):
@@ -510,7 +531,7 @@ def _model(
 
 def _number_elements(definition: TrussApplicationDefinition) -> int:
     """Validate two-node connectivity and return its element count."""
-    connectivity = np.asarray(definition.connectivity)
+    connectivity = as_integer_array(definition.connectivity, name="connectivity", ndim=2)
     if connectivity.ndim != 2 or connectivity.shape[1] != 2:
         raise ValueError("definition connectivity must be an n-element-by-2 matrix")
     return int(connectivity.shape[0])
@@ -518,14 +539,26 @@ def _number_elements(definition: TrussApplicationDefinition) -> int:
 
 def _element_lengths(definition: TrussApplicationDefinition) -> FloatArray:
     """Return Euclidean length for every connectivity row."""
-    positions = np.asarray(definition.node_positions, dtype=np.float64)
-    connectivity = np.asarray(definition.connectivity, dtype=np.int64)
-    return np.linalg.norm(positions[connectivity[:, 1]] - positions[connectivity[:, 0]], axis=1)
+    positions = as_samples(definition.node_positions, name="node_positions")
+    connectivity = _validate_connectivity(
+        definition.connectivity, positions.shape[0], require_distinct_nodes=True
+    )
+    return _row_norm(positions[connectivity[:, 1]] - positions[connectivity[:, 0]])
+
+
+def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) -> float:
+    """Return one work-conjugate scalar for the complete load case, zero if unloaded."""
+    loaded = forces != 0.0
+    if not np.any(loaded):
+        return 0.0
+    normalized_force = forces[loaded] / np.max(np.abs(forces[loaded]))
+    normalized_force /= np.hypot.reduce(normalized_force)
+    return float(np.dot(displacements[loaded], normalized_force))
 
 
 def _positive_samples(value: object, *, block_count: int) -> FloatArray:
     """Validate positive finite sample rows divisible into equal blocks."""
-    samples = np.asarray(value, dtype=np.float64)
+    samples = as_samples(value, name="designs")
     if (
         samples.ndim != 2
         or samples.shape[1] == 0
@@ -539,7 +572,7 @@ def _positive_samples(value: object, *, block_count: int) -> FloatArray:
 
 def _single_element_property(value: object, count: int, name: str) -> FloatArray:
     """Expand a positive scalar or validate one positive value per element."""
-    array = np.asarray(value, dtype=np.float64).reshape(-1)
+    array = as_float_array(value, name=name).reshape(-1)
     if array.size == 1:
         array = np.full(count, array[0])
     if array.size != count or np.any(~np.isfinite(array)) or np.any(array <= 0.0):
@@ -549,7 +582,7 @@ def _single_element_property(value: object, count: int, name: str) -> FloatArray
 
 def _element_property(value: object, rows: int, columns: int, name: str) -> FloatArray:
     """Broadcast a positive property to a sample-by-element matrix."""
-    array = np.asarray(value, dtype=np.float64)
+    array = as_float_array(value, name=name)
     if array.size == 1:
         array = np.full((rows, columns), float(array.reshape(-1)[0]))
     elif array.shape == (columns,):
