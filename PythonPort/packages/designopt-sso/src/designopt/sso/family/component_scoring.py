@@ -38,7 +38,11 @@ from designopt.sso.family.component_results import (
     CliqueGroupingResult,
     CommonalityValidationResult,
 )
-from designopt.sso.family.component_search import _evaluate_common_pattern, _result_bounds
+from designopt.sso.family.component_search import (
+    _bind_common_cache,
+    _evaluate_common_pattern,
+    _result_bounds,
+)
 from designopt.sso.family.search_state import CommonDesignResult, SearchCache
 
 
@@ -185,6 +189,7 @@ def exhaustive_score_compatible_groups(
         )
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
+    _bind_common_cache(working_cache, regions, configured_finder, score_function_factory)
     generator = np.random.default_rng() if rng is None else rng
     remaining = set(range(len(regions)))
     groups = np.full(len(regions), -1, dtype=np.int64)
@@ -287,6 +292,7 @@ def worst_incompatible_score_groups(
         )
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
+    _bind_common_cache(working_cache, regions, configured_finder, score_function_factory)
     generator = np.random.default_rng() if rng is None else rng
     remaining = set(range(len(regions)))
     groups = np.full(len(regions), -1, dtype=np.int64)
@@ -404,6 +410,7 @@ def validate_component_commonality(
         )
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
+    _bind_common_cache(working_cache, regions, configured_finder, score_function_factory)
     generator = np.random.default_rng() if rng is None else rng
     dimension = _region_bounds(regions[0])[0].size
     valid_patterns: list[NDArray[np.bool_]] = []

@@ -111,6 +111,7 @@ class CommonDesignOptions(ImmutableArrayRecord):
             """
             return _find_common_design_with_options(regions, self)
 
+        finder.common_design_options = self  # type: ignore[attr-defined]
         return finder
 
 
@@ -396,17 +397,33 @@ def find_common_design(
         else:
             optimized_design = optimization.design.copy()
 
-    if optimized_design.shape != lower.shape or not np.all(np.isfinite(optimized_design)):
-        raise ValueError("score_optimizer must return a finite design with the expected shape")
-    if np.any(optimized_design < lower) or np.any(optimized_design > upper):
-        raise ValueError("score_optimizer design must lie within bounds")
-    optimized_score = objective(optimized_design)
-    if (
+    incumbent_feasible = bool(
         best_design is not None
-        and best_score <= optimized_score
         and best_score <= 0
         and feasibility(best_design)[0]
         and np.all(constraint(best_design) <= 0)
+    )
+    candidate_valid = bool(
+        optimized_design.shape == lower.shape
+        and np.all(np.isfinite(optimized_design))
+        and np.all(optimized_design >= lower)
+        and np.all(optimized_design <= upper)
+    )
+    if not candidate_valid:
+        if incumbent_feasible and best_design is not None:
+            optimized_design = best_design.copy()
+        else:
+            raise ValueError("score_optimizer must return a finite design within bounds")
+    optimized_score = objective(optimized_design)
+    if (
+        incumbent_feasible
+        and best_design is not None
+        and (
+            best_score <= optimized_score
+            or optimized_score > 0
+            or not feasibility(optimized_design)[0]
+            or not np.all(constraint(optimized_design) <= 0)
+        )
     ):
         optimized_design, optimized_score = best_design, best_score
     feasible = bool(

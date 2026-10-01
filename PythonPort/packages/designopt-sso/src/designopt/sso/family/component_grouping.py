@@ -31,7 +31,11 @@ from designopt.sso.family.component_regions import (
     common_bounds,
 )
 from designopt.sso.family.component_results import CliqueGroupingResult
-from designopt.sso.family.component_search import _evaluate_common_pattern, _result_bounds
+from designopt.sso.family.component_search import (
+    _bind_common_cache,
+    _evaluate_common_pattern,
+    _result_bounds,
+)
 from designopt.sso.family.search_state import CommonDesignResult, SearchCache
 
 GroupingSampler = Callable[..., FloatArray]
@@ -259,6 +263,7 @@ def clique_compatible_groups(
         )
     _validate_regions(regions)
     working_cache = cache if cache is not None else SearchCache()
+    _bind_common_cache(working_cache, regions, configured_finder, score_function_factory)
     generator = np.random.default_rng() if rng is None else rng
     method = settings.resolve(len(regions))
     compatibility = np.eye(len(regions), dtype=np.bool_)

@@ -32,9 +32,20 @@ class AssignmentMetaheuristicResult:
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
-        values = np.asarray(self.assignment_values, dtype=np.int64)
-        if values.ndim != 1:
+        raw = np.asarray(self.assignment_values)
+        if raw.ndim != 1:
             raise ValueError("assignment_values must be one-dimensional")
+        if raw.dtype.kind not in "iuf" or raw.dtype.kind == "b":
+            raise ValueError("assignment_values must contain real non-Boolean integers")
+        if (
+            not np.all(np.isfinite(raw))
+            or np.any(raw != np.floor(raw))
+            or np.any(raw < -(2**63))
+            or np.any(raw >= 2**63)
+        ):
+            raise ValueError("assignment_values must contain finite int64 integers")
+        values = np.array(raw, dtype=np.int64, copy=True)
+        values.setflags(write=False)
         object.__setattr__(self, "assignment_values", values)
 
 
@@ -71,11 +82,11 @@ class AssignmentGeneticOptions:
     elite_count : int
         Nonnegative count controlling elite count.
     tournament_size : int
-        Stable programmatic or human-readable name.
+        Number of candidates competing in each selection tournament.
     stall_generations : int | None
         Nonnegative count controlling stall generations.
     function_tolerance : float
-        Callable used by ``AssignmentGeneticOptions`` for function tolerance operations.
+        Nonnegative objective improvement threshold for stall detection.
     """
 
     population_size: int = 10

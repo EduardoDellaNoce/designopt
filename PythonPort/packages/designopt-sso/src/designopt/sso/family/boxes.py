@@ -13,7 +13,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -28,6 +28,7 @@ from designopt.sso.family.assignment_enumeration import (
     all_assignment_schemes,
     all_commonality_patterns,
     canonicalize_assignment,
+    iter_assignment_schemes,
 )
 from designopt.sso.family.assignment_models import AssignmentScheme
 from designopt.sso.family.search_adapters import (
@@ -309,6 +310,9 @@ def optimize_box_product_family_exhaustive(
     constraint_function: VariantConstraint | None = None,
     constraint_options: Mapping[str, object] | None = None,
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
+    evaluation_budget: int | None = None,
+    result_budget: int | None = None,
+    cancellation_function: Callable[[], bool] | None = None,
 ) -> BoxExhaustiveResult:
     """Optimize every assignment scheme independently for each box component.
 
@@ -339,6 +343,11 @@ def optimize_box_product_family_exhaustive(
     maximum_schemes : int | None, default=100000
         Maximum component-assignment optimization count; ``None`` explicitly
         disables the guard.
+    evaluation_budget, result_budget : int | None
+        Hard total assignment work and retained-result caps across components.
+        Either cap enables lazy partial execution with truthful completion fields.
+    cancellation_function : callable | None
+        Checked between assignments. Partial output does not provide durable resume.
 
     Returns
     -------
@@ -359,7 +368,19 @@ def optimize_box_product_family_exhaustive(
     components = component_indices or tuple((index,) for index in range(values.shape[1]))
     _validate_components(components, values.shape[1])
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
-    if assignment_schemes_by_component is None:
+    evaluation_budget = _validate_work_limit(evaluation_budget, "evaluation_budget")
+    result_budget = _validate_work_limit(result_budget, "result_budget")
+    partial_mode = (
+        evaluation_budget is not None
+        or result_budget is not None
+        or cancellation_function is not None
+    )
+    schemes_by_component: tuple[Iterable[AssignmentScheme], ...]
+    if partial_mode and assignment_schemes_by_component is None:
+        schemes_by_component = tuple(
+            iter_assignment_schemes(values.shape[2], maximum_schemes=None) for _ in components
+        )
+    elif assignment_schemes_by_component is None:
         if components:
             per_component_limit = (
                 None if maximum_schemes is None else maximum_schemes // len(components)
@@ -376,14 +397,17 @@ def optimize_box_product_family_exhaustive(
             shared_schemes = ()
         schemes_by_component = tuple(shared_schemes for _ in components)
     else:
-        _enforce_work_limit(
-            sum(len(schemes) for schemes in assignment_schemes_by_component),
-            maximum_schemes,
-            "box-family exhaustive optimization",
-        )
+        if not partial_mode:
+            _enforce_work_limit(
+                sum(len(schemes) for schemes in assignment_schemes_by_component),
+                maximum_schemes,
+                "box-family exhaustive optimization",
+            )
         schemes_by_component = tuple(tuple(schemes) for schemes in assignment_schemes_by_component)
         if len(schemes_by_component) != len(components):
             raise ValueError("assignment scheme lists must match the number of components")
+    if assignment_bounds_by_component is not None and assignment_schemes_by_component is None:
+        raise ValueError("assignment bounds require explicit assignment schemes")
     if assignment_bounds_by_component is None:
         prepared_bounds: tuple[tuple[tuple[object, object], ...], ...] | None = None
     else:
@@ -394,15 +418,29 @@ def optimize_box_product_family_exhaustive(
             raise ValueError("assignment bound lists must match the number of components")
         if any(
             len(bounds) != len(schemes)
-            for bounds, schemes in zip(prepared_bounds, schemes_by_component, strict=True)
+            for bounds, schemes in zip(
+                prepared_bounds, assignment_schemes_by_component or (), strict=True
+            )
         ):
             raise ValueError("assignment bounds must contain one pair per assignment scheme")
 
     component_results: list[ExhaustiveFamilyResult] = []
+    evaluated_total = 0
+    stop_reason = None
     for component, schemes in zip(components, schemes_by_component, strict=True):
         diagnostics = SearchDiagnostics()
         candidates: list[FamilyOptimizationCandidate] = []
         for assignment_index, assignment in enumerate(schemes):
+            if stop_reason is not None:
+                break
+            if cancellation_function is not None and cancellation_function():
+                stop_reason = "cancelled"
+                break
+            limits = (evaluation_budget, result_budget, maximum_schemes if partial_mode else None)
+            if any(limit is not None and evaluated_total >= limit for limit in limits):
+                stop_reason = "budget-exhausted"
+                break
+            evaluated_total += 1
             if len(assignment.groups) != values.shape[2]:
                 raise ValueError("assignment width must match the number of product variants")
             diagnostics.assignment_evaluations += 1
@@ -486,8 +524,11 @@ def optimize_box_product_family_exhaustive(
                     constraint,
                 )
                 if optimization.design is not None:
+                    value = objective(optimization.design)
                     optimization = OptimizationResult(
-                        optimization.design, objective(optimization.design), optimization.output
+                        optimization.design if np.isfinite(value) else None,
+                        value if np.isfinite(value) else np.inf,
+                        optimization.output,
                     )
                 if constraint is None or np.all(constraint(initial) <= 0):
                     initial_cost = objective(initial)
@@ -498,7 +539,11 @@ def optimize_box_product_family_exhaustive(
                             initial, initial_cost, optimization.output
                         )
             candidates.append(FamilyOptimizationCandidate(assignment, optimization))
-        component_results.append(ExhaustiveFamilyResult(tuple(candidates), diagnostics.snapshot()))
+        component_results.append(
+            ExhaustiveFamilyResult(
+                tuple(candidates), diagnostics.snapshot(), stop_reason is None, stop_reason
+            )
+        )
     return BoxExhaustiveResult(tuple(component_results))
 
 

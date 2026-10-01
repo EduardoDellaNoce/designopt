@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 
 import numpy as np
@@ -30,6 +30,10 @@ def _configuration_key(value: object) -> object:
         return value.dtype.str, value.shape, value.tobytes()
     if isinstance(value, Mapping):
         return tuple((key, _configuration_key(item)) for key, item in value.items())
+    if is_dataclass(value) and not isinstance(value, type):
+        return tuple(
+            (item.name, _configuration_key(getattr(value, item.name))) for item in fields(value)
+        )
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return tuple(_configuration_key(item) for item in value)
     return id(value) if callable(value) else value
@@ -446,10 +450,16 @@ class ExhaustiveFamilyResult:
         Row-aligned collection of candidates.
     diagnostics : SearchDiagnostics
         Per-cut or per-search diagnostics retained in execution order.
+    complete : bool
+        Whether every requested assignment was processed.
+    stop_reason : str | None
+        Stable cancellation/budget reason, or None after complete execution.
     """
 
     candidates: tuple[FamilyOptimizationCandidate, ...]
     diagnostics: SearchDiagnostics
+    complete: bool = True
+    stop_reason: str | None = None
 
     @property
     def best(self) -> FamilyOptimizationCandidate:

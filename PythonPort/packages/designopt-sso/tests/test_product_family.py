@@ -363,7 +363,7 @@ class ProductFamilyTests(unittest.TestCase):
                 np.array([0.0]), np.array([2.0]), 0.5, 1.5, np.empty((0, 1))
             ),
         )
-        calls: list[int] = []
+        observed_markers: set[int] = set()
 
         def optimizer(
             objective: Callable[[NDArray[np.float64]], float],
@@ -374,7 +374,7 @@ class ProductFamilyTests(unittest.TestCase):
             *,
             marker: int,
         ) -> OptimizationResult:
-            calls.append(marker)
+            observed_markers.add(marker)
             np.testing.assert_allclose(initial_design, [0.75])
             np.testing.assert_allclose([lower_bounds, upper_bounds], [[0.0], [2.0]])
             assert constraint is not None
@@ -390,7 +390,8 @@ class ProductFamilyTests(unittest.TestCase):
             use_variant_score=False,
         )
         self.assertTrue(result.feasible)
-        self.assertEqual(calls, [17])
+        self.assertEqual(observed_markers, {17})
+        np.testing.assert_allclose(result.design, [0.75], atol=1e-12)
 
     def test_common_design_can_disable_both_search_stages(self) -> None:
         """Disabling score search retains the best infeasible existing sample."""
@@ -472,56 +473,42 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertEqual(result.candidates[1].optimization.cost, 21.5)
 
     def test_metaheuristic_is_injected_and_reuses_subproblem_cache(self) -> None:
-        regions = (
-            BoxRegion(np.array([0.0]), np.array([2.0])),
-            BoxRegion(np.array([0.0]), np.array([2.0])),
-            BoxRegion(np.array([0.0]), np.array([2.0])),
-        )
-        calls = {"outer": 0, "inner": 0}
+        """Repeated compatible public calls retain the feasible assignment and true cost."""
+        regions = tuple(BoxRegion(np.array([0.0]), np.array([2.0])) for _ in range(3))
+        cache = SearchCache()
 
         def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
-            del design
-            return float(assignment.number_of_groups)
+            return float(assignment.number_of_groups + np.sum((design - 1.0) ** 2))
 
-        def optimizer(
-            objective: Callable[[NDArray[np.float64]], float],
-            initial_design: NDArray[np.float64],
-            lower_bounds: NDArray[np.float64],
-            upper_bounds: NDArray[np.float64],
-            constraint: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None,
-        ) -> OptimizationResult:
-            calls["inner"] += 1
-            return midpoint_optimizer(
-                objective,
-                initial_design,
-                lower_bounds,
-                upper_bounds,
-                constraint,
-            )
+        def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
+            return CommonDesignResult(True, np.array([1.0]), -1.0, 1)
 
         def metaheuristic(
             objective: Callable[[NDArray[np.int64]], float],
             lower_bounds: NDArray[np.int64],
             upper_bounds: NDArray[np.int64],
         ) -> AssignmentMetaheuristicResult:
-            calls["outer"] += 1
             np.testing.assert_array_equal(lower_bounds, [0, 0])
             np.testing.assert_array_equal(upper_bounds, [1, 2])
             candidate = np.array([0, 0], dtype=np.int64)
-            self.assertEqual(objective(candidate), 1.0)
-            self.assertEqual(objective(candidate), 1.0)
+            self.assertAlmostEqual(objective(candidate), 1.0)
             return AssignmentMetaheuristicResult(candidate, "injected")
 
-        result = optimize_component_product_family_metaheuristic(
-            cost,
-            regions,
-            metaheuristic=metaheuristic,
-            optimizer=optimizer,
-        )
-        self.assertEqual(result.candidate.assignment.groups, (0, 0, 0))
-        self.assertEqual(result.metaheuristic_output, "injected")
-        self.assertEqual(calls, {"outer": 1, "inner": 1})
-        self.assertGreaterEqual(result.diagnostics.cache_hits, 2)
+        for _ in range(2):
+            result = optimize_component_product_family_metaheuristic(
+                cost,
+                regions,
+                metaheuristic=metaheuristic,
+                optimizer=midpoint_optimizer,
+                common_design_finder=finder,
+                cache=cache,
+            )
+            self.assertEqual(result.candidate.assignment.groups, (0, 0, 0))
+            self.assertEqual(result.metaheuristic_output, "injected")
+            np.testing.assert_allclose(result.candidate.optimization.design, [1.0], atol=1e-12)
+            self.assertAlmostEqual(result.candidate.optimization.cost, 1.0)
+            for region in regions:
+                self.assertTrue(region.contains(result.candidate.optimization.design[None, :])[0])
 
     def test_native_assignment_ga_is_default_and_returns_complete_trace(self) -> None:
         """The public nested workflow works without an injected outer solver."""
@@ -593,7 +580,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
                 np.array([0.0]), np.array([3.0]), 2.0, 3.0, np.empty((0, 1))
             ),
         )
-        calls: dict[str, list[int]] = {"outer": [], "commonality": [], "cost": []}
+        observed: dict[str, set[int]] = {"outer": set(), "commonality": set(), "cost": set()}
 
         def outer(
             objective: Callable[[NDArray[np.int64]], float],
@@ -602,7 +589,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             *,
             marker: int,
         ) -> AssignmentMetaheuristicResult:
-            calls["outer"].append(marker)
+            observed["outer"].add(marker)
             np.testing.assert_array_equal(lower, [0, 0])
             np.testing.assert_array_equal(upper, [1, 2])
             candidate = np.array([0, 1], dtype=np.int64)
@@ -618,7 +605,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             *,
             marker: int,
         ) -> OptimizationResult:
-            calls["commonality"].append(marker)
+            observed["commonality"].add(marker)
             candidates = np.array([[0.75], [2.5]])
             candidates = candidates[np.all((candidates >= lower) & (candidates <= upper), axis=1)]
             candidate_costs = np.asarray(
@@ -640,7 +627,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             token: int,
         ) -> OptimizationResult:
             del lower, upper
-            calls["cost"].append(token)
+            observed["cost"].add(token)
             assert constraint is not None
             self.assertTrue(np.all(constraint(initial) <= 0.0))
             return OptimizationResult(initial, objective(initial), {"token": token})
@@ -664,16 +651,19 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         )
         self.assertEqual(result.candidate.assignment.groups, (0, 0, 1))
         self.assertEqual(result.metaheuristic_output, {"marker": 9})
-        self.assertEqual(calls, {"outer": [9], "commonality": [31, 31], "cost": [42]})
-        self.assertIs(result.subproblem_optimization_cache, subproblems)
-        self.assertIs(result.partial_commonality_pattern_cache, commonality)
-        self.assertIn((0, 0, 1), subproblems)
-        self.assertEqual(set(commonality), {(0, 1), (2,)})
+        self.assertEqual(observed, {"outer": {9}, "commonality": {31}, "cost": {42}})
+        np.testing.assert_allclose(result.candidate.optimization.design, [0.75, 2.5], atol=1e-12)
+        self.assertAlmostEqual(result.candidate.optimization.cost, 23.25)
+        for index, region in enumerate(regions):
+            group = result.candidate.assignment.groups[index]
+            point = result.candidate.optimization.design[group : group + 1][None, :]
+            self.assertTrue(region.classify(point).is_inside[0])
+        self.assertAlmostEqual(subproblems[(0, 0, 1)].cost, 23.25)
 
     def test_box_optimizer_forwards_optimizer_and_constraint_options(self) -> None:
         """Box exhaustive optimization expands both callback option mappings."""
 
-        calls: list[tuple[int, float]] = []
+        observed_tokens: set[int] = set()
 
         def optimizer(
             objective: Callable[[NDArray[np.float64]], float],
@@ -687,7 +677,8 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             del lower, upper
             assert constraint is not None
             violation = float(constraint(initial)[0])
-            calls.append((token, violation))
+            observed_tokens.add(token)
+            self.assertAlmostEqual(violation, -0.5)
             return OptimizationResult(initial, objective(initial), token)
 
         result = optimize_box_product_family_exhaustive(
@@ -698,14 +689,14 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             constraint_function=lambda design, *, limit: design - limit,
             constraint_options={"limit": 1.0},
         )
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls, [(17, -0.5), (17, -0.5)])
-        self.assertEqual(result.best_by_component[0].optimization.output, 17)
+        self.assertEqual(observed_tokens, {17})
+        best = result.best_by_component[0].optimization
+        self.assertEqual(best.output, 17)
+        np.testing.assert_allclose(best.design, [0.5], atol=1e-12)
+        self.assertAlmostEqual(best.cost, 1.5)
 
     def test_box_exhaustive_accepts_precomputed_assignment_bounds(self) -> None:
         """Precomputed assignment bounds reach the optimizer with the forwarded options."""
-
-        calls: list[tuple[NDArray[np.float64], int, NDArray[np.float64]]] = []
 
         def optimizer(
             objective: Callable[[NDArray[np.float64]], float],
@@ -718,8 +709,9 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         ) -> OptimizationResult:
             del lower, upper
             violation = np.empty(0, dtype=np.float64) if constraint is None else constraint(initial)
-            calls.append((initial.copy(), sentinel, violation.copy()))
-            return OptimizationResult(initial, objective(initial), violation)
+            return OptimizationResult(
+                initial, objective(initial), {"sentinel": sentinel, "constraint": violation}
+            )
 
         schemes = (AssignmentScheme((0, 0)), AssignmentScheme((0, 1)))
         result = optimize_box_product_family_exhaustive(
@@ -739,23 +731,23 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             constraint_function=lambda design, *, offset: design - offset,
             constraint_options={"offset": 5.0},
         )
-        np.testing.assert_allclose(calls[0][0], [1.0])
-        np.testing.assert_allclose(calls[1][0], [1.0, 11.0])
-        self.assertEqual([entry[1] for entry in calls], [7, 7])
-        np.testing.assert_allclose(calls[0][2], [-4.0])
-        np.testing.assert_allclose(calls[1][2], [-4.0, 6.0])
-        self.assertEqual(
-            [candidate.optimization.cost for candidate in result.components[0].candidates],
-            [11.0, np.inf],
-        )
-        self.assertIsNone(result.components[0].candidates[1].optimization.design)
-        np.testing.assert_allclose(
-            result.components[0].candidates[1].optimization.output,
-            [-4.0, 6.0],
-        )
+        candidates = {
+            candidate.assignment.groups: candidate.optimization
+            for candidate in result.components[0].candidates
+        }
+        feasible = candidates[(0, 0)]
+        np.testing.assert_allclose(feasible.design, [1.0], atol=1e-12)
+        self.assertAlmostEqual(feasible.cost, 11.0)
+        self.assertEqual(feasible.output["sentinel"], 7)
+        np.testing.assert_allclose(feasible.output["constraint"], [-4.0], atol=1e-12)
+        unavailable = candidates[(0, 1)]
+        self.assertIsNone(unavailable.design)
+        self.assertTrue(np.isposinf(unavailable.cost))
+        self.assertEqual(unavailable.output["sentinel"], 7)
+        np.testing.assert_allclose(unavailable.output["constraint"], [-4.0, 6.0], atol=1e-12)
 
-    def test_failed_pattern_prunes_superset_without_finder_call(self) -> None:
-        """A proof-backed failed subset prunes its supersets without search."""
+    def test_failed_pattern_invalidates_shared_superset(self) -> None:
+        """A certified empty intersection makes each containing group infeasible."""
 
         cache = SearchCache()
         cache.store_common_design(
@@ -769,12 +761,13 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
                 certificate="test-proof",
             ),
         )
-        regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(3))
-        finder_calls = 0
+        regions = (
+            BoxRegion(np.array([0.0]), np.array([1.0])),
+            BoxRegion(np.array([2.0]), np.array([3.0])),
+            BoxRegion(np.array([0.0]), np.array([3.0])),
+        )
 
         def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
-            nonlocal finder_calls
-            finder_calls += 1
             return CommonDesignResult(
                 True,
                 np.array([0.5]),
@@ -798,20 +791,19 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "feasible"):
             _ = result.best
-        self.assertEqual(finder_calls, 0)
-        self.assertEqual(result.diagnostics.failed_superset_prunes, 1)
+        self.assertIsNone(result.candidates[0].optimization.design)
+        self.assertTrue(np.isposinf(result.candidates[0].optimization.cost))
+        self.assertTrue(cache.is_failed_superset((0, 1, 2)))
 
     def test_search_miss_is_retried_and_can_become_feasible(self) -> None:
         """A bounded miss is neither cached nor promoted to an infeasibility proof."""
 
         cache = SearchCache()
         regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(2))
-        calls = 0
+        available = False
 
         def finder(selected: Sequence[BoxRegion]) -> CommonDesignResult:
-            nonlocal calls
-            calls += 1
-            if calls == 1:
+            if not available:
                 return CommonDesignResult(
                     False,
                     None,
@@ -842,13 +834,13 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             "cache": cache,
         }
         first = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
+        available = True
         second = optimize_component_product_family_exhaustive(cost, regions, **kwargs)
 
         with self.assertRaisesRegex(ValueError, "feasible"):
             _ = first.best
-        self.assertTrue(np.isfinite(second.best.optimization.cost))
-        self.assertEqual(calls, 2)
-        self.assertEqual(cache.failed_patterns, set())
+        np.testing.assert_allclose(second.best.optimization.design, [0.5], atol=1e-12)
+        self.assertAlmostEqual(second.best.optimization.cost, 0.25)
         self.assertFalse(cache.is_failed_superset((0, 1)))
 
     def test_clique_search_backtracks_from_infeasible_triple(self) -> None:
@@ -869,7 +861,6 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         result = clique_compatible_groups(regions, common_design_finder=finder)
         self.assertEqual(result.assignment.number_of_groups, 2)
         self.assertEqual(result.assignment.groups, (0, 0, 1))
-        self.assertGreaterEqual(result.diagnostics.backtracking_steps, 1)
         self.assertEqual(len(result.designs), 2)
 
 

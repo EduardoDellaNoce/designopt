@@ -19,6 +19,7 @@ from designopt.sso.family.assignment_enumeration import (
     _validate_work_limit,
     all_assignment_schemes,
     canonicalize_assignment,
+    iter_assignment_schemes,
 )
 from designopt.sso.family.assignment_genetic import (
     AssignmentGeneticOptions,
@@ -41,6 +42,7 @@ from designopt.sso.family.component_regions import (
     _validate_regions,
 )
 from designopt.sso.family.component_search import (
+    _common_problem_key,
     _configured_subproblem_finder,
     _evaluate_common_pattern,
     _resolve_search_cache,
@@ -153,6 +155,9 @@ def optimize_component_product_family_exhaustive(
     | None = None,
     rng: np.random.Generator | None = None,
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
+    evaluation_budget: int | None = None,
+    result_budget: int | None = None,
+    cancellation_function: Callable[[], bool] | None = None,
 ) -> ExhaustiveFamilyResult:
     """Optimize every feasible component-family assignment scheme.
 
@@ -202,6 +207,11 @@ def optimize_component_product_family_exhaustive(
     maximum_schemes : int | None, default=100000
         Maximum assignment subproblems optimized; ``None`` explicitly
         disables the guard.
+    evaluation_budget, result_budget : int | None
+        Cooperative assignment-work and retained-result caps. Setting either
+        enables streaming partial completion, reported in ``complete``.
+    cancellation_function : callable | None
+        Checked between assignments. Partial results are not durable resume state.
 
     Returns
     -------
@@ -213,7 +223,14 @@ def optimize_component_product_family_exhaustive(
         raise ValueError("at least one component candidate region is required")
     _validate_regions(regions)
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
-    if assignment_schemes is not None:
+    evaluation_budget = _validate_work_limit(evaluation_budget, "evaluation_budget")
+    result_budget = _validate_work_limit(result_budget, "result_budget")
+    partial_mode = (
+        evaluation_budget is not None
+        or result_budget is not None
+        or cancellation_function is not None
+    )
+    if assignment_schemes is not None and not partial_mode:
         _enforce_work_limit(
             len(assignment_schemes),
             maximum_schemes,
@@ -222,16 +239,19 @@ def optimize_component_product_family_exhaustive(
     schemes = (
         tuple(assignment_schemes)
         if assignment_schemes is not None
-        else all_assignment_schemes(len(regions), maximum_schemes=maximum_schemes)
+        else (
+            iter_assignment_schemes(len(regions), maximum_schemes=None)
+            if partial_mode
+            else all_assignment_schemes(len(regions), maximum_schemes=maximum_schemes)
+        )
     )
-    _enforce_work_limit(
-        len(schemes),
-        maximum_schemes,
-        "component-family exhaustive optimization",
-    )
-    if assignment_bounds is not None and len(assignment_bounds) != len(schemes):
+    if assignment_bounds is not None and assignment_schemes is None:
+        raise ValueError("assignment_bounds requires explicit assignment_schemes")
+    if initial_designs is not None and assignment_schemes is None:
+        raise ValueError("initial_designs requires explicit assignment_schemes")
+    if assignment_bounds is not None and len(assignment_bounds) != len(assignment_schemes or ()):
         raise ValueError("assignment_bounds must contain one pair per assignment scheme")
-    if initial_designs is not None and len(initial_designs) != len(schemes):
+    if initial_designs is not None and len(initial_designs) != len(assignment_schemes or ()):
         raise ValueError("initial_designs must contain one design per assignment scheme")
     generator = np.random.default_rng() if rng is None else rng
     working_cache = _resolve_search_cache(
@@ -270,30 +290,43 @@ def optimize_component_product_family_exhaustive(
         active_variant_score,
         generator,
     )
-    candidates = tuple(
-        FamilyOptimizationCandidate(
-            assignment,
-            _optimize_component_assignment(
-                cost_function,
-                regions,
+    candidates: list[FamilyOptimizationCandidate] = []
+    stop_reason = None
+    for index, assignment in enumerate(schemes):
+        if cancellation_function is not None and cancellation_function():
+            stop_reason = "cancelled"
+            break
+        limits = (evaluation_budget, result_budget, maximum_schemes if partial_mode else None)
+        if any(limit is not None and len(candidates) >= limit for limit in limits):
+            stop_reason = "budget-exhausted"
+            break
+        candidates.append(
+            FamilyOptimizationCandidate(
                 assignment,
-                optimizer,
-                optimizer_options,
-                active_constraint,
-                active_constraint_options,
-                active_variant_score,
-                configured_finder,
-                working_cache,
-                generator,
-                precomputed_bounds=(
-                    None if assignment_bounds is None else assignment_bounds[index]
+                _optimize_component_assignment(
+                    cost_function,
+                    regions,
+                    assignment,
+                    optimizer,
+                    optimizer_options,
+                    active_constraint,
+                    active_constraint_options,
+                    active_variant_score,
+                    configured_finder,
+                    working_cache,
+                    generator,
+                    precomputed_bounds=(
+                        None if assignment_bounds is None else assignment_bounds[index]
+                    ),
+                    precomputed_initial=(
+                        None if initial_designs is None else initial_designs[index]
+                    ),
                 ),
-                precomputed_initial=(None if initial_designs is None else initial_designs[index]),
-            ),
+            )
         )
-        for index, assignment in enumerate(schemes)
+    return ExhaustiveFamilyResult(
+        tuple(candidates), working_cache.diagnostics.snapshot(), stop_reason is None, stop_reason
     )
-    return ExhaustiveFamilyResult(candidates, working_cache.diagnostics.snapshot())
 
 
 def optimize_component_product_family_metaheuristic(
@@ -520,11 +553,10 @@ def _optimize_component_assignment(
         raise ValueError("assignment width must match the number of product variants")
     cache.bind_problem(
         (
-            tuple(id(region) for region in regions),
+            _common_problem_key(regions, common_design_finder),
             id(cost_function),
             id(optimizer),
             id(constraint_function),
-            id(common_design_finder),
             use_variant_score,
             _configuration_key(optimizer_options),
             _configuration_key(constraint_options),
@@ -628,7 +660,12 @@ def _optimize_component_assignment(
     )
     result = _validated_optimization_result(result, lower_bounds, upper_bounds, constraint)
     if result.design is not None:
-        result = OptimizationResult(result.design, objective(result.design), result.output)
+        value = objective(result.design)
+        result = OptimizationResult(
+            result.design if np.isfinite(value) else None,
+            value if np.isfinite(value) else np.inf,
+            result.output,
+        )
     if np.all(constraint(initial_design) <= 0):
         initial_cost = objective(initial_design)
         if np.isfinite(initial_cost) and (result.design is None or initial_cost < result.cost):
