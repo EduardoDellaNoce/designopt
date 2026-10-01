@@ -251,7 +251,7 @@ def _add_markers(
             colors = to_rgba_array(cast(Any, color))
             if colors.shape[0]:
                 element_colors = colors[np.arange(segments.shape[0]) % colors.shape[0]]
-                scatter_options["color"] = np.repeat(element_colors, 2, axis=0)[endpoint_indices]
+                scatter_options["c"] = np.repeat(element_colors, 2, axis=0)[endpoint_indices]
 
     if segments.shape[2] == 2:
         axes.scatter(endpoints[:, 0], endpoints[:, 1], **scatter_options)

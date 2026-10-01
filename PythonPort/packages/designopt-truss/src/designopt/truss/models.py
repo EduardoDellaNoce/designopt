@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.integrate import trapezoid
 from scipy.interpolate import PchipInterpolator
 
 from designopt.core.arrays import (
@@ -508,7 +509,7 @@ def _parallel_stiffness(
             else:
                 modulus_fine = PchipInterpolator(base, modulus)(fine)
                 area_fine = PchipInterpolator(base, area)(fine)
-            stiffness += 1.0 / np.trapezoid(1.0 / (modulus_fine * area_fine), fine)
+            stiffness += 1.0 / trapezoid(1.0 / (modulus_fine * area_fine), fine)
         result[index] = stiffness
     return result
 

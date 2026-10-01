@@ -23,6 +23,7 @@ from designopt.truss.models import (
     evaluate_truss_bar_properties_dependent_material,
     truss_performance_names,
     two_bar_continuous_area_stiffness,
+    two_bar_continuous_stiffness,
 )
 from designopt.truss.plotting import plot_truss_deformation
 
@@ -234,6 +235,26 @@ def test_stable_anisotropy_returns_verified_solution_and_conditioning_diagnostic
     assert result.equilibrium_backward_error <= 1e-10
 
 
+def test_series_bars_return_analytic_displacements_and_finite_conditioning() -> None:
+    """Three unit bars with E*A=8 extend by one under an end force of eight."""
+    result = analyze_truss(
+        TrussModel(
+            [[0.0], [1.0], [2.0], [3.0]],
+            [[0, 1], [1, 2], [2, 3]],
+            2.0,
+            4.0,
+            [[0.0], [0.0], [0.0], [8.0]],
+            [[True], [False], [False], [False]],
+        )
+    )
+    assert_allclose(result.displacements, [[0.0], [1.0], [2.0], [3.0]], atol=1e-12)
+    assert_allclose(result.reactions, [[-8.0], [0.0], [0.0], [0.0]], atol=1e-12)
+    assert_allclose(result.stress, [4.0, 4.0, 4.0], atol=1e-12)
+    assert np.isfinite(result.conditioning_estimate)
+    assert result.conditioning_estimate >= 1.0
+    assert result.equilibrium_backward_error <= 1e-10
+
+
 def test_translated_unit_bar_keeps_local_response() -> None:
     """An unchanged transverse coordinate does not alter length resolution."""
     model = TrussModel(
@@ -362,6 +383,25 @@ def test_fixed_continuous_materials_reject_nonfinite_moduli(moduli: object) -> N
         two_bar_continuous_area_stiffness(
             [[2.0, 4.0]], lengths=(2.0, 4.0), young_moduli=moduli, interpolation_points=17
         )
+
+
+@pytest.mark.parametrize("fixed_moduli", [False, True])
+def test_constant_continuous_bars_have_analytic_parallel_stiffness(fixed_moduli: bool) -> None:
+    """Two uniform parallel bars have E*A/L stiffnesses ten and twenty."""
+    if fixed_moduli:
+        stiffness = two_bar_continuous_area_stiffness(
+            [[2.0, 2.0, 3.0, 3.0]],
+            lengths=(2.0, 3.0),
+            young_moduli=(10.0, 20.0),
+            interpolation_points=5,
+        )
+    else:
+        stiffness = two_bar_continuous_stiffness(
+            [[10.0, 10.0, 2.0, 2.0, 20.0, 20.0, 3.0, 3.0]],
+            lengths=(2.0, 3.0),
+            interpolation_points=5,
+        )
+    assert_allclose(stiffness, [30.0], rtol=1e-12, atol=1e-12)
 
 
 @pytest.mark.parametrize("load,expected", [(-10.0, 4.0 / np.pi**3), (10.0, 0.0)])

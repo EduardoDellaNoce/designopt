@@ -261,8 +261,8 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
             raise ValueError("stiffness solve did not satisfy equilibrium")
         inverse = LinearOperator(
             free_stiffness.shape,
-            matvec=lambda value: factor.solve(value / scale) / scale,
-            rmatvec=lambda value: factor.solve(value / scale, trans="T") / scale,
+            matvec=lambda value: factor.solve(value.reshape(-1) / scale) / scale,
+            rmatvec=lambda value: factor.solve(value.reshape(-1) / scale, trans="T") / scale,
             matmat=lambda value: factor.solve(value / scale[:, None]) / scale[:, None],
         )
         condition_estimate = float(abs(free_stiffness).sum(axis=0).max() * onenormest(inverse))
