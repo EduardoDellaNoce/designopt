@@ -7,13 +7,25 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import cast
 
 import numpy as np
 
-from .models import BoolArray, Box, ComponentSsoOptions, FloatArray, ShapeType, coerce_box
+from .models import (
+    BoolArray,
+    Box,
+    CandidateRegionConstructor,
+    ComponentSamplingStrategy,
+    ComponentSsoOptions,
+    FloatArray,
+    ShapeType,
+    coerce_box,
+)
 from .regions import (
+    BoundingBoxRegion,
     CandidateRegion,
     ComponentLayout,
+    ConvexHullRegion,
     CornerCut,
     CornerRemovalRegion,
     PlanarCut,
@@ -21,6 +33,7 @@ from .regions import (
     RegionDefinition,
     sample_individual_feasible,
 )
+from .regions.base import _points
 
 
 def candidate_cut_method(
@@ -93,6 +106,23 @@ def candidate_cut_method(
             tolerance=tolerance,
         )
         return planar_cuts
+    if isinstance(region, BoundingBoxRegion):
+        cuts = []
+        for axis in range(region.bounds.dimension):
+            for sign in (-1.0, 1.0):
+                retained = keep[:, axis]
+                eligible = retained[sign * (retained - remove[axis]) > 0]
+                if not eligible.size:
+                    continue
+                closest = eligible[np.argmin(np.abs(eligible - remove[axis]))]
+                anchor = np.asarray(remove).copy()
+                anchor[axis] = effective_slack * remove[axis] + (1 - effective_slack) * closest
+                normal = np.zeros(region.bounds.dimension)
+                normal[axis] = sign
+                cuts.append(PlanarCut(anchor, normal, np.ones(region.bounds.dimension)))
+        return tuple(cuts)
+    if isinstance(region, ConvexHullRegion):
+        return planar_cut_candidates(remove, keep, slack=effective_slack)
     if isinstance(region, CornerRemovalRegion):
         _, corner_cuts = corner_removal_candidates(
             points,
@@ -128,7 +158,8 @@ def planar_cut_candidates(
     Returns
     -------
     tuple[PlanarCut, ...]
-        Candidate planar cuts together with their scalar selection costs.
+        Candidate separating half-spaces. Costs are assigned independently by
+        the configured cut-ranking strategy.
     """
 
     rejected = np.asarray(remove, dtype=float)
@@ -177,7 +208,8 @@ def corner_cut_candidates(
     Returns
     -------
     tuple[CornerCut, ...]
-        Candidate corner cuts together with their scalar selection costs.
+        Candidate removed orthants. Costs are assigned independently by the
+        configured cut-ranking strategy.
     """
 
     rejected = np.asarray(remove, dtype=float)
@@ -235,7 +267,7 @@ def planar_trimming_candidates(
     Returns
     -------
     tuple[BoolArray, tuple[PlanarCut, ...]]
-        Planar cuts eligible for trimming and their ranking costs.
+        Per-row removal masks in cut order, and the corresponding planar cuts.
     """
 
     points = np.asarray(samples, dtype=float)
@@ -482,6 +514,48 @@ def _append_cuts(
             definition,
             prune_redundant=prune_redundant,
         )
+    if isinstance(region, BoundingBoxRegion) and all(isinstance(cut, PlanarCut) for cut in cuts):
+        box = region.box or region.bounds
+        lower, upper = box.lower.copy(), box.upper.copy()
+        for cut in (item for item in cuts if isinstance(item, PlanarCut)):
+            axes = np.flatnonzero(cut.direction)
+            if axes.size != 1:
+                return None
+            axis = int(axes[0])
+            if cut.direction[axis] > 0:
+                lower[axis] = max(lower[axis], cut.anchor[axis])
+            else:
+                upper[axis] = min(upper[axis], cut.anchor[axis])
+        if np.any(lower > upper):
+            return None
+        return BoundingBoxRegion(
+            region.bounds, Box(lower, upper), definition, region.sampling_box_slack
+        )
+    if isinstance(region, ConvexHullRegion) and all(isinstance(cut, PlanarCut) for cut in cuts):
+        if region.equations is None:
+            return None
+        existing = tuple(
+            PlanarCut(
+                -row[-1] * row[:-1] / (row[:-1] @ row[:-1]),
+                -row[:-1],
+                np.ones(region.bounds.dimension),
+            )
+            for row in region.equations
+        )
+        planar = PlanarRegion(region.bounds, sampling_bounds=region.sampling_box).generated(
+            region.vertices, existing + tuple(item for item in cuts if isinstance(item, PlanarCut))
+        )
+        vertices, _, volume = planar.convex_hull()
+        if volume is None or volume <= 0:
+            return None
+        return ConvexHullRegion.fit(
+            region.bounds,
+            vertices,
+            np.ones(vertices.shape[0], dtype=bool),
+            sampling_box_slack=region.sampling_box_slack,
+            normalize_variables=region.normalize_variables,
+            normalize_growth_direction=region.normalize_growth_direction,
+        )
     return None
 
 
@@ -520,7 +594,13 @@ def _numeric_region_measure(region: CandidateRegion) -> float:
     """Return a numeric optimization measure for generated or unconstrained regions."""
 
     measure = region.measure
-    return region.sampling_box.measure if measure is None else measure
+    raw = np.asarray(region.sampling_box.measure if measure is None else measure)
+    if raw.ndim != 0 or np.iscomplexobj(raw) or not np.isfinite(raw):
+        raise ValueError("candidate-region measure must be a finite nonnegative real scalar")
+    value = float(raw)
+    if value < 0:
+        raise ValueError("candidate-region measure must be a finite nonnegative real scalar")
+    return value
 
 
 def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
@@ -544,6 +624,9 @@ def sample_component_shapes(
     sampling_box: Box,
     shape_type: ShapeType,
     rng: np.random.Generator,
+    *,
+    maximum_shape_samples: int | None = 100_000,
+    candidate_sampler: ComponentSamplingStrategy | None = None,
 ) -> FloatArray:
     """Assemble full-design points from component boundary definitions.
 
@@ -559,6 +642,11 @@ def sample_component_shapes(
         Strategy identifier selecting the shape type behavior.
     rng : np.random.Generator
         Random generator whose state is advanced by stochastic operations.
+    maximum_shape_samples : int | None, default=100000
+        Preflight cap on constructed rows; ``None`` removes the cap.
+    candidate_sampler : callable, optional
+        Feasible full-design sampler used for advanced complement rows, with
+        the same region/layout/count/generator inputs as component sampling.
 
     Returns
     -------
@@ -566,36 +654,70 @@ def sample_component_shapes(
         Full-design shape samples with shape ``(n_shape_samples, layout.dimension)``.
     """
 
+    groups = tuple(
+        tuple(
+            np.unique(
+                region.definition.samples[
+                    np.asarray(region.definition.is_shape, dtype=bool)
+                    & (region.definition.is_inside if inside else ~region.definition.is_inside)
+                ],
+                axis=0,
+            )
+            if region.definition is not None
+            else np.empty((0, region.bounds.dimension))
+            for region in regions
+        )
+        for inside in (True, False)
+    )
     definitions = tuple(_region_shape_points(region) for region in regions)
     if not definitions or not any(points.shape[0] for points in definitions):
         return np.empty((0, layout.dimension), dtype=float)
+    required = (
+        sum(max(points.shape[0] for points in group) for group in groups)
+        if shape_type is ShapeType.SIMPLE
+        else sum(points.shape[0] for points in definitions)
+    )
+    if maximum_shape_samples is not None and required > maximum_shape_samples:
+        raise ValueError("shape samples exceed maximum_shape_samples")
     if shape_type is ShapeType.SIMPLE:
-        count = max(points.shape[0] for points in definitions)
-        result = np.empty((count, layout.dimension), dtype=float)
-        for points, indices in zip(definitions, layout.indices, strict=True):
-            available = points.shape[0]
-            result[:available, indices] = points
-            if available < count:
-                result[available:, indices] = rng.uniform(
-                    sampling_box.lower[indices],
-                    sampling_box.upper[indices],
-                    (count - available, indices.size),
-                )
-        return result
-    rows: list[FloatArray] = []
+        rows = []
+        for group in groups:
+            count = max(points.shape[0] for points in group)
+            result = np.empty((count, layout.dimension), dtype=float)
+            for points, indices in zip(group, layout.indices, strict=True):
+                available = points.shape[0]
+                result[:available, indices] = points
+                if available < count:
+                    result[available:, indices] = rng.uniform(
+                        sampling_box.lower[indices],
+                        sampling_box.upper[indices],
+                        (count - available, indices.size),
+                    )
+            rows.append(result)
+        return np.vstack(rows)
+    advanced_rows: list[FloatArray] = []
     for points, indices in zip(definitions, layout.indices, strict=True):
         if points.shape[0] == 0:
             continue
-        complements = sample_individual_feasible(
-            regions,
-            layout,
-            points.shape[0],
-            rng,
-            maximum_padding=0,
-        ).samples.copy()
+        sampled = (
+            sample_individual_feasible(regions, layout, points.shape[0], rng, maximum_padding=0)
+            if candidate_sampler is None
+            else candidate_sampler(regions, layout, points.shape[0], rng)
+        )
+        complements = _points(
+            sampled.samples, layout.dimension, "candidate_sampler shape complements"
+        ).copy()
+        if complements.shape != (points.shape[0], layout.dimension) or np.any(
+            ~np.isfinite(complements)
+        ):
+            raise ValueError("candidate_sampler returned invalid shape complements")
+        if np.any(complements < sampling_box.lower) or np.any(complements > sampling_box.upper):
+            raise ValueError("candidate_sampler shape complements must lie inside sampling_box")
         complements[:, indices] = points
-        rows.append(complements)
-    return np.vstack(rows) if rows else np.empty((0, layout.dimension), dtype=float)
+        advanced_rows.append(complements)
+    return (
+        np.vstack(advanced_rows) if advanced_rows else np.empty((0, layout.dimension), dtype=float)
+    )
 
 
 def _initial_component_regions(
@@ -628,23 +750,30 @@ def _initial_component_regions(
         ):
             raise ValueError("initial design must lie within the design space")
         regions_list: list[CandidateRegion] = []
+        region: CandidateRegion
         for index in layout.indices:
             bounds = Box(design_space.lower[index], design_space.upper[index])
             initial_bounds = Box(initial_box.lower[index], initial_box.upper[index])
-            region = (
-                PlanarRegion(bounds, sampling_bounds=initial_bounds)
-                if options.candidate_constructor is None
-                else options.candidate_constructor(bounds, initial_bounds)
-            )
+            if options.candidate_constructor is None:
+                region = PlanarRegion(bounds, sampling_bounds=initial_bounds)
+            elif options.candidate_constructor is BoundingBoxRegion:
+                region = BoundingBoxRegion(bounds, initial_bounds)
+            elif options.candidate_constructor is ConvexHullRegion:
+                region = ConvexHullRegion(bounds, sampling_bounds=initial_bounds)
+            else:
+                factory = cast(CandidateRegionConstructor, options.candidate_constructor)
+                region = factory(bounds, initial_bounds)
             regions_list.append(region)
         regions = tuple(regions_list)
         initial = initial_box
     if len(regions) != len(layout.indices):
         raise ValueError("initial regions and component count differ")
     for region, indices in zip(regions, layout.indices, strict=True):
-        if not isinstance(region, (PlanarRegion, CornerRemovalRegion)):
+        if not isinstance(
+            region, (PlanarRegion, CornerRemovalRegion, BoundingBoxRegion, ConvexHullRegion)
+        ):
             raise ValueError(
-                "component trimming requires PlanarRegion or CornerRemovalRegion "
+                "component trimming requires a supported bounded candidate region "
                 "update capabilities"
             )
         if region.bounds.dimension != indices.size:

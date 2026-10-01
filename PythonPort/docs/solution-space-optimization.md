@@ -26,8 +26,11 @@ into that protocol. Three further adapters share the same contract:
   `a_space_upper_bound`, `a_space_initial_design`, and
   `a_space_component_index` for a downstream component SSO run in A-space.
 
-All four return a `DesignEvaluation`: score, requirement labels, and the
-underlying measures. `RequirementSpace` (Omega-0 through Omega-3) and
+All four return a `DesignEvaluation` containing sample-major
+`performance_deficit`, `physical_feasibility_deficit`, and optional `metadata`.
+Labels and scores are derived from those deficits by the selected requirement
+space; a zero-column channel means that category has no requirements.
+`RequirementSpace` (Omega-0 through Omega-3) and
 `requirement_space_labels` control which combination of performance and
 physical-feasibility results counts as acceptable and useful.
 
@@ -50,7 +53,7 @@ growth rate, and cumulative evaluations/time per iteration).
 
 ## Component solution spaces
 
-`optimize_components(evaluator, initial_layout, design_space, options=ComponentSsoOptions())`
+`optimize_components(evaluator, initial_design, design_space, component_layout, options=ComponentSsoOptions())`
 finds one independently shaped candidate region per component instead of a
 single box. Region shapes come from `sample_component_shapes`,
 `corner_removal_candidates`, and `planar_cut_candidates`/
@@ -61,6 +64,28 @@ following the `TrimmingMethodStrategy`, `OptimalComponentChoiceStrategy`, and
 `preserve_viable_cut_cost` are the built-in strategies; `trim_components`
 composes them into one trimming pass. `postprocess_components` mirrors
 `postprocess_box` for `ComponentOptimizationResult`.
+
+The required fourth argument is a `ComponentLayout` mapping each component's
+local coordinates into the full design. For a three-variable design with the
+first two variables in one component and the last in another:
+
+```python
+from designopt.sso import ComponentSsoOptions, optimize_components
+from designopt.sso.regions import ComponentLayout
+
+layout = ComponentLayout(([0, 1], [2]), dimension=3)
+result = optimize_components(
+    evaluator,
+    initial_design,
+    design_space,
+    layout,
+    options=ComponentSsoOptions(),
+)
+```
+
+Indices are zero based, disjoint, and complete for optimization. The initial
+design may be a full-design point or
+box, or one candidate region per component.
 
 ## Candidate-region geometry
 
@@ -75,6 +100,15 @@ and expansion, so it is not suitable for component SSO.
 `sample_all_feasible`, `sample_individual_feasible`, and
 `sample_set_hit_and_run` generate points inside a region;
 `prune_corner_cuts` and `prune_planar_cuts` remove redundant cut candidates.
+Generating a concrete region replaces its definition; updating it adds new
+evidence while retaining the existing definition. Full component products are
+classified and trimmed using the complete design's labels.
+
+Iteration limits, evaluator-row limits, per-operation sample limits, and
+retained-history controls are separate budgets. Evaluator-row accounting
+includes both phases, initialization, and fallback work. Disabled optional
+histories remain `None`; a bounded run can return a truthful partial incumbent
+with its termination reason. See the [execution contracts](contracts.md).
 
 ## Name-value options
 

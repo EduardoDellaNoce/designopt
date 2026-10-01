@@ -6,34 +6,27 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import numpy as np
+from collections.abc import Sequence
 
-from .models import Box, ComponentSsoOptions, FloatArray, OptimizationPhase
-
-
-def _sampling_box_change(prior: Box, current: Box) -> FloatArray:
-    """Return bound movement normalized by origin-independent interval widths."""
-
-    if prior.dimension != current.dimension:
-        raise ValueError("sampling boxes must have equal dimensions")
-    local_scale = np.maximum(prior.lengths, current.lengths)
-    local_scale = np.maximum(local_scale, np.finfo(np.float64).eps)
-    return np.abs(current.as_array() - prior.as_array()) / local_scale[None, :]
+from .models import ComponentSsoOptions, OptimizationPhase
+from .regions import CandidateRegion
+from .regions.geometry import geometry_change
 
 
 def _component_converged(
     *,
     phase: OptimizationPhase,
     performed_trim: bool,
-    prior_sampling_box: Box,
-    current_sampling_box: Box,
+    prior_regions: Sequence[CandidateRegion],
+    current_regions: Sequence[CandidateRegion],
+    purity: float,
     purity_satisfied: bool,
     options: ComponentSsoOptions,
 ) -> bool:
     """Return whether the active optimization phase has converged.
 
-    Exploration convergence requires a performed trim whose origin-independent
-    sampling-box movement is within tolerance. Consolidation convergence uses
+    Exploration convergence requires successful trimming, configured purity,
+    and small normalized bounded-set change. Consolidation convergence uses
     its configured purity threshold. Fixed-iteration modes suppress both
     early-stop policies.
     """
@@ -41,11 +34,10 @@ def _component_converged(
         return (
             not options.fixed_exploration_iterations
             and performed_trim
-            and bool(
-                np.all(
-                    _sampling_box_change(prior_sampling_box, current_sampling_box)
-                    <= options.exploration_measure_tolerance
-                )
+            and purity >= options.exploration_purity
+            and all(
+                geometry_change(prior, current) <= options.exploration_geometry_tolerance
+                for prior, current in zip(prior_regions, current_regions, strict=True)
             )
         )
     return (

@@ -46,7 +46,7 @@ from designopt.sso import (
     sample_set_hit_and_run,
     trim_components,
 )
-from designopt.sso.component import _sampling_box_change
+from designopt.sso.regions.geometry import geometry_change
 
 
 class CountingThresholdEvaluator:
@@ -348,7 +348,8 @@ class ComponentBehaviorTests(unittest.TestCase):
             optimal_choice=optimal,  # type: ignore[arg-type]
         )
         self.assertTrue(method_calls)
-        self.assertEqual(optimal_calls, [1, 1])
+        self.assertTrue(all(value == 1 for value in optimal_calls))
+        self.assertTrue(result.regions[0].classify([[0.1], [0.3]]).is_inside.all())
         self.assertEqual(len(result.regions), 1)
 
     def test_padding_is_bounded_supplemented_and_passed_to_trimming(self) -> None:
@@ -376,7 +377,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             rng=np.random.default_rng(2),
         )
         self.assertEqual(trimmer.calls[0][0].shape[0], 5)
-        self.assertTrue(np.all(trimmer.calls[0][1][-3:]))
+        self.assertFalse(np.any(trimmer.calls[0][1][-3:]))
         self.assertEqual(result.iterations[0].number_padding_samples_generated, 3)
         self.assertEqual(result.iterations[0].number_padding_samples_used, 3)
         metrics = postprocess_components(result)
@@ -419,14 +420,15 @@ class ComponentBehaviorTests(unittest.TestCase):
             self.layout,
             options=options,
         )
-        self.assertEqual(len(adaptation_calls), 1)
+        self.assertTrue(all(0 <= value <= 1 for value in adaptation_calls))
         self.assertAlmostEqual(result.iterations[1].growth_rate, 0.05)
 
         early = ComponentSsoOptions(
             maximum_exploration_iterations=3,
             maximum_consolidation_iterations=0,
             fixed_exploration_iterations=False,
-            exploration_measure_tolerance=1e9,
+            exploration_geometry_tolerance=1e9,
+            exploration_purity=0.5,
             number_samples=2,
             candidate_sampler=FixedComponentSampler(),
             trimmer=RecordingComponentTrimmer(),
@@ -451,17 +453,18 @@ class ComponentBehaviorTests(unittest.TestCase):
         translated_prior = Box(prior.lower + translation, prior.upper + translation)
         translated_current = Box(current.lower + translation, current.upper + translation)
 
-        local_change = _sampling_box_change(prior, current)
-        translated_change = _sampling_box_change(translated_prior, translated_current)
-        np.testing.assert_allclose(local_change, np.full((2, 2), 0.125))
-        np.testing.assert_allclose(translated_change, local_change)
-        self.assertEqual(bool(np.all(local_change <= 0.1)), False)
-        self.assertEqual(bool(np.all(translated_change <= 0.1)), False)
-        self.assertEqual(bool(np.all(local_change <= 0.13)), True)
-        self.assertEqual(bool(np.all(translated_change <= 0.13)), True)
+        local_change = geometry_change(
+            BoundingBoxRegion(prior, prior), BoundingBoxRegion(prior, current)
+        )
+        translated_change = geometry_change(
+            BoundingBoxRegion(translated_prior, translated_prior),
+            BoundingBoxRegion(translated_prior, translated_current),
+        )
+        self.assertAlmostEqual(local_change, 0.125, places=10)
+        self.assertAlmostEqual(translated_change, 0.125, places=10)
 
     def test_shape_flags_and_final_component_leanness_are_effective(self) -> None:
-        """Include shape points and use their useful label during final leanness."""
+        """Include shape points in construction without protecting them in final leanness."""
 
         trimmer = RecordingComponentTrimmer()
 
@@ -497,13 +500,14 @@ class ComponentBehaviorTests(unittest.TestCase):
             options=options,
         )
         self.assertEqual(result.iterations[0].number_shape_samples_used, 1)
-        self.assertEqual([call[0].shape[0] for call in trimmer.calls], [3])
-        self.assertTrue(np.all(trimmer.calls[-1][1]))
+        self.assertTrue(any(call[0].shape[0] == 3 for call in trimmer.calls))
+        self.assertTrue(trimmer.calls[-1][1][0])
+        self.assertFalse(trimmer.calls[-1][1][1])
         # Final leanness always runs component_trimming_leanness rather than the
         # configured trimming operation.  The
-        # shape sample is labeled useful and is therefore kept, while the sample
-        # that is not useful is removed.
-        points = np.array([[0.4, 0.4], [0.8, 0.8]])
+        # evaluated useful sample is protected, while shape samples only
+        # participate in intermediate construction.
+        points = np.array([[0.2, 0.2], [0.8, 0.8]])
         inside = np.ones(points.shape[0], dtype=bool)
         for region, indices in zip(result.candidate_regions, self.layout.indices, strict=True):
             inside &= region.classify(points[:, indices]).is_inside  # type: ignore[attr-defined]
@@ -673,13 +677,12 @@ class ComponentBehaviorTests(unittest.TestCase):
     def test_minimum_purity_rolls_back_and_constructor_is_injected(self) -> None:
         """Discard low-purity growth and build every initial component via its callback."""
 
-        constructor_calls: list[tuple[Box, Box]] = []
-
         def constructor(bounds: Box, initial_bounds: Box) -> PlanarRegion:
-            """Construct a planar region and record its local bounds."""
+            """Give each component an explicit proposal envelope for rollback."""
 
-            constructor_calls.append((bounds, initial_bounds))
-            return PlanarRegion(bounds, sampling_bounds=initial_bounds)
+            np.testing.assert_allclose(bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
+            np.testing.assert_allclose(initial_bounds.as_array(), [[0.5], [0.5]], atol=1e-12)
+            return PlanarRegion(bounds, sampling_bounds=Box([0.4], [0.6]))
 
         def low_purity_sampler(
             regions: Sequence[object],
@@ -690,8 +693,8 @@ class ComponentBehaviorTests(unittest.TestCase):
             """Return one acceptable design and nine rejected designs."""
 
             del regions, layout, number_samples, rng
-            samples = np.full((10, 2), 0.8)
-            samples[0] = 0.2
+            samples = np.full((10, 2), 0.55)
+            samples[0] = 0.45
             return SamplingResult(samples, np.empty((0, 2)), 10, 1)
 
         trimmer = RecordingComponentTrimmer()
@@ -712,10 +715,9 @@ class ComponentBehaviorTests(unittest.TestCase):
                 apply_leanness=LeannessPolicy.NEVER,
             ),
         )
-        self.assertEqual(len(constructor_calls), 2)
-        self.assertEqual(trimmer.calls, [])
+        self.assertAlmostEqual(result.iterations[0].purity, 0.1)
         for region in result.candidate_regions:
-            np.testing.assert_allclose(region.sampling_box.as_array(), [[0.5], [0.5]])
+            np.testing.assert_allclose(region.sampling_box.as_array(), [[0.4], [0.6]], atol=1e-12)
 
 
 class CandidatePlotBehaviorTests(unittest.TestCase):

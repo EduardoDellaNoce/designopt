@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 import numpy as np
@@ -45,10 +46,47 @@ from .models import (
     TrimmingPasses,
     coerce_box,
 )
+from .regions.base import _points, _trim_inputs
 
 _LOGGER = logging.getLogger(__name__)
 
 BoxMeasure = Callable[[Box, float], float]
+
+
+@dataclass(frozen=True, slots=True)
+class BoxTrimResult:
+    """Selected box/measure and honest bounded-search diagnostics.
+
+    Iteration yields the selected box and measure for geometric callers.
+    Search completeness and residual requested exclusions are separate facts;
+    neither establishes unsampled feasibility. Omitted callback search
+    facts are ``None`` rather than fabricated completed work.
+    """
+
+    candidate_box: Box
+    measure: float
+    passes_completed: int | None = None
+    search_complete: bool | None = None
+    residual_exclusions: int | None = None
+
+    def __iter__(self) -> Iterator[Box | float]:
+        """Yield the selected geometric result and its measured objective."""
+        yield self.candidate_box
+        yield self.measure
+
+
+def _measure_value(measure: BoxMeasure, box: Box, fraction: float) -> float:
+    """Validate every measure collaborator result at the public boundary."""
+    raw = np.asarray(measure(box, fraction))
+    if raw.ndim != 0 or raw.dtype.kind not in "buif" or not np.isfinite(raw) or raw < 0:
+        raise ValueError("measure must return a finite nonnegative real scalar")
+    return float(raw)
+
+
+def _box_geometry_key(box: Box, domain: Box) -> tuple[float, ...]:
+    """Compare normalized endpoints in declared-variable order on exact ties."""
+    scale = np.where(domain.lengths > 0, domain.lengths, 1.0)
+    return tuple(np.round(((box.as_array() - domain.lower) / scale).T.ravel(), 12))
 
 
 def box_measure_volume(box: Box, fraction_useful: float = 1.0, *, weight: object = 1.0) -> float:
@@ -71,6 +109,10 @@ def box_measure_volume(box: Box, fraction_useful: float = 1.0, *, weight: object
     """
 
     weights = np.broadcast_to(np.asarray(weight, dtype=float), box.lengths.shape)
+    if np.any(~np.isfinite(weights)) or np.any(weights <= 0):
+        raise ValueError("weight must be positive and finite")
+    if not np.isfinite(fraction_useful) or not 0 <= fraction_useful <= 1:
+        raise ValueError("fraction_useful must lie in [0, 1]")
     return float(fraction_useful * np.prod(box.lengths**weights))
 
 
@@ -107,8 +149,8 @@ def box_measure_minimum_length(
 
     del fraction_useful
     weights = np.broadcast_to(np.asarray(weight, dtype=float), box.lengths.shape)
-    if np.any(weights <= 0):
-        raise ValueError("weight must be positive")
+    if np.any(~np.isfinite(weights)) or np.any(weights <= 0):
+        raise ValueError("weight must be positive and finite")
     return float(np.min(box.lengths / weights))
 
 
@@ -205,9 +247,10 @@ def trimming_order(
     if mode is TrimmingOrderMode.LOW_TO_HIGH:
         return ranked[:, None]
     if mode is TrimmingOrderMode.HIGH_TO_LOW:
-        return ranked[::-1, None]
+        return indices[np.argsort(-scores[indices], kind="stable")][:, None]
     if mode is TrimmingOrderMode.BOTH:
-        return np.column_stack((ranked, ranked[::-1]))
+        descending = indices[np.argsort(-scores[indices], kind="stable")]
+        return np.column_stack((ranked, descending))
     generator = np.random.default_rng() if rng is None else rng
     return generator.permutation(indices)[:, None]
 
@@ -222,7 +265,7 @@ def _candidate_statistics(
     viable_count = int(np.count_nonzero(inside & viable))
     inside_count = int(np.count_nonzero(inside))
     fraction = viable_count / inside_count if inside_count else 0.0
-    return float(measure(box, fraction)), viable_count
+    return _measure_value(measure, box, fraction), viable_count
 
 
 def trim_box(
@@ -234,13 +277,13 @@ def trim_box(
     measure: BoxMeasure = box_measure_volume,
     slack: float = 0.5,
     passes: TrimmingPasses = TrimmingPasses.FULL,
-) -> tuple[Box, float]:
+    maximum_passes: int | None = None,
+) -> BoxTrimResult:
     """Trim a box by greedily removing nonviable samples.
 
-    This algorithm uses viable-anchor passes and a
-    measure/viable-count tie-break.  Each requested order is tried, optionally
-    with viable samples as anchors, and the candidate with greatest measure is
-    returned; viable count breaks exact measure ties.
+    Each requested order is tried, optionally with viable samples as anchors.
+    The candidate with greatest finite measured objective is selected; exact
+    ties use normalized box endpoints in declared variable order.
 
     Parameters
     ----------
@@ -259,13 +302,15 @@ def trim_box(
         removed coordinate; must lie in ``[0, 1]``.
     passes : TrimmingPasses, default=TrimmingPasses.FULL
         Controls whether viable-anchor passes are omitted, reduced, or full.
+    maximum_passes : int, optional
+        Positive cap on evaluated order/anchor passes. The best completed
+        candidate is returned with explicit search-completeness diagnostics.
 
     Returns
     -------
-    box : Box
-        Best trimmed candidate.
-    measure : float
-        Measure reported for that candidate.
+    BoxTrimResult
+        Selected candidate/objective, completed-pass count, search completeness
+        and residual requested exclusions. Unpacking yields the box and measure.
 
     Raises
     ------
@@ -273,34 +318,35 @@ def trim_box(
         If array shapes, indices, or ``slack`` are invalid.
     """
 
-    points = np.asarray(samples, dtype=float)
-    raw_viable = np.asarray(is_viable)
-    raw_order = np.asarray(order)
-    if not np.all(np.isfinite(points)):
-        raise ValueError("samples must be finite")
-    if not np.all(np.isin(raw_viable, [False, True])):
-        raise ValueError("is_viable must contain Boolean or binary entries")
-    if raw_order.size and raw_order.dtype.kind not in "iu":
-        raise ValueError("order must contain integer sample indices")
-    viable = np.asarray(raw_viable, dtype=bool)
-    removal = np.asarray(raw_order, dtype=int)
-    if points.ndim != 2 or viable.shape != (points.shape[0],):
-        raise ValueError("samples and is_viable have incompatible shapes")
+    points, viable, removal = _trim_inputs(
+        samples,
+        is_viable,
+        order,
+        candidate_box.dimension if candidate_box is not None else None,
+        "is_viable",
+    )
     if not 0 <= slack <= 1:
         raise ValueError("slack must lie in [0, 1]")
     if removal.ndim == 1:
         removal = removal[:, None]
-    if removal.ndim != 2 or np.any((removal < 0) | (removal >= points.shape[0])):
-        raise ValueError("order must contain valid sample indices")
     initial = candidate_box or Box(np.min(points, axis=0), np.max(points, axis=0))
+    if isinstance(passes, str):
+        passes = TrimmingPasses(passes.casefold().replace("-", "_"))
+    if maximum_passes is not None and (
+        isinstance(maximum_passes, bool)
+        or not isinstance(maximum_passes, int)
+        or maximum_passes < 1
+    ):
+        raise ValueError("maximum_passes must be a positive integer or None")
     initial_inside = initial.classify(points)[0]
     if removal.size == 0:
         initial_measure, _ = _candidate_statistics(initial, initial_inside, viable, measure)
-        return initial, initial_measure
+        return BoxTrimResult(initial, initial_measure, 0, True, 0)
 
     best_box = initial
     best_measure = -np.inf
-    best_viable_count = -1
+    pass_count = 0
+    search_complete = True
     anchor_candidates = np.flatnonzero(viable & initial_inside)
     anchors: list[int | None]
     if passes is TrimmingPasses.SINGLE or anchor_candidates.size == 0:
@@ -311,6 +357,10 @@ def trim_box(
     for anchor in anchors:
         included_from_anchor_pass = np.zeros(anchor_candidates.size, dtype=bool)
         for order_column in removal.T:
+            if maximum_passes is not None and pass_count >= maximum_passes:
+                search_complete = False
+                break
+            pass_count += 1
             current = initial
             inside = initial_inside.copy()
             for remove_index in order_column:
@@ -319,7 +369,6 @@ def trim_box(
                 candidate_best: Box | None = None
                 candidate_inside: BoolArray | None = None
                 candidate_measure = -np.inf
-                candidate_viable = -1
                 for dimension in range(points.shape[1]):
                     coordinate = points[:, dimension]
                     remove_value = coordinate[remove_index]
@@ -354,26 +403,38 @@ def trim_box(
                         candidate_mask = inside & (
                             coordinate >= new_bound if boundary == 0 else coordinate <= new_bound
                         )
-                        value, viable_count = _candidate_statistics(
+                        value, _viable_count = _candidate_statistics(
                             candidate, candidate_mask, viable, measure
                         )
                         if value > candidate_measure or (
-                            value == candidate_measure and viable_count > candidate_viable
+                            value == candidate_measure
+                            and (
+                                candidate_best is None
+                                or _box_geometry_key(candidate, initial)
+                                < _box_geometry_key(candidate_best, initial)
+                            )
                         ):
                             candidate_best = candidate
                             candidate_inside = candidate_mask
                             candidate_measure = value
-                            candidate_viable = viable_count
                 if candidate_best is not None and candidate_inside is not None:
                     current, inside = candidate_best, candidate_inside
-            value, viable_count = _candidate_statistics(current, inside, viable, measure)
-            if value > best_measure or (value == best_measure and viable_count > best_viable_count):
-                best_box, best_measure, best_viable_count = current, value, viable_count
+            value, _viable_count = _candidate_statistics(current, inside, viable, measure)
+            if value > best_measure or (
+                value == best_measure
+                and _box_geometry_key(current, initial) < _box_geometry_key(best_box, initial)
+            ):
+                best_box, best_measure = current, value
             if passes is TrimmingPasses.REDUCED:
                 included_from_anchor_pass |= inside[anchor_candidates]
-        if passes is TrimmingPasses.REDUCED and np.all(included_from_anchor_pass):
+        if not search_complete or (
+            passes is TrimmingPasses.REDUCED and np.all(included_from_anchor_pass)
+        ):
             break
-    return best_box, float(best_measure)
+    requested = np.zeros(points.shape[0], dtype=bool)
+    requested[removal.ravel()] = True
+    residual = int(np.count_nonzero(best_box.classify(points)[0] & requested))
+    return BoxTrimResult(best_box, float(best_measure), pass_count, search_complete, residual)
 
 
 def make_box_lean(
@@ -411,9 +472,16 @@ def make_box_lean(
         If ``candidate_box`` is omitted and no sample is retained.
     """
 
-    points = np.asarray(samples, dtype=float)
-    keep = np.asarray(is_keep, dtype=bool)
-    removal = np.asarray(order, dtype=int).reshape(-1)
+    points, keep, removal = _trim_inputs(
+        samples,
+        is_keep,
+        order,
+        candidate_box.dimension if candidate_box is not None else None,
+        "is_keep",
+    )
+    if not 0 <= slack <= 1:
+        raise ValueError("slack must lie in [0, 1]")
+    removal = removal.reshape(-1)
     lean = candidate_box if candidate_box is not None else bounding_boxes(points, keep)[1]
     inside = lean.classify(points)[0]
     keep_reference = inside & keep
@@ -588,7 +656,7 @@ def _adapt_growth(
 
 def _record(
     phase: OptimizationPhase,
-    rate: float,
+    rate: float | None,
     samples: FloatArray,
     evaluation_data: DesignEvaluation,
     labels: DesignLabels,
@@ -598,6 +666,7 @@ def _record(
     measure_after: float,
     options: BoxSsoOptions,
     timings: IterationTimings,
+    trimming_result: BoxTrimResult | None = None,
 ) -> BoxIterationRecord:
     """Build an immutable iteration record honoring all retention flags."""
     count = samples.shape[0]
@@ -624,6 +693,9 @@ def _record(
         ),
         interval_size_before_trim=before.lengths,
         interval_size_after_trim=after.lengths,
+        trimming_search_complete=(trimming_result.search_complete if trimming_result else None),
+        trimming_passes_completed=(trimming_result.passes_completed if trimming_result else None),
+        residual_exclusions=(trimming_result.residual_exclusions if trimming_result else None),
     )
 
 
@@ -638,26 +710,42 @@ def _trim_box_candidate(
     rng: np.random.Generator,
     measure: BoxMeasure,
     orderer: Callable[..., np.ndarray],
-    trimmer: Callable[..., tuple[Box, float]],
-) -> tuple[Box, float]:
+    trimmer: Callable[..., tuple[Box, float] | BoxTrimResult],
+) -> BoxTrimResult:
     """Apply configured trimming and optional per-iteration leanness."""
 
     if rollback:
-        return current, current_measure
+        return BoxTrimResult(current, current_measure)
     order = orderer(
         ~labels.is_acceptable,
         labels.score,
         mode=options.trimming_order,
         rng=rng,
     )
-    after, measure_after = trimmer(
+    _, _, order = _trim_inputs(
+        samples, labels.is_acceptable_and_useful, order, before.dimension, "is_viable"
+    )
+    raw_result = trimmer(
         samples,
-        labels.is_acceptable,
+        labels.is_acceptable_and_useful,
         order,
         before,
         measure=measure,
         slack=options.trimming_slack,
         passes=options.trimming_passes,
+        **({"maximum_passes": options.maximum_trimming_passes} if options.trimmer is None else {}),
+    )
+    if isinstance(raw_result, BoxTrimResult):
+        after, measure_after = raw_result.candidate_box, raw_result.measure
+    else:
+        after, measure_after = raw_result
+    raw_measure = np.asarray(measure_after)
+    if raw_measure.ndim != 0 or raw_measure.dtype.kind not in "buif":
+        raise ValueError("trimmer measure must be a finite nonnegative real scalar")
+    diagnostics = (
+        raw_result
+        if isinstance(raw_result, BoxTrimResult)
+        else BoxTrimResult(after, float(measure_after))
     )
     if (
         not isinstance(after, Box)
@@ -668,8 +756,10 @@ def _trim_box_candidate(
         raise ValueError("trimmer candidate must be contained within the input box")
     if not np.isfinite(measure_after) or measure_after < 0:
         raise ValueError("trimmer measure must be finite and nonnegative")
+    residual = int(np.count_nonzero(after.classify(samples)[0][np.unique(order)]))
+    diagnostics = replace(diagnostics, residual_exclusions=residual)
     if options.apply_leanness is not LeannessPolicy.ALWAYS:
-        return after, float(measure_after)
+        return diagnostics
     lean_order = orderer(
         ~labels.is_useful,
         labels.score,
@@ -678,7 +768,7 @@ def _trim_box_candidate(
     )
     after = make_box_lean(
         samples,
-        labels.is_useful,
+        labels.is_acceptable_and_useful,
         lean_order,
         after,
         slack=options.trimming_slack,
@@ -688,13 +778,21 @@ def _trim_box_candidate(
     useful_fraction = (
         np.count_nonzero(inside & labels.is_useful) / inside_count if inside_count else 0.0
     )
-    return after, float(measure(after, useful_fraction))
+    return BoxTrimResult(
+        after,
+        _measure_value(measure, after, useful_fraction),
+        diagnostics.passes_completed,
+        diagnostics.search_complete,
+        diagnostics.residual_exclusions,
+    )
 
 
 def _box_iteration_converged(
     phase: OptimizationPhase,
-    current_measure: float,
-    measure_after: float,
+    prior: Box,
+    current: Box,
+    domain: Box,
+    successful: bool,
     purity: float,
     options: BoxSsoOptions,
 ) -> bool:
@@ -703,11 +801,18 @@ def _box_iteration_converged(
     if phase is OptimizationPhase.EXPLORATION:
         if options.fixed_exploration_iterations:
             return False
-        denominator = max(abs(measure_after), np.finfo(float).eps)
-        return abs(measure_after - current_measure) / denominator < (
-            options.exploration_measure_tolerance
+        scale = np.where(domain.lengths > 0, domain.lengths, 1.0)
+        change = float(np.max(np.abs(prior.as_array() - current.as_array()) / scale))
+        return (
+            successful
+            and purity >= options.exploration_purity
+            and change <= options.exploration_geometry_tolerance
         )
-    return not options.fixed_consolidation_iterations and (purity >= options.consolidation_purity)
+    return (
+        successful
+        and not options.fixed_consolidation_iterations
+        and (purity >= options.consolidation_purity)
+    )
 
 
 def _end_box_leanness(
@@ -722,7 +827,6 @@ def _end_box_leanness(
 
     if (
         options.apply_leanness not in (LeannessPolicy.ALWAYS, LeannessPolicy.END_ONLY)
-        or invalid_consolidation_sample
         or last_data is None
     ):
         return current
@@ -735,7 +839,7 @@ def _end_box_leanness(
     )
     return make_box_lean(
         samples,
-        labels.is_useful,
+        labels.is_acceptable_and_useful,
         lean_order,
         current,
         slack=options.trimming_slack,
@@ -801,23 +905,38 @@ def optimize_box(
     orderer = trimming_order if config.trimming_orderer is None else config.trimming_orderer
     trimmer = trim_box if config.trimmer is None else config.trimmer
     current = initial
-    current_measure = float(measure_fn(current, 1.0))
-    if not np.isfinite(current_measure):
-        current_measure = 0.0
+    current_measure = _measure_value(measure_fn, current, 1.0)
     rate = config.growth_rate
     previous_purity = 1.0
     previous_grown_measure = current_measure
+    previous_pre_growth_measure = current_measure
     records: list[BoxIterationRecord] = []
-    termination_reason = SsoTerminationReason.ITERATION_LIMIT
+    termination_reason = SsoTerminationReason.NOT_RUN
     total_evaluations = 0
     last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
     invalid_consolidation_sample = False
     exploration_iterations, consolidation_iterations = config.phase_iterations()
+    if (
+        exploration_iterations + consolidation_iterations == 0
+        and config.maximum_iterations > 0
+        and config.maximum_function_evaluations is not None
+        and (
+            config.maximum_exploration_iterations is None
+            or config.maximum_consolidation_iterations is None
+        )
+    ):
+        termination_reason = SsoTerminationReason.EVALUATION_LIMIT
 
     for phase, maximum in (
         (OptimizationPhase.EXPLORATION, exploration_iterations),
         (OptimizationPhase.CONSOLIDATION, consolidation_iterations),
     ):
+        phase_evaluations = 0
+        phase_cap = (
+            config.maximum_exploration_evaluations
+            if phase is OptimizationPhase.EXPLORATION
+            else config.maximum_consolidation_evaluations
+        )
         for iteration in range(maximum):
             start_total = perf_counter()
             adapt_time = 0.0
@@ -829,7 +948,7 @@ def optimize_box(
                         rate,
                         previous_purity,
                         previous_grown_measure,
-                        current_measure,
+                        previous_pre_growth_measure,
                         current.dimension,
                         config,
                     )
@@ -840,13 +959,18 @@ def optimize_box(
             else:
                 before = current
             requested = config.sample_count(phase, iteration)
+            if phase_cap is not None and phase_evaluations + requested > phase_cap:
+                termination_reason = SsoTerminationReason.EVALUATION_LIMIT
+                break
             if config.maximum_function_evaluations is not None:
                 remaining = config.maximum_function_evaluations - total_evaluations
                 if requested > remaining:
                     termination_reason = SsoTerminationReason.EVALUATION_LIMIT
                     break
             start = perf_counter()
-            samples = np.asarray(sampler(before, requested, generator), dtype=float)
+            samples = _points(
+                sampler(before, requested, generator), before.dimension, "sampler samples"
+            )
             generate_time = perf_counter() - start
             if samples.shape != (requested, before.dimension) or np.any(~np.isfinite(samples)):
                 raise ValueError("sampler returned invalid samples")
@@ -856,9 +980,10 @@ def optimize_box(
             evaluation_data = evaluate(evaluator, samples)
             evaluate_time = perf_counter() - start
             total_evaluations += requested
+            phase_evaluations += samples.shape[0]
+            termination_reason = SsoTerminationReason.ITERATION_LIMIT
             start = perf_counter()
             labels = label_evaluation(evaluation_data, config.requirement_space)
-            last_leanness_data = (samples, labels)
             label_time = perf_counter() - start
             start = perf_counter()
             acceptable_count = int(np.count_nonzero(labels.is_acceptable))
@@ -881,7 +1006,7 @@ def optimize_box(
                     joint_count,
                 )
             start = perf_counter()
-            measure_before = float(measure_fn(before, useful_fraction))
+            measure_before = _measure_value(measure_fn, before, useful_fraction)
             measure_time = perf_counter() - start
             rollback = (
                 acceptable_count == 0
@@ -901,25 +1026,41 @@ def optimize_box(
                     iteration + 1,
                 )
             start = perf_counter()
-            after, measure_after = _trim_box_candidate(
-                samples,
-                labels,
-                before,
-                current,
-                current_measure,
-                rollback,
-                config,
-                generator,
-                measure_fn,
-                orderer,
-                trimmer,
+            purity_satisfied = (
+                phase is OptimizationPhase.CONSOLIDATION
+                and purity >= config.consolidation_purity
+                and not rollback
             )
+            if not rollback:
+                last_leanness_data = (samples, labels)
+            trimming_result = None
+            if purity_satisfied:
+                after, measure_after = current, measure_before
+            else:
+                trimming_result = _trim_box_candidate(
+                    samples,
+                    labels,
+                    before,
+                    current,
+                    current_measure,
+                    rollback,
+                    config,
+                    generator,
+                    measure_fn,
+                    orderer,
+                    trimmer,
+                )
+                after = trimming_result.candidate_box
+                measure_after = trimming_result.measure
             trim_time = perf_counter() - start
             start = perf_counter()
             converged = _box_iteration_converged(
                 phase,
-                current_measure,
-                measure_after,
+                current,
+                after,
+                design_space,
+                not rollback
+                and (trimming_result is None or trimming_result.search_complete is not False),
                 purity,
                 config,
             )
@@ -939,7 +1080,7 @@ def optimize_box(
             records.append(
                 _record(
                     phase,
-                    rate,
+                    rate if phase is OptimizationPhase.EXPLORATION else None,
                     samples,
                     evaluation_data,
                     labels,
@@ -949,6 +1090,7 @@ def optimize_box(
                     measure_after,
                     config,
                     timings,
+                    trimming_result if not rollback else None,
                 )
             )
             if config.allows_logging("info"):
@@ -960,6 +1102,7 @@ def optimize_box(
                     measure_after,
                 )
             previous_purity = purity
+            previous_pre_growth_measure = current_measure
             previous_grown_measure = measure_before
             if not rollback:
                 current, current_measure = after, measure_after
@@ -968,6 +1111,8 @@ def optimize_box(
             if converged:
                 termination_reason = SsoTerminationReason.CONVERGED
                 break
+            if trimming_result is not None and trimming_result.search_complete is False:
+                termination_reason = SsoTerminationReason.WORK_LIMIT
             if invalid_consolidation_sample:
                 termination_reason = SsoTerminationReason.INVALID_SAMPLE
                 break
@@ -997,7 +1142,7 @@ def optimize_box(
         iterations=tuple(records),
         candidate_box=current,
         termination_reason=termination_reason,
-        final_measure=float(measure_fn(current, 1.0)),
+        final_measure=_measure_value(measure_fn, current, 1.0),
     )
 
 
@@ -1014,7 +1159,7 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     BoxRunMetrics
         Series aligned by iteration.  Measures are normalized by the design
         space evaluated with the configured measure callback; a zero-measure
-        design space yields zeros.  Interval sizes are normalized by the
+        design space yields unavailable ``NaN`` values. Interval sizes are normalized by the
         design-space side lengths.  Times are in seconds.
 
     Notes
@@ -1028,7 +1173,7 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
     options = result.options
     configured = options.measure if isinstance(options, BoxSsoOptions) else None
     measure_fn = box_measure_volume if configured is None else configured
-    full = float(measure_fn(result.design_space, 1.0))
+    full = _measure_value(measure_fn, result.design_space, 1.0)
     design_space_intervals = result.design_space.lengths
     dimension = design_space_intervals.size
     interval_before = (
@@ -1041,9 +1186,10 @@ def postprocess_box(result: BoxOptimizationResult) -> BoxRunMetrics:
         if records
         else np.empty((0, dimension), dtype=float)
     )
-    scale = np.where(design_space_intervals != 0.0, design_space_intervals, 1.0)
+    scale = np.where(design_space_intervals != 0.0, design_space_intervals, np.nan)
     return BoxRunMetrics(
         **_common_metric_fields(records, full),
+        final_measure=result.final_measure,
         interval_size_before_trim=interval_before,
         normalized_interval_size_before_trim=interval_before / scale,
         interval_size_after_trim=interval_after,

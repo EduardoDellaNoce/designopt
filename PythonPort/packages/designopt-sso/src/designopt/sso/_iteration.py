@@ -160,7 +160,7 @@ def _common_metric_fields(
     """Assemble phase, count, measure, and timing series shared by both solvers.
 
     ``full_measure`` is the caller's domain measure. Zero-measure domains
-    normalize to zero; change ratios retain the leading infinity/NaN contract.
+    normalize to NaN; change ratios retain the leading infinity/NaN contract.
     Geometry-specific and padding series remain with the caller.
     """
     phases = tuple(item.phase for item in records)
@@ -180,10 +180,10 @@ def _common_metric_fields(
         measure_before_trim=before,
         measure_after_trim=after,
         normalized_measure=np.divide(
-            after, full_measure, out=np.zeros_like(after), where=full_measure != 0
+            after, full_measure, out=np.full_like(after, np.nan), where=full_measure != 0
         ),
         normalized_measure_before_trim=np.divide(
-            before, full_measure, out=np.zeros_like(before), where=full_measure != 0
+            before, full_measure, out=np.full_like(before, np.nan), where=full_measure != 0
         ),
         growth_rate=np.asarray([item.growth_rate for item in records], dtype=float),
         cumulative_time=np.cumsum(times),

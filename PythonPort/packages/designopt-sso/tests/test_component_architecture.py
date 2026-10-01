@@ -11,6 +11,7 @@ import pickle
 import numpy as np
 
 import designopt.sso.component as facade
+from designopt.sso import BoundingBoxRegion
 from designopt.sso._component_convergence import _component_converged
 from designopt.sso.models import Box, ComponentSsoOptions, OptimizationPhase
 
@@ -30,21 +31,23 @@ def test_component_convergence_policy_separates_phase_rules() -> None:
     options = ComponentSsoOptions(
         fixed_exploration_iterations=False,
         fixed_consolidation_iterations=False,
-        exploration_measure_tolerance=0.01,
+        exploration_geometry_tolerance=0.01,
     )
     assert _component_converged(
         phase=OptimizationPhase.EXPLORATION,
         performed_trim=True,
-        prior_sampling_box=prior,
-        current_sampling_box=near,
+        prior_regions=(BoundingBoxRegion(Box([-1, -1], [3, 5]), prior),),
+        current_regions=(BoundingBoxRegion(Box([-1, -1], [3, 5]), near),),
+        purity=1.0,
         purity_satisfied=False,
         options=options,
     )
     assert _component_converged(
         phase=OptimizationPhase.CONSOLIDATION,
         performed_trim=False,
-        prior_sampling_box=prior,
-        current_sampling_box=prior,
+        prior_regions=(BoundingBoxRegion(Box([-1, -1], [3, 5]), prior),),
+        current_regions=(BoundingBoxRegion(Box([-1, -1], [3, 5]), prior),),
+        purity=1.0,
         purity_satisfied=True,
         options=options,
     )

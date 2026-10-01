@@ -8,7 +8,6 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
-from ._component_convergence import _sampling_box_change as _sampling_box_change
 from ._component_orchestration import optimize_components, postprocess_components
 from ._component_regions import (
     candidate_cut_method,

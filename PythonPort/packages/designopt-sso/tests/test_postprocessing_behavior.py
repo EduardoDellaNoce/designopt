@@ -219,8 +219,8 @@ def test_empty_trace_preserves_absent_phases_and_matrix_width(component: bool) -
 
 
 @pytest.mark.parametrize("component", [False, True])
-def test_zero_measure_preserves_zero_normalization_and_undefined_ratio(component: bool) -> None:
-    """Zero domain measures normalize to zero while initial 0/0 remains NaN."""
+def test_zero_measure_preserves_undefined_normalization_and_ratio(component: bool) -> None:
+    """Zero domain measures and initial 0/0 remain unavailable as NaN."""
     trace = _component_trace() if component else _box_trace()
     record = replace(
         trace.iterations[0],
@@ -230,8 +230,8 @@ def test_zero_measure_preserves_zero_normalization_and_undefined_ratio(component
     )
     trace = replace(trace, iterations=(record,), design_space=Box([0.0, 0.0], [0.0, 3.0]))
     metrics = postprocess_components(trace) if component else postprocess_box(trace)
-    np.testing.assert_allclose(metrics.normalized_measure, [0.0], atol=1e-12)
-    np.testing.assert_allclose(metrics.normalized_measure_before_trim, [0.0], atol=1e-12)
+    assert np.isnan(metrics.normalized_measure).all()
+    assert np.isnan(metrics.normalized_measure_before_trim).all()
     assert np.isnan(metrics.ratio_measure_change_after_trim[0])
     assert metrics.index_exploration_start is None
     assert metrics.index_consolidation_start == 0

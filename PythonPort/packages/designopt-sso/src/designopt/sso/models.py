@@ -29,6 +29,7 @@ from designopt.core.arrays import IntArray as IntArray
 from designopt.core.geometry import Box as Box
 
 if TYPE_CHECKING:
+    from .box import BoxTrimResult
     from .component import (
         ComponentChoiceStrategy,
         ComponentTrimResult,
@@ -37,7 +38,13 @@ if TYPE_CHECKING:
         OptimalComponentChoiceStrategy,
         TrimmingMethodStrategy,
     )
-    from .regions import CandidateRegion, ComponentLayout, SamplingResult
+    from .regions import (
+        BoundingBoxRegion,
+        CandidateRegion,
+        ComponentLayout,
+        ConvexHullRegion,
+        SamplingResult,
+    )
 
 type Schedule = int | tuple[int, ...]
 _LOGGING_LEVELS = ("all", "trace", "debug", "info", "warn", "error", "off")
@@ -111,8 +118,8 @@ class BoxTrimmingStrategy(Protocol):
         measure: Callable[[Box, float], float],
         slack: float,
         passes: TrimmingPasses,
-    ) -> tuple[Box, float]:
-        """Trim a candidate box and return the box and its resulting measure."""
+    ) -> tuple[Box, float] | BoxTrimResult:
+        """Return a contained box and finite nonnegative measure, with optional search evidence."""
         ...
 
 
@@ -343,8 +350,8 @@ class SsoIterationRecord(ImmutableArrayRecord):
     ----------
     phase : OptimizationPhase
         Exploration or consolidation phase for the record.
-    growth_rate : float
-        Region growth rate used for this iteration.
+    growth_rate : float | None
+        Region growth rate in exploration; ``None`` in consolidation.
     number_evaluated_samples : int
         Number of sample rows evaluated during this iteration.
     number_good_designs : int
@@ -384,10 +391,17 @@ class SsoIterationRecord(ImmutableArrayRecord):
         Boolean state or row-aligned classification mask.
     timings : IterationTimings
         Wall-clock contributions in seconds.
+    trimming_search_complete : bool | None
+        Whether every requested trimming pass ran; ``None`` when no trimming
+        search was performed.
+    trimming_passes_completed : int | None
+        Number of evaluated order/anchor passes, when a search was performed.
+    residual_exclusions : int | None
+        Requested excluded rows remaining inside the selected search result.
     """
 
     phase: OptimizationPhase
-    growth_rate: float
+    growth_rate: float | None
     number_evaluated_samples: int
     number_good_designs: int
     number_physically_feasible_designs: int
@@ -407,6 +421,9 @@ class SsoIterationRecord(ImmutableArrayRecord):
     is_acceptable: BoolArray | None = None
     is_useful: BoolArray | None = None
     timings: IterationTimings = field(default_factory=IterationTimings)
+    trimming_search_complete: bool | None = None
+    trimming_passes_completed: int | None = None
+    residual_exclusions: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -509,11 +526,13 @@ class SsoOptimizationResult(ImmutableArrayRecord):
 
 
 class SsoTerminationReason(StrEnum):
-    """Reason a stochastic box search stopped; this is not a feasibility proof."""
+    """Reason a stochastic search stopped; this is not a feasibility proof."""
 
     ITERATION_LIMIT = "iteration-limit"
     EVALUATION_LIMIT = "evaluation-limit"
     CONVERGED = "converged"
+    NOT_RUN = "not-run"
+    WORK_LIMIT = "work-limit"
     INVALID_SAMPLE = "invalid-consolidation-sample"
 
 
@@ -527,6 +546,11 @@ class BoxOptimizationResult(SsoOptimizationResult):
         Axis-aligned lower and upper limits in design-variable order.
     iterations : tuple[BoxIterationRecord, ...]
         Chronological immutable optimization iteration records.
+    termination_reason : SsoTerminationReason
+        Observed stopping condition, separate from sampled feasibility.
+    final_measure : float | None
+        Returned geometry measured with useful fraction one, after leanness.
+        ``None`` means unavailable; sampled objectives remain in the trace.
     """
 
     candidate_box: Box
@@ -548,11 +572,20 @@ class ComponentOptimizationResult(SsoOptimizationResult):
         same component order as ``candidate_regions``.
     iterations : tuple[ComponentIterationRecord, ...]
         Chronological immutable optimization iteration records.
+    termination_reason : SsoTerminationReason
+        Observed stopping condition, separate from sampled feasibility.
+    final_measure : float | None
+        Product measure of returned regions after final leanness, when known.
+    final_component_measure : FloatArray | None
+        Returned component measures in layout order, when all are available.
     """
 
     candidate_regions: tuple[object, ...]
     component_indices: tuple[IntArray, ...]
     iterations: tuple[ComponentIterationRecord, ...]
+    termination_reason: SsoTerminationReason = SsoTerminationReason.ITERATION_LIMIT
+    final_measure: float | None = None
+    final_component_measure: FloatArray | None = None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -580,6 +613,18 @@ class CommonSsoOptions:
         corresponding allocation.
     maximum_function_evaluations : int, optional
         Hard sample-evaluation budget.  An iteration is not partially sampled.
+    maximum_exploration_evaluations, maximum_consolidation_evaluations : int, optional
+        Additional phase caps; explicit phase iteration limits never waive
+        the hard run total. Only newly evaluated sample rows consume these caps.
+    exploration_geometry_tolerance : float, default=0.01
+        Maximum normalized candidate-set change for exploration convergence.
+        Convex candidates use L-infinity Hausdorff distance. Corner candidates
+        compare canonical exposed faces conservatively when topology changes.
+    exploration_purity : float, default=0.95
+        Required sampled acceptability in addition to small geometry change.
+    maximum_trimming_passes : int, optional
+        Hard cap on completed order/anchor passes. Direct trimming results
+        expose incomplete search independently of residual rejected samples.
     trimming_order : TrimmingOrderMode
         Ordering used to propose exclusions.  The default evaluates both the
         ascending score order and its reversal and keeps the better outcome.
@@ -614,10 +659,14 @@ class CommonSsoOptions:
     maximum_growth_factor: float = 1.5
     target_accepted_fraction: float = 0.7
     minimum_purity_reset: float = 0.15
-    exploration_measure_tolerance: float = 1e-2
+    exploration_geometry_tolerance: float = 1e-2
+    exploration_purity: float = 0.95
     consolidation_purity: float = 1.0
     maximum_iterations: int = 40
     maximum_function_evaluations: int | None = None
+    maximum_exploration_evaluations: int | None = None
+    maximum_consolidation_evaluations: int | None = None
+    maximum_trimming_passes: int | None = None
     maximum_exploration_iterations: int | None = None
     maximum_consolidation_iterations: int | None = None
     fixed_exploration_iterations: bool = True
@@ -679,6 +728,7 @@ class CommonSsoOptions:
             "target_accepted_fraction",
             "minimum_purity_reset",
             "consolidation_purity",
+            "exploration_purity",
         ):
             value = getattr(self, name)
             if not 0 <= value <= 1:
@@ -693,17 +743,22 @@ class CommonSsoOptions:
             value = getattr(self, name)
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and nonnegative")
-        if not np.isfinite(self.exploration_measure_tolerance) or (
-            self.exploration_measure_tolerance < 0
+        if not np.isfinite(self.exploration_geometry_tolerance) or (
+            self.exploration_geometry_tolerance < 0
         ):
-            raise ValueError("exploration_measure_tolerance must be finite and nonnegative")
+            raise ValueError("exploration_geometry_tolerance must be finite and nonnegative")
         if self.maximum_iterations is None:
             raise ValueError("maximum_iterations must be a nonnegative integer")
         if self.target_accepted_fraction == 0 and self.adaptive_growth:
             raise ValueError("target_accepted_fraction must be positive for adaptive growth")
+        if self.maximum_purity_for_adaptation == 1 and self.adaptive_growth:
+            raise ValueError("maximum_purity_for_adaptation must be below one for adaptive growth")
         for name in (
             "maximum_iterations",
             "maximum_function_evaluations",
+            "maximum_exploration_evaluations",
+            "maximum_consolidation_evaluations",
+            "maximum_trimming_passes",
             "maximum_exploration_iterations",
             "maximum_consolidation_iterations",
         ):
@@ -712,6 +767,8 @@ class CommonSsoOptions:
                 isinstance(value, bool) or not isinstance(value, int) or value < 0
             ):
                 raise ValueError(f"{name} must be a nonnegative integer or None")
+        if self.maximum_trimming_passes == 0:
+            raise ValueError("maximum_trimming_passes must be positive or None")
         for name in (
             "adaptive_growth",
             "do_not_adapt_on_full_purity",
@@ -919,7 +976,7 @@ class BoxSsoOptions(CommonSsoOptions):
     trimming_slack : float
         Fractional cut interpolation between rejected and retained evidence.
     trimming_passes : TrimmingPasses
-        Nonnegative count controlling trimming passes.
+        Single, reduced-anchor, or full-anchor search policy.
     measure : Callable[[Box, float], float] | None
         Geometric or estimated candidate-space measure.
     sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
@@ -976,6 +1033,8 @@ class ComponentSsoOptions(CommonSsoOptions):
         Optional schedule for the minimum number of padding samples.
     maximum_padding : Schedule | None
         Optional schedule for the maximum number of padding samples.
+    maximum_shape_samples : int | None, default=100000
+        Maximum generated shape rows, preflighted by the built-in shape sampler.
     use_padding : bool
         If true, include generated padding rows as acceptable, non-useful
         evidence during component trimming.
@@ -984,9 +1043,11 @@ class ComponentSsoOptions(CommonSsoOptions):
     use_shape_samples_consolidation : bool
         Whether consolidation trimming includes boundary-shape samples.
     shape_samples_useful_exploration : bool
-        Whether exploration shape samples are labeled useful.
+        Whether exploration shape samples are intermediate viable anchors.
+        Shape rows never protect per-iteration or final leanness.
     shape_samples_useful_consolidation : bool
-        Whether consolidation shape samples are labeled useful.
+        Whether consolidation shape samples are intermediate viable anchors.
+        Shape rows never protect per-iteration or final leanness.
     shape_type : ShapeType | None
         Strategy identifier selecting the shape type behavior.
     shape_type_exploration : ShapeType
@@ -1008,19 +1069,21 @@ class ComponentSsoOptions(CommonSsoOptions):
     trimming_slack : float
         Fractional cut interpolation between rejected and retained evidence.
     trimming_passes : TrimmingPasses
-        Nonnegative count controlling trimming passes.
+        Single, reduced-anchor, or full-anchor search policy.
     candidate_sampler : ComponentSamplingStrategy | None
         Optional strategy returning candidate full designs and diagnostics.
     padding_sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
         Optional sampler for padding designs inside component proposal boxes.
     shape_sampler : ComponentShapeStrategy | None
         Optional strategy for generating component boundary-shape samples.
-    candidate_constructor : CandidateRegionConstructor | None
-        Callable used by ``ComponentSsoOptions`` for candidate constructor operations.
+    candidate_constructor : callable or supported region class, optional
+        Factory receiving ``(outer_bounds, initial_bounds)``; the bounding-box
+        and convex-hull classes are supported directly. ``None`` selects planar.
     trimmer : ComponentTrimmingStrategy | None
         Callable used by ``ComponentSsoOptions`` for trimmer operations.
     trimming_method : TrimmingMethodStrategy | None
-        Strategy identifier selecting the trimming method behavior.
+        Cut generator receiving ``(region, remove, keep, slack)`` and returning
+        type-compatible planar/corner cuts, with larger-is-better costs separate.
     optimal_choice : OptimalComponentChoiceStrategy | None
         Optional strategy for choosing among eligible trimming candidates.
     cut_cost : CutCostStrategy | None
@@ -1038,6 +1101,7 @@ class ComponentSsoOptions(CommonSsoOptions):
 
     minimum_padding: Schedule | None = None
     maximum_padding: Schedule | None = None
+    maximum_shape_samples: int | None = 100_000
     use_padding: bool = True
     use_shape_samples_exploration: bool = True
     use_shape_samples_consolidation: bool = True
@@ -1057,7 +1121,9 @@ class ComponentSsoOptions(CommonSsoOptions):
     candidate_sampler: ComponentSamplingStrategy | None = None
     padding_sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
     shape_sampler: ComponentShapeStrategy | None = None
-    candidate_constructor: CandidateRegionConstructor | None = None
+    candidate_constructor: (
+        CandidateRegionConstructor | type[BoundingBoxRegion] | type[ConvexHullRegion] | None
+    ) = None
     trimmer: ComponentTrimmingStrategy | None = None
     trimming_method: TrimmingMethodStrategy | None = None
     optimal_choice: OptimalComponentChoiceStrategy | None = None
@@ -1082,6 +1148,12 @@ class ComponentSsoOptions(CommonSsoOptions):
             _validate_schedule(self.minimum_padding, "minimum_padding")
         if self.maximum_padding is not None:
             _validate_schedule(self.maximum_padding, "maximum_padding")
+        if self.maximum_shape_samples is not None and (
+            isinstance(self.maximum_shape_samples, bool)
+            or not isinstance(self.maximum_shape_samples, int)
+            or self.maximum_shape_samples < 0
+        ):
+            raise ValueError("maximum_shape_samples must be nonnegative or None")
         if not 0 <= self.trimming_slack <= 1:
             raise ValueError("trimming_slack must lie in [0, 1]")
         for name in (
@@ -1230,6 +1302,10 @@ class BoxRunMetrics(ImmutableArrayRecord):
         Growth rate applied at each recorded iteration.
     cumulative_time : FloatArray
         Wall-clock duration or cumulative time in seconds.
+    final_measure : float | None
+        Measure of the returned geometry, evaluated after final leanness.
+        This is separate from sampled iteration measures; ``None`` means
+        unavailable.
     index_exploration_start : int | None
         Zero-based index of the first exploration iteration, or ``None``
         when the phase is absent.
@@ -1304,6 +1380,7 @@ class BoxRunMetrics(ImmutableArrayRecord):
     normalized_measure: FloatArray
     growth_rate: FloatArray
     cumulative_time: FloatArray
+    final_measure: float | None = None
     index_exploration_start: int | None = None
     index_exploration_end: int | None = None
     index_consolidation_start: int | None = None
