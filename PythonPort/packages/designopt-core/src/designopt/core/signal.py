@@ -131,7 +131,7 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
     unchanged = np.r_[0:3, signal.size - 3 : signal.size]
     result[unchanged] = signal[unchanged]
     edge = np.r_[3:7, signal.size - 7 : signal.size - 3]
-    edge = edge[(edge >= 2) & (edge <= signal.size - 3)]
+    edge = np.unique(edge[(edge >= 3) & (edge < signal.size - 3)])
     result[edge] = (
         -3.0 * (signal[edge - 2] + signal[edge + 2])
         + 12.0 * (signal[edge - 1] + signal[edge + 1])

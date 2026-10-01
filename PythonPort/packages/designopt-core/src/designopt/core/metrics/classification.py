@@ -145,6 +145,24 @@ def _ratio(numerator: float, denominator: float) -> float:
     return numerator / denominator if denominator else np.nan
 
 
+def _count_ratio(
+    counts: tuple[FloatArray, ...],
+    numerator_weights: tuple[float, ...],
+    denominator_weights: tuple[float, ...],
+) -> FloatArray:
+    """Evaluate a count ratio after scaling its participating components."""
+    values = np.stack(counts)
+    scale = np.max(values, axis=0)
+    values = values / np.where(scale > 0.0, scale, 1.0)
+    coefficient_shape = (len(counts),) + (1,) * (values.ndim - 1)
+    numerator = np.sum(values * np.asarray(numerator_weights).reshape(coefficient_shape), axis=0)
+    denominator = np.sum(
+        values * np.asarray(denominator_weights).reshape(coefficient_shape), axis=0
+    )
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.asarray(numerator / denominator, dtype=np.float64)
+
+
 def classification_metrics(expected: object, predicted: object) -> ClassificationMetrics:
     """Compute binary metrics from two equally shaped label arrays.
 
@@ -221,6 +239,8 @@ def classification_evaluation_metrics(
     Four scalar nonnegative counts produce scalar metrics. Four identically
     shaped binary arrays are reduced along their first axis, preserving one
     metric value per remaining test column.
+    Ratios are invariant to a common positive count scale. Only genuinely
+    zero denominators return NaN; finite large counts do not overflow sums.
     """
 
     raw = tuple(
@@ -250,12 +270,11 @@ def classification_evaluation_metrics(
             raise ValueError("membership arrays must contain only binary values")
         fp, fn, tp, tn = (np.sum(value, axis=0, dtype=np.float64) for value in raw)
 
-    with np.errstate(divide="ignore", invalid="ignore"):
-        accuracy = (tn + tp) / (fp + fn + tp + tn)
-        precision = tp / (tp + fp)
-        recall = tp / (tp + fn)
-        specificity = tn / (tn + fp)
-        f1_score = 2.0 * tp / (2.0 * tp + fp + fn)
+    accuracy = _count_ratio((tn, tp, fp, fn), (1.0, 1.0, 0.0, 0.0), (1.0,) * 4)
+    precision = _count_ratio((tp, fp), (1.0, 0.0), (1.0, 1.0))
+    recall = _count_ratio((tp, fn), (1.0, 0.0), (1.0, 1.0))
+    specificity = _count_ratio((tn, fp), (1.0, 0.0), (1.0, 1.0))
+    f1_score = _count_ratio((tp, fp, fn), (2.0, 0.0, 0.0), (2.0, 1.0, 1.0))
     if all(scalar):
         return (
             float(accuracy),

@@ -25,6 +25,7 @@ __all__ = [
     "ImmutableArrayRecord",
     "IntArray",
     "as_float_array",
+    "as_integer_array",
     "as_samples",
     "as_vector",
     "expand_row",
@@ -201,16 +202,74 @@ def as_float_array(value: object, *, name: str, ndim: int | None = None) -> Floa
     numpy.ndarray
         Real ``float64`` array.
 
-    Raises :class:`ValueError` for complex data or a rank different from
-    ``ndim``. Finite-value validation is intentionally left to callers.
+    Raises :class:`ValueError` for complex data, including complex entries in
+    object arrays and values with a zero imaginary component, or a rank
+    different from ``ndim``. Real object arrays retain NumPy's numeric
+    conversion semantics. Finite-value validation is left to callers.
     """
 
     array = np.asarray(value)
-    if np.iscomplexobj(array):
+    if np.iscomplexobj(array) or (
+        array.dtype == np.dtype(object) and any(np.iscomplexobj(item) for item in array.flat)
+    ):
         raise ValueError(f"{name} must contain real values")
     result = np.asarray(array, dtype=np.float64)
     if ndim is not None and result.ndim != ndim:
         raise ValueError(f"{name} must be a {ndim}-dimensional array")
+    return result
+
+
+def as_integer_array(
+    value: object,
+    *,
+    name: str,
+    ndim: int | None = None,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> IntArray:
+    """Validate exact real integers before converting to signed 64-bit storage.
+
+    Parameters
+    ----------
+    value : array_like
+        Finite real numeric values. Boolean and fractional values are rejected.
+    name : str
+        Argument name used in diagnostics.
+    ndim : int, optional
+        Required array rank.
+    minimum, maximum : int, optional
+        Inclusive bounds in addition to the signed 64-bit representable range.
+
+    Returns
+    -------
+    numpy.ndarray
+        Integer values with the input shape.
+
+    Raises
+    ------
+    ValueError
+        If raw values violate the numeric, rank, integral, or range contract.
+    """
+
+    array = np.asarray(value)
+    if (
+        np.iscomplexobj(array)
+        or array.dtype == np.bool_
+        or not np.issubdtype(array.dtype, np.number)
+        or np.any(~np.isfinite(array))
+        or np.any(array != np.trunc(array))
+    ):
+        raise ValueError(f"{name} must contain finite real non-Boolean integers")
+    if ndim is not None and array.ndim != ndim:
+        raise ValueError(f"{name} must be a {ndim}-dimensional array")
+    # The upper bound is exclusive: float64 rounds int64.max up to 2**63.
+    if np.any(array < -(2**63)) or np.any(array >= 2**63):
+        raise ValueError(f"{name} values must fit signed 64-bit integers")
+    result = np.asarray(array, dtype=np.int64)
+    if minimum is not None and np.any(result < minimum):
+        raise ValueError(f"{name} values must be at least {minimum}")
+    if maximum is not None and np.any(result > maximum):
+        raise ValueError(f"{name} values must be at most {maximum}")
     return result
 
 

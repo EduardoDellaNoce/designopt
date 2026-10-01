@@ -167,7 +167,7 @@ def read_workbook_model_data(
     filename: str | Path,
     *,
     quantity_columns: Integral | Sequence[object] = (),
-    has_header: bool = True,
+    has_header: bool,
     limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
 ) -> WorkbookModelData:
     """Read model data from a one- or two-sheet ``.xlsx`` workbook.
@@ -179,7 +179,7 @@ def read_workbook_model_data(
     quantity_columns : int or sequence of int, optional
         In one-sheet mode, unique zero-based measure columns. Ignored when two
         worksheets are present.
-    has_header : bool, default=True
+    has_header : bool
         Treat the first row of each sheet as names. Missing names become
         ``Column1``, ``Column2``, and so on.
     limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional

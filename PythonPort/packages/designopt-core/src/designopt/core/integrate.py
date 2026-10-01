@@ -12,7 +12,8 @@ from enum import StrEnum
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_vector
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
+from designopt.core.resources import ResourceBudgetPolicy
 
 OdeFunction = Callable[..., object]
 
@@ -88,6 +89,8 @@ def integrate_runge_kutta(
     external_input: object | None = None,
     *,
     method: RungeKuttaMethod | str = RungeKuttaMethod.FORWARD_EULER,
+    evaluate_auxiliary_outputs: bool | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> OdeResult:
     """Integrate an ODE at specified times with a fixed-step explicit tableau.
 
@@ -106,6 +109,14 @@ def integrate_runge_kutta(
         interpreted as one input channel.
     method : RungeKuttaMethod or str, default=RungeKuttaMethod.FORWARD_EULER
         Fixed explicit tableau used on every supplied time interval.
+    evaluate_auxiliary_outputs : bool or None, default=None
+        None evaluates available auxiliary outputs for multi-time trajectories
+        and returns a state-only single-time trajectory. True requests and
+        validates auxiliary outputs at every stored time, including a single
+        time; False returns states without a separate output evaluation.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds known state/stage arrays and callback work (stages and requested
+        output times) before callbacks.
 
     Returns
     -------
@@ -125,7 +136,9 @@ def integrate_runge_kutta(
     The method uses exactly the intervals in ``time_values``; it performs no
     error estimation or adaptive refinement. External inputs are held at the
     previous output-time value during all internal stages of an interval.
-    A single-time trajectory still validates the initial derivative. Numerical
+    A single-time state-only request returns the initial state without invoking
+    the callback. An explicit auxiliary request validates the auxiliary channel
+    without validating an unused derivative. Numerical
     overflow or divergence raises ``ValueError`` instead of returning infinity.
     """
 
@@ -137,7 +150,7 @@ def integrate_runge_kutta(
     if external_input is None or np.asarray(external_input).size == 0:
         inputs = None
     else:
-        input_array = np.asarray(external_input, dtype=np.float64)
+        input_array = as_float_array(external_input, name="external_input")
         if input_array.ndim == 1:
             input_array = input_array[:, None]
         if (
@@ -148,12 +161,23 @@ def integrate_runge_kutta(
             raise ValueError("external_input must have one finite row per time")
         inputs = input_array
     a, b, c = _tableau(RungeKuttaMethod.parse(method))
+    if evaluate_auxiliary_outputs is not None and not isinstance(evaluate_auxiliary_outputs, bool):
+        raise ValueError("evaluate_auxiliary_outputs must be bool or None")
+    request_outputs = (
+        times.size > 1 if evaluate_auxiliary_outputs is None else evaluate_auxiliary_outputs
+    )
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(int(times.size), "maximum_samples", "ODE output times")
+    policy.require_at_most(
+        int(times.size - 1) * int(b.size) + (int(times.size) if request_outputs else 0),
+        "maximum_evaluations",
+        "ODE callback work",
+    )
+    policy.estimate_allocation(
+        int(times.size + b.size), int(initial.size), copies=2, operation="ODE state and stages"
+    )
     states = np.empty((times.size, initial.size), dtype=np.float64)
     states[0] = initial
-    if times.size == 1:
-        _derivative(
-            ode_function, initial, None if inputs is None else inputs[0], times[0], initial.size
-        )
     for time_index in range(1, times.size):
         previous_index = time_index - 1
         step = times[time_index] - times[previous_index]
@@ -171,7 +195,18 @@ def integrate_runge_kutta(
         states[time_index] = previous + step * (b @ stages)
         if not np.all(np.isfinite(states[time_index])):
             raise ValueError("ODE state overflow or divergence during integration")
-    outputs = _auxiliary_trajectory(ode_function, states, inputs, times)
+    outputs = (
+        _auxiliary_trajectory(
+            ode_function,
+            states,
+            inputs,
+            times,
+            required=evaluate_auxiliary_outputs is True,
+            policy=policy,
+        )
+        if request_outputs
+        else None
+    )
     return OdeResult(times.copy(), states, outputs)
 
 
@@ -194,8 +229,10 @@ def _derivative(
 ) -> FloatArray:
     """Extract and validate the derivative returned for one Runge--Kutta stage."""
     value = _invoke(function, state, input_value, time)
+    if isinstance(value, tuple) and not value:
+        raise ValueError("ODE derivative tuple must contain a derivative")
     derivative = value[0] if isinstance(value, tuple) else value
-    result = np.asarray(derivative, dtype=np.float64).reshape(-1)
+    result = as_float_array(derivative, name="ODE derivative").reshape(-1)
     if result.size != n_state or not np.all(np.isfinite(result)):
         raise ValueError("ODE derivative must contain one finite value per state")
     return result
@@ -206,16 +243,28 @@ def _auxiliary_trajectory(
     states: FloatArray,
     inputs: FloatArray | None,
     times: FloatArray,
+    *,
+    required: bool,
+    policy: ResourceBudgetPolicy,
 ) -> FloatArray | None:
     """Evaluate a consistently shaped auxiliary output along the trajectory."""
     first = _invoke(function, states[0], None if inputs is None else inputs[0], float(times[0]))
-    if not isinstance(first, tuple) or len(first) < 2:
-        return None
-    initial_output = np.asarray(first[1], dtype=np.float64).reshape(-1)
-    if not np.all(np.isfinite(initial_output)):
+    has_output = isinstance(first, tuple) and len(first) >= 2
+    if required and not has_output:
+        raise ValueError("ODE auxiliary output was requested but not returned")
+    initial_output = (
+        as_float_array(first[1], name="ODE auxiliary output").reshape(-1)
+        if isinstance(first, tuple) and len(first) >= 2
+        else np.empty(0)
+    )
+    if has_output and not np.all(np.isfinite(initial_output)):
         raise ValueError("ODE auxiliary output must be finite")
-    outputs = np.empty((times.size, initial_output.size), dtype=np.float64)
-    outputs[0] = initial_output
+    policy.estimate_allocation(
+        int(times.size), int(initial_output.size), copies=2, operation="ODE auxiliary outputs"
+    )
+    outputs = np.empty((times.size, initial_output.size), dtype=np.float64) if has_output else None
+    if outputs is not None:
+        outputs[0] = initial_output
     for index in range(1, times.size):
         value = _invoke(
             function,
@@ -223,12 +272,16 @@ def _auxiliary_trajectory(
             None if inputs is None else inputs[index],
             float(times[index]),
         )
-        if not isinstance(value, tuple) or len(value) < 2:
+        current_has_output = isinstance(value, tuple) and len(value) >= 2
+        if current_has_output != has_output:
             raise ValueError("ODE auxiliary output must be returned consistently")
-        output = np.asarray(value[1], dtype=np.float64).reshape(-1)
+        if not isinstance(value, tuple) or len(value) < 2:
+            continue
+        output = as_float_array(value[1], name="ODE auxiliary output").reshape(-1)
         if output.size != initial_output.size or not np.all(np.isfinite(output)):
             raise ValueError("ODE auxiliary output shape must remain constant and finite")
-        outputs[index] = output
+        if outputs is not None:
+            outputs[index] = output
     return outputs
 
 

@@ -905,6 +905,8 @@ def _resample_colormap(
         return base.copy()
     levels = _positive_level_count(number_levels)
     method, options = _parse_interpolation_options(interpolation_options)
+    if levels == 1:
+        return base[:1].copy()
     source = np.arange(1, base.shape[0] + 1, dtype=np.float64)
     desired = np.linspace(1.0, float(base.shape[0]), levels)
     if method == "pchip":
@@ -918,7 +920,10 @@ def _resample_colormap(
     else:
         interpolator = interp1d(source, base, axis=0, kind=method, **options)
         interpolated = interpolator(desired)
-    return np.asarray(interpolated, dtype=np.float64)
+    colors = np.asarray(interpolated, dtype=np.float64)
+    if not np.all(np.isfinite(colors)):
+        raise ValueError("interpolation must produce finite RGB colors")
+    return np.clip(colors, 0.0, 1.0)
 
 
 def _parse_interpolation_options(

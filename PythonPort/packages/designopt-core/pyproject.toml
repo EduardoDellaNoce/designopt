@@ -19,8 +19,8 @@ dependencies = [
 
 [project.optional-dependencies]
 io = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1"]
-colors = ["cmocean>=4,<5"]
-all = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1", "cmocean>=4,<5"]
+colors = ["cmocean>=4.0.3,<5"]
+all = ["openpyxl>=3.1,<4", "defusedxml>=0.7.1,<1", "cmocean>=4.0.3,<5"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/designopt"]

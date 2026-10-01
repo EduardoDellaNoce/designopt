@@ -78,6 +78,42 @@ data, used by the solution-space, surrogate, and X-Ray packages.
       show_root_heading: true
       members_order: source
 
+## Numerical differentiation
+
+Finite-difference derivatives with explicit native stencil and shape contracts.
+
+::: designopt.core.numdiff
+    options:
+      show_root_heading: true
+      members_order: source
+
+## Numerical integration
+
+Time integration routines and their retained solution records.
+
+::: designopt.core.integrate
+    options:
+      show_root_heading: true
+      members_order: source
+
+## Signal analysis
+
+Sampling-frequency-aware signal transforms and analysis helpers.
+
+::: designopt.core.signal
+    options:
+      show_root_heading: true
+      members_order: source
+
+## Resource policies
+
+Operation-specific allocation, retention, and input-preflight limits.
+
+::: designopt.core.resources
+    options:
+      show_root_heading: true
+      members_order: source
+
 ## Core metrics
 
 Classification metrics shared by the surrogate and solution-space packages.

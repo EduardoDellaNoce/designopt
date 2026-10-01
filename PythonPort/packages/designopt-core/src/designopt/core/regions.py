@@ -8,13 +8,20 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from math import prod
+from math import isqrt, prod
 
 import numpy as np
 from scipy.spatial.distance import cdist
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_samples
-from designopt.core.evaluation import measure_normalization_factor
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+    as_integer_array,
+    as_samples,
+)
 from designopt.core.geometry.box import Box
 from designopt.core.resources import ResourceBudgetPolicy
 
@@ -104,7 +111,7 @@ def compute_design_space_grid_value(
     fixed = (
         np.full(design_space.dimension, np.nan)
         if fixed_variables is None
-        else np.asarray(fixed_variables, dtype=np.float64).reshape(-1)
+        else as_float_array(fixed_variables, name="fixed_variables").reshape(-1)
     )
     if fixed.shape != (design_space.dimension,) or np.any(np.isinf(fixed)):
         raise ValueError("fixed_variables must contain one finite value or NaN per dimension")
@@ -116,10 +123,12 @@ def compute_design_space_grid_value(
     free = np.flatnonzero(np.isnan(fixed))
     if not 1 <= free.size <= 3:
         raise ValueError("one, two, or three dimensions must remain free")
-    if isinstance(number_points, int):
-        counts = np.full(free.size, number_points, dtype=np.int64)
-    else:
-        counts = np.asarray(number_points, dtype=np.int64).reshape(-1)
+    raw_counts = as_integer_array(number_points, name="number_points", minimum=1)
+    counts = (
+        np.full(free.size, int(raw_counts), dtype=np.int64)
+        if raw_counts.ndim == 0
+        else raw_counts.reshape(-1)
+    )
     if counts.shape != (free.size,) or np.any(counts < 1):
         raise ValueError("number_points must be positive and match the free dimensions")
     policy = resource_policy or ResourceBudgetPolicy()
@@ -132,7 +141,13 @@ def compute_design_space_grid_value(
         operation="design-space grid",
     )
     intervals = [
-        np.linspace(design_space.lower[index], design_space.upper[index], counts[position])
+        Box(design_space.lower[[index]], design_space.upper[[index]]).interpolate(
+            (
+                np.asarray([0.5])
+                if counts[position] == 1
+                else np.linspace(0.0, 1.0, counts[position])
+            )[:, None]
+        )[:, 0]
         for position, index in enumerate(free)
     ]
     grids = np.meshgrid(*intervals, indexing="xy" if free.size > 1 else "ij")
@@ -192,7 +207,7 @@ def compute_design_space_grid_value(
 
 def _grid_values(value: object, count: int, name: str) -> FloatArray:
     """Coerce a grid callback channel to one finite row per point."""
-    values = np.asarray(value, dtype=np.float64)
+    values = as_float_array(value, name=name)
     if values.ndim == 1:
         values = values[:, None]
     if values.ndim != 2 or values.shape[0] != count or np.any(~np.isfinite(values)):
@@ -207,6 +222,7 @@ def closest_points_with_different_labels(
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     maximum_pairwise_distances: int | None = 1_000_000,
+    degenerate_distance_policy: str = "error",
 ) -> BoolArray:
     """Mark samples nearest to at least one opposite-labeled sample.
 
@@ -223,6 +239,9 @@ def closest_points_with_different_labels(
     maximum_pairwise_distances : int | None, default=1000000
         Maximum distances materialized in one block. ``None`` explicitly
         requests the historical dense matrix.
+    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
+        Explicit policy for singular pooled scale or covariance. Pseudoinverse
+        is supported for Mahalanobis only; Euclidean replaces the metric.
 
     Returns
     -------
@@ -247,10 +266,11 @@ def closest_points_with_different_labels(
         return selected
     negative = points[negative_indices]
     positive = points[positive_indices]
-    fixed_options = _fixed_metric_options(
+    metric, fixed_options = prepare_distance_metric(
         np.vstack((negative, positive)),
         metric,
         distance_options,
+        degenerate_distance_policy=degenerate_distance_policy,
     )
     maximum = (
         negative.shape[0] * positive.shape[0]
@@ -304,6 +324,7 @@ def boundary_samples(
     metrics: Sequence[str] = ("euclidean", "seuclidean", "cityblock", "chebyshev", "mahalanobis"),
     *,
     maximum_pairwise_distances: int | None = 1_000_000,
+    degenerate_distance_policy: str = "error",
 ) -> BoolArray:
     """Estimate a class boundary by combining several distance metrics.
 
@@ -318,6 +339,8 @@ def boundary_samples(
     maximum_pairwise_distances : int | None, default=1000000
         Maximum distances materialized in one metric block. ``None``
         explicitly requests the historical dense matrices.
+    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
+        Explicit singular-metric policy forwarded to each boundary selection.
 
     Returns
     -------
@@ -339,6 +362,7 @@ def boundary_samples(
             label_array,
             metric=metric,
             maximum_pairwise_distances=maximum_pairwise_distances,
+            degenerate_distance_policy=degenerate_distance_policy,
         )
     return result
 
@@ -349,77 +373,127 @@ def _distances(
     metric: str,
     options: Mapping[str, object] | None = None,
 ) -> FloatArray:
-    """Compute pairwise distances with stable defaults for scaled metrics.
-
-    Degenerate standardized variances are replaced by one. Mahalanobis
-    distance uses the pseudoinverse of the pooled covariance unless ``VI`` is
-    supplied. The historical spelling ``"chebychev"`` is accepted.
-    """
+    """Compute distances using operation-fixed, prevalidated metric parameters."""
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
     supplied = dict(options or {})
-    if normalized_metric == "seuclidean":
-        raw_variance = (
-            supplied.pop("V")
-            if "V" in supplied
-            else np.var(np.vstack((first, second)), axis=0, ddof=1)
-        )
-        variance = np.asarray(raw_variance, dtype=np.float64).copy()
-        variance[~np.isfinite(variance) | (variance <= 0.0)] = 1.0
-        return np.asarray(
-            cdist(first, second, metric="seuclidean", V=variance, **supplied),
-            dtype=np.float64,
-        )
-    if normalized_metric == "mahalanobis":
-        if "VI" in supplied:
-            inverse = np.asarray(supplied.pop("VI"))
-        else:
-            covariance = np.cov(np.vstack((first, second)), rowvar=False)
-            covariance = np.atleast_2d(covariance)
-            inverse = np.asarray(np.linalg.pinv(covariance))
-        return np.asarray(
-            cdist(first, second, metric="mahalanobis", VI=inverse, **supplied),
-            dtype=np.float64,
-        )
     return np.asarray(
         cdist(first, second, metric=normalized_metric, **supplied),
         dtype=np.float64,
     )
 
 
-def _fixed_metric_options(
-    reference_population: FloatArray,
+def prepare_distance_metric(
+    samples: object,
     metric: str,
-    options: Mapping[str, object] | None,
-) -> dict[str, object]:
-    """Prepare scaled-distance parameters from one fixed population.
+    distance_options: Mapping[str, object] | None = None,
+    *,
+    degenerate_distance_policy: str = "error",
+    resource_policy: ResourceBudgetPolicy | None = None,
+) -> tuple[str, dict[str, object]]:
+    """Prepare a distance metric using one fixed pooled population.
+
+    Parameters
+    ----------
+    samples : array_like
+        Finite sample-major coordinates of all rows participating in the
+        operation. Apply any coordinate normalization before preparing this
+        metric, then use the same coordinates and returned parameters for
+        every distance block or traversal step.
+    metric : str
+        SciPy distance metric name.
+    distance_options : mapping, optional
+        Authoritative metric options. Standardized Euclidean accepts a finite
+        positive variance vector V; Mahalanobis accepts a finite symmetric
+        positive-definite inverse covariance VI.
+    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
+        Explicit response to singular estimated scale/covariance. Pseudoinverse
+        applies to Mahalanobis and permits a supplied semidefinite VI.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds population rows and known variance/covariance arrays. Native
+        estimation and distance backend workspace is opaque.
+
+    Returns
+    -------
+    metric : str
+        Effective metric, including an explicitly selected Euclidean fallback.
+    options : dict
+        Fixed options suitable for scipy.spatial.distance.cdist.
 
     User-supplied ``V`` and ``VI`` values remain authoritative. Otherwise the
-    standardized variance or covariance pseudoinverse is derived exactly once
+    standardized variance or covariance inverse is derived exactly once
     from all reference and query rows participating in a selection operation.
     """
 
+    reference_population = as_samples(samples)
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(
+        int(reference_population.shape[0]), "maximum_samples", "pooled metric population"
+    )
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
-    supplied = dict(options or {})
+    if degenerate_distance_policy not in {"error", "euclidean", "pseudoinverse"}:
+        raise ValueError("degenerate_distance_policy must be error, euclidean, or pseudoinverse")
+    supplied = dict(distance_options or {})
     dimension = reference_population.shape[1]
-    if normalized_metric == "seuclidean" and "V" not in supplied:
-        if reference_population.shape[0] > 1:
-            variance = np.var(reference_population, axis=0, ddof=1)
-        else:
-            variance = np.ones(dimension, dtype=np.float64)
-        variance = np.asarray(variance, dtype=np.float64)
-        variance[~np.isfinite(variance) | (variance <= 0.0)] = 1.0
+    if normalized_metric == "mahalanobis":
+        policy.estimate_allocation(
+            int(dimension), int(dimension), copies=3, operation="pooled covariance arrays"
+        )
+    elif normalized_metric == "seuclidean":
+        policy.estimate_allocation(int(dimension), copies=2, operation="pooled variance arrays")
+    if normalized_metric == "seuclidean":
+        with np.errstate(over="ignore", invalid="ignore"):
+            variance = (
+                as_float_array(supplied["V"], name="distance_options V")
+                if "V" in supplied
+                else np.var(reference_population, axis=0, ddof=1)
+                if reference_population.shape[0] > 1
+                else np.zeros(dimension)
+            )
+        if variance.shape != (dimension,):
+            raise ValueError("distance_options V must have one variance per dimension")
+        if np.any(~np.isfinite(variance)) or np.any(variance <= 0.0):
+            if "V" in supplied:
+                raise ValueError("distance_options V must contain positive finite variances")
+            if "V" not in supplied and degenerate_distance_policy == "euclidean":
+                return "euclidean", supplied
+            raise ValueError(
+                "singular pooled variance; choose degenerate_distance_policy='euclidean'"
+            )
         supplied["V"] = variance
-    elif normalized_metric == "mahalanobis" and "VI" not in supplied:
-        if reference_population.shape[0] > 1:
-            covariance = np.atleast_2d(np.cov(reference_population, rowvar=False))
+    elif normalized_metric == "mahalanobis":
+        if "VI" in supplied:
+            inverse = as_float_array(supplied["VI"], name="distance_options VI")
+            if inverse.shape != (dimension, dimension) or not np.all(np.isfinite(inverse)):
+                raise ValueError("distance_options VI must be a finite dimension-sized matrix")
+            if not np.allclose(inverse, inverse.T, rtol=1e-12, atol=0.0):
+                raise ValueError("distance_options VI must be symmetric")
+            eigenvalues = np.linalg.eigvalsh(inverse)
+            if np.any(eigenvalues < 0.0) or (
+                np.any(eigenvalues <= 0.0) and degenerate_distance_policy != "pseudoinverse"
+            ):
+                raise ValueError("distance_options VI must be positive definite")
+            supplied["VI"] = inverse
         else:
-            covariance = np.eye(dimension, dtype=np.float64)
-        covariance = np.asarray(covariance, dtype=np.float64)
-        if covariance.shape != (dimension, dimension):
-            covariance = covariance.reshape(dimension, dimension)
-        covariance[~np.isfinite(covariance)] = 0.0
-        supplied["VI"] = np.linalg.pinv(covariance, hermitian=True)
-    return supplied
+            with np.errstate(over="ignore", invalid="ignore"):
+                covariance = (
+                    np.atleast_2d(np.cov(reference_population, rowvar=False))
+                    if reference_population.shape[0] > 1
+                    else np.zeros((dimension, dimension))
+                )
+            finite = np.all(np.isfinite(covariance))
+            singular = not finite or np.linalg.matrix_rank(covariance) < dimension
+            if singular:
+                if degenerate_distance_policy == "euclidean":
+                    return "euclidean", supplied
+                if degenerate_distance_policy == "pseudoinverse" and finite:
+                    supplied["VI"] = np.linalg.pinv(covariance, hermitian=True)
+                else:
+                    raise ValueError(
+                        "singular pooled covariance; choose degenerate_distance_policy"
+                    )
+            else:
+                supplied["VI"] = np.linalg.inv(covariance)
+    return normalized_metric, supplied
 
 
 def select_max_distance(
@@ -431,6 +505,7 @@ def select_max_distance(
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    degenerate_distance_policy: str = "error",
 ) -> IntArray:
     """Greedily select query rows farthest from references and prior selections.
 
@@ -448,6 +523,11 @@ def select_max_distance(
         or Mahalanobis parameters are omitted, they are computed once from the
         pooled reference rows and all query rows, then held fixed throughout
         greedy selection.
+    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
+        Explicit fallback for a singular pooled metric estimate.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds known coordinate/output arrays and planned distance comparisons.
+        Opaque SciPy metric workspace is outside deterministic estimates.
 
     Returns
     -------
@@ -462,39 +542,67 @@ def select_max_distance(
         raise ValueError("reference and query widths must match")
     policy = resource_policy or ResourceBudgetPolicy()
     policy.require_at_most(int(query_points.shape[0]), "maximum_samples", "distance selection")
-    count = query_points.shape[0] if n_select is None else n_select
+    count = (
+        int(query_points.shape[0])
+        if n_select is None
+        else int(as_integer_array(n_select, name="n_select", ndim=0, minimum=0))
+    )
     if count < 0 or count > query_points.shape[0]:
         raise ValueError("n_select must be between zero and the query row count")
     if count == 0:
         return np.empty(0, dtype=np.int64)
+    n_query, dimension = map(int, query_points.shape)
+    n_reference = int(reference_points.shape[0])
+    coordinate_bytes = (n_query + n_reference) * dimension * 8 * (3 if normalize_dimensions else 1)
+    retained_bytes = coordinate_bytes + n_query * 16 + count * 8 + dimension * dimension * 16
+    policy.require_at_most(
+        retained_bytes, "maximum_memory_estimate_bytes", "distance coordinates and outputs"
+    )
+    policy.require_at_most(
+        n_query * n_reference + n_query * max(count - 1, 0),
+        "maximum_evaluations",
+        "distance selection comparisons",
+    )
     if normalize_dimensions:
         combined = np.vstack((reference_points, query_points))
-        factor = measure_normalization_factor(combined, normalize_with_measure=True)
-        origin = np.min(combined, axis=0)
-        query_points = (query_points - origin) / factor
-        reference_points = (reference_points - origin) / factor
-    fixed_distance_options = _fixed_metric_options(
+        normalized = Box(np.min(combined, axis=0), np.max(combined, axis=0)).unit_coordinates(
+            combined
+        )
+        reference_points = normalized[:n_reference]
+        query_points = normalized[n_reference:]
+    metric, fixed_distance_options = prepare_distance_metric(
         np.vstack((reference_points, query_points)),
         metric,
         distance_options,
+        degenerate_distance_policy=degenerate_distance_policy,
+        resource_policy=policy,
     )
     if reference_points.shape[0] == 0:
         distance = np.full(query_points.shape[0], np.inf)
     else:
         distance = _nearest_distances(
-            query_points, reference_points, metric, fixed_distance_options, policy
+            query_points,
+            reference_points,
+            metric,
+            fixed_distance_options,
+            policy,
+            reserved_bytes=retained_bytes,
         )
     selected = np.empty(count, dtype=np.int64)
     for index in range(count):
         chosen = int(np.argmax(distance))
         selected[index] = chosen
-        new_distance = _distances(
+        if index == count - 1:
+            break
+        new_distance = _nearest_distances(
             query_points,
             query_points[[chosen]],
             metric,
             fixed_distance_options,
-        )[:, 0]
-        distance = np.minimum(distance, new_distance)
+            policy,
+            reserved_bytes=retained_bytes,
+        )
+        np.minimum(distance, new_distance, out=distance)
         distance[selected[: index + 1]] = -np.inf
     return selected
 
@@ -507,6 +615,7 @@ def sort_min_distance(
     metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    degenerate_distance_policy: str = "error",
 ) -> tuple[IntArray, FloatArray]:
     """Find a greedy nearest-neighbor path with a small worst segment.
 
@@ -521,6 +630,11 @@ def sort_min_distance(
         Normalize columns before distance calculation.
     metric, distance_options : optional
         SciPy distance name and keyword arguments.
+    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
+        Explicit fallback for a singular pooled metric estimate.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds coordinate/path arrays, the dense distance matrix, and planned
+        traversal comparisons. Native SciPy workspace is not estimated.
 
     Returns
     -------
@@ -532,22 +646,39 @@ def sort_min_distance(
 
     points = as_samples(query)
     n_sample = points.shape[0]
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(int(n_sample), "maximum_samples", "nearest-neighbor path samples")
     if n_sample == 0:
         return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
     if n_sample == 1:
         return np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.float64)
-    if normalize_dimensions:
-        factor = measure_normalization_factor(points, normalize_with_measure=True)
-        points = (points - np.min(points, axis=0)) / factor
-    n_initial = n_sample if n_initial_points is None else min(max(n_initial_points, 1), n_sample)
-    policy = resource_policy or ResourceBudgetPolicy()
+    n_initial = (
+        n_sample
+        if n_initial_points is None
+        else min(
+            max(int(as_integer_array(n_initial_points, name="n_initial_points", ndim=0)), 1),
+            n_sample,
+        )
+    )
+    policy.estimate_allocation(
+        int(n_sample), int(points.shape[1]), copies=3, operation="nearest-neighbor path coordinates"
+    )
     policy.estimate_allocation(n_sample, n_sample, operation="nearest-neighbor path distances")
     policy.require_at_most(
         n_initial * n_sample * n_sample,
         "maximum_evaluations",
         "nearest-neighbor path comparisons; reduce n_initial_points",
     )
-    distances = _distances(points, points, metric, distance_options)
+    if normalize_dimensions:
+        points = Box(np.min(points, axis=0), np.max(points, axis=0)).unit_coordinates(points)
+    metric, fixed_options = prepare_distance_metric(
+        points,
+        metric,
+        distance_options,
+        degenerate_distance_policy=degenerate_distance_policy,
+        resource_policy=policy,
+    )
+    distances = _distances(points, points, metric, fixed_options)
     best_max = np.inf
     best_order = np.empty(0, dtype=np.int64)
     best_path = np.empty(0, dtype=np.float64)
@@ -694,6 +825,7 @@ def grow_positive_label_region(
     *,
     metric: str = "euclidean",
     resource_policy: ResourceBudgetPolicy | None = None,
+    degenerate_distance_policy: str = "error",
 ) -> tuple[FloatArray, BoolArray]:
     """Grow and shrink labeled samples radially around the positive centroid.
 
@@ -710,6 +842,10 @@ def grow_positive_label_region(
         coordinates.
     metric : str, default="euclidean"
         Distance metric for assigning labels to expanded points.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds expanded rows, known coordinate arrays, and labeling comparisons.
+    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
+        Explicit fallback for a singular pooled metric estimate.
 
     Returns
     -------
@@ -731,29 +867,47 @@ def grow_positive_label_region(
     positive = points[label_array]
     if positive.shape[0] == 0:
         raise ValueError("at least one positively labeled sample is required")
-    center = np.mean(positive, axis=0)
-    offsets = points - center
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(
+        3 * int(points.shape[0]), "maximum_samples", "positive-region growth rows"
+    )
+    policy.require_at_most(
+        3 * int(points.shape[0]) * int(positive.shape[0]),
+        "maximum_evaluations",
+        "positive-region growth comparisons",
+    )
+    policy.estimate_allocation(
+        3 * int(points.shape[0]),
+        int(points.shape[1]),
+        copies=6,
+        operation="positive-region growth arrays",
+    )
+    unit_points = design_space.unit_coordinates(points)
+    unit_positive = unit_points[label_array]
+    center = np.mean(unit_positive, axis=0)
+    offsets = unit_points - center
     l1_norm = np.linalg.norm(offsets, ord=1, axis=1)
     directions = np.zeros_like(offsets)
     nonzero = l1_norm > 0.0
     directions[nonzero] = offsets[nonzero] / l1_norm[nonzero, None]
-    displacement = design_space.lengths * directions
-    outward_limit, _ = region_limit_line_search(None, points, displacement, design_space)
-    inward_limit, _ = region_limit_line_search(None, points, -displacement, design_space)
-    grown = points + np.minimum(growth_rate, outward_limit)[:, None] * displacement
-    shrunk = points - np.minimum(growth_rate, inward_limit)[:, None] * displacement
-    expanded = np.unique(
-        np.clip(np.vstack((points, grown, shrunk)), design_space.lower, design_space.upper),
+    free = design_space.upper > design_space.lower
+    unit_space = Box(np.zeros(design_space.dimension), free.astype(np.float64))
+    outward_limit, _ = region_limit_line_search(None, unit_points, directions, unit_space)
+    inward_limit, _ = region_limit_line_search(None, unit_points, -directions, unit_space)
+    grown = unit_points + np.minimum(growth_rate, outward_limit)[:, None] * directions
+    shrunk = unit_points - np.minimum(growth_rate, inward_limit)[:, None] * directions
+    normalized = np.unique(
+        np.clip(np.vstack((unit_points, grown, shrunk)), unit_space.lower, unit_space.upper),
         axis=0,
     )
-    normalization = design_space.lengths.copy()
-    normalization[normalization == 0.0] = 1.0
-    normalized = expanded / normalization
-    normalized_positive = positive / normalization
-    options = _fixed_metric_options(np.vstack((normalized, normalized_positive)), metric, None)
-    distances = _nearest_distances(
-        normalized, normalized_positive, metric, options, resource_policy or ResourceBudgetPolicy()
+    expanded = design_space.interpolate(normalized)
+    metric, options = prepare_distance_metric(
+        np.vstack((normalized, unit_positive)),
+        metric,
+        degenerate_distance_policy=degenerate_distance_policy,
+        resource_policy=policy,
     )
+    distances = _nearest_distances(normalized, unit_positive, metric, options, policy)
     expanded_labels = distances <= growth_rate
     return expanded, np.asarray(expanded_labels, dtype=np.bool_)
 
@@ -764,6 +918,8 @@ def _nearest_distances(
     metric: str,
     options: Mapping[str, object] | None,
     policy: ResourceBudgetPolicy,
+    *,
+    reserved_bytes: int = 0,
 ) -> FloatArray:
     """Compute exact nearest distances in blocks with a fixed metric population.
 
@@ -771,7 +927,11 @@ def _nearest_distances(
     Running minima retain one value per query and preserve dense tie behavior.
     """
     policy.estimate_allocation(int(query.shape[0]), operation="nearest-distance minima")
-    block = max(1, min(1024, int((policy.maximum_memory_estimate_bytes // 8) ** 0.5)))
+    available_bytes = policy.maximum_memory_estimate_bytes - reserved_bytes
+    policy.require_at_most(
+        reserved_bytes + 16, "maximum_memory_estimate_bytes", "nearest-distance block"
+    )
+    block = max(1, min(1024, (isqrt(1 + 4 * (available_bytes // 8)) - 1) // 2))
     result = np.full(query.shape[0], np.inf)
     for start in range(0, query.shape[0], block):
         stop = min(start + block, query.shape[0])

@@ -66,10 +66,13 @@ class Box:
         -------
         numpy.ndarray
             One side length per dimension. The returned array is newly
-            allocated and writable.
+            allocated and writable. An opposite-sign finite interval wider
+            than float64 can represent has an infinite side length; use
+            :meth:`interpolate` and :meth:`unit_coordinates` for scaled work.
         """
 
-        return self.upper - self.lower
+        with np.errstate(over="ignore"):
+            return self.upper - self.lower
 
     @property
     def measure(self) -> float:
@@ -103,6 +106,69 @@ class Box:
         """
 
         return points_in_box(samples, self)
+
+    def interpolate(self, unit_samples: object) -> FloatArray:
+        """Map unit coordinates to finite bounds using convex interpolation.
+
+        Parameters
+        ----------
+        unit_samples : array_like
+            Sample-major coordinates in the inclusive interval [0, 1].
+
+        Returns
+        -------
+        numpy.ndarray
+            In-box samples. Fixed dimensions equal their declared bound.
+
+        Convex interpolation avoids overflowing an opposite-sign side length.
+        """
+
+        unit = as_samples(unit_samples, name="unit_samples")
+        if unit.shape[1] != self.dimension or np.any(unit < 0.0) or np.any(unit > 1.0):
+            raise ValueError("unit_samples must have box width and lie in [0, 1]")
+        result = (1.0 - unit) * self.lower + unit * self.upper
+        same_sign = ((self.lower >= 0.0) & (self.upper >= 0.0)) | (
+            (self.lower <= 0.0) & (self.upper <= 0.0)
+        )
+        result[:, same_sign] = self.lower[same_sign] + unit[:, same_sign] * (
+            self.upper[same_sign] - self.lower[same_sign]
+        )
+        result[unit == 0.0] = np.broadcast_to(self.lower, unit.shape)[unit == 0.0]
+        result[unit == 1.0] = np.broadcast_to(self.upper, unit.shape)[unit == 1.0]
+        result[:, self.lower == self.upper] = self.lower[self.lower == self.upper]
+        return np.asarray(result, dtype=np.float64)
+
+    def unit_coordinates(self, samples: object) -> FloatArray:
+        """Map real coordinates to normalized box coordinates.
+
+        Parameters
+        ----------
+        samples : array_like
+            Finite sample-major coordinates with the box width. Points outside
+            the box may be transformed for validation by a caller.
+
+        Returns
+        -------
+        numpy.ndarray
+            Dimensionless coordinates. Fixed dimensions are zero only when the
+            sample equals the fixed bound, and infinite otherwise.
+
+        Half-scaled differences avoid overflow for opposite-sign finite bounds.
+        """
+
+        points = as_samples(samples)
+        if points.shape[1] != self.dimension:
+            raise ValueError("sample width must match box dimension")
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            width = self.upper - self.lower
+            result = (points - self.lower) / width
+            extreme = ~np.isfinite(width)
+            result[:, extreme] = (points[:, extreme] / 2.0 - self.lower[extreme] / 2.0) / (
+                self.upper[extreme] / 2.0 - self.lower[extreme] / 2.0
+            )
+        fixed = self.upper == self.lower
+        result[:, fixed] = np.where(points[:, fixed] == self.lower[fixed], 0.0, np.inf)
+        return np.asarray(result, dtype=np.float64)
 
     def grown(self, design_space: Box, growth_rate: float) -> Box:
         """Grow on both sides by a fraction of the containing design space.
@@ -161,13 +227,13 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
     if box.dimension == 0:
         return np.ones(points.shape[0], dtype=np.bool_), np.full(points.shape[0], -np.inf)
     inside = np.all(points >= box.lower, axis=1) & np.all(points <= box.upper, axis=1)
-    scale = box.lengths.copy()
-    scale[scale == 0.0] = 1.0
-    score = np.max(
-        np.concatenate((box.lower - points, points - box.upper), axis=1)
-        / np.concatenate((scale, scale)),
-        axis=1,
-    )
+    unit = box.unit_coordinates(points)
+    lower_deficit, upper_deficit = -unit, unit - 1.0
+    fixed = box.lower == box.upper
+    with np.errstate(over="ignore"):
+        lower_deficit[:, fixed] = box.lower[fixed] - points[:, fixed]
+        upper_deficit[:, fixed] = points[:, fixed] - box.upper[fixed]
+    score = np.max(np.concatenate((lower_deficit, upper_deficit), axis=1), axis=1)
     return np.asarray(inside, dtype=np.bool_), np.asarray(score, dtype=np.float64)
 
 

@@ -4,6 +4,7 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+from designopt.core.io.fields import extract_fields
 from designopt.core.io.literals import SpreadsheetValue, parse_spreadsheet_value
 from designopt.core.io.run_archive import (
     ConsoleLogging,
@@ -30,6 +31,7 @@ __all__: list[str] = [
     "WorkbookReadLimits",
     "archive_files",
     "create_run_directory",
+    "extract_fields",
     "get_date_time",
     "get_number_digits_integer",
     "parse_spreadsheet_value",

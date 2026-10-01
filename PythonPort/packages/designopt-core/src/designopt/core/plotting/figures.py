@@ -9,12 +9,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from math import atan2, degrees, hypot
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, cast
 
 import numpy as np
 from matplotlib.animation import FFMpegWriter, FuncAnimation, writers
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.legend import Legend
 from matplotlib.text import Text
@@ -382,12 +384,12 @@ def save_print_figure(
         Two-value physical GUI-window origin.
     color : color-like, default="white"
         Figure background color applied before export.
-    renderer : {"auto", "agg", "opengl", "painters"}, optional
-        Validated renderer preference.
+    renderer : {"auto"}, optional
+        Portable automatic renderer; nondefault requests are rejected.
     paper_type : str, default="A4"
         Nonempty paper name used for oriented EPS output.
     paper_position_mode : {"manual", "auto"}, default="manual"
-        Validated paper-position compatibility control.
+        Only ``"manual"`` is supported through this portable interface.
     paper_orientation : {"current", "portrait", "landscape"}, default="current"
         Orientation used for EPS output when not ``"current"``.
     print_format : iterable of str, default=("png",)
@@ -395,15 +397,15 @@ def save_print_figure(
     resolution : int, optional
         Raster DPI; ``None`` or zero uses the current figure DPI.
     content_type, page_layout : str
-        Validated content and PDF layout preferences.
+        Only ``"auto"`` content and ``"figure"`` layout are supported.
     eps_level : {2, 3}, default=3
-        Validated PostScript language level.
+        Nondefault language-level requests are rejected.
     eps_preview : bool, default=True
-        Validated EPS preview preference.
+        Nondefault preview requests are rejected.
     eps_bounding_box : {"tight", "loose"}, default="tight"
         Bounding-box mode used for EPS output.
     eps_color_space : {"rgb", "cmyk"}, default="rgb"
-        Validated EPS color-space preference.
+        Nondefault color-space requests are rejected.
     figure_options : mapping, optional
         Properties applied through :meth:`Figure.set` before saving.
 
@@ -414,16 +416,15 @@ def save_print_figure(
 
     Notes
     -----
-    Renderer, content_type, page_layout, paper_position_mode, eps_level,
-    eps_preview and eps_color_space are compatibility-only metadata: they do
-    not select a renderer, convert colors, or implement page layout. Native formats are
-    used; reopenable figure files and EMF serialization are intentionally not created.
+    Nondefault renderer, content type, page layout, paper-position mode, EPS
+    language level, preview and color-space requests are rejected because
+    Matplotlib cannot implement those controls through this API. Native format,
+    DPI, bounding-box and EPS orientation controls affect the exported file.
+    EMF serialization is intentionally not created.
+    All formats render to temporary files before committing completed outputs.
+    Failed rendering restores the figure properties changed by this operation.
     """
 
-    if size is not None:
-        set_figure_size(figure, size, units=units, position=position)
-    elif position is not None:
-        _set_figure_position(figure, position, units)
     normalized_content = content_type.casefold()
     if normalized_content not in {"auto", "image", "vector"}:
         raise ValueError("content_type must be 'auto', 'image', or 'vector'")
@@ -490,36 +491,78 @@ def save_print_figure(
     if not requested:
         raise ValueError("at least one print format is required")
 
-    figure.set_facecolor(cast(Any, color))
-    if figure_options:
-        figure.set(**cast(dict[str, Any], dict(figure_options)))
+    unsupported = {
+        "renderer": renderer is not None and renderer.casefold() != "auto",
+        "content_type": normalized_content != "auto",
+        "page_layout": normalized_layout != "figure",
+        "paper_position_mode": paper_position_mode.casefold() != "manual",
+        "eps_level": eps_level != 3,
+        "eps_preview": not eps_preview,
+        "eps_color_space": normalized_color_space != "rgb",
+    }
+    for name, changed in unsupported.items():
+        if changed:
+            raise ValueError(f"{name} is unsupported by the portable exporter")
+    if not np.all(np.isfinite(to_rgba(cast(Any, color)))):
+        raise ValueError("color must contain finite channels")
+
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
     dpi = round(figure.dpi) if resolution in {None, 0} else resolution
+    original_size = figure.get_size_inches().copy()
+    original_color = figure.get_facecolor()
+    original_properties = {
+        name: getattr(figure, f"get_{name}")() for name in (figure_options or {})
+    }
     created: list[Path] = []
-    for requested_format in requested:
-        output_format = (
-            "tiff" if requested_format in {"tif", "tif-compressed"} else requested_format
-        )
-        output_format = "eps" if requested_format == "eps-b&w" else output_format
-        suffix = ".tif" if requested_format in {"tif", "tif-compressed"} else f".{output_format}"
-        output = (
-            destination.with_name(destination.stem + "-compressed").with_suffix(suffix)
-            if requested_format == "tif-compressed"
-            else destination.with_suffix(suffix)
-        )
-        save_options: dict[str, object] = {
-            "format": output_format,
-            "dpi": dpi,
-            "bbox_inches": normalized_bbox if output_format == "eps" else "tight",
-        }
-        if requested_format == "tif-compressed":
-            save_options["pil_kwargs"] = {"compression": "tiff_lzw"}
-        if output_format == "eps" and normalized_orientation != "current":
-            save_options["orientation"] = normalized_orientation
-            save_options["papertype"] = paper_type.casefold()
-        figure.savefig(output, **cast(dict[str, Any], save_options))
-        created.append(output)
+    staged: list[tuple[Path, Path]] = []
+    try:
+        if size is not None:
+            set_figure_size(figure, size, units=units, position=position)
+        elif position is not None:
+            _set_figure_position(figure, position, units)
+        figure.set_facecolor(cast(Any, color))
+        if figure_options:
+            figure.set(**cast(dict[str, Any], dict(figure_options)))
+        for requested_format in requested:
+            output_format = (
+                "tiff" if requested_format in {"tif", "tif-compressed"} else requested_format
+            )
+            suffix = (
+                ".tif" if requested_format in {"tif", "tif-compressed"} else f".{output_format}"
+            )
+            output = (
+                destination.with_name(destination.stem + "-compressed").with_suffix(suffix)
+                if requested_format == "tif-compressed"
+                else destination.with_suffix(suffix)
+            )
+            save_options: dict[str, object] = {
+                "format": output_format,
+                "dpi": dpi,
+                "bbox_inches": normalized_bbox if output_format == "eps" else "tight",
+            }
+            if requested_format == "tif-compressed":
+                save_options["pil_kwargs"] = {"compression": "tiff_lzw"}
+            if output_format == "eps" and normalized_orientation != "current":
+                save_options["orientation"] = normalized_orientation
+                save_options["papertype"] = paper_type.casefold()
+            with NamedTemporaryFile(
+                dir=destination.parent, suffix=suffix, delete=False
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+            staged.append((temporary_path, output))
+            figure.savefig(temporary_path, **cast(dict[str, Any], save_options))
+        for temporary_path, output in staged:
+            temporary_path.replace(output)
+            created.append(output)
+    except BaseException:
+        figure.set_size_inches((float(original_size[0]), float(original_size[1])))
+        figure.set_facecolor(original_color)
+        figure.set(**original_properties)
+        raise
+    finally:
+        for temporary_path, _ in staged:
+            temporary_path.unlink(missing_ok=True)
     return tuple(created)
 
 
@@ -705,8 +748,8 @@ def save_gif_video_3d_azimuth_rotation(
             raise ValueError(f"unsupported video_writer_options: {sorted(video_options)}")
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    animation = FuncAnimation(figure, update, frames=frame_count, blit=False)
     created: list[Path] = []
+    staged_outputs: list[tuple[Path, Path]] = []
     try:
         if save_gif:
             from PIL import Image
@@ -722,31 +765,48 @@ def save_gif_video_3d_azimuth_rotation(
                     )
                 )
             output = destination.with_suffix(".gif")
+            with NamedTemporaryFile(
+                dir=destination.parent, prefix=f".{destination.stem}-", suffix=".gif", delete=False
+            ) as temporary:
+                staged_output = Path(temporary.name)
+            staged_outputs.append((staged_output, output))
             frames[0].save(
-                output,
+                staged_output,
                 save_all=True,
                 append_images=frames[1:],
                 duration=delay,
                 loop=int(cast(Any, loop_value)),
                 **cast(dict[str, Any], pillow_options),
             )
-            created.append(output)
         if save_video:
             if not writers.is_available("ffmpeg"):
                 raise RuntimeError(
                     "video export requires an FFmpeg executable available to Matplotlib"
                 )
             video_output = destination.with_suffix(extension)
+            with NamedTemporaryFile(
+                dir=destination.parent,
+                prefix=f".{destination.stem}-",
+                suffix=extension,
+                delete=False,
+            ) as temporary:
+                staged_video = Path(temporary.name)
+            staged_outputs.append((staged_video, video_output))
             writer = FFMpegWriter(
-                fps=round(frames_per_second),
+                fps=cast(Any, float(frames_per_second)),
                 codec=codec,
                 bitrate=bitrate,
                 metadata=metadata,
                 extra_args=extra_args,
             )
-            animation.save(video_output, writer=writer, dpi=dpi)
-            created.append(video_output)
+            animation = FuncAnimation(figure, update, frames=frame_count, blit=False)
+            animation.save(staged_video, writer=writer, dpi=dpi)
+        for staged_output, output in staged_outputs:
+            staged_output.replace(output)
+            created.append(output)
     finally:
+        for staged_output, _ in staged_outputs:
+            staged_output.unlink(missing_ok=True)
         selected.view_init(
             original_elevation, original_azimuth, roll=original_roll, vertical_axis=vertical_axis
         )

@@ -190,7 +190,9 @@ def _numeric_array(
         current = row_text.strip()
         if not current:
             raise ValueError("numeric array rows cannot be empty")
-        tokens = [item for item in re.split(r"(?:\s*,\s*|\s+)", current) if item]
+        if any(not field.strip() for field in current.split(",")):
+            raise ValueError("numeric array comma fields cannot be empty")
+        tokens = re.split(r"(?:\s*,\s*|\s+)", current)
         parsed: list[float] = []
         for token in tokens:
             value = _numeric_scalar(token)

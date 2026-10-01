@@ -10,6 +10,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from designopt.core.arrays import as_integer_array
+
 
 def _real_array(value: object) -> np.ndarray:
     """Convert a value to an array without propagating conversion exceptions."""
@@ -26,18 +28,11 @@ def _is_numeric(array: np.ndarray) -> bool:
 
 def _nonnegative_integer(value: object) -> int | None:
     """Return an exact nonnegative scalar integer, or ``None`` if invalid."""
-    array = _real_array(value)
-    if (
-        array.ndim != 0
-        or not _is_numeric(array)
-        or array.dtype == np.bool_
-        or not bool(np.isfinite(array))
-    ):
+    try:
+        array = as_integer_array(value, name="integer", ndim=0, minimum=0)
+    except (TypeError, ValueError):
         return None
-    number = float(array)
-    if number < 0 or not number.is_integer():
-        return None
-    return int(number)
+    return int(array)
 
 
 def is_binary_label_array(value: object) -> bool:
@@ -100,15 +95,13 @@ def is_valid_component_index(
     components: list[np.ndarray] = []
     for entry in component_index:
         array = _real_array(entry)
-        if (
-            not _is_numeric(array)
-            or array.ndim != 1
-            or np.any(~np.isfinite(array))
-            or np.any(array < 0)
-            or np.any(array != np.trunc(array))
-        ):
+        if array.size == 0:
+            return False, "component groups must not be empty"
+        try:
+            indices = as_integer_array(array, name="component indices", ndim=1, minimum=0)
+        except ValueError:
             return False, "component indices must be finite nonnegative integers"
-        components.append(array.astype(np.int64))
+        components.append(indices)
     all_indices = np.concatenate(components) if components else np.empty(0, dtype=np.int64)
     if n_dimension is None:
         if all_indices.size == 0:
@@ -126,10 +119,21 @@ def is_valid_component_index(
     extras = unique[unique >= dimension]
     if extras.size:
         return False, f"extra design-variable indices: {extras.tolist()}"
-    if bool(require_complete_partition):
-        missing = np.setdiff1d(np.arange(dimension), unique)
-        if missing.size:
-            return False, f"missing design-variable indices: {missing.tolist()}"
+    if bool(require_complete_partition) and unique.size != dimension:
+        # A malformed enormous dimension must not allocate its full range.
+        missing: list[int] = []
+        next_index = 0
+        for index in unique:
+            while next_index < int(index) and len(missing) < 20:
+                missing.append(next_index)
+                next_index += 1
+            if len(missing) == 20:
+                break
+            next_index = int(index) + 1
+        while next_index < dimension and len(missing) < 20:
+            missing.append(next_index)
+            next_index += 1
+        return False, f"missing design-variable indices (first entries): {missing}"
     return True, ""
 
 

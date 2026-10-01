@@ -13,7 +13,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_samples, as_vector
+from designopt.core.arrays import (
+    FloatArray,
+    ImmutableArrayRecord,
+    as_float_array,
+    as_samples,
+    as_vector,
+)
 from designopt.core.resources import ResourceBudgetPolicy
 
 BatchedFunction = Callable[[FloatArray], object]
@@ -141,7 +147,7 @@ def signal_derivative(
         or derivative_order >= n_point
     ):
         raise ValueError("n_point must be odd, valid for the signal, and exceed derivative_order")
-    step_array = np.asarray(signal_step, dtype=np.float64)
+    step_array = as_float_array(signal_step, name="signal_step")
     if step_array.ndim == 0 or step_array.size == 1:
         step = float(step_array.reshape(-1)[0])
     else:
@@ -179,6 +185,7 @@ def gradient(
     use_relative_step_size: bool = False,
     relative_points: object = (-1, 0, 1),
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Compute sample-first gradients for a batched scalar/vector function.
 
@@ -201,6 +208,8 @@ def gradient(
     evaluation_adapter : callable, optional
         Called as ``adapter(function, evaluation_points)`` instead of invoking
         ``function`` directly.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds stencil rows and known array allocations before evaluation.
 
     Returns
     -------
@@ -220,7 +229,10 @@ def gradient(
     stencil = as_vector(relative_points, name="relative_points")
     coefficients = finite_difference_coefficients(stencil, 1)
     steps = _step_sizes(samples, step_size, use_relative_step_size, stencil, coefficients)
-    active = np.abs(coefficients) > 10.0 * np.spacing(max(float(np.max(np.abs(coefficients))), 1.0))
+    coefficient_scale = float(np.max(np.abs(coefficients)))
+    active = np.abs(coefficients) > 10.0 * abs(np.spacing(coefficient_scale))
+    if not np.any(active & (stencil != 0.0)):
+        raise ValueError("relative_points do not retain derivative-supporting coefficients")
     active_points = stencil[active]
     active_coefficients = coefficients[active]
     base_indices = np.flatnonzero(active_points == 0.0)
@@ -235,6 +247,14 @@ def gradient(
     else:
         perturbation_points = active_points
         ordered_coefficients = active_coefficients
+    policy = resource_policy or ResourceBudgetPolicy()
+    evaluation_count = int(samples.shape[0]) * (
+        int(has_base) + int(samples.shape[1]) * int(perturbation_points.size)
+    )
+    policy.require_at_most(evaluation_count, "maximum_evaluations", "gradient stencil rows")
+    policy.estimate_allocation(
+        evaluation_count, int(samples.shape[1]), copies=3, operation="gradient stencil arrays"
+    )
     blocks: list[FloatArray] = []
     for sample_index, sample in enumerate(samples):
         if has_base:
@@ -252,6 +272,13 @@ def gradient(
     outputs = _function_outputs(raw_outputs, evaluation_points.shape[0])
     results: list[DerivativeResult] = []
     for function_values in outputs:
+        policy.estimate_allocation(
+            int(samples.shape[0]),
+            int(function_values.shape[1]),
+            int(samples.shape[1]),
+            copies=2,
+            operation="gradient result arrays",
+        )
         values = gradient_from_function_values(
             function_values,
             has_base,
@@ -471,7 +498,7 @@ def gradient_from_function_values(
     optional base point first, followed by perturbations grouped by dimension.
     """
 
-    values = np.asarray(function_values, dtype=np.float64)
+    values = as_float_array(function_values, name="function_values")
     if values.size == 0 and values.shape[0] == 0:
         return np.empty(0, dtype=np.float64)
     if values.ndim == 1:
@@ -534,7 +561,7 @@ def _step_sizes(
             leading_degree += 1
         base = np.full(samples.shape[1], np.finfo(np.float64).eps ** (1.0 / leading_degree))
     else:
-        base = np.asarray(step_size, dtype=np.float64).reshape(-1)
+        base = as_float_array(step_size, name="step_size").reshape(-1)
         if base.size == 1:
             base = np.full(samples.shape[1], base[0])
         if base.size != samples.shape[1]:
@@ -551,7 +578,7 @@ def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
     values = value if isinstance(value, tuple) else (value,)
     result: list[FloatArray] = []
     for output in values:
-        array = np.asarray(output, dtype=np.float64)
+        array = as_float_array(output, name="function output")
         if array.ndim == 1:
             array = array[:, None]
         array = as_samples(array, name="function output")

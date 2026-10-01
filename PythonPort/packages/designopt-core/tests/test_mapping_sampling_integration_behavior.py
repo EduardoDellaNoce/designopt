@@ -81,7 +81,7 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
         for invalid_indices in ([0.5], [True], [np.inf], [1.0 + 1.0j]):
             with (
                 self.subTest(invalid_indices=invalid_indices),
-                self.assertRaisesRegex(ValueError, "integer indices"),
+                self.assertRaisesRegex(ValueError, "fixed_indices"),
             ):
                 FixedVariableMapping(base, 2, invalid_indices, [1.0])
         for invalid_dimension in (True, 2.5):

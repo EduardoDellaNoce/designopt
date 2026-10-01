@@ -16,6 +16,7 @@ import numpy as np
 from designopt.core.arrays import (
     BoolArray,
     FloatArray,
+    as_float_array,
     as_samples,
     expand_row,
     read_only_array,
@@ -375,7 +376,11 @@ def deficit_to_label_score(
         non-positive.
     score : numpy.ndarray
         One finite score per sample. Default scores are non-positive for good
-        samples and positive for bad samples.
+        samples and positive for bad samples. Negative-infinity requirements
+        are neutral: geometric weights are normalized over finite requirements
+        per row, and every built-in good scorer returns -1 for all-inactive rows,
+        including rows with no requirements. Geometric scores are invariant to
+        common positive weight scaling; violation norms use absolute weights.
 
     Raises
     ------
@@ -400,14 +405,14 @@ def deficit_to_label_score(
     if np.any(~np.isfinite(weights)) or np.any(weights <= 0.0):
         raise ValueError("deficit weights must be positive finite values")
     deficits[deficits == -np.inf] = np.nan
-    violated = np.maximum(deficits, 0.0)
+    violated = np.where(np.isnan(deficits), 0.0, np.maximum(deficits, 0.0))
     score = np.empty(deficits.shape[0], dtype=np.float64)
 
     bad = ~label
     if np.any(bad):
         if score_bad is None:
-            with np.errstate(invalid="ignore"):
-                score[bad] = np.sqrt(np.nansum((violated[bad] * weights) ** 2, axis=1))
+            with np.errstate(over="ignore"):
+                score[bad] = np.hypot.reduce(violated[bad] * weights, axis=1)
         elif isinstance(score_bad, str) and score_bad.casefold() in {"worst-case", "max"}:
             score[bad] = np.nanmax(deficits[bad] * weights, axis=1)
         elif callable(score_bad):
@@ -420,11 +425,26 @@ def deficit_to_label_score(
 
     if np.any(label):
         if score_good is None:
-            exponents = weights / np.sum(weights)
-            with np.errstate(invalid="ignore"):
-                score[label] = -np.nanprod(np.abs(deficits[label]) ** exponents, axis=1)
+            good = deficits[label]
+            active = ~np.isnan(good)
+            active_weights = np.where(active, weights, 0.0)
+            maxima = np.max(active_weights, axis=1, initial=0.0)
+            maxima[maxima == 0.0] = 1.0
+            scaled_weights = active_weights / maxima[:, None]
+            totals = np.sum(scaled_weights, axis=1)
+            totals[totals == 0.0] = 1.0
+            exponents = scaled_weights / totals[:, None]
+            margins = np.where(active & (good != 0.0), np.abs(good), 1.0)
+            score[label] = -np.exp(np.sum(exponents * np.log(margins), axis=1))
+            score[np.flatnonzero(label)[np.any(active & (good == 0.0), axis=1)]] = 0.0
         elif isinstance(score_good, str) and score_good.casefold() in {"worst-case", "max"}:
-            score[label] = np.nanmax(deficits[label] * weights, axis=1)
+            with np.errstate(over="ignore"):
+                score[label] = np.max(
+                    np.where(np.isnan(deficits[label]), -np.inf, deficits[label]) * weights,
+                    axis=1,
+                    initial=-np.inf,
+                )
+            score[label & np.all(np.isnan(deficits), axis=1)] = -1.0
         elif callable(score_good):
             score[label] = _validate_custom_score(
                 _invoke_score(score_good, deficits[label], weights, score_good_options),
@@ -439,7 +459,7 @@ def deficit_to_label_score(
 
 def _validate_custom_score(value: object, expected_size: int) -> FloatArray:
     """Coerce a custom scorer result to one finite value per selected sample."""
-    result = np.asarray(value, dtype=np.float64).reshape(-1)
+    result = as_float_array(value, name="custom score").reshape(-1)
     if result.size != expected_size or not np.all(np.isfinite(result)):
         raise ValueError("custom score must return one finite value per sample")
     return result

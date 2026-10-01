@@ -13,8 +13,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from io import StringIO
 from pathlib import Path
 from threading import Barrier
@@ -49,6 +50,32 @@ from designopt.core.signal import (
     low_pass_filter_first_order,
     spencer_smoothing,
 )
+
+
+@contextmanager
+def _directory_link(target: Path, link: Path) -> Iterator[None]:
+    """Create a real fixture directory link and remove only the link on exit.
+
+    Windows junctions exercise the archive's reparse-point boundary without
+    symbolic-link privilege. POSIX uses a native directory symbolic link.
+    Failure to create a required fixture fails the test instead of skipping it.
+    """
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/d", "/c", "mklink", "/J", str(link), str(target)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        os.symlink(target, link, target_is_directory=True)
+    try:
+        yield
+    finally:
+        if os.name == "nt":
+            os.rmdir(link)
+        else:
+            link.unlink()
 
 
 class DifferentiationTests(unittest.TestCase):
@@ -368,28 +395,16 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
                 (Path("left/data.txt"), Path("right/data.txt")),
             )
 
-            outside = root / "outside.txt"
-            outside.write_text("outside", encoding="utf-8")
-            link = search / "escape.txt"
-            try:
-                os.symlink(outside, link)
-            except OSError:
-                link.write_text("inside", encoding="utf-8")
-                real_resolve = Path.resolve
-
-                def escaped_resolve(path: Path, *args: object, **kwargs: object) -> Path:
-                    if path == link:
-                        return outside
-                    return real_resolve(path, *args, **kwargs)  # type: ignore[arg-type]
-
-                with (
-                    patch.object(Path, "resolve", escaped_resolve),
-                    self.assertRaisesRegex(ValueError, "outside its search folder"),
-                ):
-                    archive_files(run, ("escape.txt",), (search,))
-            else:
-                with self.assertRaisesRegex(ValueError, "outside its search folder"):
-                    archive_files(run, ("escape.txt",), (search,))
+            outside = root / "outside"
+            outside.mkdir()
+            sentinel = outside / "data.txt"
+            sentinel.write_text("outside", encoding="utf-8")
+            with (
+                _directory_link(outside, search / "escape"),
+                self.assertRaisesRegex(ValueError, "outside its search folder"),
+            ):
+                archive_files(run, ("escape/data.txt",), (search,))
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "outside")
 
     def test_archive_files_rolls_back_a_failed_copy_batch(self) -> None:
         """A mid-copy failure preserves the complete prior archive atomically."""
@@ -473,15 +488,16 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertEqual((run / "Files" / "first.txt").read_text(), "first")
             self.assertEqual((run / "Files" / "second.txt").read_text(), "second")
 
-            outside = root / "outside.txt"
-            outside.write_text("outside", encoding="utf-8")
-            linked = run / "Files" / "linked.txt"
-            try:
-                os.symlink(outside, linked)
-            except OSError as error:
-                self.skipTest(f"symbolic links are unavailable: {error}")
-            with self.assertRaisesRegex(ValueError, "link or reparse point"):
+            outside = root / "outside"
+            outside.mkdir()
+            sentinel = outside / "sentinel.txt"
+            sentinel.write_text("outside", encoding="utf-8")
+            with (
+                _directory_link(outside, run / "Files" / "linked"),
+                self.assertRaisesRegex(ValueError, "link or reparse point"),
+            ):
                 archive_files(run, (), (search,))
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "outside")
 
     @pytest.mark.slow
     def test_archive_files_preserves_concurrent_process_additions(self) -> None:
@@ -531,12 +547,13 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             search.mkdir()
             outside = root / "outside.lock"
             outside.write_bytes(b"x")
-            try:
+            if os.name == "nt":
+                os.link(outside, run / ".Files.lock")
+            else:
                 os.symlink(outside, run / ".Files.lock")
-            except OSError as error:
-                self.skipTest(f"symbolic links are unavailable: {error}")
             with self.assertRaisesRegex(ValueError, "owned regular file"):
                 archive_files(run, (), (search,))
+            self.assertEqual(outside.read_bytes(), b"x")
 
     def test_logging_compatibility_helpers(self) -> None:
         """Timestamp, digit, logger, and diary facades preserve their contracts."""

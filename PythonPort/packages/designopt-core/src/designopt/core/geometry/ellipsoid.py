@@ -10,7 +10,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_samples, as_vector
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    as_float_array,
+    as_samples,
+    as_vector,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +43,7 @@ class Ellipsoid(ImmutableArrayRecord):
         """Validate and copy the center, semi-axes, and rotation matrix."""
         center = as_vector(self.center, name="center")
         axes = as_vector(self.semi_axes, name="semi_axes", size=center.size)
-        rotation = np.asarray(self.rotation, dtype=np.float64)
+        rotation = as_float_array(self.rotation, name="rotation")
         if rotation.shape != (center.size, center.size) or not np.all(np.isfinite(rotation)):
             raise ValueError("rotation must be a finite square matrix matching center")
         if np.any(axes <= 0.0):
@@ -69,9 +76,21 @@ class Ellipsoid(ImmutableArrayRecord):
         numpy.ndarray
             Matrix ``rotation @ diag(1 / semi_axes**2) @ rotation.T`` with
             shape ``(dimension, dimension)``.
+
+        Raises
+        ------
+        OverflowError
+            If axis reciprocals squared or the resulting matrix cannot be
+            represented as a finite positive-radius quadratic form. Radius
+            evaluation remains available independently of this property.
         """
 
-        return self.rotation @ np.diag(1.0 / self.semi_axes**2) @ self.rotation.T
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            inverse_axes_squared = (1.0 / self.semi_axes) ** 2
+            result = self.rotation @ np.diag(inverse_axes_squared) @ self.rotation.T
+        if np.any(inverse_axes_squared <= 0.0) or not np.all(np.isfinite(result)):
+            raise OverflowError("quadratic_form is not representable for these semi_axes")
+        return result
 
     def normalized_radius_squared(self, samples: object) -> FloatArray:
         """Return ``(x-c)^T Q (x-c)`` for every sample.
@@ -95,11 +114,28 @@ class Ellipsoid(ImmutableArrayRecord):
         points = as_samples(samples)
         if points.shape[1] != self.dimension:
             raise ValueError("sample width must match ellipsoid dimension")
-        centered = points - self.center
-        return np.asarray(
-            np.einsum("ni,ij,nj->n", centered, self.quadratic_form, centered),
-            dtype=np.float64,
-        )
+        if self.dimension == 0:
+            return np.zeros(points.shape[0])
+        with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+            local = (points - self.center) @ self.rotation
+            normalized = local / self.semi_axes
+            extreme = np.any(~np.isfinite(local), axis=1)
+            if np.any(extreme):
+                # A finite opposite-sign center/query can overflow a physical
+                # difference while retaining a finite dimensionless radius.
+                affected = points[extreme]
+                scale = np.maximum(np.max(np.abs(affected), axis=1), np.max(np.abs(self.center)))
+                scale[scale == 0.0] = 1.0
+                scaled_local = (
+                    affected / scale[:, None] - self.center / scale[:, None]
+                ) @ self.rotation
+                scale_mantissa, scale_exponent = np.frexp(scale)
+                axes_mantissa, axes_exponent = np.frexp(self.semi_axes)
+                normalized[extreme] = np.ldexp(
+                    scaled_local * scale_mantissa[:, None] / axes_mantissa,
+                    scale_exponent[:, None] - axes_exponent,
+                )
+            return np.asarray(np.sum(normalized * normalized, axis=1), dtype=np.float64)
 
     def classify(self, samples: object, *, tolerance: float = 0.0) -> tuple[BoolArray, FloatArray]:
         """Return inclusive membership and signed normalized-radius score.
@@ -170,9 +206,10 @@ def ellipse_2d(
 def _ellipse_2d_geometry(center: object, semi_axes: object, theta: float) -> Ellipsoid:
     """Construct a two-dimensional ellipse after compatibility dispatch."""
 
-    if not np.isfinite(theta):
+    angle = as_float_array(theta, name="theta", ndim=0)
+    if not np.isfinite(angle):
         raise ValueError("theta must be finite")
-    cosine, sine = np.cos(theta), np.sin(theta)
+    cosine, sine = np.cos(float(angle)), np.sin(float(angle))
     rotation = np.array([[cosine, -sine], [sine, cosine]], dtype=np.float64)
     center_array = as_vector(center, name="center", size=2)
     return Ellipsoid(center_array, as_vector(semi_axes, name="semi_axes", size=2), rotation)
@@ -223,7 +260,7 @@ def _ellipsoid_3d_geometry(
 ) -> Ellipsoid:
     """Construct a three-dimensional rotated ellipsoid after dispatch."""
 
-    angles = np.asarray([alpha, beta, gamma], dtype=np.float64)
+    angles = as_float_array([alpha, beta, gamma], name="rotation angles")
     if not np.all(np.isfinite(angles)):
         raise ValueError("rotation angles must be finite")
     ca, cb, cg = np.cos(angles)
@@ -265,7 +302,7 @@ def circle_2d(center: object, radius: object) -> Ellipsoid | FloatArray:
             parameters[:2], np.full(2, parameters[2], dtype=np.float64), 0.0
         )
         return geometry.normalized_radius_squared(center)
-    radius_value = float(np.asarray(radius))
+    radius_value = float(as_float_array(radius, name="radius", ndim=0))
     return _ellipse_2d_geometry(center, np.full(2, radius_value, dtype=np.float64), 0.0)
 
 
@@ -295,5 +332,5 @@ def sphere_3d(center: object, radius: object) -> Ellipsoid | FloatArray:
             parameters[:3], np.full(3, parameters[3], dtype=np.float64), 0.0, 0.0, 0.0
         )
         return geometry.normalized_radius_squared(center)
-    radius_value = float(np.asarray(radius))
+    radius_value = float(as_float_array(radius, name="radius", ndim=0))
     return _ellipsoid_3d_geometry(center, np.full(3, radius_value, dtype=np.float64), 0.0, 0.0, 0.0)

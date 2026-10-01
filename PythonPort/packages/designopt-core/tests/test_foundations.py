@@ -369,6 +369,7 @@ class SamplingTests(unittest.TestCase):
             4,
             normalize_dimensions=False,
             metric="mahalanobis",
+            degenerate_distance_policy="pseudoinverse",
         )
         assert_array_equal(selection, [3, 1, 0, 2])
 

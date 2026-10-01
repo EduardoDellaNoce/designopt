@@ -15,7 +15,14 @@ from scipy.optimize import linprog
 from scipy.spatial import ConvexHull as ScipyConvexHull
 from scipy.spatial import QhullError
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_samples
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_integer_array,
+    as_samples,
+)
 from designopt.core.evaluation import deficit_to_label_score
 
 
@@ -66,18 +73,9 @@ class ConvexPolytope(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Validate and copy points, facets, equations, and measure."""
         points = as_samples(self.points)
-        raw_facets = np.asarray(self.facets)
-        if (
-            np.iscomplexobj(raw_facets)
-            or raw_facets.dtype == np.bool_
-            or not np.issubdtype(raw_facets.dtype, np.number)
-            or np.any(~np.isfinite(raw_facets))
-            or np.any(raw_facets != np.trunc(raw_facets))
-            or np.any(raw_facets < 0)
-            or np.any(raw_facets >= points.shape[0])
-        ):
-            raise ValueError("facets must contain valid integer vertex indices")
-        facets = np.asarray(raw_facets, dtype=np.int64)
+        facets = as_integer_array(
+            self.facets, name="facets", ndim=2, minimum=0, maximum=points.shape[0] - 1
+        )
         equations = as_samples(self.equations, name="equations")
         if facets.ndim != 2 or equations.ndim != 2:
             raise ValueError("facets and equations must be matrices")
@@ -210,30 +208,9 @@ class ConvexPolytope(ImmutableArrayRecord):
         and NaN when the linear solver returns another status.
         """
 
-        points = as_samples(samples)
-        if points.shape[1] != self.dimension:
-            raise ValueError("sample width must match hull dimension")
-        if tolerance < 0.0 or not np.isfinite(tolerance):
-            raise ValueError("tolerance must be nonnegative and finite")
-        equality_matrix = np.vstack((self.points.T, np.ones(self.points.shape[0])))
-        inside = np.zeros(points.shape[0], dtype=np.bool_)
-        score = np.full(points.shape[0], np.nan, dtype=np.float64)
-        for index, point in enumerate(points):
-            solver_options = dict(options or {})
-            solver_options.setdefault("primal_feasibility_tolerance", max(tolerance, 1e-10))
-            result = linprog(
-                np.zeros(self.points.shape[0]),
-                A_eq=equality_matrix,
-                b_eq=np.concatenate((point, [1.0])),
-                bounds=(0.0, None),
-                method="highs",
-                options=solver_options,
-            )
-            if result.success:
-                inside[index], score[index] = True, -1.0
-            elif result.status == 2:
-                inside[index], score[index] = False, 1.0
-        return inside, score
+        return is_in_convex_hull_linear_programming(
+            self.points, samples, tolerance=tolerance, options=options
+        )
 
 
 def convex_hull(points: object) -> ConvexPolytope:
@@ -338,7 +315,13 @@ def find_facet_reference_point_normal(
     """
 
     vertices = as_samples(facet_vertices)
-    indices = np.asarray(facet_indices, dtype=np.int64)
+    indices = as_integer_array(
+        facet_indices,
+        name="facet_indices",
+        ndim=2,
+        minimum=0,
+        maximum=vertices.shape[0] - 1,
+    )
     if indices.ndim != 2 or indices.shape[1] != vertices.shape[1]:
         raise ValueError("facet_indices must have one vertex per ambient dimension")
     if np.any(indices < 0) or np.any(indices >= vertices.shape[0]):
@@ -514,13 +497,38 @@ def is_in_convex_hull_linear_programming(
     inside, score : numpy.ndarray
         Membership mask and categorical ``-1``/``1``/NaN solver score.
 
-    This convenience function constructs :class:`ConvexPolytope` from
-    ``hull_points`` and delegates to
-    :meth:`ConvexPolytope.classify_linear_programming`.
+    Generators may form a segment, plane, or a single point in the ambient
+    space. Facet construction is not required. Solver options are fixed for
+    the operation, and the feasibility tolerance is bounded below by 1e-10.
     """
 
-    return convex_hull(hull_points).classify_linear_programming(
-        query_points,
-        tolerance=tolerance,
-        options=options,
-    )
+    generators = as_samples(hull_points, name="hull_points")
+    queries = as_samples(query_points, name="query_points")
+    if generators.shape[0] == 0 or generators.shape[1] == 0:
+        raise ValueError("hull_points must contain at least one nonempty point")
+    if queries.shape[1] != generators.shape[1]:
+        raise ValueError("query_points width must match hull_points")
+    if not np.isfinite(tolerance) or tolerance < 0.0:
+        raise ValueError("tolerance must be nonnegative and finite")
+    # Subtract before constraining to preserve translation invariance.
+    origin = generators[0]
+    equality_matrix = np.vstack(((generators - origin).T, np.ones(generators.shape[0])))
+    objective = np.zeros(generators.shape[0])
+    solver_options = dict(options or {})
+    solver_options.setdefault("primal_feasibility_tolerance", max(tolerance, 1e-10))
+    inside = np.zeros(queries.shape[0], dtype=np.bool_)
+    score = np.full(queries.shape[0], np.nan, dtype=np.float64)
+    for index, point in enumerate(queries):
+        result = linprog(
+            objective,
+            A_eq=equality_matrix,
+            b_eq=np.concatenate((point - origin, [1.0])),
+            bounds=(0.0, None),
+            method="highs",
+            options=solver_options,
+        )
+        if result.success:
+            inside[index], score[index] = True, -1.0
+        elif result.status == 2:
+            score[index] = 1.0
+    return inside, score

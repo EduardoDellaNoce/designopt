@@ -17,9 +17,13 @@ from designopt.core.arrays import (
     FloatArray,
     ImmutableArrayRecord,
     IntArray,
+    as_float_array,
+    as_integer_array,
     as_samples,
     as_vector,
 )
+from designopt.core.geometry.box import Box
+from designopt.core.resources import ResourceBudgetPolicy
 
 type MappingMetadata = object
 type SystemFunction = Callable[..., object]
@@ -57,7 +61,7 @@ def _default_interpolator_factory(
                 Floating-point array filled with the sole support value and
                 shaped like ``query``.
             """
-            query_array = np.asarray(query, dtype=np.float64)
+            query_array = as_float_array(query, name="interpolation query")
             return np.full(query_array.shape, constant, dtype=np.float64)
 
         return evaluate
@@ -491,8 +495,9 @@ class SurrogateMapping:
                 if len(prediction) != 2:
                     raise ValueError("a surrogate prediction tuple must contain value and output")
                 prediction, prediction_output = prediction
-            if hasattr(prediction, "mean") and not isinstance(prediction, np.ndarray):
-                prediction = prediction.mean
+            mean_value = getattr(prediction, "mean", None)
+            if mean_value is not None and not callable(mean_value):
+                prediction = mean_value
             return _coerce_measure(prediction, samples.shape[0], name), prediction_output
         return _repeat_default(default, samples.shape[0], f"default_{name}"), None
 
@@ -725,19 +730,10 @@ class FixedVariableMapping:
 def _index_vector(value: object, name: str) -> IntArray:
     """Validate one vector of zero-based integer indices without truncation."""
 
-    array = np.asarray(value)
-    if (
-        np.iscomplexobj(array)
-        or array.dtype == np.bool_
-        or not np.issubdtype(array.dtype, np.number)
-        or array.ndim > 1
-        or np.any(~np.isfinite(array))
-        or np.any(array != np.trunc(array))
-        or np.any(array < 0)
-        or np.any(array >= 2**63)
-    ):
+    array = as_integer_array(value, name=name, minimum=0)
+    if array.ndim > 1:
         raise ValueError(f"{name} must contain finite integer indices")
-    return np.asarray(array, dtype=np.int64).reshape(-1)
+    return array.reshape(-1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -774,7 +770,7 @@ class ContinuousVariableMapping:
         per design sample.
     parameter_points : tuple of array_like
         Strictly increasing free interpolation locations for each functional
-        variable.
+        variable. Fixed constraints replace coincident free locations.
     fixed_points : tuple of ``(locations, values)``, optional
         Fixed interpolation constraints for each functional variable.
     interpolator_factory : callable, optional
@@ -795,7 +791,7 @@ class ContinuousVariableMapping:
     def __post_init__(self) -> None:
         """Validate interpolation grids, fixed points, and options."""
         points = tuple(as_vector(value, name="parameter_points") for value in self.parameter_points)
-        if not points or any(value.size < 1 or np.any(np.diff(value) <= 0.0) for value in points):
+        if not points or any(np.any(np.diff(value) <= 0.0) for value in points):
             raise ValueError("each continuous variable needs increasing parameter points")
         self.parameter_points = points
         if self.fixed_points is None:
@@ -805,13 +801,22 @@ class ContinuousVariableMapping:
         if len(self.fixed_points) != len(points):
             raise ValueError("fixed_points must contain one pair per continuous variable")
         validated_fixed: list[tuple[FloatArray, FloatArray]] = []
+        remaining_free: list[FloatArray] = []
         for free_x, (fixed_x, fixed_y) in zip(points, self.fixed_points, strict=True):
             x = as_vector(fixed_x, name="fixed_x")
             y = as_vector(fixed_y, name="fixed_y", size=x.size)
-            combined = np.concatenate((free_x, x))
-            if np.unique(combined).size != combined.size:
-                raise ValueError("fixed and variable interpolation points must be unique")
+            unique_x, first = np.unique(x, return_index=True)
+            unique_y = y[first]
+            for location, fixed_value in zip(unique_x, unique_y, strict=True):
+                if np.any(y[x == location] != fixed_value):
+                    raise ValueError("fixed_points contain contradictory values at one location")
+            x, y = unique_x, unique_y
+            free_x = free_x[~np.isin(free_x, x)]
+            if free_x.size + x.size == 0:
+                raise ValueError("each continuous variable needs free or fixed parameter points")
+            remaining_free.append(free_x)
             validated_fixed.append((x, y))
+        self.parameter_points = tuple(remaining_free)
         self.fixed_points = tuple(validated_fixed)
         self.interpolation_options = dict(self.interpolation_options)
 
@@ -849,8 +854,7 @@ class ContinuousVariableMapping:
         Raises
         ------
         ValueError
-            If sample width differs from :attr:`n_discrete_values` or a fixed
-            and free interpolation location coincide.
+            If sample width differs from :attr:`n_discrete_values`.
         TypeError
             If the interpolator factory does not return a callable.
         """
@@ -860,24 +864,27 @@ class ContinuousVariableMapping:
         fixed_points = self.fixed_points
         if fixed_points is None:
             raise RuntimeError("continuous-variable fixed points were not initialized")
+        prepared: list[tuple[int, FloatArray, FloatArray, IntArray]] = []
+        for points, (fixed_x, fixed_y) in zip(self.parameter_points, fixed_points, strict=True):
+            x = np.concatenate((points, as_vector(fixed_x, name="fixed_x")))
+            order = np.argsort(x, kind="stable")
+            x = x[order]
+            if np.unique(x).size != x.size:
+                raise ValueError("fixed and variable interpolation points must be unique")
+            prepared.append((points.size, x, as_vector(fixed_y, name="fixed_y"), order))
+        interpolation_options = dict(self.interpolation_options)
         functional_samples: list[tuple[Callable[[object], FloatArray], ...]] = []
         for row in samples:
             functions: list[Callable[[object], FloatArray]] = []
             start = 0
-            for index, points in enumerate(self.parameter_points):
-                values = row[start : start + points.size]
-                start += points.size
-                fixed_x, fixed_y = fixed_points[index]
-                x = np.concatenate((points, as_vector(fixed_x, name="fixed_x")))
-                y = np.concatenate((values, as_vector(fixed_y, name="fixed_y")))
-                order = np.argsort(x, kind="stable")
-                x, y = x[order], y[order]
-                if np.unique(x).size != x.size:
-                    raise ValueError("fixed and variable interpolation points must be unique")
+            for count, x, fixed_y, order in prepared:
+                values = row[start : start + count]
+                start += count
+                y = np.concatenate((values, fixed_y))[order]
                 interpolator = self.interpolator_factory(
-                    x,
+                    x.copy(),
                     y,
-                    **dict(self.interpolation_options),
+                    **interpolation_options,
                 )
                 if not callable(interpolator):
                     raise TypeError("interpolator_factory must return a callable")
@@ -907,6 +914,7 @@ class ContinuousVariableMapping:
         fixed_point_values: object | None = None,
         interpolator_factory: InterpolatorFactory = _default_interpolator_factory,
         interpolation_options: Mapping[str, object] | None = None,
+        resource_policy: ResourceBudgetPolicy | None = None,
     ) -> ContinuousMappingSetup:
         """Build a mapping and expand design data over interpolation nodes.
 
@@ -925,8 +933,8 @@ class ContinuousVariableMapping:
             Zero-based functional-variable groups to expand over interpolation
             nodes.
         number_of_free_interpolation_nodes : int or sequence of int, default=1
-            Positive free-node count per functional variable. A count of one
-            places the sole node at the upper location bound.
+            Positive grid-node count per functional variable before fixed-node
+            replacement. A count of one places the sole node at the midpoint.
         number_of_stencils : int or sequence of int, optional
             Compatibility alias for ``number_of_free_interpolation_nodes``.
         fixed_point_locations, fixed_point_values : array_like, optional
@@ -934,6 +942,9 @@ class ContinuousVariableMapping:
             points; values at present locations must be finite.
         interpolator_factory, interpolation_options : optional
             Factory and keyword arguments used by the resulting mapping.
+        resource_policy : ResourceBudgetPolicy, optional
+            Bounds interpolation nodes and transformed design arrays before
+            constructing any grid. Native interpolation workspace is opaque.
 
         Returns
         -------
@@ -966,16 +977,18 @@ class ContinuousVariableMapping:
             1 if node_count_input is None else node_count_input,
             base_bounds.shape[1],
         )
+        policy = resource_policy or ResourceBudgetPolicy()
+        total_nodes = sum(int(count) for count in free_node_count)
+        policy.require_at_most(total_nodes, "maximum_samples", "functional interpolation nodes")
+        policy.estimate_allocation(total_nodes, copies=8, operation="functional design arrays")
         parameter_points = tuple(
-            (
-                np.asarray([base_bounds[1, index]], dtype=np.float64)
-                if free_node_count[index] == 1
-                else np.linspace(
-                    base_bounds[0, index],
-                    base_bounds[1, index],
-                    free_node_count[index],
-                )
-            )
+            Box(base_bounds[0, [index]], base_bounds[1, [index]]).interpolate(
+                (
+                    np.asarray([0.5])
+                    if free_node_count[index] == 1
+                    else np.linspace(0.0, 1.0, free_node_count[index])
+                )[:, None]
+            )[:, 0]
             for index in range(base_bounds.shape[1])
         )
         fixed_points = _coerce_fixed_point_matrices(
@@ -989,6 +1002,9 @@ class ContinuousVariableMapping:
             fixed_points,
             interpolator_factory,
             {"extrapolate": True} if interpolation_options is None else interpolation_options,
+        )
+        free_node_count = np.asarray(
+            [points.size for points in mapping.parameter_points], dtype=np.int64
         )
         expanded_bounds = np.repeat(value_bounds, free_node_count, axis=1)
         expanded_initial = np.repeat(initial, free_node_count)
@@ -1035,16 +1051,14 @@ def _wrap_interpolator(
         numpy.ndarray
             Interpolated values converted to a floating-point array.
         """
-        return np.asarray(interpolator(query), dtype=np.float64)
+        return as_float_array(interpolator(query), name="interpolation output")
 
     return evaluate
 
 
 def _as_two_by_n(value: object, name: str) -> FloatArray:
     """Validate a nonempty numeric matrix with two bound rows."""
-    if np.iscomplexobj(np.asarray(value)):
-        raise ValueError(f"{name} must contain real values")
-    array = np.asarray(value, dtype=np.float64)
+    array = as_float_array(value, name=name)
     if array.ndim != 2 or array.shape[0] != 2 or array.shape[1] == 0:
         raise ValueError(f"{name} must have shape (2, n_variables)")
     return array
@@ -1055,15 +1069,10 @@ def _coerce_free_interpolation_node_count(
     n_dimension: int,
 ) -> IntArray:
     """Expand a positive free-node count to one integer per functional variable."""
-    if isinstance(value, int) and not isinstance(value, bool):
-        result = np.full(n_dimension, value, dtype=np.int64)
-    else:
-        raw = np.asarray(value)
-        if raw.ndim != 1 or raw.size != n_dimension or not np.issubdtype(raw.dtype, np.integer):
-            raise ValueError(
-                "number_of_free_interpolation_nodes must contain one integer per variable"
-            )
-        result = np.asarray(raw, dtype=np.int64)
+    raw = as_integer_array(value, name="number_of_free_interpolation_nodes", minimum=1)
+    result = np.full(n_dimension, int(raw), dtype=np.int64) if raw.ndim == 0 else raw
+    if result.ndim != 1 or result.size != n_dimension:
+        raise ValueError("number_of_free_interpolation_nodes must contain one integer per variable")
     if np.any(result <= 0):
         raise ValueError("number_of_free_interpolation_nodes must be positive")
     return result
@@ -1082,8 +1091,8 @@ def _coerce_fixed_point_matrices(
             (np.empty(0, dtype=np.float64), np.empty(0, dtype=np.float64))
             for _ in range(n_dimension)
         )
-    location_array = np.asarray(locations, dtype=np.float64)
-    value_array = np.asarray(values, dtype=np.float64)
+    location_array = as_float_array(locations, name="fixed_point_locations")
+    value_array = as_float_array(values, name="fixed_point_values")
     if (
         location_array.ndim != 2
         or location_array.shape[1] != n_dimension

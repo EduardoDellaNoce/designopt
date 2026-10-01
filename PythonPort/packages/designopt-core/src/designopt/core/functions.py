@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, as_samples
+from designopt.core.arrays import FloatArray, as_float_array, as_samples
 
 
 def evaluate_samples(
@@ -53,9 +53,9 @@ def evaluate_samples(
 
     points = as_samples(np.atleast_2d(np.asarray(samples)), name="samples")
     if vectorized:
-        values = np.asarray(function(points), dtype=np.float64)
+        values = as_float_array(function(points), name="function output")
     else:
-        values = np.asarray([function(point) for point in points], dtype=np.float64)
+        values = as_float_array([function(point) for point in points], name="function output")
     if values.ndim == 0:
         if points.shape[0] != 1:
             raise ValueError("a scalar result is valid only for one input sample")
