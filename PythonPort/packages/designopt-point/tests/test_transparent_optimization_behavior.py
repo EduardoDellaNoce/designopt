@@ -378,7 +378,10 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
     def setUp(self) -> None:
         """Close every figure created by a visualization regression test."""
 
-        self.addCleanup(plt.close, "all")
+        existing_figures = set(plt.get_fignums())
+        self.addCleanup(
+            lambda: tuple(plt.close(number) for number in set(plt.get_fignums()) - existing_figures)
+        )
 
     def test_scalar_contour_progress_gradient_and_line_search_surfaces(self) -> None:
         """Scalar result aliases accept typed results and expose Matplotlib objects."""

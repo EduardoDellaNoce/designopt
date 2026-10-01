@@ -9,6 +9,13 @@ including X-Ray and optional workbook and palette support, use `designopt`.
 
 See the [workspace documentation](../../README.md) for development and release workflows.
 
+Numerical inputs and callback outputs must be real, including residuals,
+derivatives, scalarizers and policy controls. Complex arrays and complex values
+inside object arrays are rejected before conversion, even when their imaginary
+part is zero. Real numeric object arrays remain accepted. Bounds may retain
+infinite endpoints; missing target values and barrier infinities keep their
+documented NaN/infinity policies.
+
 ## Reading the algorithms
 
 Each optimizer has an owning module in [`src/designopt/point/methods`](src/designopt/point/methods).
@@ -152,3 +159,51 @@ python -m pytest --doctest-modules packages/designopt-point/src/designopt/point/
 
 Workspace qualification uses `run_local_quality_checks.py` and the existing local
 specialized lanes; evidence stays below `artifacts`.
+
+
+## Solver evidence and bounded retention
+
+Every callback-accounted result preserves configured bound/constraint feasibility,
+actual independent callback row/batch counts and completed iteration IDs. Check
+`feasible`, `converged`, `budget_exhausted` and the method's `success` meaning
+together. Sampling and Pareto methods may return a useful feasible result at a budget
+limit without a convergence certificate. Bayesian `success` and `converged`
+require a feasible objective threshold; `useful_completion` separately marks a
+finite feasible incumbent from threshold, budget or no-new-design completion. Supplied population seeds are
+preserved even with injected samplers and zero generations. Integer starts are
+projected before callbacks; wrapper phase/log copies retain structured metadata.
+
+Set `history_limit` to cap native local/population/constrained/Bayesian/pattern/sampling/Pareto iteration
+records after stride thinning. Local options independently control retained
+endpoint decompositions, line-search traces and derivatives. Bayesian options
+independently control per-iteration surrogate and candidate records. Bayesian
+`history_limit=0` stores no acquisition records while preserving actual completed
+iteration counts and delivering each current record to stop callbacks. Wrapper
+`log_history_limit` caps callback calls while full counters survive discarded logs.
+Saved merit context and pre-step states make retained plots interpretable.
+SamplingResult continues to retain the complete evaluated sweep independently of
+its iteration history.
+
+Sampling rejects outside supplied points by default; use explicit
+`outside_points="sweep"` for a continuous evaluation sweep. Batch sizes work
+independently of objective thresholds. Bayesian designs are evaluated once by
+default; `allow_repeated_evaluations=True` explicitly requests noisy repeats.
+Equality violation weight defaults to 1 for normalized constraint channels.
+Armijo threshold equality is accepted, and failed backtracking preserves its last
+rejected trial separately from the zero accepted step.
+
+The transparent simplex scales design movement ranges and constraint rows, keeps
+an explicit constraint-owned basis and one total phase/cleanup pivot budget, and
+checks an independent dual lower bound including residual costs over those ranges.
+The active-set QP uses scaled KKT coordinates and a convex dual lower bound:
+every positive tangent eigenvalue is retained, positive curvature controls
+residuals on unbounded coordinates, while genuine
+null-space slopes still require a feasible bound or an unbounded result.
+Convexity validation preserves representable subnormal coefficients when forming
+the symmetric part and balances diagonal units before its PSD check.
+The validated model stores symmetric coefficients so cancelling antisymmetric
+terms cannot corrupt objective records or evaluations reused by adapters.
+MMA supports fixed coordinates; SQP safeguards indefinite Hessians for its convex
+QP subsolver. Numeric coefficient validation checks finite samples and cannot prove
+polynomial degree. The [point guide](../../docs/point-optimization.md) describes
+backend-effective controls, finite-box boundaries and native algorithm differences.

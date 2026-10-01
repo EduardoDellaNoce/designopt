@@ -56,6 +56,9 @@ from designopt.point.problem import (
     FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_array,
+    _as_real_scalar,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     ConstrainedIteration,
@@ -63,6 +66,7 @@ from designopt.point.results import (
     OptimizationResult,
     OptimizationStatus,
     StopCallback,
+    _retain_history,
 )
 
 
@@ -74,6 +78,11 @@ class PenaltyOptions(ImmutableArrayRecord):
     ----------
     initial_penalty_factor : float
         Starting weight applied to the constraint-violation penalty term.
+    history_stride : int
+        Retain first, latest, and each stride-th completed iteration.
+    history_limit : int | None
+        Optional positive cap retaining the latest selected records; counts
+        and completed iterations remain independent of trace retention.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
@@ -87,13 +96,19 @@ class PenaltyOptions(ImmutableArrayRecord):
     """
 
     initial_penalty_factor: float = 1.0
+    history_stride: int = 1
+    history_limit: int | None = None
     max_iterations: int = 100
     tolerance: float = 1e-6
     update: Callable[[float, float, int], float] | None = None
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        _validate_integer(self.max_iterations, "max_iterations", 1)
+        _normalize_real_fields(self)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
+        _validate_integer(self.max_iterations, "max_iterations", 0)
         if self.initial_penalty_factor <= 0.0 or not np.isfinite(self.initial_penalty_factor):
             raise ValueError("initial_penalty_factor must be finite and positive.")
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
@@ -131,7 +146,7 @@ def penalty_factor_update(initial_penalty: float, current_penalty: float, iterat
     """
 
     del initial_penalty, iteration
-    value = float(current_penalty)
+    value = _as_real_scalar(current_penalty, name="current_penalty")
     if value <= 0.0 or not np.isfinite(value):
         raise ValueError("current_penalty must be finite and positive.")
     return value / 2.0
@@ -147,8 +162,8 @@ def _penalized_values(
 ) -> FloatArray:
     """Evaluate one fixed-factor penalty or barrier subproblem."""
 
-    samples = np.asarray(points, dtype=np.float64)
-    base = np.asarray(problem.objective(samples), dtype=np.float64).reshape(-1)
+    samples = _as_real_array(points, name="points")
+    base = _as_real_array(problem.objective(samples), name="objective").reshape(-1)
     residuals = constraints.evaluate(samples)
     if barrier:
         inequality = np.full(residuals.inequality.shape, np.inf)
@@ -230,7 +245,10 @@ def penalty_barrier(
             bounds=problem.bounds,
             name="penalized_subproblem",
         )
+        original_evaluator.subproblem_evaluations += 1
         subresult = base_optimizer(subproblem)
+        original_evaluator.gradient_evaluations += subresult.counts.gradient
+        original_evaluator.hessian_evaluations += subresult.counts.hessian
         candidate = subresult.point.copy()
         next_objective_value = original_evaluator.scalar(candidate)
         next_constraints = constraints.evaluate(candidate)
@@ -244,18 +262,21 @@ def penalty_barrier(
         )
         converged = abs(
             next_objective_value - current_objective_value
-        ) <= options.tolerance and bool(next_constraints.feasible(options.tolerance)[0])
+        ) <= options.tolerance and bool(next_constraints.feasible(constraints.tolerance)[0])
         current, current_objective_value, current_constraints = (
             candidate,
             next_objective_value,
             next_constraints,
         )
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
             break
         update = options.update or penalty_factor_update
-        factor = float(update(options.initial_penalty_factor, factor, iteration))
+        factor = _as_real_scalar(
+            update(options.initial_penalty_factor, factor, iteration), name="update"
+        )
         if factor <= 0.0 or not np.isfinite(factor):
             raise ValueError("penalty update must return a finite positive value.")
         if converged:

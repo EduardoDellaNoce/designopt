@@ -4,7 +4,9 @@ Approximate each objective/inequality row by sum(p/(U-x) + q/(x-L)) + r,
 matching its value and gradient at the current point. Positive derivatives
 contribute to p and negative derivatives to q. After two steps, shrink
 asymptote distances for oscillating coordinates and relax them otherwise.
-Move bounds keep candidate designs away from the reciprocal poles.
+Move bounds keep candidate designs away from the reciprocal poles. Fixed
+coordinates retain their bound value, zero derivative, and finite asymptote
+distances, so reciprocal arithmetic remains defined.
 
 The outer loop solves the reciprocal objective and inequality approximations,
 with linearized equalities, using SciPy SLSQP by default. A subproblem callback
@@ -63,6 +65,8 @@ from designopt.point.problem import (
     FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     ConstrainedIteration,
@@ -70,6 +74,7 @@ from designopt.point.results import (
     OptimizationResult,
     OptimizationStatus,
     StopCallback,
+    _retain_history,
 )
 
 
@@ -79,6 +84,11 @@ class MmaOptions(ImmutableArrayRecord):
 
     Attributes
     ----------
+    history_stride : int
+        Retain first, latest, and each stride-th completed iteration.
+    history_limit : int | None
+        Optional positive cap retaining the latest selected records; counts
+        and completed iterations remain independent of trace retention.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
@@ -101,6 +111,8 @@ class MmaOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_stride: int = 1
+    history_limit: int | None = None
     max_iterations: int = 1000
     tolerance: float = 1e-6
     initial_asymptote_fraction: float = 1.0
@@ -111,7 +123,11 @@ class MmaOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        _validate_integer(self.max_iterations, "max_iterations", 1)
+        _normalize_real_fields(self)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
+        _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.subproblem_max_iterations, "subproblem_max_iterations", 1)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
@@ -189,14 +205,16 @@ def method_of_moving_asymptotes(
     initial_objective_value = evaluator.scalar(current)
     current_objective_value = initial_objective_value
     current_constraints = constraints.evaluate(current)
+    asymptote_span = np.where(problem.bounds.width > 0.0, problem.bounds.width, 1.0)
     previous_one = current.copy()
     previous_two = current.copy()
-    lower_asymptote = current - options.initial_asymptote_fraction * problem.bounds.width
-    upper_asymptote = current + options.initial_asymptote_fraction * problem.bounds.width
+    lower_asymptote = current - options.initial_asymptote_fraction * asymptote_span
+    upper_asymptote = current + options.initial_asymptote_fraction * asymptote_span
     history: list[ConstrainedIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
+        evaluator.gradient_evaluations += 1
         objective_gradient = _objective_gradient(
             evaluator.scalar, current, gradient_function, problem.bounds
         )
@@ -212,8 +230,8 @@ def method_of_moving_asymptotes(
             lower_asymptote = current - factor * (previous_one - lower_asymptote)
             upper_asymptote = current + factor * (upper_asymptote - previous_one)
         else:
-            lower_asymptote = current - options.initial_asymptote_fraction * problem.bounds.width
-            upper_asymptote = current + options.initial_asymptote_fraction * problem.bounds.width
+            lower_asymptote = current - options.initial_asymptote_fraction * asymptote_span
+            upper_asymptote = current + options.initial_asymptote_fraction * asymptote_span
         p = np.maximum(derivatives, 0.0) * (upper_asymptote - current) ** 2
         q = np.maximum(-derivatives, 0.0) * (current - lower_asymptote) ** 2
         r = values - np.sum(
@@ -271,6 +289,7 @@ def method_of_moving_asymptotes(
             upper_asymptote=upper_asymptote,
             multiplier=1.0,
         )
+        evaluator.subproblem_evaluations += 1
         if subproblem_solver is None:
             result = minimize(
                 reciprocal_objective,
@@ -322,6 +341,7 @@ def method_of_moving_asymptotes(
             options.tolerance,
             convergence_function,
             require_feasible=True,
+            constraint_tolerance=constraints.tolerance,
         )
         previous_two, previous_one = previous_one, current
         current, current_objective_value, current_constraints = (
@@ -329,6 +349,7 @@ def method_of_moving_asymptotes(
             next_objective_value,
             next_constraints,
         )
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
@@ -441,26 +462,26 @@ def mma_subproblem(
 
     """
 
-    initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
+    initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
     bounds = Bounds(
-        np.asarray(lower_bound, dtype=np.float64),
-        np.asarray(upper_bound, dtype=np.float64),
+        _as_real_array(lower_bound, name="lower_bound"),
+        _as_real_array(upper_bound, name="upper_bound"),
     )
     if initial.size != bounds.dimension:
         raise ValueError("initial_design and subproblem bounds have incompatible dimensions.")
-    lower = np.asarray(lower_asymptote, dtype=np.float64).reshape(-1)
-    upper = np.asarray(upper_asymptote, dtype=np.float64).reshape(-1)
+    lower = _as_real_array(lower_asymptote, name="lower_asymptote").reshape(-1)
+    upper = _as_real_array(upper_asymptote, name="upper_asymptote").reshape(-1)
     if lower.size != initial.size or upper.size != initial.size:
         raise ValueError("asymptotes must contain one value per design variable.")
     if np.any(lower >= bounds.lower) or np.any(upper <= bounds.upper):
         raise ValueError("subproblem bounds must lie strictly inside the asymptotes.")
-    positive = np.asarray(positive_coefficients, dtype=np.float64)
-    negative = np.asarray(negative_coefficients, dtype=np.float64)
+    positive = _as_real_array(positive_coefficients, name="positive_coefficients")
+    negative = _as_real_array(negative_coefficients, name="negative_coefficients")
     if positive.ndim == 1:
         positive = positive.reshape(1, -1)
     if negative.ndim == 1:
         negative = negative.reshape(1, -1)
-    constant = np.asarray(constants, dtype=np.float64).reshape(-1)
+    constant = _as_real_array(constants, name="constants").reshape(-1)
     expected = (constant.size, initial.size)
     if positive.shape != expected or negative.shape != expected or constant.size < 1:
         raise ValueError("MMA coefficient arrays have incompatible shapes.")
@@ -470,12 +491,12 @@ def mma_subproblem(
     equality_values = (
         np.empty(0, dtype=np.float64)
         if equality_initial_values is None
-        else np.asarray(equality_initial_values, dtype=np.float64).reshape(-1)
+        else _as_real_array(equality_initial_values, name="equality_initial_values").reshape(-1)
     )
     equality_matrix = (
         np.empty((0, initial.size), dtype=np.float64)
         if equality_gradients is None
-        else np.asarray(equality_gradients, dtype=np.float64)
+        else _as_real_array(equality_gradients, name="equality_gradients")
     )
     if equality_matrix.ndim == 1 and equality_matrix.size:
         equality_matrix = equality_matrix.reshape(1, -1)

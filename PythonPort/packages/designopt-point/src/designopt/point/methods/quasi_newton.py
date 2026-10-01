@@ -44,6 +44,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import (
     bfgs_inverse_update,
 )
@@ -95,6 +96,7 @@ class QuasiNewtonIteration(GradientIteration):
     reset_to_identity: bool = False
 
 
+@account_evaluations
 def quasi_newton(
     problem: OptimizationProblem,
     *,
@@ -173,18 +175,18 @@ def quasi_newton(
                 iteration=iteration,
                 point=next_point,
                 objective_value=next_value,
-                evaluation=records[0],
+                evaluation=records[0] if options.retain_evaluations else None,
                 starting_point=current,
-                gradient=gradient,
-                search_direction=direction,
+                gradient=gradient if options.retain_derivatives else np.empty(0),
+                search_direction=direction if options.retain_derivatives else np.empty(0),
                 step_size=search.step_size,
-                line_search=search,
-                inverse_hessian=inverse_hessian,
+                line_search=search if options.retain_line_search else None,
+                inverse_hessian=inverse_hessian if options.retain_derivatives else np.empty((0, 0)),
                 update_applied=update_applied,
                 reset_to_identity=reset_to_identity,
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         # The default test measures objective change, not gradient stationarity.
         converged = _has_converged(
             current_value,
@@ -213,7 +215,9 @@ def quasi_newton(
             message = "Objective change is within tolerance."
             break
     if problem.constraints is not None:
-        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        feasible = bool(
+            problem.constraints.evaluate(current).feasible(problem.constraints.tolerance)[0]
+        )
         evaluator.constraint_evaluations += 1
         if status is OptimizationStatus.CONVERGED and not feasible:
             status = OptimizationStatus.INFEASIBLE

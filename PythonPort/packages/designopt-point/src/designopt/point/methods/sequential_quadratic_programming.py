@@ -4,7 +4,9 @@ At each iterate minimize g.T*s + 0.5*s.T*B*s subject to linearized constraints
 and displacement bounds. The default feasible-start active-set QP solver can
 be replaced by a quadratic_solver callback. Estimate B by guarded BFGS or an
 explicit Hessian, optionally using the Lagrangian formulation. QP multipliers
-update the weights of an L1 merit function for the subsequent line search.
+update strictly larger weights of an L1 merit function for the subsequent line
+search. Indefinite Hessians receive a diagonal shift for the convex QP subsolver;
+accepted steps are evaluated on the actual objective and residuals.
 
 Inequalities use c(x) <= 0. History records the accepted design, its evaluator
 scalar, and actual constraint residuals; objective_value is not the L1 line-search
@@ -74,6 +76,8 @@ from designopt.point.problem import (
     FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
 )
 from designopt.point.program_models import QuadraticProgram
 from designopt.point.results import (
@@ -81,6 +85,7 @@ from designopt.point.results import (
     ConstrainedOptimizationResult,
     OptimizationStatus,
     StopCallback,
+    _retain_history,
 )
 
 
@@ -90,6 +95,11 @@ class SqpOptions(ImmutableArrayRecord):
 
     Attributes
     ----------
+    history_stride : int
+        Retain first, latest, and each stride-th completed iteration.
+    history_limit : int | None
+        Optional positive cap retaining the latest selected records; counts
+        and completed iterations remain independent of trace retention.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
@@ -117,6 +127,8 @@ class SqpOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_stride: int = 1
+    history_limit: int | None = None
     max_iterations: int = 100
     tolerance: float = 1e-6
     use_lagrangian_quadratic_formulation: bool = True
@@ -129,7 +141,11 @@ class SqpOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        _validate_integer(self.max_iterations, "max_iterations", 1)
+        _normalize_real_fields(self)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
+        _validate_integer(self.max_iterations, "max_iterations", 0)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
         for name in (
@@ -142,7 +158,7 @@ class SqpOptions(ImmutableArrayRecord):
         for name in ("initial_inequality_multipliers", "initial_equality_multipliers"):
             value = getattr(self, name)
             if value is not None:
-                array = np.asarray(value, dtype=np.float64)
+                array = _as_real_array(value, name=name)
                 if array.ndim > 1 or not np.all(np.isfinite(array)):
                     raise ValueError(f"{name} must be a finite scalar or vector.")
         if not isinstance(self.line_search_options, GoldenSectionOptions):
@@ -229,9 +245,11 @@ def sequential_quadratic_programming(
     inequality_weights = np.abs(inequality_multipliers)
     equality_weights = np.abs(equality_multipliers)
     for iteration in range(1, options.max_iterations + 1):
+        evaluator.gradient_evaluations += 1
         gradient = _objective_gradient(evaluator.scalar, current, gradient_function, problem.bounds)
         update_gradient = gradient
         if options.use_lagrangian_quadratic_formulation:
+            evaluator.gradient_evaluations += 1
             update_gradient = finite_difference_gradient(
                 partial(
                     _lagrangian_value,
@@ -246,6 +264,7 @@ def sequential_quadratic_programming(
         if options.use_bfgs:
             if previous_gradient is not None and previous_point is not None:
                 if options.use_lagrangian_quadratic_formulation:
+                    evaluator.gradient_evaluations += 1
                     previous_gradient = finite_difference_gradient(
                         partial(
                             _lagrangian_value,
@@ -270,14 +289,23 @@ def sequential_quadratic_programming(
                     inequality_multipliers=inequality_multipliers.copy(),
                     equality_multipliers=equality_multipliers.copy(),
                 )
-            hessian = np.asarray(
+            evaluator.hessian_evaluations += 1
+            hessian = _as_real_array(
                 finite_difference_hessian(hessian_objective, current, bounds=problem.bounds)
                 if hessian_function is None
                 else hessian_function(hessian_objective, current.copy()),
-                dtype=np.float64,
+                name="hessian_function",
             )
             if hessian.shape != (dimension, dimension) or not np.all(np.isfinite(hessian)):
                 raise ValueError("hessian_function must return a finite square variable matrix.")
+        # The convex QP subsolver requires a positive semidefinite model. Shift
+        # negative curvature while retaining the objective gradient and actual
+        # merit evaluations; final convergence still requires stationarity.
+        hessian = 0.5 * (hessian + hessian.T)
+        minimum_eigenvalue = float(np.min(np.linalg.eigvalsh(hessian)))
+        if minimum_eigenvalue < 0.0:
+            scale = max(float(np.linalg.norm(hessian, ord=2)), 1.0)
+            hessian += np.eye(dimension) * (-minimum_eigenvalue + 1e-8 * scale)
         inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
         qp = QuadraticProgram(
             quadratic=0.5 * hessian,
@@ -289,6 +317,7 @@ def sequential_quadratic_programming(
             equality_matrix=equality_jacobian,
             equality_rhs=-current_constraints.equality.reshape(-1),
         )
+        evaluator.subproblem_evaluations += 1
         qp_result = (
             solve_quadratic_program(
                 qp, np.zeros(dimension), options=options.quadratic_program_options
@@ -314,16 +343,20 @@ def sequential_quadratic_programming(
             inequality_multipliers = inequality_multiplier.copy()
             equality_multipliers = equality_multiplier.copy()
             if iteration == 1:
-                inequality_weights = np.abs(inequality_multiplier)
-                equality_weights = np.abs(equality_multiplier)
+                inequality_weights = 1.1 * np.abs(inequality_multiplier) + options.tolerance
+                equality_weights = 1.1 * np.abs(equality_multiplier) + options.tolerance
             else:
                 inequality_weights = np.maximum(
-                    np.abs(inequality_multiplier),
-                    0.5 * (inequality_weights + np.abs(inequality_multiplier)),
+                    1.1 * np.abs(inequality_multiplier) + options.tolerance,
+                    0.5
+                    * (
+                        inequality_weights + 1.1 * np.abs(inequality_multiplier) + options.tolerance
+                    ),
                 )
                 equality_weights = np.maximum(
-                    np.abs(equality_multiplier),
-                    0.5 * (equality_weights + np.abs(equality_multiplier)),
+                    1.1 * np.abs(equality_multiplier) + options.tolerance,
+                    0.5
+                    * (equality_weights + 1.1 * np.abs(equality_multiplier) + options.tolerance),
                 )
 
             merit = partial(
@@ -363,6 +396,7 @@ def sequential_quadratic_programming(
             options.tolerance,
             convergence_function,
             require_feasible=True,
+            constraint_tolerance=constraints.tolerance,
         )
         previous_point, previous_gradient = current, update_gradient
         current, current_objective_value, current_constraints = (
@@ -370,6 +404,7 @@ def sequential_quadratic_programming(
             next_objective_value,
             next_constraints,
         )
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
@@ -433,7 +468,7 @@ def _initial_multipliers(value: FloatArray | None, size: int, name: str) -> Floa
 
     if value is None:
         return np.zeros(size, dtype=np.float64)
-    array = np.asarray(value, dtype=np.float64).reshape(-1)
+    array = _as_real_array(value, name="initial_lagrange_multiplier").reshape(-1)
     if array.size == 1:
         return np.full(size, array[0], dtype=np.float64)
     if array.size != size:

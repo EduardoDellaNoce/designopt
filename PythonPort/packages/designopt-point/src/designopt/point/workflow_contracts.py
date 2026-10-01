@@ -77,8 +77,12 @@ class ResponseMapping(Protocol):
         Returns
         -------
         object
-            Two- or three-item ``(performance, physical_feasibility[, metadata])``
-            response, or an object exposing equivalent measure/deficit fields.
+            One-, two- or three-item ``(performance[, physical_feasibility,
+            metadata])`` response, or an object exposing equivalent
+            measure/deficit fields, including core ``MappingResult``. Absent
+            channels are ``None`` and become aligned zero-column matrices at
+            the point consumer. Objectives or constraints decide whether they
+            need a nonempty channel.
 
         """
 
@@ -157,9 +161,18 @@ class MappedOptimizationResult(ImmutableArrayRecord):
         Stored optimization.
     evaluations : tuple[ResponseRecord, ...]
         Stored evaluations.
+    number_of_evaluations : int
+        Actual uncached model rows, independent of response retention.
+    response_retention : {"none", "metrics", "all"}
+        Effective retained-response policy; metrics keeps first and final records.
+    responses_truncated : bool
+        Whether an explicit response-record cap discarded earlier records.
     """
 
     design: FloatArray
     objective: float
     optimization: OptimizationResult
     evaluations: tuple[ResponseRecord, ...]
+    number_of_evaluations: int = 0
+    response_retention: Literal["none", "metrics", "all"] = "metrics"
+    responses_truncated: bool = False

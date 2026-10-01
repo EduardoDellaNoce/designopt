@@ -12,7 +12,12 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.point.differentiation import finite_difference_gradient
-from designopt.point.problem import FloatArray
+from designopt.point.problem import (
+    FloatArray,
+    _as_real_array,
+    _as_real_scalar,
+    _normalize_real_fields,
+)
 from designopt.point.results import LineSearchIteration, LineSearchResult
 
 
@@ -53,6 +58,7 @@ class GoldenSectionOptions:
     sectioning_relative_tolerance: float | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         if isinstance(self.max_iterations, bool) or not isinstance(
             self.max_iterations, (int, np.integer)
         ):
@@ -119,6 +125,7 @@ class BacktrackingOptions:
     max_iterations: int = 30
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         if not 0.0 < self.sufficient_decrease_fraction < 1.0:
             raise ValueError("sufficient_decrease_fraction must be strictly between zero and one.")
         if not 0.0 < self.step_contraction_factor < 1.0:
@@ -169,19 +176,19 @@ def golden_section_search(
     """
 
     options = GoldenSectionOptions() if options is None else options
-    start = np.asarray(starting_point, dtype=np.float64).reshape(-1)
-    search_direction = np.asarray(direction, dtype=np.float64).reshape(-1)
+    start = _as_real_array(starting_point, name="starting_point").reshape(-1)
+    search_direction = _as_real_array(direction, name="direction").reshape(-1)
     if start.size != search_direction.size:
         raise ValueError("starting_point and direction must have the same size.")
     if not np.all(np.isfinite(start)) or not np.all(np.isfinite(search_direction)):
         raise ValueError("starting_point and direction must contain only finite values.")
     if isinstance(maximum_step, (bool, np.bool_)):
         raise TypeError("maximum_step must be a real scalar.")
-    maximum = float(maximum_step)
+    maximum = _as_real_scalar(maximum_step, name="maximum_step")
     if maximum < 0.0 or not np.isfinite(maximum):
         raise ValueError("maximum_step must be finite and nonnegative.")
     if maximum == 0.0 or np.linalg.norm(search_direction) == 0.0:
-        value = float(objective(start))
+        value = _as_real_scalar(objective(start), name="objective")
         record = LineSearchIteration(
             iteration=0,
             search_type="zero_length",
@@ -195,8 +202,8 @@ def golden_section_search(
     sectioning_ratio = 2.0 - (1.0 + np.sqrt(5.0)) / 2.0
     left = 0.0
     right = options.initial_step_relative_factor * maximum
-    f_left = float(objective(start))
-    f_right = float(objective(start + right * search_direction))
+    f_left = _as_real_scalar(objective(start), name="objective")
+    f_right = _as_real_scalar(objective(start + right * search_direction), name="objective")
     records = [
         _line_search_record(0, "bracketing", left, start, search_direction, f_left, left, right),
         _line_search_record(0, "bracketing", right, start, search_direction, f_right, left, right),
@@ -216,7 +223,9 @@ def golden_section_search(
             right = middle
             f_right = f_middle
             evaluated_step = middle / options.bracketing_update_factor
-            evaluated_value = float(objective(start + evaluated_step * search_direction))
+            evaluated_value = _as_real_scalar(
+                objective(start + evaluated_step * search_direction), name="objective"
+            )
             middle = evaluated_step
             f_middle = evaluated_value
         else:
@@ -228,7 +237,9 @@ def golden_section_search(
                 options.bracketing_update_factor * right,
                 maximum,
             )
-            evaluated_value = float(objective(start + evaluated_step * search_direction))
+            evaluated_value = _as_real_scalar(
+                objective(start + evaluated_step * search_direction), name="objective"
+            )
             right = evaluated_step
             f_right = evaluated_value
         records.append(
@@ -252,8 +263,12 @@ def golden_section_search(
 
     intermediary_left = left + sectioning_ratio * (right - left)
     intermediary_right = right - sectioning_ratio * (right - left)
-    f_intermediary_left = float(objective(start + intermediary_left * search_direction))
-    f_intermediary_right = float(objective(start + intermediary_right * search_direction))
+    f_intermediary_left = _as_real_scalar(
+        objective(start + intermediary_left * search_direction), name="objective"
+    )
+    f_intermediary_right = _as_real_scalar(
+        objective(start + intermediary_right * search_direction), name="objective"
+    )
     records.extend(
         (
             _line_search_record(
@@ -291,7 +306,9 @@ def golden_section_search(
             intermediary_right = intermediary_left
             f_intermediary_right = f_intermediary_left
             evaluated_step = left + sectioning_ratio * (right - left)
-            evaluated_value = float(objective(start + evaluated_step * search_direction))
+            evaluated_value = _as_real_scalar(
+                objective(start + evaluated_step * search_direction), name="objective"
+            )
             intermediary_left = evaluated_step
             f_intermediary_left = evaluated_value
         else:
@@ -300,7 +317,9 @@ def golden_section_search(
             intermediary_left = intermediary_right
             f_intermediary_left = f_intermediary_right
             evaluated_step = right - sectioning_ratio * (right - left)
-            evaluated_value = float(objective(start + evaluated_step * search_direction))
+            evaluated_value = _as_real_scalar(
+                objective(start + evaluated_step * search_direction), name="objective"
+            )
             intermediary_right = evaluated_step
             f_intermediary_right = evaluated_value
         records.append(
@@ -334,7 +353,9 @@ def golden_section_search(
         step = float(middle)
     step = float(np.clip(step, left, right))
     final_value = (
-        float(objective(start + step * search_direction)) if options.evaluate_final_step else None
+        _as_real_scalar(objective(start + step * search_direction), name="objective")
+        if options.evaluate_final_step
+        else None
     )
     records.append(
         _line_search_record(
@@ -434,15 +455,15 @@ def backtracking_search(
     """
 
     options = BacktrackingOptions() if options is None else options
-    start = np.asarray(starting_point, dtype=np.float64).reshape(-1)
-    search_direction = np.asarray(direction, dtype=np.float64).reshape(-1)
+    start = _as_real_array(starting_point, name="starting_point").reshape(-1)
+    search_direction = _as_real_array(direction, name="direction").reshape(-1)
     if maximum_step < 0.0 or not np.isfinite(maximum_step):
         raise ValueError("maximum_step must be finite and nonnegative.")
-    initial = float(objective(start))
+    initial = _as_real_scalar(objective(start), name="objective")
     derivative = (
         finite_difference_gradient(objective, start)
         if gradient is None
-        else np.asarray(gradient, dtype=np.float64).reshape(-1)
+        else _as_real_array(gradient, name="gradient").reshape(-1)
     )
     directional_derivative = float(derivative @ search_direction)
     initial_record = LineSearchIteration(
@@ -456,11 +477,11 @@ def backtracking_search(
     if maximum_step == 0.0 or directional_derivative >= 0.0:
         return LineSearchResult(step_size=0.0, iterations=(initial_record,), converged=False)
     records = [initial_record]
-    step = float(maximum_step)
+    step = _as_real_scalar(maximum_step, name="maximum_step")
     converged = False
     for iteration in range(1, options.max_iterations + 1):
         point = start + step * search_direction
-        value = float(objective(point))
+        value = _as_real_scalar(objective(point), name="objective")
         records.append(
             LineSearchIteration(
                 iteration=iteration,

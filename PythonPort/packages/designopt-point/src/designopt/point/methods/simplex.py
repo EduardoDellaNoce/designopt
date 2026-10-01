@@ -1,6 +1,7 @@
 """Native dense two-phase simplex with retained pivot history.
 
-Shift variables by their finite lower bounds to obtain nonnegative variables,
+Shift variables by their finite lower bounds and scale design coordinates by
+finite movement ranges to obtain dimensionless nonnegative variables,
 add slack/surplus and artificial variables as needed, and perform phase I to
 find a feasible basis. Remove artificial variables, then perform phase II on
 the original linear objective. Each pivot updates the tableau by Gauss--Jordan
@@ -11,7 +12,7 @@ SimplexIteration records the post-pivot tableau, basis, entering variable,
 leaving row, and phase. Its tableau objective belongs to the transformed phase
 problem; the final result maps the design and objective back to the caller's
 coordinates. Lower bounds must be finite; empty lower bounds mean zero. Empty
-upper bounds mean no upper limit. Tableau retention and printing are independent.
+upper bounds mean no upper limit. Every completed pivot is retained.
 
 Examples
 --------
@@ -30,18 +31,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.options import _validate_integer
 from designopt.point.problem import (
-    BoolArray,
     Bounds,
     FloatArray,
     IntArray,
     OptimizationProblem,
+    _as_real_array,
+    _as_real_scalar,
+    _normalize_real_fields,
 )
 from designopt.point.program_models import _matrix, _rhs
 from designopt.point.results import (
@@ -59,16 +62,18 @@ class SimplexOptions(ImmutableArrayRecord):
     Attributes
     ----------
     max_iterations : int
-        Maximum number of algorithm iterations.
+        Maximum total pivots across both phases and artificial-basis cleanup.
     tolerance : float
-        Pivot/feasibility tolerance used to detect optimality and degeneracy.
+        Relative primal/dual certificate tolerance after coordinate and row scaling.
+        Positive nonbasic reduced costs are never discarded by this tolerance.
     """
 
     max_iterations: int = 100
     tolerance: float = 1e-10
 
     def __post_init__(self) -> None:
-        _validate_integer(self.max_iterations, "max_iterations", 1)
+        _normalize_real_fields(self)
+        _validate_integer(self.max_iterations, "max_iterations", 0)
         if self.tolerance <= 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and positive.")
         ImmutableArrayRecord.__post_init__(self)
@@ -122,6 +127,7 @@ class _TableauSolve:
     pivots: tuple[_TableauPivot, ...]
     status: OptimizationStatus
     message: str
+    basis: IntArray
 
 
 def simplex(
@@ -162,26 +168,29 @@ def simplex(
     upper : object
         Per-variable upper bounds.
     options : SimplexOptions | None
-        Pivot budget, pivot tolerance, and native tableau retention/printing
-        controls for the two-phase simplex implementation.
+        One shared pivot budget across phase I, artificial-basis cleanup and
+        phase II, plus relative scaled-tableau optimality/feasibility tolerance.
 
     Returns
     -------
     LinearProgrammingResult
         Optimal design/objective, slack values, phase summaries, termination
-        data, and native pivot history when tableau retention is enabled.
+        data, and the complete native pivot history.
 
     """
 
     simplex_options = SimplexOptions() if options is None else options
-    coefficients = np.asarray(linear, dtype=np.float64).reshape(-1)
+    coefficients = _as_real_array(linear, name="linear").reshape(-1)
     if coefficients.size == 0 or not np.all(np.isfinite(coefficients)):
         raise ValueError("linear must contain at least one finite coefficient.")
+    constant = _as_real_scalar(constant, name="constant")
+    if not np.isfinite(constant):
+        raise ValueError("constant must be finite.")
     dimension = coefficients.size
-    inequalities = _matrix(inequality_matrix, dimension)
-    inequality_values = _rhs(inequality_rhs, inequalities.shape[0])
-    equalities = _matrix(equality_matrix, dimension)
-    equality_values = _rhs(equality_rhs, equalities.shape[0])
+    inequalities = _matrix(inequality_matrix, dimension, "inequality_matrix")
+    inequality_values = _rhs(inequality_rhs, inequalities.shape[0], "inequality_rhs")
+    equalities = _matrix(equality_matrix, dimension, "equality_matrix")
+    equality_values = _rhs(equality_rhs, equalities.shape[0], "equality_rhs")
     lower_values = _simplex_lower_bound(lower, dimension)
     upper_values = _simplex_upper_bound(upper, dimension)
     bounds = Bounds(lower_values, upper_values)
@@ -202,7 +211,7 @@ def _simplex_lower_bound(value: object, dimension: int) -> FloatArray:
 
     if value is None or np.asarray(value).size == 0:
         return np.zeros(dimension, dtype=np.float64)
-    lower = np.asarray(value, dtype=np.float64).reshape(-1)
+    lower = _as_real_array(value, name="bound").reshape(-1)
     if lower.size != dimension or not np.all(np.isfinite(lower)):
         raise ValueError("simplex lower bounds must be finite and match the objective dimension.")
     return lower
@@ -213,7 +222,7 @@ def _simplex_upper_bound(value: object, dimension: int) -> FloatArray:
 
     if value is None or np.asarray(value).size == 0:
         return np.full(dimension, np.inf, dtype=np.float64)
-    upper = np.asarray(value, dtype=np.float64).reshape(-1)
+    upper = _as_real_array(value, name="bound").reshape(-1)
     if upper.size != dimension or np.any(np.isnan(upper)) or np.any(np.isneginf(upper)):
         raise ValueError("simplex upper bounds must match the objective dimension and not be NaN.")
     return upper
@@ -229,494 +238,192 @@ def _dense_two_phase_simplex(
     bounds: Bounds,
     options: SimplexOptions,
 ) -> LinearProgrammingResult:
-    """Construct and solve a dense two-phase simplex tableau."""
+    """Solve independently scaled rows with an explicit constraint-owned basis."""
 
     dimension = linear.size
     finite_upper = np.isfinite(bounds.upper)
-    if np.any(finite_upper):
-        upper_rows = np.eye(dimension, dtype=np.float64)[finite_upper]
-        inequality_matrix = np.vstack((inequality_matrix, upper_rows))
-        inequality_rhs = np.concatenate((inequality_rhs, bounds.upper[finite_upper]))
-    shifted_inequality_rhs = inequality_rhs - inequality_matrix @ bounds.lower
-    shifted_equality_rhs = equality_rhs - equality_matrix @ bounds.lower
-
-    verification_equality_matrix = equality_matrix.copy()
-    negative_equalities = shifted_equality_rhs < 0.0
-    equality_matrix = equality_matrix.copy()
-    equality_matrix[negative_equalities] *= -1.0
-    shifted_equality_rhs[negative_equalities] *= -1.0
-
-    inequality_count = inequality_matrix.shape[0]
+    inequalities = np.vstack((inequality_matrix, np.eye(dimension)[finite_upper]))
+    rhs = np.concatenate((inequality_rhs, bounds.upper[finite_upper]))
+    shifted_rhs = rhs - inequalities @ bounds.lower
+    shifted_equalities = equality_rhs - equality_matrix @ bounds.lower
+    inequality_count = inequalities.shape[0]
     equality_count = equality_matrix.shape[0]
-    violated = shifted_inequality_rhs < 0.0
-    violated_rows = np.flatnonzero(violated)
-    violated_count = violated_rows.size
-    artificial_count = equality_count + violated_count
-
-    normalized_inequalities = inequality_matrix.copy()
-    normalized_inequality_rhs = shifted_inequality_rhs.copy()
-    normalized_inequalities[violated] *= -1.0
-    normalized_inequality_rhs[violated] *= -1.0
-    slack_coefficients = np.eye(inequality_count, dtype=np.float64)
-    slack_coefficients[violated] *= -1.0
-    artificial_inequalities = np.zeros((inequality_count, violated_count))
-    if violated_count:
-        artificial_inequalities[violated_rows, np.arange(violated_count)] = 1.0
-
-    inequality_rows = np.column_stack(
-        (
-            normalized_inequalities,
-            slack_coefficients,
-            artificial_inequalities,
-            np.zeros((inequality_count, equality_count)),
-            normalized_inequality_rhs,
-        )
+    coordinate_limits = _simplex_coordinate_limits(
+        inequalities, shifted_rhs, equality_matrix, shifted_equalities, bounds.width
     )
-    equality_rows = np.column_stack(
-        (
-            equality_matrix,
-            np.zeros((equality_count, inequality_count + violated_count)),
-            np.eye(equality_count, dtype=np.float64),
-            shifted_equality_rhs,
-        )
+    coordinate_scale = _simplex_coordinate_scale(
+        inequalities, shifted_rhs, equality_matrix, shifted_equalities, coordinate_limits
     )
-    phase_two_objective = np.concatenate(
-        (
-            -linear,
-            np.zeros(inequality_count + artificial_count),
-            np.array([constant]),
-        )
+    transformed_inequalities = inequalities * coordinate_scale
+    transformed_equalities = equality_matrix * coordinate_scale
+    if not np.all(np.isfinite(transformed_inequalities)) or not np.all(
+        np.isfinite(transformed_equalities)
+    ):
+        raise ValueError("simplex coordinate scaling exceeds finite precision.")
+    # Scale by coefficient magnitude, excluding the RHS. Thus 1e-12*x <= 1
+    # and x <= 1e12 have identical transformed rows and pivot decisions.
+    inequality_scale = (
+        np.max(np.abs(transformed_inequalities), axis=1) if inequality_count else np.empty(0)
     )
+    equality_scale = (
+        np.max(np.abs(transformed_equalities), axis=1) if equality_count else np.empty(0)
+    )
+    inequality_scale[inequality_scale == 0.0] = 1.0
+    equality_scale[equality_scale == 0.0] = 1.0
+    rows = transformed_inequalities / inequality_scale[:, None]
+    shifted_rhs = shifted_rhs / inequality_scale
+    equalities = transformed_equalities / equality_scale[:, None]
+    shifted_equalities = shifted_equalities / equality_scale
+    violated = shifted_rhs < 0.0
+    rows[violated] *= -1.0
+    shifted_rhs[violated] *= -1.0
+    negative = shifted_equalities < 0.0
+    equalities[negative] *= -1.0
+    shifted_equalities[negative] *= -1.0
+    artificial_count = int(np.count_nonzero(violated)) + equality_count
+    first_artificial = dimension + inequality_count
+    variable_count = first_artificial + artificial_count
     constraint_count = inequality_count + equality_count
+    coefficients = np.zeros((constraint_count, variable_count))
+    coefficients[:inequality_count, :dimension] = rows
+    coefficients[inequality_count:, :dimension] = equalities
+    coefficients[:inequality_count, dimension:first_artificial] = np.diag(
+        np.where(violated, -1.0, 1.0)
+    )
+    basis = np.arange(dimension, dimension + constraint_count, dtype=np.int64)
+    for offset, row in enumerate(
+        np.concatenate((np.flatnonzero(violated), np.arange(inequality_count, constraint_count)))
+    ):
+        column = first_artificial + offset
+        coefficients[row, column] = 1.0
+        basis[row] = column
+    original_coefficients = coefficients[:, :first_artificial].copy()
+    original_rhs = np.concatenate((shifted_rhs, shifted_equalities))
+    tableau = np.column_stack((coefficients, original_rhs))
     history: list[SimplexIteration] = []
-    phase_one_status: OptimizationStatus | None = None
-    phase_two_status: OptimizationStatus | None = None
+    phase_one_status = None
+    phase_two_status = None
+    status = OptimizationStatus.OPTIMAL
+    message = "An optimal simplex tableau was reached."
 
     if artificial_count:
-        phase_one_objective = np.concatenate(
-            (
-                np.zeros(dimension + inequality_count),
-                -np.ones(artificial_count),
-                np.zeros(1),
-            )
-        )
-        tableau = np.vstack(
-            (inequality_rows, equality_rows, phase_two_objective, phase_one_objective)
-        )
-        first_artificial = dimension + inequality_count
-        for column in range(first_artificial, first_artificial + artificial_count):
-            candidate_rows = np.flatnonzero(
-                np.abs(tableau[:constraint_count, column]) > options.tolerance
-            )
-            if candidate_rows.size != 1:
-                return _simplex_result(
-                    linear,
-                    constant,
-                    inequality_matrix,
-                    inequality_rhs,
-                    verification_equality_matrix,
-                    equality_rhs,
-                    bounds,
-                    tableau,
-                    constraint_count,
-                    inequality_count,
-                    history,
-                    OptimizationStatus.NUMERICAL_ERROR,
-                    "An artificial variable did not identify exactly one constraint row.",
-                    OptimizationStatus.NUMERICAL_ERROR,
-                    None,
-                    options.tolerance,
-                )
-            row = int(candidate_rows[0])
-            factor = tableau[-1, column] / tableau[row, column]
-            tableau[-1] -= factor * tableau[row]
-
-        phase_one = _solve_tableau(
-            tableau,
-            dimension,
-            constraint_count,
-            options.max_iterations,
-            options.tolerance,
-        )
+        cost = np.zeros(variable_count)
+        cost[first_artificial:] = 1.0
+        tableau = _canonical_tableau(tableau, cost, basis)
+        phase_one = _solve_tableau(tableau, basis, options)
+        tableau, basis = phase_one.tableau, phase_one.basis
         history.extend(
             _simplex_iterations(
                 phase_one.pivots,
                 phase=1,
                 start_iteration=0,
                 lower=bounds.lower,
+                coordinate_scale=coordinate_scale,
                 linear=linear,
                 constant=constant,
             )
         )
-        tableau = phase_one.tableau
         phase_one_status = phase_one.status
-        if phase_one.status is not OptimizationStatus.OPTIMAL:
-            return _simplex_result(
-                linear,
-                constant,
-                inequality_matrix,
-                inequality_rhs,
-                verification_equality_matrix,
-                equality_rhs,
-                bounds,
-                tableau,
-                constraint_count,
-                inequality_count,
-                history,
-                phase_one.status,
-                f"Phase I terminated before feasibility was established. {phase_one.message}",
-                phase_one_status,
-                None,
-                options.tolerance,
-            )
-        if tableau[-1, -1] > options.tolerance:
-            return _simplex_result(
-                linear,
-                constant,
-                inequality_matrix,
-                inequality_rhs,
-                verification_equality_matrix,
-                equality_rhs,
-                bounds,
-                tableau,
-                constraint_count,
-                inequality_count,
-                history,
-                OptimizationStatus.INFEASIBLE,
-                "Phase I could not reduce the sum of artificial variables to zero.",
-                phase_one_status,
-                None,
-                options.tolerance,
-            )
-
-        artificial_mask = np.zeros(tableau.shape[1] - 1, dtype=np.bool_)
-        artificial_mask[first_artificial : first_artificial + artificial_count] = True
-        tableau, constraint_count, cleanup_message = _remove_artificial_basis(
-            tableau, artificial_mask, constraint_count, options.tolerance
-        )
-        if cleanup_message is not None:
-            return _simplex_result(
-                linear,
-                constant,
-                inequality_matrix,
-                inequality_rhs,
-                verification_equality_matrix,
-                equality_rhs,
-                bounds,
-                tableau,
-                constraint_count,
-                inequality_count,
-                history,
-                OptimizationStatus.NUMERICAL_ERROR,
-                cleanup_message,
-                phase_one_status,
-                None,
-                options.tolerance,
-            )
-        tableau = tableau[:-1]
-        tableau = tableau[:, np.concatenate((~artificial_mask, np.ones(1, dtype=np.bool_)))]
-    else:
-        tableau = np.vstack((inequality_rows, phase_two_objective))
-
-    phase_two = _solve_tableau(
-        tableau,
-        dimension,
-        constraint_count,
-        options.max_iterations,
-        options.tolerance,
-    )
-    history.extend(
-        _simplex_iterations(
-            phase_two.pivots,
-            phase=2,
-            start_iteration=len(history),
-            lower=bounds.lower,
-            linear=linear,
-            constant=constant,
-        )
-    )
-    phase_two_status = phase_two.status
-    return _simplex_result(
-        linear,
-        constant,
-        inequality_matrix,
-        inequality_rhs,
-        verification_equality_matrix,
-        equality_rhs,
-        bounds,
-        phase_two.tableau,
-        constraint_count,
-        inequality_count,
-        history,
-        phase_two.status,
-        phase_two.message,
-        phase_one_status,
-        phase_two_status,
-        options.tolerance,
-    )
-
-
-def _find_basic_variables(tableau: FloatArray, tolerance: float) -> tuple[BoolArray, IntArray]:
-    """Identify leftmost unit columns while assigning every row at most once."""
-
-    coefficients = tableau[:, :-1]
-    nonzero = np.abs(coefficients) > tolerance
-    exactly_one = np.sum(nonzero, axis=0) == 1
-    rows = np.full(coefficients.shape[1], -1, dtype=np.int64)
-    eligible = np.zeros(coefficients.shape[1], dtype=np.bool_)
-    for column in np.flatnonzero(exactly_one):
-        row = int(np.flatnonzero(nonzero[:, column])[0])
-        rows[column] = row
-        eligible[column] = abs(coefficients[row, column] - 1.0) <= tolerance
-    basic = np.zeros(coefficients.shape[1], dtype=np.bool_)
-    assigned_rows = np.zeros(tableau.shape[0], dtype=np.bool_)
-    for column in np.flatnonzero(eligible):
-        row = rows[column]
-        if not assigned_rows[row]:
-            basic[column] = True
-            assigned_rows[row] = True
-    return basic, rows
-
-
-def _basis_tableau(tableau: FloatArray, constraint_count: int) -> FloatArray:
-    """Select constraint rows and the active objective row for basis detection."""
-
-    return np.vstack((tableau[:constraint_count], tableau[-1:]))
-
-
-def _select_pivot(
-    tableau: FloatArray,
-    basic: BoolArray,
-    constraint_count: int,
-    tolerance: float,
-) -> tuple[int, int | None]:
-    """Select the first maximum-coefficient entering column and minimum-ratio row."""
-
-    nonbasic_columns = np.flatnonzero(~basic)
-    objective_coefficients = tableau[-1, nonbasic_columns]
-    entering = int(nonbasic_columns[int(np.argmax(objective_coefficients))])
-    column = tableau[:constraint_count, entering]
-    right_hand_side = tableau[:constraint_count, -1]
-    if column.size == 0:
-        return entering, None
-    coefficient_tolerance = tolerance * max(1.0, float(np.max(np.abs(column))))
-    feasibility_tolerance = tolerance * max(1.0, float(np.max(np.abs(right_hand_side))))
-    eligible = (column > coefficient_tolerance) & (right_hand_side >= -feasibility_tolerance)
-    ratios = np.full(right_hand_side.shape, np.inf)
-    ratios[eligible] = np.maximum(right_hand_side[eligible], 0.0) / column[eligible]
-    leaving = int(np.argmin(ratios))
-    return (entering, None) if not np.isfinite(ratios[leaving]) else (entering, leaving)
-
-
-def _pivot_tableau(
-    tableau: FloatArray, leaving_row: int, entering_variable: int, tolerance: float
-) -> FloatArray:
-    """Apply one validated Gauss--Jordan pivot to every tableau row."""
-
-    pivot = float(tableau[leaving_row, entering_variable])
-    if not np.isfinite(pivot) or abs(pivot) <= tolerance:
-        raise FloatingPointError("The selected simplex pivot is numerically zero.")
-    result = tableau.copy()
-    result[leaving_row] /= pivot
-    for row in range(result.shape[0]):
-        if row != leaving_row:
-            result[row] -= result[row, entering_variable] * result[leaving_row]
-    return result
-
-
-def _solve_tableau(
-    tableau: FloatArray,
-    dimension: int,
-    constraint_count: int,
-    max_iterations: int,
-    tolerance: float,
-) -> _TableauSolve:
-    """Pivot one tableau phase to optimality or explicit termination."""
-
-    current = tableau.copy()
-    pivots: list[_TableauPivot] = []
-    while True:
-        if constraint_count:
-            basic, _ = _find_basic_variables(_basis_tableau(current, constraint_count), tolerance)
-        else:
-            basic = np.zeros(current.shape[1] - 1, dtype=np.bool_)
-        nonbasic_objective = current[-1, :-1][~basic]
-        if not np.any(nonbasic_objective > tolerance):
-            return _TableauSolve(
-                current,
-                tuple(pivots),
-                OptimizationStatus.OPTIMAL,
-                "An optimal simplex tableau was reached.",
-            )
-        if len(pivots) >= max_iterations:
-            return _TableauSolve(
-                current,
-                tuple(pivots),
-                OptimizationStatus.MAX_ITERATIONS,
-                "The maximum number of simplex pivots was reached.",
-            )
-        entering, leaving = _select_pivot(current, basic, constraint_count, tolerance)
-        if leaving is None:
-            return _TableauSolve(
-                current,
-                tuple(pivots),
-                OptimizationStatus.UNBOUNDED,
-                "No leaving row exists for an improving direction.",
-            )
-        try:
-            current = _pivot_tableau(current, leaving, entering, tolerance)
-        except FloatingPointError as error:
-            return _TableauSolve(
-                current,
-                tuple(pivots),
-                OptimizationStatus.NUMERICAL_ERROR,
-                str(error),
-            )
-        post_basis, _ = _find_basic_variables(_basis_tableau(current, constraint_count), tolerance)
-        values = _tableau_values(current, constraint_count, tolerance)
-        pivots.append(
-            _TableauPivot(
-                tableau=current.copy(),
-                design=values[:dimension].copy(),
-                tableau_objective=float(current[-1, -1]),
-                entering_variable=entering,
-                leaving_row=leaving,
-                basis=np.flatnonzero(post_basis).astype(np.int64),
-            )
-        )
-
-
-def _tableau_values(tableau: FloatArray, constraint_count: int, tolerance: float) -> FloatArray:
-    """Recover all basic variable values from constraint rows."""
-
-    basis_tableau = _basis_tableau(tableau, constraint_count)
-    basic, rows = _find_basic_variables(basis_tableau, tolerance)
-    values = np.zeros(tableau.shape[1] - 1, dtype=np.float64)
-    for column in np.flatnonzero(basic):
-        values[column] = tableau[rows[column], -1]
-    return values
-
-
-def _remove_artificial_basis(
-    tableau: FloatArray,
-    artificial: BoolArray,
-    constraint_count: int,
-    tolerance: float,
-) -> tuple[FloatArray, int, str | None]:
-    """Pivot zero artificial basics out, deleting only genuinely redundant rows."""
-
-    current = tableau.copy()
-    artificial_columns = np.flatnonzero(artificial)
-    real_columns = np.flatnonzero(~artificial)
-    while True:
-        basic, rows = _find_basic_variables(_basis_tableau(current, constraint_count), tolerance)
-        basic_artificial = artificial_columns[basic[artificial_columns]]
-        if basic_artificial.size == 0:
-            return current, constraint_count, None
-        artificial_column = int(basic_artificial[0])
-        row = int(rows[artificial_column])
-        if abs(current[row, -1]) > tolerance:
-            return (
-                current,
-                constraint_count,
-                "A positive artificial basic variable remained after Phase I.",
-            )
-        nonbasic_real = real_columns[~basic[real_columns]]
-        pivot_candidates = nonbasic_real[np.abs(current[row, nonbasic_real]) > tolerance]
-        if pivot_candidates.size:
-            current = _pivot_tableau(current, row, int(pivot_candidates[0]), tolerance)
-        elif np.all(np.abs(current[row, real_columns]) <= tolerance):
-            current = np.delete(current, row, axis=0)
-            constraint_count -= 1
-        else:
-            return (
-                current,
-                constraint_count,
-                "An artificial basic variable could not be removed without losing the basis.",
-            )
-
-
-def _simplex_iterations(
-    pivots: tuple[_TableauPivot, ...],
-    *,
-    phase: int,
-    start_iteration: int,
-    lower: FloatArray,
-    linear: FloatArray,
-    constant: float,
-) -> list[SimplexIteration]:
-    """Convert internal pivot snapshots to the shared optimization trace contract."""
-
-    return [
-        SimplexIteration(
-            iteration=start_iteration + index,
-            point=pivot.design + lower,
-            objective_value=float(linear @ (pivot.design + lower) + constant),
-            tableau=pivot.tableau,
-            phase=phase,
-            entering_variable=pivot.entering_variable,
-            leaving_row=pivot.leaving_row,
-            basis=pivot.basis,
-            tableau_objective=pivot.tableau_objective,
-        )
-        for index, pivot in enumerate(pivots, start=1)
-    ]
-
-
-def _simplex_result(
-    linear: FloatArray,
-    constant: float,
-    inequality_matrix: FloatArray,
-    inequality_rhs: FloatArray,
-    equality_matrix: FloatArray,
-    equality_rhs: FloatArray,
-    bounds: Bounds,
-    tableau: FloatArray,
-    constraint_count: int,
-    slack_count: int,
-    history: list[SimplexIteration],
-    status: OptimizationStatus,
-    message: str,
-    phase_one_status: OptimizationStatus | None,
-    phase_two_status: OptimizationStatus | None,
-    tolerance: float,
-) -> LinearProgrammingResult:
-    """Extract, verify, and package a tableau solution."""
-
-    values = _tableau_values(tableau, constraint_count, tolerance)
-    candidate = values[: linear.size] + bounds.lower
-    objective = float(linear @ candidate + constant)
-    slack = values[linear.size : linear.size + slack_count]
-    final_status = status
-    final_message = message
+        status, message = phase_one.status, phase_one.message
+        if status is OptimizationStatus.OPTIMAL and tableau[-1, -1] > options.tolerance:
+            status = OptimizationStatus.INFEASIBLE
+            message = "Phase I could not reduce the sum of artificial variables to zero."
+        if status is OptimizationStatus.OPTIMAL:
+            # Cleanup pivots consume the same budget and are retained as phase I.
+            while np.any(basis >= first_artificial):
+                row = int(np.flatnonzero(basis >= first_artificial)[0])
+                real_columns = np.setdiff1d(np.arange(first_artificial), basis)
+                candidates = real_columns[np.abs(tableau[row, real_columns]) > options.tolerance]
+                if candidates.size:
+                    if len(history) >= options.max_iterations:
+                        status = OptimizationStatus.MAX_ITERATIONS
+                        message = "The maximum number of simplex pivots was reached during cleanup."
+                        break
+                    entering = int(candidates[0])
+                    tableau = _pivot_tableau(tableau, row, entering)
+                    basis[row] = entering
+                    pivot = _pivot_snapshot(tableau, basis, dimension, entering, row)
+                    history.extend(
+                        _simplex_iterations(
+                            (pivot,),
+                            phase=1,
+                            start_iteration=len(history),
+                            lower=bounds.lower,
+                            coordinate_scale=coordinate_scale,
+                            linear=linear,
+                            constant=constant,
+                        )
+                    )
+                elif np.all(np.abs(tableau[row, :first_artificial]) <= options.tolerance):
+                    tableau = np.delete(tableau, row, axis=0)
+                    basis = np.delete(basis, row)
+                else:
+                    status = OptimizationStatus.NUMERICAL_ERROR
+                    message = "An artificial basic variable could not be removed."
+                    break
+            if status is OptimizationStatus.OPTIMAL:
+                tableau = tableau[:-1, np.r_[np.arange(first_artificial), variable_count]]
     if status is OptimizationStatus.OPTIMAL:
-        feasibility_message = _simplex_feasibility_message(
+        cost = np.zeros(tableau.shape[1] - 1)
+        transformed_linear = linear * coordinate_scale
+        if not np.all(np.isfinite(transformed_linear)):
+            raise ValueError("simplex objective scaling exceeds finite precision.")
+        objective_scale = float(np.max(np.abs(transformed_linear))) or 1.0
+        cost[:dimension] = transformed_linear / objective_scale
+        tableau = _canonical_tableau(tableau, cost, basis)
+        phase_two_controls = replace(options, max_iterations=options.max_iterations - len(history))
+        phase_two = _solve_tableau(tableau, basis, phase_two_controls)
+        tableau, basis = phase_two.tableau, phase_two.basis
+        history.extend(
+            _simplex_iterations(
+                phase_two.pivots,
+                phase=2,
+                start_iteration=len(history),
+                lower=bounds.lower,
+                coordinate_scale=coordinate_scale,
+                linear=linear,
+                constant=constant,
+            )
+        )
+        phase_two_status = phase_two.status
+        status, message = phase_two.status, phase_two.message
+    values = _tableau_values(tableau, basis)
+    candidate = values[:dimension] * coordinate_scale + bounds.lower
+    if status is OptimizationStatus.OPTIMAL:
+        failure = _simplex_feasibility_message(
             candidate,
-            inequality_matrix,
-            inequality_rhs,
+            inequalities,
+            rhs,
             equality_matrix,
             equality_rhs,
             bounds,
-            tolerance,
+            coordinate_scale,
+            options.tolerance,
         )
-        if feasibility_message is not None:
-            final_status = OptimizationStatus.NUMERICAL_ERROR
-            final_message = feasibility_message
+        reduced = tableau[-1, :-1]
+        # Optimality requires both primal feasibility and a dual-feasible
+        # canonical row with zero reduced costs for the explicit basis.
+        if failure is None and (
+            np.any(reduced[np.setdiff1d(np.arange(reduced.size), basis)] > 0.0)
+            or np.any(np.abs(reduced[basis]) > options.tolerance)
+        ):
+            failure = "The final simplex tableau failed dual optimality verification."
+        if failure is None:
+            failure = _simplex_optimality_message(
+                original_coefficients,
+                original_rhs,
+                cost,
+                basis,
+                values[:dimension],
+                coordinate_limits / coordinate_scale,
+                inequality_count,
+                options.tolerance,
+            )
+        if failure is not None:
+            status, message = OptimizationStatus.NUMERICAL_ERROR, failure
 
     def objective_callback(points: FloatArray) -> FloatArray:
-        """Evaluate the quadratic objective for the solver.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design points to evaluate.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            Linear objective ``points @ linear + constant`` for every row.
-
-        """
+        """Evaluate the original affine objective at sample-major points."""
         return np.asarray(points @ linear + constant, dtype=np.float64)
 
     problem = OptimizationProblem(
@@ -728,19 +435,239 @@ def _simplex_result(
     return LinearProgrammingResult(
         problem=problem,
         point=candidate,
-        objective_value=objective,
-        status=final_status,
-        success=final_status is OptimizationStatus.OPTIMAL,
-        message=final_message,
+        objective_value=float(linear @ candidate + constant),
+        status=status,
+        success=status is OptimizationStatus.OPTIMAL,
+        message=message,
         n_iterations=len(history),
         counts=EvaluationCounts(subproblems=2 if phase_one_status is not None else 1),
         initial_point=bounds.lower.copy(),
         initial_objective_value=float(linear @ bounds.lower + constant),
         history=tuple(history),
-        slack_values=slack.copy(),
+        slack_values=rhs - inequalities @ candidate,
         phase_one_status=phase_one_status,
         phase_two_status=phase_two_status,
     )
+
+
+def _simplex_coordinate_limits(
+    inequalities: FloatArray,
+    inequality_rhs: FloatArray,
+    equalities: FloatArray,
+    equality_rhs: FloatArray,
+    widths: FloatArray,
+) -> FloatArray:
+    """Recover finite movement limits implied by nonnegative-variable rows."""
+    limits = widths.copy()
+    for rows, rhs, is_equality in (
+        (inequalities, inequality_rhs, False),
+        (equalities, equality_rhs, True),
+    ):
+        for row, value in zip(rows, rhs, strict=True):
+            if is_equality and np.all(row <= 0.0):
+                row, value = -row, -value
+            if value < 0.0 or not np.all(row >= 0.0):
+                continue
+            positive = row > 0.0
+            with np.errstate(over="ignore", divide="ignore"):
+                implied = np.nextafter(value / row[positive], np.inf)
+            limits[positive] = np.minimum(limits[positive], implied)
+    return limits
+
+
+def _simplex_coordinate_scale(
+    inequalities: FloatArray,
+    inequality_rhs: FloatArray,
+    equalities: FloatArray,
+    equality_rhs: FloatArray,
+    limits: FloatArray,
+) -> FloatArray:
+    """Scale bounded movement, with constraint-unit estimates for free columns."""
+    scale = np.where(np.isfinite(limits) & (limits > 0.0), limits, 1.0)
+    rows = np.vstack((inequalities, equalities))
+    rhs = np.concatenate((inequality_rhs, equality_rhs))
+    for column in np.flatnonzero(~np.isfinite(limits)):
+        eligible = (rows[:, column] != 0.0) & (rhs != 0.0)
+        with np.errstate(over="ignore", divide="ignore", under="ignore"):
+            estimates = np.abs(rhs[eligible] / rows[eligible, column])
+        estimates = estimates[np.isfinite(estimates) & (estimates > 0.0)]
+        if estimates.size:
+            scale[column] = np.max(estimates)
+    return scale
+
+
+def _simplex_optimality_message(
+    coefficients: FloatArray,
+    rhs: FloatArray,
+    cost: FloatArray,
+    basis: IntArray,
+    point: FloatArray,
+    limits: FloatArray,
+    inequality_count: int,
+    tolerance: float,
+) -> str | None:
+    """Verify an independent dual lower bound, including finite-range residuals."""
+    if basis.size:
+        basic_columns = coefficients[:, basis].T
+        target = cost[basis]
+        dual = np.linalg.lstsq(basic_columns, target, rcond=None)[0]
+        # Refinement reduces rounding residuals without discarding a small
+        # improving direction in an unbounded coordinate.
+        for _ in range(3):
+            residual = target - basic_columns @ dual
+            dual += np.linalg.lstsq(basic_columns, residual, rcond=None)[0]
+    else:
+        dual = np.zeros(rhs.size)
+    dimension = point.size
+    slack_signs = np.diag(coefficients[:inequality_count, dimension:])
+    invalid_sign = dual[:inequality_count] * slack_signs > 0.0
+    dual[:inequality_count][invalid_sign] = 0.0
+    residual_cost = cost[:dimension] - coefficients[:, :dimension].T @ dual
+    if not np.all(np.isfinite(dual)) or not np.all(np.isfinite(residual_cost)):
+        return "The simplex dual certificate contains nonfinite values."
+    negative = residual_cost < 0.0
+    if np.any(negative & ~np.isfinite(limits)):
+        return "An unbounded coordinate prevents a verified simplex dual lower bound."
+    dual_value = float(rhs @ dual + residual_cost[negative] @ limits[negative])
+    primal_value = float(cost[:dimension] @ point)
+    gap = primal_value - dual_value
+    scale = max(1.0, abs(primal_value), abs(dual_value))
+    if not np.isfinite(gap) or abs(gap) > tolerance * scale:
+        return "The simplex primal/dual objective gap exceeds tolerance."
+    return None
+
+
+def _canonical_tableau(rows: FloatArray, cost: FloatArray, basis: IntArray) -> FloatArray:
+    """Attach a minimization reduced-cost row to the current explicit basis."""
+    objective = np.r_[-cost, 0.0]
+    for row, column in enumerate(basis):
+        objective += cost[column] * rows[row]
+    return np.vstack((rows, objective))
+
+
+def _pivot_tableau(tableau: FloatArray, leaving: int, entering: int) -> FloatArray:
+    """Apply a nonzero finite Gauss--Jordan pivot without an absolute cutoff."""
+    pivot = float(tableau[leaving, entering])
+    if not np.isfinite(pivot) or pivot == 0.0:
+        raise FloatingPointError("The selected simplex pivot is numerically zero.")
+    result = tableau.copy()
+    result[leaving] /= pivot
+    for row in range(result.shape[0]):
+        if row != leaving:
+            result[row] -= result[row, entering] * result[leaving]
+    if not np.all(np.isfinite(result)):
+        raise FloatingPointError("The simplex pivot produced nonfinite values.")
+    return result
+
+
+def _tableau_values(tableau: FloatArray, basis: IntArray) -> FloatArray:
+    """Recover variable values solely from the explicit constraint-owned basis."""
+    values = np.zeros(tableau.shape[1] - 1)
+    values[basis] = tableau[: basis.size, -1]
+    return values
+
+
+def _pivot_snapshot(
+    tableau: FloatArray, basis: IntArray, dimension: int, entering: int, leaving: int
+) -> _TableauPivot:
+    """Retain one completed pivot and its design in transformed coordinates."""
+    return _TableauPivot(
+        tableau.copy(),
+        _tableau_values(tableau, basis)[:dimension],
+        float(tableau[-1, -1]),
+        entering,
+        leaving,
+        basis.copy(),
+    )
+
+
+def _solve_tableau(tableau: FloatArray, basis: IntArray, options: SimplexOptions) -> _TableauSolve:
+    """Pivot with Bland's rule and one remaining budget for this phase."""
+    current = tableau.copy()
+    current_basis = basis.copy()
+    pivots: list[_TableauPivot] = []
+    # The original design occupies the columns preceding slack/artificial
+    # variables. Snapshots keep all columns; the public conversion selects it.
+    while True:
+        improving = np.flatnonzero(current[-1, :-1] > 0.0)
+        improving = np.setdiff1d(improving, current_basis)
+        if not improving.size:
+            return _TableauSolve(
+                current,
+                tuple(pivots),
+                OptimizationStatus.OPTIMAL,
+                "An optimal simplex tableau was reached.",
+                current_basis,
+            )
+        if len(pivots) >= options.max_iterations:
+            return _TableauSolve(
+                current,
+                tuple(pivots),
+                OptimizationStatus.MAX_ITERATIONS,
+                "The maximum number of simplex pivots was reached.",
+                current_basis,
+            )
+        entering = int(improving[0])
+        column = current[: current_basis.size, entering]
+        eligible = column > 0.0
+        if not np.any(eligible):
+            return _TableauSolve(
+                current,
+                tuple(pivots),
+                OptimizationStatus.UNBOUNDED,
+                "No leaving row exists for an improving direction.",
+                current_basis,
+            )
+        ratios = np.full(column.size, np.inf)
+        ratios[eligible] = (
+            np.maximum(current[: current_basis.size, -1][eligible], 0.0) / column[eligible]
+        )
+        minimum = float(np.min(ratios))
+        ties = np.flatnonzero(eligible & (ratios <= minimum + options.tolerance * abs(minimum)))
+        leaving = int(ties[np.argmin(current_basis[ties])])
+        try:
+            current = _pivot_tableau(current, leaving, entering)
+        except FloatingPointError as error:
+            return _TableauSolve(
+                current,
+                tuple(pivots),
+                OptimizationStatus.NUMERICAL_ERROR,
+                str(error),
+                current_basis,
+            )
+        current_basis[leaving] = entering
+        pivots.append(
+            _pivot_snapshot(current, current_basis, current.shape[1] - 1, entering, leaving)
+        )
+
+
+def _simplex_iterations(
+    pivots: tuple[_TableauPivot, ...],
+    *,
+    phase: int,
+    start_iteration: int,
+    lower: FloatArray,
+    coordinate_scale: FloatArray,
+    linear: FloatArray,
+    constant: float,
+) -> list[SimplexIteration]:
+    """Convert completed pivots into public affine-objective iteration records."""
+    return [
+        SimplexIteration(
+            iteration=start_iteration + index,
+            point=pivot.design[: linear.size] * coordinate_scale + lower,
+            objective_value=float(
+                linear @ (pivot.design[: linear.size] * coordinate_scale + lower) + constant
+            ),
+            tableau=pivot.tableau,
+            phase=phase,
+            entering_variable=pivot.entering_variable,
+            leaving_row=pivot.leaving_row,
+            basis=pivot.basis,
+            tableau_objective=pivot.tableau_objective,
+        )
+        for index, pivot in enumerate(pivots, start=1)
+    ]
 
 
 def _simplex_feasibility_message(
@@ -750,33 +677,32 @@ def _simplex_feasibility_message(
     equality_matrix: FloatArray,
     equality_rhs: FloatArray,
     bounds: Bounds,
+    coordinate_scale: FloatArray,
     tolerance: float,
 ) -> str | None:
     """Return a scaled primal-residual failure message, if any."""
 
     if not np.all(np.isfinite(candidate)):
         return "The final simplex candidate contains nonfinite values."
-    lower_tolerance = tolerance * (1.0 + np.abs(bounds.lower) + np.abs(candidate))
+    lower_tolerance = tolerance * (coordinate_scale + np.abs(bounds.lower) + np.abs(candidate))
     if np.any(candidate < bounds.lower - lower_tolerance):
         return "The final simplex candidate violates a lower bound."
     finite_upper = np.isfinite(bounds.upper)
     upper_tolerance = tolerance * (
-        1.0 + np.abs(bounds.upper[finite_upper]) + np.abs(candidate[finite_upper])
+        coordinate_scale[finite_upper]
+        + np.abs(bounds.upper[finite_upper])
+        + np.abs(candidate[finite_upper])
     )
     if np.any(candidate[finite_upper] > bounds.upper[finite_upper] + upper_tolerance):
         return "The final simplex candidate violates an upper bound."
     if inequality_matrix.size:
         residual = inequality_matrix @ candidate - inequality_rhs
-        scale = tolerance * (
-            1.0 + np.abs(inequality_rhs) + np.abs(inequality_matrix) @ np.abs(candidate)
-        )
+        scale = tolerance * (np.abs(inequality_rhs) + np.abs(inequality_matrix) @ np.abs(candidate))
         if np.any(residual > scale):
             return "The final simplex candidate violates an inequality constraint."
     if equality_matrix.size:
         residual = np.abs(equality_matrix @ candidate - equality_rhs)
-        scale = tolerance * (
-            1.0 + np.abs(equality_rhs) + np.abs(equality_matrix) @ np.abs(candidate)
-        )
+        scale = tolerance * (np.abs(equality_rhs) + np.abs(equality_matrix) @ np.abs(candidate))
         if np.any(residual > scale):
             return "The final simplex candidate violates an equality constraint."
     return None

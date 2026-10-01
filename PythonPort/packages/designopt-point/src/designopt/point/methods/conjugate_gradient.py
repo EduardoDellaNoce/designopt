@@ -45,6 +45,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods._gradient import (
     ConvergenceFunction,
@@ -61,6 +62,8 @@ from designopt.point.options import LocalOptions
 from designopt.point.problem import (
     FloatArray,
     OptimizationProblem,
+    _as_real_array,
+    _as_real_scalar,
 )
 from designopt.point.results import (
     EvaluationCounts,
@@ -111,8 +114,8 @@ def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: obj
 
     """
 
-    current = np.asarray(current_gradient, dtype=np.float64).reshape(-1)
-    previous = np.asarray(previous_gradient, dtype=np.float64).reshape(-1)
+    current = _as_real_array(current_gradient, name="current_gradient").reshape(-1)
+    previous = _as_real_array(previous_gradient, name="previous_gradient").reshape(-1)
     denominator = float(previous @ previous)
     if denominator <= np.finfo(np.float64).eps or not np.isfinite(denominator):
         return 0.0
@@ -120,6 +123,7 @@ def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: obj
     return value if np.isfinite(value) else 0.0
 
 
+@account_evaluations
 def conjugate_gradient(
     problem: OptimizationProblem,
     *,
@@ -174,7 +178,10 @@ def conjugate_gradient(
         conjugacy_coefficient = (
             0.0
             if previous_gradient is None
-            else conjugacy_coefficient_function(gradient, previous_gradient)
+            else _as_real_scalar(
+                conjugacy_coefficient_function(gradient, previous_gradient),
+                name="conjugacy_coefficient_function",
+            )
         )
         direction = (
             -gradient
@@ -206,17 +213,17 @@ def conjugate_gradient(
                 iteration=iteration,
                 point=next_point,
                 objective_value=next_value,
-                evaluation=records[0],
+                evaluation=records[0] if options.retain_evaluations else None,
                 starting_point=current,
-                gradient=gradient,
-                search_direction=direction,
+                gradient=gradient if options.retain_derivatives else np.empty(0),
+                search_direction=direction if options.retain_derivatives else np.empty(0),
                 step_size=search.step_size,
-                line_search=search,
+                line_search=search if options.retain_line_search else None,
                 conjugacy_coefficient=float(conjugacy_coefficient),
                 restarted=restarted,
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         # The default test measures objective change, not gradient stationarity.
         converged = _has_converged(
             current_value,
@@ -245,7 +252,9 @@ def conjugate_gradient(
             message = "Objective change is within tolerance."
             break
     if problem.constraints is not None:
-        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        feasible = bool(
+            problem.constraints.evaluate(current).feasible(problem.constraints.tolerance)[0]
+        )
         evaluator.constraint_evaluations += 1
         if status is OptimizationStatus.CONVERGED and not feasible:
             status = OptimizationStatus.INFEASIBLE

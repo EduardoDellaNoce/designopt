@@ -30,10 +30,16 @@ class ObjectiveLog(ImmutableArrayRecord):
         Stored inputs.
     values : tuple[FloatArray, ...]
         Responses corresponding to the recorded samples.
+    number_of_evaluations : int or None
+        Total objective rows, including dropped calls; ``None`` when unrecorded.
+    truncated : bool
+        Whether any successful call was dropped from retained history.
     """
 
     inputs: tuple[FloatArray, ...]
     values: tuple[FloatArray, ...]
+    number_of_evaluations: int | None = None
+    truncated: bool = False
 
     @property
     def samples(self) -> FloatArray:
@@ -79,10 +85,19 @@ class ObjectiveLog(ImmutableArrayRecord):
 class ObjectiveLogger:
     """Callable objective logger that keeps its call history in the instance."""
 
-    def __init__(self, objective: ObjectiveFunction) -> None:
+    def __init__(self, objective: ObjectiveFunction, *, history_limit: int | None = None) -> None:
+        """Wrap an objective with an optional retained-call cap.
+
+        ``history_limit`` keeps the most recent calls; ``None`` retains all.
+        Actual evaluated-row counts remain available after records are dropped.
+        """
         if not callable(objective):
             raise TypeError("objective must be callable.")
+        _validate_history_limit(history_limit)
         self.objective = objective
+        self.history_limit = history_limit
+        self._number_of_evaluations = 0
+        self._truncated = False
         self._inputs: list[FloatArray] = []
         self._values: list[FloatArray] = []
 
@@ -93,6 +108,11 @@ class ObjectiveLogger:
         values = np.asarray(self.objective(points), dtype=np.float64)
         self._inputs.append(samples.copy())
         self._values.append(values.copy())
+        self._number_of_evaluations += 1 if samples.ndim == 1 else samples.shape[0]
+        if self.history_limit is not None and len(self._inputs) > self.history_limit:
+            del self._inputs[0]
+            del self._values[0]
+            self._truncated = True
         return float(values) if values.ndim == 0 else values
 
     @property
@@ -107,13 +127,17 @@ class ObjectiveLogger:
 
         """
 
-        return ObjectiveLog(tuple(self._inputs), tuple(self._values))
+        return ObjectiveLog(
+            tuple(self._inputs), tuple(self._values), self._number_of_evaluations, self._truncated
+        )
 
     def reset(self) -> None:
         """Clear all retained calls while keeping the wrapped objective."""
 
         self._inputs.clear()
         self._values.clear()
+        self._number_of_evaluations = 0
+        self._truncated = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,10 +150,16 @@ class ConstraintLog(ImmutableArrayRecord):
         Stored inputs.
     values : tuple[ConstraintValues, ...]
         Responses corresponding to the recorded samples.
+    number_of_evaluations : int or None
+        Total boundary rows, including dropped calls; ``None`` when unrecorded.
+    truncated : bool
+        Whether any successful call was dropped from retained history.
     """
 
     inputs: tuple[FloatArray, ...]
     values: tuple[ConstraintValues, ...]
+    number_of_evaluations: int | None = None
+    truncated: bool = False
 
     @property
     def samples(self) -> FloatArray:
@@ -174,10 +204,17 @@ class ConstraintLog(ImmutableArrayRecord):
 class ConstraintLogger:
     """Callable, instance-local constraint logger with exact call boundaries."""
 
-    def __init__(self, constraints: NonlinearConstraints) -> None:
+    def __init__(
+        self, constraints: NonlinearConstraints, *, history_limit: int | None = None
+    ) -> None:
+        """Wrap constraints with optional newest-call retention and full row counts."""
         if not isinstance(constraints, NonlinearConstraints):
             raise TypeError("constraints must be NonlinearConstraints.")
+        _validate_history_limit(history_limit)
         self.constraints = constraints
+        self.history_limit = history_limit
+        self._number_of_evaluations = 0
+        self._truncated = False
         self._inputs: list[FloatArray] = []
         self._values: list[ConstraintValues] = []
 
@@ -188,6 +225,11 @@ class ConstraintLogger:
         values = self.constraints.evaluate(samples)
         self._inputs.append(samples.copy())
         self._values.append(values)
+        self._number_of_evaluations += samples.shape[0]
+        if self.history_limit is not None and len(self._inputs) > self.history_limit:
+            del self._inputs[0]
+            del self._values[0]
+            self._truncated = True
         return values.inequality.copy(), values.equality.copy()
 
     @property
@@ -201,13 +243,23 @@ class ConstraintLogger:
 
         """
 
-        return ConstraintLog(tuple(self._inputs), tuple(self._values))
+        return ConstraintLog(
+            tuple(self._inputs), tuple(self._values), self._number_of_evaluations, self._truncated
+        )
 
     def reset(self) -> None:
         """Clear all retained calls while keeping the wrapped constraints."""
 
         self._inputs.clear()
         self._values.clear()
+        self._number_of_evaluations = 0
+        self._truncated = False
+
+
+def _validate_history_limit(value: int | None) -> None:
+    """Validate an optional positive retained-call budget."""
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+        raise ValueError("history_limit must be a positive integer or None")
 
 
 def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
@@ -219,19 +271,57 @@ def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
     return np.vstack(normalized)
 
 
-def _merge_objective_logs(left: object | None, right: object | None) -> ObjectiveLog | None:
-    """Merge objective-evaluation logs from sequential workflow stages."""
-    if not isinstance(left, ObjectiveLog):
-        return right if isinstance(right, ObjectiveLog) else None
-    if not isinstance(right, ObjectiveLog):
-        return left
-    return ObjectiveLog((*left.inputs, *right.inputs), (*left.values, *right.values))
+def _merge_objective_logs(
+    left: object | None, right: object | None, *, history_limit: int | None = None
+) -> ObjectiveLog | None:
+    """Merge sequential objective logs under one final retained-call cap."""
+    _validate_history_limit(history_limit)
+    logs = [log for log in (left, right) if isinstance(log, ObjectiveLog)]
+    if not logs:
+        return None
+    inputs = tuple(value for log in logs for value in log.inputs)
+    values = tuple(value for log in logs for value in log.values)
+    counts = [log.number_of_evaluations for log in logs]
+    number = (
+        None
+        if any(count is None for count in counts)
+        else sum(count for count in counts if count is not None)
+    )
+    truncated = any(log.truncated for log in logs)
+    if history_limit is not None and len(inputs) > history_limit:
+        inputs, values = inputs[-history_limit:], values[-history_limit:]
+        truncated = True
+    return ObjectiveLog(
+        inputs,
+        values,
+        number,
+        truncated,
+    )
 
 
-def _merge_constraint_logs(left: object | None, right: object | None) -> ConstraintLog | None:
-    """Merge constraint-evaluation logs from sequential workflow stages."""
-    if not isinstance(left, ConstraintLog):
-        return right if isinstance(right, ConstraintLog) else None
-    if not isinstance(right, ConstraintLog):
-        return left
-    return ConstraintLog((*left.inputs, *right.inputs), (*left.values, *right.values))
+def _merge_constraint_logs(
+    left: object | None, right: object | None, *, history_limit: int | None = None
+) -> ConstraintLog | None:
+    """Merge sequential constraint logs under one final retained-call cap."""
+    _validate_history_limit(history_limit)
+    logs = [log for log in (left, right) if isinstance(log, ConstraintLog)]
+    if not logs:
+        return None
+    inputs = tuple(value for log in logs for value in log.inputs)
+    values = tuple(value for log in logs for value in log.values)
+    counts = [log.number_of_evaluations for log in logs]
+    number = (
+        None
+        if any(count is None for count in counts)
+        else sum(count for count in counts if count is not None)
+    )
+    truncated = any(log.truncated for log in logs)
+    if history_limit is not None and len(inputs) > history_limit:
+        inputs, values = inputs[-history_limit:], values[-history_limit:]
+        truncated = True
+    return ConstraintLog(
+        inputs,
+        values,
+        number,
+        truncated,
+    )

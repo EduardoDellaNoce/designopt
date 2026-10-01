@@ -44,7 +44,7 @@ from designopt.point.least_squares import (
     _LeastSquaresEvaluator,
     _residual_cost,
 )
-from designopt.point.problem import FloatArray
+from designopt.point.problem import FloatArray, _normalize_real_fields
 from designopt.point.results import GradientIteration, OptimizationStatus, _retain_history
 
 
@@ -67,6 +67,7 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
     acceptance_threshold: float = 1e-4
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         LeastSquaresOptions.__post_init__(self)
         for name in ("initial_damping", "minimum_damping", "maximum_damping"):
             if not np.isfinite(getattr(self, name)) or getattr(self, name) <= 0.0:

@@ -22,6 +22,7 @@ from designopt.point.problem import (
     FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_array,
 )
 from designopt.point.results import (
     ConstrainedIteration,
@@ -86,7 +87,7 @@ def _objective_gradient(
         if gradient_function is None
         else gradient_function(objective, point.copy())
     )
-    gradient = np.asarray(value, dtype=np.float64).reshape(-1)
+    gradient = _as_real_array(value, name="gradient_function").reshape(-1)
     if gradient.shape != point.shape or not np.all(np.isfinite(gradient)):
         raise ValueError("gradient_function must return one finite value per variable.")
     return gradient
@@ -106,8 +107,8 @@ def _jacobians(
     constraints = _required_constraints(problem).evaluate(point)
     expected_inequality = (constraints.inequality.shape[1], point.size)
     expected_equality = (constraints.equality.shape[1], point.size)
-    inequality = np.asarray(values[0], dtype=np.float64)
-    equality = np.asarray(values[1], dtype=np.float64)
+    inequality = _as_real_array(values[0], name="jacobian_function")
+    equality = _as_real_array(values[1], name="jacobian_function")
     if inequality.shape != expected_inequality or equality.shape != expected_equality:
         raise ValueError("jacobian_function returned matrices with incompatible shapes.")
     if not np.all(np.isfinite(inequality)) or not np.all(np.isfinite(equality)):
@@ -124,6 +125,7 @@ def _constrained_has_converged(
     convergence_function: ConstraintConvergence | None,
     *,
     require_feasible: bool,
+    constraint_tolerance: float | None = None,
 ) -> bool:
     """Test step, objective, and feasibility tolerances for constrained solvers."""
     if convergence_function is not None:
@@ -132,9 +134,10 @@ def _constrained_has_converged(
                 previous_fun, next_objective_value, constraints, iteration, tolerance
             )
         )
+    feasible_tolerance = tolerance if constraint_tolerance is None else constraint_tolerance
     objective_converged = abs(next_objective_value - previous_fun) <= tolerance
     return objective_converged and (
-        not require_feasible or bool(constraints.feasible(tolerance)[0])
+        not require_feasible or bool(constraints.feasible(feasible_tolerance)[0])
     )
 
 
@@ -174,8 +177,12 @@ def _constrained_result(
             problem.constraints.tolerance if problem.constraints is not None else 0.0
         )[0]
     )
+    if status is OptimizationStatus.CONVERGED and not feasible:
+        status = OptimizationStatus.INFEASIBLE
+        message = "The final design violates the configured constraint tolerance."
     if status is OptimizationStatus.CONVERGED and feasible:
         tolerance = problem.constraints.tolerance if problem.constraints is not None else 1e-6
+        evaluator.gradient_evaluations += 1
         if not _is_stationary(problem, current, current_constraints, tolerance, evaluator.scalar):
             status = OptimizationStatus.NO_FEASIBLE_STEP
             message = "Objective stagnated before first-order stationarity was established."
@@ -186,10 +193,11 @@ def _constrained_result(
         status=status,
         success=status is OptimizationStatus.CONVERGED and feasible,
         message=message,
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
-            gradient=len(history),
-            subproblems=len(history),
+            gradient=evaluator.gradient_evaluations,
+            hessian=evaluator.hessian_evaluations,
+            subproblems=evaluator.subproblem_evaluations,
         ),
         initial_point=_single_initial(problem),
         initial_objective_value=initial_objective_value,

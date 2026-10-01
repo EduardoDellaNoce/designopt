@@ -15,7 +15,7 @@ from designopt.point.differentiation import (
 )
 from designopt.point.line_search import golden_section_search
 from designopt.point.options import LocalOptions
-from designopt.point.problem import Bounds, FloatArray, OptimizationProblem
+from designopt.point.problem import Bounds, FloatArray, OptimizationProblem, _as_real_array
 from designopt.point.results import (
     LineSearchResult,
 )
@@ -79,7 +79,7 @@ def _gradient(
         if gradient_function is None
         else gradient_function(objective, point.copy(), relative_step)
     )
-    gradient = np.asarray(value, dtype=np.float64).reshape(-1)
+    gradient = _as_real_array(value, name="gradient_function").reshape(-1)
     if gradient.shape != point.shape or not np.all(np.isfinite(gradient)):
         raise ValueError("gradient_function must return one finite value per variable.")
     return gradient

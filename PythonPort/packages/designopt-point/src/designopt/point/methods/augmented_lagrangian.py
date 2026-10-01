@@ -62,6 +62,8 @@ from designopt.point.problem import (
     FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     ConstrainedIteration,
@@ -117,6 +119,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.history_stride, "history_stride", 1)
         for name in ("initial_penalty", "maximum_penalty", "gradient_step"):
@@ -239,7 +242,7 @@ def augmented_lagrangian(
         )
         if not isinstance(inner_result, OptimizationResult):
             raise TypeError("inner_optimizer must return OptimizationResult.")
-        candidate = np.asarray(inner_result.point, dtype=np.float64)
+        candidate = _as_real_array(inner_result.point, name="inner_solver")
         if candidate.shape != current_point.shape or not np.all(np.isfinite(candidate)):
             raise ValueError(
                 "inner_optimizer must return one finite point of the problem dimension."

@@ -9,10 +9,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from functools import wraps
-from typing import Concatenate, cast
+from typing import TYPE_CHECKING, Any, Concatenate, cast
 
-from designopt.point.methods.pareto_search import MultiobjectiveOptimizationResult
+if TYPE_CHECKING:
+    from designopt.point.methods.pareto_search import MultiobjectiveOptimizationResult
 from designopt.point.problem import (
+    FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
     _CombinedConstraints,
@@ -65,10 +67,47 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
 
         instrumented = replace(
             problem,
+            initial_design=problem.project(problem.initial_design),
             objective=wrap(problem.objective, "objective"),
             constraints=constraints(problem.constraints),
         )
         result = solver(instrumented, *args, **kwargs)
+        if isinstance(result, OptimizationResult):
+            from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
+            from designopt.point.results import OptimizationStatus
+
+            feasible = bool(problem.bounds.contains(result.point)[0])
+            if instrumented.constraints is not None:
+                feasible = feasible and bool(
+                    instrumented.constraints.evaluate(result.point).feasible(
+                        instrumented.constraints.tolerance
+                    )[0]
+                )
+            controls = kwargs.get("options")
+            evaluation = getattr(controls, "evaluation", EvaluationOptions())
+            merit_evaluator = ObjectiveEvaluator(problem, evaluation)
+
+            def merit(points: object) -> FloatArray:
+                """Reevaluate the saved scalarization and constraint merit for plots."""
+                return merit_evaluator._evaluate(points, include_records=False)[0]
+
+            result = replace(
+                result,
+                feasible=feasible,
+                success=result.success and feasible,
+                status=OptimizationStatus.INFEASIBLE
+                if result.converged and not feasible
+                else result.status,
+                merit_function=result.merit_function or merit,
+                evaluation_options=result.evaluation_options or evaluation,
+            )
+            if hasattr(result, "useful_completion"):
+                # Concrete result subclasses may add completion metadata beyond
+                # the common dataclass fields; the runtime feature check scopes it.
+                completion_fields: dict[str, Any] = {
+                    "useful_completion": bool(result.useful_completion) and feasible
+                }
+                result = replace(result, **completion_fields)
         return replace(
             result,
             problem=problem if result.problem is instrumented else result.problem,

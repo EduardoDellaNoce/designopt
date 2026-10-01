@@ -1,0 +1,247 @@
+"""Cross-package mappings and bounded retained-response behavior.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from designopt.core import CallableMapping
+from designopt.point import (
+    ConstraintLogger,
+    ObjectiveLogger,
+    SamplingOptions,
+    optimize_quantities_of_interest,
+)
+from designopt.point.problem import NonlinearConstraints, OptimizationProblem
+from designopt.point.results import EvaluationCounts, OptimizationResult, OptimizationStatus
+from designopt.point.workflow_logging import _merge_constraint_logs, _merge_objective_logs
+
+
+def _sequence_solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
+    """Evaluate four analytic candidates and return their known best design."""
+    del options
+    for value in (0.8, 0.6, 0.4, 0.2):
+        problem.objective(np.array([[value]]))
+    return OptimizationResult(
+        problem=problem,
+        point=np.array([0.2]),
+        objective_value=0.04,
+        status=OptimizationStatus.STOPPED,
+        success=False,
+        message="controlled candidates",
+        n_iterations=0,
+        counts=EvaluationCounts(objective=4),
+        initial_point=np.array([0.8]),
+        initial_objective_value=0.64,
+    )
+
+
+def test_performance_only_core_mapping_optimizes_through_point_public_api() -> None:
+    """An absent physical channel allows a performance-only objective."""
+    mapping = CallableMapping(lambda samples: (samples[:, [0]] - 0.25) ** 2)
+    result = optimize_quantities_of_interest(
+        mapping,
+        [0.5],
+        [0],
+        [1],
+        lambda performance, physical: performance[:, 0],
+        solver="sampling",
+        options=SamplingOptions(points=np.array([[0], [0.25], [1]])),
+    )
+    np.testing.assert_allclose(result.design, [0.25], atol=1e-12)
+    assert result.objective == pytest.approx(0, abs=1e-12)
+    assert all(record.physical_feasibility.shape[1] == 0 for record in result.evaluations)
+    assert result.number_of_evaluations == 3
+
+
+@pytest.mark.parametrize("policy", ["none", "metrics", "all"])
+def test_mapped_response_retention_preserves_result_and_full_work_count(policy: str) -> None:
+    """Dropping snapshots does not alter mapping outputs or actual row accounting."""
+    observed: list[np.ndarray] = []
+
+    def model(samples: np.ndarray) -> tuple[np.ndarray, None, np.ndarray]:
+        """Return expensive auxiliary evidence for controlled response rows."""
+        observed.extend(samples.copy())
+        return samples**2, None, np.ones((len(samples), 1000))
+
+    result = optimize_quantities_of_interest(
+        CallableMapping(model),
+        [0.8],
+        [0],
+        [1],
+        lambda performance, physical: performance[:, 0],
+        solver=_sequence_solver,
+        response_retention=policy,
+        maximum_response_records=2,
+    )
+    np.testing.assert_allclose(result.design, [0.2], atol=1e-12)
+    assert result.objective == pytest.approx(0.04, abs=1e-12)
+    assert result.number_of_evaluations == len(observed)
+    assert result.number_of_evaluations == 4
+    assert result.response_retention == policy
+    assert len(result.evaluations) <= 2
+    if policy == "none":
+        assert result.evaluations == ()
+    else:
+        np.testing.assert_allclose(result.evaluations[-1].designs, [[0.2]], atol=1e-12)
+    assert result.responses_truncated == (policy == "all")
+
+
+def test_scalar_response_and_shaped_empty_batch_are_normalized_at_consumer() -> None:
+    """Single-row scalars remain usable response forms."""
+
+    class ScalarMapping:
+        """Return a scalar for the controlled one-row objective evaluations."""
+
+        def response(self, samples: np.ndarray) -> tuple[float, None]:
+            """Provide the square of the sole supplied candidate."""
+            return float(samples[0, 0] ** 2), None
+
+    result = optimize_quantities_of_interest(
+        ScalarMapping(),
+        [0.8],
+        [0],
+        [1],
+        lambda performance, physical: performance[:, 0],
+        solver=_sequence_solver,
+    )
+    assert result.objective == pytest.approx(0.04, abs=1e-12)
+    assert result.evaluations[-1].performance.shape == (1, 1)
+
+
+def test_mapped_empty_batch_preserves_known_response_width_without_counting_work() -> None:
+    """A processed empty model batch preserves its two-requirement schema."""
+    observed: list[int] = []
+
+    def model(samples: np.ndarray) -> tuple[np.ndarray, None]:
+        """Return two declared quantities even when no rows were requested."""
+        observed.append(len(samples))
+        return np.column_stack((samples[:, 0] ** 2, samples[:, 0])), None
+
+    def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
+        """Exercise the empty callback contract before controlled candidate work."""
+        del options
+        output = problem.objective(np.empty((0, 1)))
+        assert np.asarray(output).shape == (0,)
+        return _sequence_solver(problem)
+
+    result = optimize_quantities_of_interest(
+        CallableMapping(model),
+        [0.8],
+        [0],
+        [1],
+        lambda performance, physical: performance[:, 0],
+        solver=solver,
+        response_retention="all",
+    )
+    assert result.evaluations[0].performance.shape == (0, 2)
+    assert result.evaluations[0].physical_feasibility.shape == (0, 0)
+    assert result.number_of_evaluations == sum(observed)
+    assert result.number_of_evaluations == 4
+
+
+def test_exact_last_response_cache_remains_independent_of_no_retention() -> None:
+    """Objective and constraint consumers reuse a response even with snapshots off."""
+    observed: list[np.ndarray] = []
+
+    def model(samples: np.ndarray) -> np.ndarray:
+        """Count all model rows actually received."""
+        observed.extend(samples.copy())
+        return samples**2
+
+    def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
+        """Consume both mapped channels for the same candidate."""
+        del options
+        point = np.array([[0.2]])
+        problem.objective(point)
+        problem.constraints.evaluate(point)
+        return _sequence_solver(problem)
+
+    result = optimize_quantities_of_interest(
+        CallableMapping(model),
+        [0.8],
+        [0],
+        [1],
+        lambda performance, physical: performance[:, 0],
+        inequality=lambda performance, physical: performance - 1,
+        solver=solver,
+        response_retention="none",
+    )
+    assert result.number_of_evaluations == len(observed)
+    assert result.number_of_evaluations == 5
+    assert result.evaluations == ()
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_mapped_retention_limit_rejects_invalid_options_before_model_work(limit: object) -> None:
+    """A malformed retention cap is diagnosed before invoking a model."""
+
+    def unexpected(samples: np.ndarray) -> np.ndarray:
+        """Reject unintended model invocation."""
+        raise AssertionError(f"unexpected rows {len(samples)}")
+
+    with pytest.raises(ValueError, match="maximum_response_records"):
+        optimize_quantities_of_interest(
+            CallableMapping(unexpected),
+            [0.8],
+            [0],
+            [1],
+            lambda p, f: p[:, 0],
+            maximum_response_records=limit,
+        )
+
+
+def test_objective_logger_bounds_calls_preserves_actual_rows_and_reset() -> None:
+    """Retained calls can be compact while total evaluated rows remain truthful."""
+    logger = ObjectiveLogger(lambda points: np.sum(points**2, axis=1), history_limit=1)
+    logger(np.array([[1.0], [2.0]]))
+    logger(np.array([[3.0]]))
+    np.testing.assert_allclose(logger.history.samples, [[3]], atol=1e-12)
+    np.testing.assert_allclose(logger.history.objectives, [[9]], atol=1e-12)
+    assert logger.history.number_of_evaluations == 3
+    assert logger.history.truncated
+    logger.reset()
+    assert logger.history.number_of_evaluations == 0
+    assert not logger.history.truncated
+    assert logger.history.inputs == ()
+
+
+def test_constraint_logger_bounds_calls_preserves_actual_rows_and_reset() -> None:
+    """Constraint logging bounds its snapshots without changing residual values."""
+    logger = ConstraintLogger(
+        NonlinearConstraints(inequality=lambda points: points - 2), history_limit=1
+    )
+    logger(np.array([[1.0], [2.0]]))
+    inequality, equality = logger(np.array([[3.0]]))
+    np.testing.assert_allclose(inequality, [[1]], atol=1e-12)
+    assert equality.shape == (1, 0)
+    np.testing.assert_allclose(logger.history.inequality, [[1]], atol=1e-12)
+    assert logger.history.number_of_evaluations == 3
+    assert logger.history.truncated
+    logger.reset()
+    assert logger.history.number_of_evaluations == 0
+    assert not logger.history.truncated
+
+
+@pytest.mark.parametrize("constraint", [False, True])
+def test_merged_stage_logs_obey_final_retention_limit_with_full_row_count(constraint: bool) -> None:
+    """Two bounded stage logs remain bounded after sequential result assembly."""
+    if constraint:
+        first = ConstraintLogger(NonlinearConstraints(inequality=lambda points: points - 2))
+        second = ConstraintLogger(NonlinearConstraints(inequality=lambda points: points - 2))
+        merge = _merge_constraint_logs
+    else:
+        first = ObjectiveLogger(lambda points: np.sum(points**2, axis=1))
+        second = ObjectiveLogger(lambda points: np.sum(points**2, axis=1))
+        merge = _merge_objective_logs
+    first(np.array([[1.0], [2.0]]))
+    second(np.array([[3.0]]))
+    second(np.array([[4.0], [5.0]]))
+    merged = merge(first.history, second.history, history_limit=1)
+    np.testing.assert_allclose(merged.samples, [[4], [5]], atol=1e-12)
+    assert merged.number_of_evaluations == 5
+    assert merged.truncated

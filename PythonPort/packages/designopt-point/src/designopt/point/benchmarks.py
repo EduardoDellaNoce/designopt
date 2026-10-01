@@ -894,8 +894,8 @@ _HARTMAN_SIX_WEIGHTS = np.array(
 _HARTMAN_SIX_CENTERS = np.array(
     [
         [0.1312, 0.1696, 0.5569, 0.0124, 0.8283, 0.5886],
-        [0.2329, 0.4139, 0.8307, 0.3736, 0.1004, 0.9991],
-        [0.2348, 0.1451, 0.3522, 0.2883, 0.3047, 0.6550],
+        [0.2329, 0.4135, 0.8307, 0.3736, 0.1004, 0.9991],
+        [0.2348, 0.1451, 0.3522, 0.2883, 0.3047, 0.6650],
         [0.4047, 0.8828, 0.8732, 0.5743, 0.1091, 0.0381],
     ]
 )
@@ -917,8 +917,7 @@ def hartman4(points: FloatArray) -> FloatArray:
     """
 
     samples = _samples(points, 4)
-    centers = _HARTMAN_SIX_CENTERS[:, :4].copy()
-    centers[1, 1] = 0.4135
+    centers = _HARTMAN_SIX_CENTERS[:, :4]
     terms = _hartman_terms(
         samples,
         _HARTMAN_SIX_WEIGHTS[:, :4],
@@ -1145,9 +1144,9 @@ def shekel(points: FloatArray) -> FloatArray:
             [3.0, 7.0, 3.0, 7.0],
         ]
     )
-    offsets = np.array([0.1, 0.2, 0.2, 0.4, 0.6])
+    offsets = np.array([0.1, 0.2, 0.2, 0.4, 0.4])
     squared_distance = np.sum((samples[:, None, :] - centers[None, :, :]) ** 2, axis=2)
-    return np.sum(1.0 / (squared_distance + offsets[None, :]), axis=1)
+    return -np.sum(1.0 / (squared_distance + offsets[None, :]), axis=1)
 
 
 # ---------------------------------------------------------------------------
@@ -1167,7 +1166,7 @@ def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> Flo
         electrode area in square micrometers, column 2 is the spring
         stiffness in N/m, and the optional column 3 is the dielectric
         permittivity in pF/m (defaults to the vacuum permittivity when
-        omitted).
+        omitted). All supplied physical values must be strictly positive.
 
     Returns
     -------
@@ -1183,6 +1182,8 @@ def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> Flo
         raise ValueError("points must be a finite sample-major array")
     if samples.shape[1] not in (3, 4):
         raise ValueError("this function requires 3 or 4 dimensions")
+    if np.any(samples <= 0):
+        raise ValueError("points must contain strictly positive physical inputs")
 
     gap_rest = samples[:, 0] * 1e-6  # micrometer to meter
     electrode_area = samples[:, 1] * 1e-12  # square micrometer to square meter
@@ -1730,8 +1731,8 @@ _BENCHMARKS: dict[str, BenchmarkDefinition] = {
         shekel,
         _uniform(0, 4),
         _uniform(10, 4),
-        5,
-        8,
+        -8,
+        -5,
         (True, True, False, False),
     ),
     "Shubert": _def(

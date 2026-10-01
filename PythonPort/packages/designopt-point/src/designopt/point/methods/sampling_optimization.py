@@ -6,9 +6,10 @@ does not move points using a gradient or population recurrence. An objective
 threshold is checked after a complete batch, so the final batch can contain
 evaluations beyond the first threshold hit.
 
-Explicit continuous points form an evaluation sweep: they override the random
-sampling budget and are not clipped to bounds. Integer designs are projected
-to their feasible lattice. SamplingResult preserves evaluated points, scalar
+Explicit points override the random sampling budget and must lie inside the
+box by default. Set outside_points="sweep" to evaluate outside continuous
+points without clipping. Integer designs are projected to their feasible
+lattice. SamplingResult preserves evaluated points, scalar
 values, and constraint residuals; history records the incumbent after each complete batch.
 The first evaluated row supplies initial_point and initial_objective_value.
 
@@ -42,12 +43,15 @@ import numpy as np
 from numpy.random import Generator, default_rng
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.options import _validate_integer
 from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
     as_points,
 )
 from designopt.point.results import (
@@ -66,6 +70,8 @@ class SamplingOptions(ImmutableArrayRecord):
 
     Attributes
     ----------
+    history_limit : int | None
+        Maximum retained iteration records after stride thinning; None retains all selected records.
     history_stride : int
         Retain the first, latest, and each stride-th iteration; one keeps the
         full trace. Stop callbacks still observe every completed iteration.
@@ -77,9 +83,11 @@ class SamplingOptions(ImmutableArrayRecord):
     objective_threshold : float
         Objective value at or below which sampling stops early.
     points : FloatArray | None
-        Explicit evaluation sweep. Continuous points bypass projection and
-        override max_evaluations; integer designs are projected to the feasible
-        integer lattice. The initial result record is the first evaluated row.
+        Explicit designs overriding max_evaluations. The initial result record
+        is the first evaluated row. Integer designs are projected to their lattice.
+    outside_points : str
+        "reject" requires supplied points inside bounds before evaluation;
+        "sweep" permits outside continuous points without projection.
     sampling_function : Callable[..., object] | None
         Custom function generating candidate points, used in place of the
         default sampler when supplied.
@@ -91,7 +99,9 @@ class SamplingOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    outside_points: str = "reject"
     history_stride: int = 1
+    history_limit: int | None = None
     max_evaluations: int = 1000
     batch_size: int | None = None
     objective_threshold: float = -np.inf
@@ -102,14 +112,19 @@ class SamplingOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
+        if self.outside_points not in ("reject", "sweep"):
+            raise ValueError("outside_points must be reject or sweep.")
         _validate_integer(self.history_stride, "history_stride", 1)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
         _validate_integer(self.max_evaluations, "max_evaluations", 1)
         if np.isnan(self.objective_threshold):
             raise ValueError("objective_threshold must not be NaN.")
         if self.batch_size is not None:
             _validate_integer(self.batch_size, "batch_size", 1)
         if self.points is not None:
-            points = np.asarray(self.points, dtype=np.float64)
+            points = _as_real_array(self.points, name="points")
             if points.ndim not in (1, 2) or points.size == 0 or not np.all(np.isfinite(points)):
                 raise ValueError("points must be a nonempty finite vector or matrix.")
         if self.sampling_function is not None and not callable(self.sampling_function):
@@ -150,6 +165,7 @@ type SamplingFunction = Callable[
 ]
 
 
+@account_evaluations
 def sampling_optimization(
     problem: OptimizationProblem,
     *,
@@ -183,9 +199,7 @@ def sampling_optimization(
 
     """
 
-    # Explicit points intentionally form an evaluation sweep: continuous points
-    # can lie outside bounds and override the random-sampling budget. Integer
-    # metadata instead requests projection to the feasible integer lattice.
+    # Supplied points use a declared domain policy before any model callback.
     options = SamplingOptions() if options is None else options
     generator = default_rng() if options.generator is None else options.generator
     sampler = options.sampling_function if sampling_function is None else sampling_function
@@ -193,6 +207,10 @@ def sampling_optimization(
     sampler_arguments = {} if sampler_options is None else dict(sampler_options)
     if options.points is not None:
         points = as_points(options.points, dimension=problem.bounds.dimension)
+        if options.outside_points == "reject" and not np.all(problem.bounds.contains(points)):
+            raise ValueError(
+                "points must lie inside bounds; set outside_points='sweep' for an explicit sweep."
+            )
         if problem.has_integer_variables:
             points = problem.project(points)
     else:
@@ -210,9 +228,9 @@ def sampling_optimization(
                 size=(remaining, problem.bounds.dimension),
             )
             if sampler is None
-            else np.asarray(
+            else _as_real_array(
                 sampler(problem, remaining, generator, sampler_arguments),
-                dtype=np.float64,
+                name="sampler",
             )
         )
         if sampled.shape != (remaining, problem.bounds.dimension):
@@ -285,7 +303,7 @@ def sampling_optimization(
                 objective_value=float(objectives[best_index]),
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break

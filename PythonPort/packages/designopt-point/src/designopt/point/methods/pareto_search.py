@@ -41,12 +41,16 @@ from numpy.random import Generator, default_rng
 from scipy.spatial import cKDTree
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
 from designopt.point.options import _validate_integer
 from designopt.point.problem import (
     BoolArray,
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
+    _as_real_array,
+    _as_real_scalar,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     EvaluationCounts,
@@ -62,6 +66,8 @@ class ParetoSearchOptions(ImmutableArrayRecord):
 
     Attributes
     ----------
+    history_limit : int | None
+        Maximum retained iteration records after stride thinning; None retains all selected records.
     history_stride : int
         Retain first/latest and every stride-th iteration; defaults to the full trace.
     archive_size_limit : int | None
@@ -95,6 +101,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     """
 
     history_stride: int = 1
+    history_limit: int | None = None
     archive_size_limit: int | None = None
     max_iterations: int = 100
     population_size: int = 100
@@ -108,7 +115,10 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     stop_callback: ParetoStopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         _validate_integer(self.history_stride, "history_stride", 1)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
         if self.archive_size_limit is not None:
             _validate_integer(self.archive_size_limit, "archive_size_limit", 1)
         _validate_integer(self.max_iterations, "max_iterations", 0)
@@ -233,7 +243,18 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     constraint_violation_feasible: float | None = None
     feasibility_result: OptimizationResult | None = None
 
+    @property
+    def converged(self) -> bool:
+        """Whether evolutionary archive convergence was established."""
+        return self.status is OptimizationStatus.CONVERGED
 
+    @property
+    def feasible(self) -> bool:
+        """Whether a nonempty archive of feasible designs was returned."""
+        return bool(self.pareto_designs.shape[0])
+
+
+@account_evaluations
 def pareto_search(
     problem: OptimizationProblem, *, options: ParetoSearchOptions | None = None
 ) -> MultiobjectiveOptimizationResult:
@@ -362,7 +383,7 @@ def pareto_search(
                 pareto_objectives=archive_objectives.copy(),
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
@@ -404,9 +425,9 @@ def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarr
     objectives : object
         Sample-major objective values, one objective per column.
     tolerance : float
-        Nonnegative objective-space margin for dominance. Another row must be no
-        worse by more than this margin in every objective and better by more
-        than the margin in at least one objective to dominate a candidate.
+        Nonnegative margin for strict improvement. Another row must be no
+        worse in every objective with exact weak dominance and better by more
+        than this margin in at least one objective to dominate a candidate.
 
     Returns
     -------
@@ -416,7 +437,8 @@ def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarr
 
     """
 
-    values = np.asarray(objectives, dtype=np.float64)
+    values = _as_real_array(objectives, name="objectives")
+    tolerance = _as_real_scalar(tolerance, name="tolerance")
     if values.ndim != 2 or values.shape[1] == 0:
         raise ValueError("objectives must be a nonempty sample-major matrix.")
     if not np.all(np.isfinite(values)):
@@ -450,7 +472,7 @@ def _initial_population(
 
 def _objective_values(problem: OptimizationProblem, points: FloatArray) -> FloatArray:
     """Evaluate and concatenate all objective columns for a population."""
-    raw = np.asarray(problem.objective(points), dtype=np.float64)
+    raw = _as_real_array(problem.objective(points), name="objective")
     if raw.ndim == 1 and points.shape[0] == 1:
         raw = raw.reshape(1, -1)
     if raw.ndim != 2 or raw.shape[0] != points.shape[0]:

@@ -45,7 +45,12 @@ from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designopt.point.options import _validate_integer
-from designopt.point.problem import FloatArray, IntArray, OptimizationProblem
+from designopt.point.problem import (
+    FloatArray,
+    IntArray,
+    OptimizationProblem,
+    _normalize_real_fields,
+)
 from designopt.point.results import (
     EvaluationCounts,
     OptimizationStatus,
@@ -84,6 +89,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         """Validate controls before sampling or evaluating the objective."""
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.max_evaluations, "max_evaluations", 1)

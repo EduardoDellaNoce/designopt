@@ -40,6 +40,7 @@ import numpy as np
 from numpy.random import Generator, default_rng
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.options import _validate_integer
 from designopt.point.problem import (
@@ -47,6 +48,7 @@ from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     EvaluationCounts,
@@ -54,6 +56,7 @@ from designopt.point.results import (
     OptimizationResult,
     OptimizationStatus,
     StopCallback,
+    _retain_history,
 )
 
 
@@ -63,6 +66,10 @@ class PatternSearchOptions(ImmutableArrayRecord):
 
     Attributes
     ----------
+    history_stride : int
+        Retain the first, latest and each stride-th iteration; callbacks still see every iteration.
+    history_limit : int | None
+        Maximum retained iteration records after stride thinning; None retains all selected records.
     max_iterations : int
         Maximum number of algorithm iterations.
     max_evaluations : int
@@ -90,6 +97,8 @@ class PatternSearchOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_stride: int = 1
+    history_limit: int | None = None
     max_iterations: int = 100
     max_evaluations: int = 10_000
     initial_mesh_size: float = 0.1
@@ -103,7 +112,11 @@ class PatternSearchOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
         _validate_integer(self.max_evaluations, "max_evaluations", 1)
         if self.initial_mesh_size <= 0.0 or not np.isfinite(self.initial_mesh_size):
             raise ValueError("initial_mesh_size must be finite and positive.")
@@ -162,6 +175,7 @@ class PatternSearchResult(OptimizationResult):
     final_constraints: ConstraintValues
 
 
+@account_evaluations
 def pattern_search(
     problem: OptimizationProblem, *, options: PatternSearchOptions | None = None
 ) -> PatternSearchResult:
@@ -273,6 +287,7 @@ def pattern_search(
                 accepted=accepted,
             )
         )
+        _retain_history(history, options.history_stride, options.history_limit)
         mesh_size *= (
             options.mesh_expansion if accepted_index is not None else options.mesh_contraction
         )
@@ -304,7 +319,7 @@ def pattern_search(
         status=status,
         success=status is OptimizationStatus.CONVERGED and feasible,
         message=message,
-        n_iterations=len(history),
+        n_iterations=history[-1].iteration if history else 0,
         counts=EvaluationCounts(
             objective=evaluator.objective_evaluations,
             constraints=evaluator.constraint_evaluations,

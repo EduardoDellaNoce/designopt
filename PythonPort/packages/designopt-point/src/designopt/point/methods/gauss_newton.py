@@ -43,7 +43,7 @@ from designopt.point.least_squares import (
     _residual_cost,
 )
 from designopt.point.options import _validate_integer
-from designopt.point.problem import FloatArray
+from designopt.point.problem import FloatArray, _normalize_real_fields
 from designopt.point.results import (
     GradientIteration,
     LineSearchIteration,
@@ -68,6 +68,7 @@ class GaussNewtonOptions(LeastSquaresOptions):
     max_backtracks: int = 30
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         LeastSquaresOptions.__post_init__(self)
         _validate_integer(self.max_backtracks, "max_backtracks", 0)
         for name in ("sufficient_decrease_fraction", "step_contraction_factor"):

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods._gradient import (
     ConvergenceFunction,
@@ -64,6 +65,7 @@ from designopt.point.results import (
 )
 
 
+@account_evaluations
 def steepest_descent(
     problem: OptimizationProblem,
     *,
@@ -130,15 +132,15 @@ def steepest_descent(
                 iteration=iteration,
                 point=next_point,
                 objective_value=next_value,
-                evaluation=records[0],
+                evaluation=records[0] if options.retain_evaluations else None,
                 starting_point=current,
-                gradient=gradient,
-                search_direction=direction,
+                gradient=gradient if options.retain_derivatives else np.empty(0),
+                search_direction=direction if options.retain_derivatives else np.empty(0),
                 step_size=search.step_size,
-                line_search=search,
+                line_search=search if options.retain_line_search else None,
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         # The default test measures objective change, not gradient stationarity.
         converged = _has_converged(
             current_value,
@@ -166,7 +168,9 @@ def steepest_descent(
             message = "Objective change is within tolerance."
             break
     if problem.constraints is not None:
-        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        feasible = bool(
+            problem.constraints.evaluate(current).feasible(problem.constraints.tolerance)[0]
+        )
         evaluator.constraint_evaluations += 1
         if status is OptimizationStatus.CONVERGED and not feasible:
             status = OptimizationStatus.INFEASIBLE

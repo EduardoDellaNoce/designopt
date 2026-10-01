@@ -30,6 +30,8 @@ from designopt.point.problem import (
     LinearConstraints,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_array,
+    _CombinedConstraints,
     as_points,
 )
 from designopt.point.results import (
@@ -52,6 +54,7 @@ def optimization_constrained_local_wrapper(
     *,
     options: Mapping[str, object] | None = None,
     log_evaluations: bool = False,
+    log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
     return_best_feasible: bool = True,
     inequality_matrix: object | None = None,
@@ -74,6 +77,9 @@ def optimization_constrained_local_wrapper(
         Options forwarded to SciPy SLSQP; ``None`` uses SciPy defaults.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
+    log_history_limit : int | None
+        Maximum retained callback calls in each result log; None retains all calls.
+        Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
     return_best_feasible : bool
@@ -110,6 +116,7 @@ def optimization_constrained_local_wrapper(
             options=None if options is None else dict(options),
         ),
         log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
         return_best_feasible=return_best_feasible,
     )
@@ -120,6 +127,7 @@ def optimization_genetic_algorithm_wrapper(
     *,
     options: GeneticAlgorithmOptions | None = None,
     log_evaluations: bool = False,
+    log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
     inequality_matrix: object | None = None,
     inequality_rhs: object | None = None,
@@ -138,6 +146,9 @@ def optimization_genetic_algorithm_wrapper(
         settings; native defaults are constructed when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
+    log_history_limit : int | None
+        Maximum retained callback calls in each result log; None retains all calls.
+        Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
     inequality_matrix : object | None
@@ -171,6 +182,7 @@ def optimization_genetic_algorithm_wrapper(
         augmented,
         lambda current: genetic_algorithm(current, options=options),
         log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
         return_best_feasible=False,
     )
@@ -181,6 +193,7 @@ def optimization_pattern_search_wrapper(
     *,
     options: PatternSearchOptions | None = None,
     log_evaluations: bool = False,
+    log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
     return_best_feasible: bool = True,
     inequality_matrix: object | None = None,
@@ -204,6 +217,9 @@ def optimization_pattern_search_wrapper(
         settings; native defaults are used when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
+    log_history_limit : int | None
+        Maximum retained callback calls in each result log; None retains all calls.
+        Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
     return_best_feasible : bool
@@ -236,6 +252,7 @@ def optimization_pattern_search_wrapper(
         augmented,
         lambda current: pattern_search(current, options=options),
         log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
         return_best_feasible=return_best_feasible,
     )
@@ -248,6 +265,7 @@ def optimization_pattern_search_local_wrapper(
     pattern_search_options: PatternSearchOptions | None = None,
     local_solver_options: Mapping[str, object] | None = None,
     log_evaluations: bool = False,
+    log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
     return_best_feasible: bool = True,
 ) -> SequentialOptimizationResult:
@@ -266,6 +284,9 @@ def optimization_pattern_search_local_wrapper(
         SciPy SLSQP settings for the local refinement phase.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
+    log_history_limit : int | None
+        Maximum retained callback calls in each result log; None retains all calls.
+        Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
     return_best_feasible : bool
@@ -283,6 +304,7 @@ def optimization_pattern_search_local_wrapper(
         problem,
         options=pattern_search_options,
         log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
         return_best_feasible=return_best_feasible,
     )
@@ -291,6 +313,7 @@ def optimization_pattern_search_local_wrapper(
         refinement_problem,
         options=local_solver_options,
         log_evaluations=log_evaluations,
+        log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
         return_best_feasible=return_best_feasible,
     )
@@ -309,11 +332,15 @@ def optimization_pattern_search_local_wrapper(
             hessian=search.counts.hessian + refinement.counts.hessian,
             subproblems=search.counts.subproblems + refinement.counts.subproblems,
         ),
-        initial_point=problem.initial_design[0].copy(),
+        initial_point=search.initial_point.copy(),
         initial_objective_value=search.initial_objective_value,
         history=(*search.history, *refinement.history),
-        objective_log=_merge_objective_logs(search.objective_log, refinement.objective_log),
-        constraint_log=_merge_constraint_logs(search.constraint_log, refinement.constraint_log),
+        objective_log=_merge_objective_logs(
+            search.objective_log, refinement.objective_log, history_limit=log_history_limit
+        ),
+        constraint_log=_merge_constraint_logs(
+            search.constraint_log, refinement.constraint_log, history_limit=log_history_limit
+        ),
         search_result=search,
         refinement_result=refinement,
     )
@@ -325,6 +352,7 @@ def optimization_pareto_search_wrapper(
     *,
     options: ParetoSearchOptions | None = None,
     log_evaluations: bool = False,
+    log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
     inequality_matrix: object | None = None,
     inequality_rhs: object | None = None,
@@ -348,6 +376,9 @@ def optimization_pareto_search_wrapper(
         and stopping settings; native defaults are used when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
+    log_history_limit : int | None
+        Maximum retained callback calls in each result log; None retains all calls.
+        Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
     inequality_matrix : object | None
@@ -378,7 +409,7 @@ def optimization_pareto_search_wrapper(
     )
 
     prepared, objective_logger, constraint_logger = _logged_problem(
-        augmented, enabled=log_evaluations
+        augmented, enabled=log_evaluations, history_limit=log_history_limit
     )
     feasibility: OptimizationResult | None = None
     if find_feasible_initial_point:
@@ -404,7 +435,7 @@ def nonlinear_constraint_violation(
     points: object,
     constraints: NonlinearConstraints,
     *,
-    equality_penalty_factor: float = 10.0,
+    equality_penalty_factor: float = 1.0,
 ) -> FloatArray:
     """Return the linear-inequality plus squared-equality violation.
 
@@ -455,22 +486,22 @@ def _with_wrapper_metadata(
             "linear constraints must be supplied either on problem or through wrapper keywords."
         )
     linear = (
-        None
+        problem.linear_constraints
         if not has_linear_override
         else LinearConstraints(
             dimension=problem.bounds.dimension,
             inequality_matrix=None
             if inequality_matrix is None
-            else np.asarray(inequality_matrix, dtype=np.float64),
+            else _as_real_array(inequality_matrix, name="inequality_matrix"),
             inequality_rhs=None
             if inequality_rhs is None
-            else np.asarray(inequality_rhs, dtype=np.float64),
+            else _as_real_array(inequality_rhs, name="inequality_rhs"),
             equality_matrix=None
             if equality_matrix is None
-            else np.asarray(equality_matrix, dtype=np.float64),
+            else _as_real_array(equality_matrix, name="equality_matrix"),
             equality_rhs=None
             if equality_rhs is None
-            else np.asarray(equality_rhs, dtype=np.float64),
+            else _as_real_array(equality_rhs, name="equality_rhs"),
         )
     )
     return OptimizationProblem(
@@ -493,25 +524,32 @@ def _problem_with_initial(problem: OptimizationProblem, initial: object) -> Opti
 
     return OptimizationProblem(
         objective=problem.objective,
-        initial_design=np.asarray(initial, dtype=np.float64),
+        initial_design=_as_real_array(initial, name="initial_design"),
         bounds=problem.bounds,
         constraints=problem.constraints,
+        linear_constraints=problem.linear_constraints,
         integer_variables=problem.integer_variables,
         name=problem.name,
     )
 
 
 def _logged_problem(
-    problem: OptimizationProblem, *, enabled: bool
+    problem: OptimizationProblem, *, enabled: bool, history_limit: int | None = None
 ) -> tuple[OptimizationProblem, ObjectiveLogger | None, ConstraintLogger | None]:
     """Create an instance-local logged view of a problem when requested."""
 
     if not enabled:
         return problem, None, None
-    objective_logger = ObjectiveLogger(problem.objective)
+    objective_logger = ObjectiveLogger(problem.objective, history_limit=history_limit)
     original_constraints = problem.constraints
+    if original_constraints is not None and isinstance(
+        original_constraints.combined, _CombinedConstraints
+    ):
+        original_constraints = original_constraints.combined.nonlinear
     constraint_logger = (
-        None if original_constraints is None else ConstraintLogger(original_constraints)
+        None
+        if original_constraints is None
+        else ConstraintLogger(original_constraints, history_limit=history_limit)
     )
     if constraint_logger is None or original_constraints is None:
         constraints = None
@@ -525,6 +563,7 @@ def _logged_problem(
         initial_design=problem.initial_design,
         bounds=problem.bounds,
         constraints=constraints,
+        linear_constraints=problem.linear_constraints,
         integer_variables=problem.integer_variables,
         name=problem.name,
     )
@@ -536,11 +575,11 @@ def _find_feasible_initial(
     *,
     all_initial_points_must_be_feasible: bool = False,
 ) -> tuple[OptimizationProblem, OptimizationResult | None]:
-    """Minimize aggregate violation when a start exceeds the wrapper's 1e-8 tolerance."""
+    """Minimize aggregate violation when a start exceeds the configured tolerance."""
 
     if problem.constraints is None:
         return problem, None
-    tolerance = 1e-8
+    tolerance = problem.constraints.tolerance
     initial_values = problem.constraints.evaluate(problem.initial_design)
     feasible_indices = np.flatnonzero(initial_values.feasible(tolerance))
     if all_initial_points_must_be_feasible and feasible_indices.size == len(problem.initial_design):
@@ -599,6 +638,7 @@ def _run_scalar_wrapper(
     solver: Callable[[OptimizationProblem], OptimizationResult],
     *,
     log_evaluations: bool,
+    log_history_limit: int | None,
     find_feasible_initial_point: bool,
     return_best_feasible: bool,
 ) -> OptimizationResult:
@@ -611,7 +651,7 @@ def _run_scalar_wrapper(
     ):
         raise TypeError("wrapper policy options must be booleans.")
     prepared, objective_logger, constraint_logger = _logged_problem(
-        problem, enabled=log_evaluations
+        problem, enabled=log_evaluations, history_limit=log_history_limit
     )
     feasibility: OptimizationResult | None = None
     if find_feasible_initial_point:
@@ -643,8 +683,8 @@ def _return_best_feasible(
         if logged_values.ndim == 2 and logged_values.shape[1] == 1:
             points.extend(result.objective_log.samples)
             values.extend(logged_values[:, 0])
-    samples = as_points(np.asarray(points, dtype=np.float64), dimension=problem.bounds.dimension)
-    objectives = np.asarray(values, dtype=np.float64).reshape(-1)
+    samples = as_points(_as_real_array(points, name="points"), dimension=problem.bounds.dimension)
+    objectives = _as_real_array(values, name="values").reshape(-1)
     if objectives.size != samples.shape[0]:
         return result
     feasible = (

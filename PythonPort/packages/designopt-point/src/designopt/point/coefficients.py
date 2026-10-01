@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_samples
+from designopt.point.problem import _as_real_array, _as_real_scalar
 
 BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
@@ -32,6 +33,14 @@ class CoefficientEvaluation(ImmutableArrayRecord):
     points: FloatArray
     outputs: tuple[FloatArray, ...]
     metadata: object | None = None
+
+    def __post_init__(self) -> None:
+        """Retain real probe coordinates and normalized real callback columns."""
+        object.__setattr__(self, "points", _as_real_array(self.points, name="points"))
+        object.__setattr__(
+            self, "outputs", tuple(_as_real_array(value, name="outputs") for value in self.outputs)
+        )
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +64,12 @@ class AffineCoefficients(ImmutableArrayRecord):
         compare=False,
     )
 
+    def __post_init__(self) -> None:
+        """Require real coefficient data without changing shape or sentinel policy."""
+        object.__setattr__(self, "linear", _as_real_array(self.linear, name="linear"))
+        object.__setattr__(self, "constant", _as_real_array(self.constant, name="constant"))
+        ImmutableArrayRecord.__post_init__(self)
+
 
 @dataclass(frozen=True, slots=True)
 class QuadraticCoefficients(AffineCoefficients):
@@ -67,6 +82,11 @@ class QuadraticCoefficients(AffineCoefficients):
     """
 
     quadratic: FloatArray
+
+    def __post_init__(self) -> None:
+        """Require real quadratic data alongside the affine coefficient terms."""
+        object.__setattr__(self, "quadratic", _as_real_array(self.quadratic, name="quadratic"))
+        AffineCoefficients.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +140,22 @@ class ProgramCoefficients(ImmutableArrayRecord):
         repr=False,
         compare=False,
     )
+
+    def __post_init__(self) -> None:
+        """Normalize real program coefficients before adapters consume them."""
+        for name in (
+            "quadratic",
+            "linear",
+            "equality",
+            "equality_bound",
+            "inequality",
+            "inequality_bound",
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _as_real_array(value, name=name))
+        object.__setattr__(self, "constant", _as_real_scalar(self.constant, name="constant"))
+        ImmutableArrayRecord.__post_init__(self)
 
 
 def extract_affine_coefficients(
@@ -260,7 +296,8 @@ def extract_program_coefficients(
 ) -> ProgramCoefficients:
     """Recover and validate standard-form linear or quadratic program data.
 
-    This numeric route needs no symbolic-algebra dependency. It
+    This portable numeric route checks model consistency at finite samples; it
+    does not certify polynomial degree or replace exact symbolic proof. It
     supports vector functions, function sequences, and injected evaluation
     adapters while rejecting expressions that do not match the requested
     affine/quadratic model at independent validation points.
@@ -307,6 +344,7 @@ def extract_program_coefficients(
     mode = programming.casefold()
     if mode not in {"linear", "quadratic"}:
         raise ValueError("programming must be 'linear' or 'quadratic'")
+    tolerance = _as_real_scalar(tolerance, name="tolerance")
     if not np.isfinite(tolerance) or tolerance < 0.0:
         raise ValueError("tolerance must be nonnegative and finite")
     objective_adapter = (
@@ -455,7 +493,7 @@ def _validate_program_model(
 
 def _evaluate_functions(function: BatchedFunction, points: FloatArray) -> FloatArray:
     """Evaluate callbacks through the optional evaluation adapter."""
-    values = np.asarray(function(points), dtype=np.float64)
+    values = _as_real_array(function(points), name="function")
     if values.ndim == 1:
         values = values[:, None]
     result = as_samples(values, name="function values")
@@ -511,7 +549,7 @@ def _evaluate_outputs_with_trace(
 def _normalize_output(value: object, number_points: int) -> FloatArray:
     """Normalize one callback output to an aligned sample-major matrix."""
 
-    values = np.asarray(value, dtype=np.float64)
+    values = _as_real_array(value, name="output")
     if values.ndim == 1:
         values = values[:, None]
     result = as_samples(values, name="function values")

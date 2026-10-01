@@ -20,7 +20,13 @@ import numpy as np
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.differentiation import finite_difference_jacobian
 from designopt.point.options import _validate_integer
-from designopt.point.problem import FloatArray, OptimizationProblem, as_points
+from designopt.point.problem import (
+    FloatArray,
+    OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
+    as_points,
+)
 from designopt.point.results import EvaluationCounts, OptimizationResult, StopCallback
 
 type ResidualFunction = Callable[[FloatArray], FloatArray]
@@ -52,6 +58,7 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     name: str | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         if not callable(self.residual):
             raise TypeError("residual must be callable.")
         if self.jacobian is not None and not callable(self.jacobian):
@@ -65,7 +72,7 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     def evaluate_residuals(self, points: object) -> FloatArray:
         """Evaluate finite sample-major residuals, rejecting ambiguous shapes."""
         samples = as_points(points, dimension=self.initial_design.size)
-        values = np.asarray(self.residual(samples.copy()), dtype=np.float64)
+        values = _as_real_array(self.residual(samples.copy()), name="residual")
         if values.ndim == 1 and samples.shape[0] == 1:
             values = values.reshape(1, -1)
         if values.ndim != 2 or values.shape[0] != samples.shape[0] or values.shape[1] == 0:
@@ -115,6 +122,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.history_stride, "history_stride", 1)
         for name in ("gradient_tolerance", "step_tolerance"):
@@ -169,7 +177,7 @@ class _LeastSquaresEvaluator:
                 self.residual, point, relative_step=self.relative_step
             )
         else:
-            value = np.asarray(self.problem.jacobian(point.copy()), dtype=np.float64)
+            value = _as_real_array(self.problem.jacobian(point.copy()), name="jacobian")
         if value.shape != (self.residual_count, point.size) or not np.all(np.isfinite(value)):
             raise ValueError("jacobian must be finite with shape (n_residuals, n_variables).")
         return value.copy()

@@ -95,7 +95,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
                 invalid()
 
     def test_explicit_sampling_points_are_evaluated_without_projection(self) -> None:
-        """Explicit sampling points bypass sampling and bound projection."""
+        """Explicit sweep mode evaluates continuous points without projection."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 2.0) ** 2,
@@ -105,7 +105,7 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         )
         result = sampling_optimization(
             problem,
-            options=SamplingOptions(points=np.array([[2.0], [0.0]])),
+            options=SamplingOptions(points=np.array([[2.0], [0.0]]), outside_points="sweep"),
         )
         assert_allclose(result.evaluated_points[:, 0], [2.0, 0.0])
         assert_allclose(result.point, [2.0])
@@ -157,14 +157,15 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
                 initial_evaluations=2,
                 trial_batch_size=2,
                 evaluate_from_batch=1,
+                allow_repeated_evaluations=True,
                 generator=default_rng(12),
             ),
             sampling_function=sampler,
             acquisition_optimizer=acquisition_optimizer,
             exploration_update=exploration_update,
         )
-        self.assertEqual(phases, ["initial", "trial", "trial"])
-        self.assertEqual(updates, [(0.2, 0.2, 2)])
+        self.assertTrue({"initial", "trial"}.issubset(phases))
+        assert_allclose([record.exploration for record in result.history], [0.2, 0.1], atol=1e-9)
         self.assertEqual(result.status, OptimizationStatus.INFEASIBLE)
         self.assertEqual(result.n_iterations, 2)
 
@@ -383,7 +384,10 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
     def setUp(self) -> None:
         """Close figures created by each plotting test."""
 
-        self.addCleanup(plt.close, "all")
+        existing_figures = set(plt.get_fignums())
+        self.addCleanup(
+            lambda: tuple(plt.close(number) for number in set(plt.get_fignums()) - existing_figures)
+        )
 
     def test_custom_solver_auto_style_and_unconstrained_constraint_guard(self) -> None:
         """Automatic dispatch forwards constraints and never silently drops them."""

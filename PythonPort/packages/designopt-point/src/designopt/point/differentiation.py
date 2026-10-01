@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from designopt.point.problem import Bounds, FloatArray
+from designopt.point.problem import Bounds, FloatArray, _as_real_array, _as_real_scalar
 
 
 def _stencil(
@@ -22,6 +22,7 @@ def _stencil(
     system gives central stencils in the interior and one-sided stencils at
     endpoints, without evaluating the callback outside the supplied bounds.
     """
+    relative_step = _as_real_scalar(relative_step, name="relative_step")
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
     step = relative_step * max(1.0, abs(float(point[index])))
@@ -75,7 +76,8 @@ def finite_difference_gradient(
 
     """
 
-    evaluation_point = np.asarray(point, dtype=np.float64).reshape(-1)
+    evaluation_point = _as_real_array(point, name="point").reshape(-1)
+    relative_step = _as_real_scalar(relative_step, name="relative_step")
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
     jacobian = finite_difference_jacobian(
@@ -115,12 +117,13 @@ def finite_difference_jacobian(
 
     """
 
-    evaluation_point = np.asarray(point, dtype=np.float64).reshape(-1)
+    evaluation_point = _as_real_array(point, name="point").reshape(-1)
+    relative_step = _as_real_scalar(relative_step, name="relative_step")
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
     if not np.all(np.isfinite(evaluation_point)):
         raise ValueError("point must contain finite values.")
-    initial = np.asarray(function(evaluation_point), dtype=np.float64).reshape(-1)
+    initial = _as_real_array(function(evaluation_point), name="function").reshape(-1)
     jacobian = np.empty((initial.size, evaluation_point.size), dtype=np.float64)
     for index in range(evaluation_point.size):
         offsets, weights, _ = _stencil(evaluation_point, index, relative_step, bounds)
@@ -131,7 +134,9 @@ def finite_difference_jacobian(
                 trial[index] += offset
                 if bounds is not None:
                     trial = bounds.clip(trial)[0]
-                jacobian[:, index] += weight * (np.asarray(function(trial)).reshape(-1) - initial)
+                jacobian[:, index] += weight * (
+                    _as_real_array(function(trial), name="function").reshape(-1) - initial
+                )
     return jacobian
 
 
@@ -163,7 +168,8 @@ def finite_difference_hessian(
 
     """
 
-    evaluation_point = np.asarray(point, dtype=np.float64).reshape(-1)
+    evaluation_point = _as_real_array(point, name="point").reshape(-1)
+    relative_step = _as_real_scalar(relative_step, name="relative_step")
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
     if not np.all(np.isfinite(evaluation_point)):
@@ -172,14 +178,18 @@ def finite_difference_hessian(
         _stencil(evaluation_point, i, relative_step, bounds) for i in range(evaluation_point.size)
     ]
     hessian = np.zeros((evaluation_point.size, evaluation_point.size))
-    center_value = function(evaluation_point)
+    center_value = _as_real_scalar(function(evaluation_point), name="function")
     for i, (offsets, first, second) in enumerate(stencils):
         for offset, weight in zip(offsets, second, strict=True):
             if weight != 0.0 and offset != 0.0:
                 trial = evaluation_point.copy()
                 trial[i] += offset
                 hessian[i, i] += weight * (
-                    function(trial if bounds is None else bounds.clip(trial)[0]) - center_value
+                    _as_real_scalar(
+                        function(trial if bounds is None else bounds.clip(trial)[0]),
+                        name="function",
+                    )
+                    - center_value
                 )
         for j in range(i + 1, evaluation_point.size):
             other_offsets, other_first, _ = stencils[j]
@@ -193,7 +203,10 @@ def finite_difference_hessian(
                             weight
                             * other_weight
                             * (
-                                function(trial if bounds is None else bounds.clip(trial)[0])
+                                _as_real_scalar(
+                                    function(trial if bounds is None else bounds.clip(trial)[0]),
+                                    name="function",
+                                )
                                 - center_value
                             )
                         )
@@ -231,12 +244,13 @@ def bfgs_inverse_update(
 
     """
 
-    matrix = np.asarray(inverse_hessian, dtype=np.float64)
-    step_vector = np.asarray(step, dtype=np.float64).reshape(-1)
-    gradient_difference = np.asarray(gradient_change, dtype=np.float64).reshape(-1)
+    curvature_tolerance = _as_real_scalar(curvature_tolerance, name="curvature_tolerance")
+    matrix = _as_real_array(inverse_hessian, name="inverse_hessian")
+    step_vector = _as_real_array(step, name="step").reshape(-1)
+    gradient_difference = _as_real_array(gradient_change, name="gradient_change").reshape(-1)
     curvature = float(gradient_difference @ step_vector)
     scale = np.linalg.norm(gradient_difference) * np.linalg.norm(step_vector)
-    if not np.isfinite(curvature) or curvature <= curvature_tolerance * max(1.0, scale):
+    if not np.isfinite(curvature) or curvature <= curvature_tolerance * scale:
         return matrix.copy(), False
     inverse_curvature = 1.0 / curvature
     identity = np.eye(step_vector.size)
@@ -277,9 +291,10 @@ def bfgs_hessian_update(
 
     """
 
-    matrix = np.asarray(hessian, dtype=np.float64)
-    step_vector = np.asarray(step, dtype=np.float64).reshape(-1)
-    gradient_difference = np.asarray(gradient_change, dtype=np.float64).reshape(-1)
+    curvature_tolerance = _as_real_scalar(curvature_tolerance, name="curvature_tolerance")
+    matrix = _as_real_array(hessian, name="hessian")
+    step_vector = _as_real_array(step, name="step").reshape(-1)
+    gradient_difference = _as_real_array(gradient_change, name="gradient_change").reshape(-1)
     gradient_curvature = float(gradient_difference @ step_vector)
     hessian_step = matrix @ step_vector
     hessian_curvature = float(step_vector @ hessian_step)
@@ -287,8 +302,9 @@ def bfgs_hessian_update(
     if (
         not np.isfinite(gradient_curvature)
         or not np.isfinite(hessian_curvature)
-        or gradient_curvature <= curvature_tolerance * max(1.0, scale)
-        or hessian_curvature <= curvature_tolerance
+        or gradient_curvature <= curvature_tolerance * scale
+        or hessian_curvature
+        <= curvature_tolerance * np.linalg.norm(step_vector) * np.linalg.norm(hessian_step)
     ):
         return matrix.copy(), False
     updated = (
@@ -319,8 +335,8 @@ def is_negligible_step(step: object, reference: object) -> tuple[bool, float, fl
 
     """
 
-    delta = np.asarray(step, dtype=np.float64).reshape(-1)
-    reference_values = np.asarray(reference, dtype=np.float64).reshape(-1)
+    delta = _as_real_array(step, name="step").reshape(-1)
+    reference_values = _as_real_array(reference, name="reference").reshape(-1)
     norm = float(np.linalg.norm(delta))
     scale = max(1.0, float(np.linalg.norm(reference_values)))
     tolerance = np.sqrt(np.finfo(np.float64).eps) * scale

@@ -50,6 +50,7 @@ import numpy as np
 from numpy.random import Generator
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods._population import (
     IndexArray,
@@ -66,6 +67,9 @@ from designopt.point.problem import (
     FloatArray,
     IntArray,
     OptimizationProblem,
+    _as_real_array,
+    _as_real_scalar,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     OptimizationStatus,
@@ -96,6 +100,7 @@ class GeneticAlgorithmOptions(PopulationOptions):
     maximum_population_age: int = 10
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
         if not 0.0 <= self.crossover_rate <= 1.0:
             raise ValueError("crossover_rate must lie in [0, 1].")
@@ -178,7 +183,8 @@ def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArr
 
     """
 
-    values = np.asarray(objectives, dtype=np.float64).reshape(-1)
+    values = _as_real_array(objectives, name="objectives").reshape(-1)
+    exponent = _as_real_scalar(exponent, name="exponent")
     spread = float(np.max(values) - np.min(values))
     if spread <= np.finfo(np.float64).eps:
         return np.ones_like(values)
@@ -221,7 +227,7 @@ def roulette_wheel_selection(
         or not is_vector
     ):
         raise ValueError("fitness must be a finite real numeric vector.")
-    values = np.asarray(raw_values, dtype=np.float64).reshape(-1)
+    values = _as_real_array(raw_values, name="fitness").reshape(-1)
     if not np.all(np.isfinite(values)):
         raise ValueError("fitness must be a finite real numeric vector.")
     if np.any(values < 0.0):
@@ -285,7 +291,11 @@ def heuristic_crossover(
 
     """
 
-    two_better = np.asarray(fitness_two).reshape(-1, 1) >= np.asarray(fitness_one).reshape(-1, 1)
+    parent_one = _as_real_array(parent_one, name="parent_one")
+    parent_two = _as_real_array(parent_two, name="parent_two")
+    two_better = _as_real_array(fitness_two, name="fitness_two").reshape(-1, 1) >= _as_real_array(
+        fitness_one, name="fitness_one"
+    ).reshape(-1, 1)
     better = np.where(two_better, parent_two, parent_one)
     worse = np.where(two_better, parent_one, parent_two)
     factor = generator.random((parent_one.shape[0], 1))
@@ -319,7 +329,9 @@ def uniform_mutation(
 
     """
 
-    children = parents.copy()
+    children = _as_real_array(parents, name="parents").copy()
+    lower = _as_real_array(lower, name="lower")
+    upper = _as_real_array(upper, name="upper")
     if children.shape[0] == 0:
         return children
     indices = generator.integers(0, children.shape[1], size=children.shape[0])
@@ -328,6 +340,7 @@ def uniform_mutation(
     return children
 
 
+@account_evaluations
 def genetic_algorithm(
     problem: OptimizationProblem,
     *,
@@ -428,12 +441,12 @@ def genetic_algorithm(
         previous_values = values.copy()
         previous_best_point = best_point.copy()
         previous_best_objective_value = best_objective_value
-        fitness = np.asarray(
-            fitness_function(values, **fitness_arguments), dtype=np.float64
+        fitness = _as_real_array(
+            fitness_function(values, **fitness_arguments), name="fitness_function"
         ).reshape(-1)
-        parent_indices = np.asarray(
-            selection_function(fitness, generator, **selection_arguments), dtype=np.int64
-        )
+        parent_indices = _as_real_array(
+            selection_function(fitness, generator, **selection_arguments), name="selection_function"
+        ).astype(np.int64)
         crossover_factors = generator.random((parent_indices.shape[0],))
         perform = crossover_factors < options.crossover_rate
         offspring = population.copy()
@@ -451,8 +464,8 @@ def genetic_algorithm(
             )
             child_rows = np.flatnonzero(np.repeat(perform, 2))
             combined = np.empty((2 * np.count_nonzero(perform), population.shape[1]))
-            combined[0::2] = child_one
-            combined[1::2] = child_two
+            combined[0::2] = _as_real_array(child_one, name="crossover_function")
+            combined[1::2] = _as_real_array(child_two, name="crossover_function")
             child_rows = child_rows[child_rows < options.population_size]
             offspring[child_rows] = combined[: child_rows.size]
             changed[child_rows] = True
@@ -461,12 +474,15 @@ def genetic_algorithm(
         mutation_factors = generator.random((options.population_size,))
         mutate = mutation_factors < options.mutation_rate
         mutated = offspring.copy()
-        mutated[mutate] = mutation_function(
-            offspring[mutate],
-            problem.bounds.lower,
-            problem.bounds.upper,
-            generator,
-            **mutation_arguments,
+        mutated[mutate] = _as_real_array(
+            mutation_function(
+                offspring[mutate],
+                problem.bounds.lower,
+                problem.bounds.upper,
+                generator,
+                **mutation_arguments,
+            ),
+            name="mutation_function",
         )
         mutated = problem.project(mutated)
         changed |= mutate
@@ -490,6 +506,7 @@ def genetic_algorithm(
             best_point = population[generation_best].copy()
         history.append(
             GeneticIteration(
+                starting_population=previous_population,
                 iteration=iteration,
                 point=best_point,
                 objective_value=best_objective_value,
@@ -507,7 +524,7 @@ def genetic_algorithm(
                 population_objectives=values,
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -559,7 +576,7 @@ def inverse_fitness(objectives: object) -> FloatArray:
 
     """
 
-    values = np.asarray(objectives, dtype=np.float64).reshape(-1)
+    values = _as_real_array(objectives, name="objectives").reshape(-1)
     return 1.0 / values
 
 

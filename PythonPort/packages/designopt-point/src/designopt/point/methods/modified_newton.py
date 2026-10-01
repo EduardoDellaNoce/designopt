@@ -42,6 +42,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import (
     finite_difference_hessian,
 )
@@ -61,6 +62,8 @@ from designopt.point.options import LocalOptions
 from designopt.point.problem import (
     FloatArray,
     OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     EvaluationCounts,
@@ -89,6 +92,7 @@ class ModifiedNewtonOptions(LocalOptions):
     gradient_fallback: bool = True
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         LocalOptions.__post_init__(self)
         if not isinstance(self.check_positive_definite, bool):
             raise TypeError("check_positive_definite must be a boolean.")
@@ -116,6 +120,7 @@ class NewtonIteration(GradientIteration):
 HessianFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]
 
 
+@account_evaluations
 def modified_newton(
     problem: OptimizationProblem,
     *,
@@ -165,11 +170,11 @@ def modified_newton(
         gradient = _gradient(
             evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
         )
-        hessian = np.asarray(
+        hessian = _as_real_array(
             finite_difference_hessian(evaluator.scalar, current, bounds=problem.bounds)
             if hessian_function is None
             else hessian_function(evaluator.scalar, current.copy()),
-            dtype=np.float64,
+            name="hessian_function",
         )
         if hessian.shape != (current.size, current.size) or not np.all(np.isfinite(hessian)):
             raise ValueError("hessian_function must return a finite square variable matrix.")
@@ -209,17 +214,17 @@ def modified_newton(
                 iteration=iteration,
                 point=next_point,
                 objective_value=next_value,
-                evaluation=records[0],
+                evaluation=records[0] if options.retain_evaluations else None,
                 starting_point=current,
-                gradient=gradient,
-                search_direction=direction,
+                gradient=gradient if options.retain_derivatives else np.empty(0),
+                search_direction=direction if options.retain_derivatives else np.empty(0),
                 step_size=search.step_size,
-                line_search=search,
-                hessian=hessian,
+                line_search=search if options.retain_line_search else None,
+                hessian=hessian if options.retain_derivatives else np.empty((0, 0)),
                 used_gradient_fallback=fallback,
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         # The default test measures objective change, not gradient stationarity.
         converged = _has_converged(
             current_value,
@@ -247,7 +252,9 @@ def modified_newton(
             message = "Objective change is within tolerance."
             break
     if problem.constraints is not None:
-        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
+        feasible = bool(
+            problem.constraints.evaluate(current).feasible(problem.constraints.tolerance)[0]
+        )
         evaluator.constraint_evaluations += 1
         if status is OptimizationStatus.CONVERGED and not feasible:
             status = OptimizationStatus.INFEASIBLE

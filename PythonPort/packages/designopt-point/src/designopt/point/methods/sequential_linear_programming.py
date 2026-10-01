@@ -68,6 +68,8 @@ from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
 )
 from designopt.point.program_models import LinearProgram
 from designopt.point.results import (
@@ -76,6 +78,7 @@ from designopt.point.results import (
     OptimizationResult,
     OptimizationStatus,
     StopCallback,
+    _retain_history,
 )
 
 
@@ -85,13 +88,19 @@ class SlpOptions(ImmutableArrayRecord):
 
     Attributes
     ----------
+    history_stride : int
+        Retain first, latest, and each stride-th completed iteration.
+    history_limit : int | None
+        Optional positive cap retaining the latest selected records; counts
+        and completed iterations remain independent of trace retention.
     max_iterations : int
         Maximum number of algorithm iterations.
     tolerance : float
         Absolute objective-change convergence tolerance.
     move_limit : float
-        Initial per-variable trust-region move limit, relative to the design
-        variable's bounded range.
+        Initial per-variable move allowance. Relative mode scales it by
+        max(abs(current_coordinate), 1); absolute mode uses it directly.
+        Both modes clip the resulting local bounds to the problem box.
     move_limit_update : float
         Factor applied to shrink the move limit after a rejected step.
     minimum_move_limit : float
@@ -107,11 +116,14 @@ class SlpOptions(ImmutableArrayRecord):
     line_search_options : GoldenSectionOptions
         Controls for the golden-section line search along the descent direction.
     linear_program_options : SimplexOptions
-        Controls for the simplex solver used on each linearized subproblem.
+        Controls for the HiGHS LP adapter used on each linearized subproblem;
+        only max_iterations is forwarded to that backend.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_stride: int = 1
+    history_limit: int | None = None
     max_iterations: int = 100
     tolerance: float = 1e-6
     move_limit: float = 0.5
@@ -125,7 +137,11 @@ class SlpOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
-        _validate_integer(self.max_iterations, "max_iterations", 1)
+        _normalize_real_fields(self)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
+        _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.max_feasibility_retries, "max_feasibility_retries", 1)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
@@ -218,6 +234,7 @@ def sequential_linear_programming(
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
     for iteration in range(1, options.max_iterations + 1):
+        evaluator.gradient_evaluations += 1
         objective_gradient = _objective_gradient(
             evaluator.scalar, current, gradient_function, problem.bounds
         )
@@ -250,6 +267,7 @@ def sequential_linear_programming(
                 equality_matrix=equality_jacobian,
                 equality_rhs=-current_constraints.equality.reshape(-1),
             )
+            evaluator.subproblem_evaluations += 1
             lp_result = (
                 solve_linear_program(lp, options=options.linear_program_options)
                 if linear_solver is None
@@ -258,7 +276,7 @@ def sequential_linear_programming(
             if lp_result.success:
                 candidate = problem.bounds.clip(current + lp_result.point)[0]
                 candidate_constraints = constraints.evaluate(candidate)
-                if bool(candidate_constraints.feasible(options.tolerance)[0]):
+                if bool(candidate_constraints.feasible(constraints.tolerance)[0]):
                     feasible_step = candidate - current
                     next_constraints = candidate_constraints
                     break
@@ -288,7 +306,7 @@ def sequential_linear_programming(
                 )
                 line_candidate = problem.bounds.clip(current + search.step_size * direction)[0]
                 line_constraints = constraints.evaluate(line_candidate)
-                if bool(line_constraints.feasible(options.tolerance)[0]):
+                if bool(line_constraints.feasible(constraints.tolerance)[0]):
                     candidate = line_candidate
                     next_constraints = line_constraints
         next_objective_value = evaluator.scalar(candidate)
@@ -308,12 +326,14 @@ def sequential_linear_programming(
             options.tolerance,
             convergence_function,
             require_feasible=False,
+            constraint_tolerance=constraints.tolerance,
         )
         current, current_objective_value, current_constraints = (
             candidate,
             next_objective_value,
             next_constraints,
         )
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
@@ -359,9 +379,10 @@ def absolute_move_limits(
 
     """
 
-    current_point = np.asarray(point, dtype=np.float64).reshape(-1)
-    global_lower = np.asarray(lower, dtype=np.float64).reshape(-1)
-    global_upper = np.asarray(upper, dtype=np.float64).reshape(-1)
+    current_point = _as_real_array(point, name="point").reshape(-1)
+    move_limit = _as_real_array(move_limit, name="move_limit")
+    global_lower = _as_real_array(lower, name="lower").reshape(-1)
+    global_upper = _as_real_array(upper, name="upper").reshape(-1)
     return Bounds(
         np.maximum(current_point - move_limit, global_lower),
         np.minimum(current_point + move_limit, global_upper),
@@ -391,6 +412,7 @@ def relative_move_limits(
 
     """
 
-    current_point = np.asarray(point, dtype=np.float64).reshape(-1)
+    current_point = _as_real_array(point, name="point").reshape(-1)
+    move_limit = _as_real_array(move_limit, name="move_limit")
     absolute_allowance = move_limit * np.maximum(np.abs(current_point), 1.0)
     return absolute_move_limits(current_point, absolute_allowance, lower, upper)

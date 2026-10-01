@@ -14,7 +14,7 @@ from numpy.random import Generator, default_rng
 from numpy.typing import NDArray
 
 from designopt.point.evaluation import ObjectiveEvaluator
-from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.problem import FloatArray, OptimizationProblem, _as_real_array, _as_real_scalar
 from designopt.point.results import (
     EvaluationCounts,
     IterationRecord,
@@ -91,9 +91,12 @@ def convergence_criterion_max_population_variance(
         population_previous,
         objective_value_population_previous,
     )
+    tolerance = _as_real_scalar(tolerance, name="tolerance")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("tolerance must be finite and nonnegative.")
-    values = np.asarray(objective_value_population, dtype=np.float64).reshape(-1)
+    values = _as_real_array(objective_value_population, name="objective_value_population").reshape(
+        -1
+    )
     if values.size == 0 or not np.all(np.isfinite(values)):
         raise ValueError("objective_value_population must contain finite values.")
     return float(np.max(values) - np.min(values)) <= tolerance
@@ -156,12 +159,19 @@ def convergence_criterion_optimum_candidate_variance(
         objective_value_population,
         objective_value_population_previous,
     )
+    tolerance = _as_real_scalar(tolerance, name="tolerance")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("tolerance must be finite and nonnegative.")
     if optimum_candidate_previous is None or optimum_objective_value_previous is None:
         return False
     return (
-        abs(float(optimum_objective_value) - float(optimum_objective_value_previous)) <= tolerance
+        abs(
+            _as_real_scalar(optimum_objective_value, name="optimum_objective_value")
+            - _as_real_scalar(
+                optimum_objective_value_previous, name="optimum_objective_value_previous"
+            )
+        )
+        <= tolerance
     )
 
 
@@ -184,25 +194,25 @@ def _initialize_population(
         raise ValueError("population optimization requires finite bounds.")
     if problem.initial_design.shape[0] > population_size:
         raise ValueError("the initial population cannot exceed population_size.")
-    if sampling_function is None:
-        remaining = population_size - problem.initial_design.shape[0]
-        random_points = generator.uniform(
-            problem.bounds.lower,
-            problem.bounds.upper,
-            size=(remaining, problem.bounds.dimension),
+    remaining = population_size - problem.initial_design.shape[0]
+    if remaining == 0:
+        sampled = np.empty((0, problem.bounds.dimension))
+    elif sampling_function is None:
+        sampled = generator.uniform(
+            problem.bounds.lower, problem.bounds.upper, size=(remaining, problem.bounds.dimension)
         )
-        population = np.vstack((problem.initial_design, random_points))
     else:
-        population = np.asarray(
-            sampling_function(problem, population_size, generator, sampling_options),
-            dtype=np.float64,
+        sampled = _as_real_array(
+            sampling_function(problem, remaining, generator, sampling_options),
+            name="sampling_function",
         )
-        if population.shape != (population_size, problem.bounds.dimension):
+        if sampled.shape != (remaining, problem.bounds.dimension):
             raise ValueError(
-                "sampling_function must return population_size rows and one column per variable."
+                "sampling_function must return remaining rows and one column per variable."
             )
-        if not np.all(np.isfinite(population)):
+        if not np.all(np.isfinite(sampled)):
             raise ValueError("sampling_function returned non-finite values.")
+    population = np.vstack((problem.initial_design, sampled))
     return problem.project(population)
 
 
@@ -281,7 +291,9 @@ def _population_result(
 ) -> PopulationOptimizationResult:
     """Assemble a population result with best-point and generation histories."""
     if problem.constraints is not None:
-        feasible = bool(problem.constraints.evaluate(best_point).feasible()[0])
+        feasible = bool(
+            problem.constraints.evaluate(best_point).feasible(problem.constraints.tolerance)[0]
+        )
         evaluator.constraint_evaluations += 1
         if status is OptimizationStatus.CONVERGED and not feasible:
             status = OptimizationStatus.INFEASIBLE

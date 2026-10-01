@@ -63,7 +63,7 @@ class BenchmarkFunctionTests(unittest.TestCase):
                     np.array([[0.20169, 0.150011, 0.476874, 0.275332, 0.311652, 0.6573]])
                 )[0]
             ),
-            -3.32360201711237,
+            -3.322368011391339,
             places=12,
         )
         self.assertAlmostEqual(float(functions.peaks(np.zeros((1, 2)))[0]), 8 / (3 * np.e))
@@ -76,7 +76,7 @@ class BenchmarkFunctionTests(unittest.TestCase):
         np.testing.assert_allclose(functions.power_sum(np.array([[1.0, 2.0, 2.0, 3.0]])), 0.0)
 
         shekel_point = np.array([[4.0, 4.0, 4.0, 4.0]])
-        expected_shekel = 1 / 0.1 + 1 / 36.2 + 1 / 64.2 + 1 / 16.4 + 1 / 20.6
+        expected_shekel = -10.153195850979
         np.testing.assert_allclose(functions.shekel(shekel_point), expected_shekel)
 
         np.testing.assert_allclose(

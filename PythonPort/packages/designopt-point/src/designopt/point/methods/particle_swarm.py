@@ -44,6 +44,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods._population import (
     PopulationConvergence,
@@ -58,6 +59,8 @@ from designopt.point.problem import (
     BoolArray,
     FloatArray,
     OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     OptimizationStatus,
@@ -101,6 +104,7 @@ class ParticleSwarmOptions(PopulationOptions):
     randomize_coefficients: bool = False
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
         for name, value in (
             ("inertia", self.inertia),
@@ -109,7 +113,7 @@ class ParticleSwarmOptions(PopulationOptions):
         ):
             if value < 0.0 or not np.isfinite(value):
                 raise ValueError(f"{name} must be finite and nonnegative.")
-        velocity = np.asarray(self.velocity_bounds, dtype=np.float64)
+        velocity = _as_real_array(self.velocity_bounds, name="velocity_bounds")
         if velocity.size == 0 or not np.all(np.isfinite(velocity)):
             raise ValueError("velocity_bounds must contain finite values.")
         if velocity.ndim > 2:
@@ -131,6 +135,10 @@ class ParticleSwarmIteration(PopulationIteration):
 
     Attributes
     ----------
+    starting_personal_best_positions : FloatArray
+        Personal best positions used when computing this movement.
+    starting_global_best_position : FloatArray
+        Global best position used when computing this movement.
     velocities : FloatArray
         Actual displacement from the preceding population after clipping and projection.
     personal_best : FloatArray
@@ -142,11 +150,14 @@ class ParticleSwarmIteration(PopulationIteration):
     """
 
     velocities: FloatArray
+    starting_personal_best_positions: FloatArray
+    starting_global_best_position: FloatArray
     personal_best: FloatArray
     personal_best_objectives: FloatArray
     improved: BoolArray
 
 
+@account_evaluations
 def particle_swarm(
     problem: OptimizationProblem,
     *,
@@ -209,6 +220,7 @@ def particle_swarm(
     history: list[ParticleSwarmIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     for iteration in range(1, options.max_iterations + 1):
+        previous_personal_best = personal_best.copy()
         previous_population = population.copy()
         previous_values = values.copy()
         previous_best_point = best_point.copy()
@@ -249,18 +261,21 @@ def particle_swarm(
         )
         history.append(
             ParticleSwarmIteration(
+                starting_population=previous_population,
                 iteration=iteration,
                 point=best_point,
                 objective_value=best_objective_value,
                 population=population,
                 population_objectives=values,
+                starting_personal_best_positions=previous_personal_best,
+                starting_global_best_position=previous_best_point,
                 velocities=velocities,
                 personal_best=personal_best,
                 personal_best_objectives=personal_values,
                 improved=improved,
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break
@@ -300,7 +315,7 @@ def _velocity_bounds(
     value: FloatArray | float, problem: OptimizationProblem
 ) -> tuple[FloatArray, FloatArray]:
     """Convert particle velocity limits to per-variable lower and upper arrays."""
-    array = np.asarray(value, dtype=np.float64)
+    array = _as_real_array(value, name="velocity_bounds")
     if array.ndim == 0:
         magnitude = np.full(problem.bounds.dimension, abs(float(array)))
         return -magnitude, magnitude

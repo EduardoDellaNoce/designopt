@@ -19,14 +19,14 @@ from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.coefficients import (
     ProgramCoefficients,
 )
-from designopt.point.problem import Bounds, FloatArray
+from designopt.point.problem import Bounds, FloatArray, _as_real_array, _normalize_real_fields
 
 
-def _matrix(value: object | None, columns: int) -> FloatArray:
+def _matrix(value: object | None, columns: int, name: str) -> FloatArray:
     """Coerce an optional coefficient matrix to the requested column count."""
     if value is None:
         return np.empty((0, columns), dtype=np.float64)
-    array = np.asarray(value, dtype=np.float64)
+    array = _as_real_array(value, name=name)
     if array.size == 0:
         return np.empty((0, columns), dtype=np.float64)
     if array.ndim == 1:
@@ -38,17 +38,34 @@ def _matrix(value: object | None, columns: int) -> FloatArray:
     return array
 
 
-def _rhs(value: object | None, rows: int) -> FloatArray:
+def _rhs(value: object | None, rows: int, name: str) -> FloatArray:
     """Coerce a right-hand-side vector and validate its row count."""
     if value is None:
         array = np.empty(0, dtype=np.float64)
     else:
-        array = np.asarray(value, dtype=np.float64).reshape(-1)
+        array = _as_real_array(value, name=name).reshape(-1)
     if array.size != rows:
         raise ValueError("constraint right-hand side has incompatible shape.")
     if not np.all(np.isfinite(array)):
         raise ValueError("constraint coefficients must be finite.")
     return array
+
+
+def _symmetric_part(matrix: FloatArray) -> FloatArray:
+    """Average a finite square matrix and its transpose without erasing subnormals.
+
+    Add before halving when both entries are at most half the largest finite
+    float. For larger entries, halve before adding to avoid sum overflow.
+    This retains every representable diagonal coefficient, including the
+    smallest positive and negative floats.
+    """
+    transpose = matrix.T
+    half_maximum = 0.5 * np.finfo(np.float64).max
+    safe_sum = (np.abs(matrix) <= half_maximum) & (np.abs(transpose) <= half_maximum)
+    symmetric = np.empty_like(matrix)
+    symmetric[safe_sum] = 0.5 * (matrix[safe_sum] + transpose[safe_sum])
+    symmetric[~safe_sum] = 0.5 * matrix[~safe_sum] + 0.5 * transpose[~safe_sum]
+    return symmetric
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,18 +127,23 @@ class LinearProgram(ImmutableArrayRecord):
         )
 
     def __post_init__(self) -> None:
-        linear = np.asarray(self.linear, dtype=np.float64).reshape(-1)
+        _normalize_real_fields(self)
+        linear = _as_real_array(self.linear, name="linear").reshape(-1)
         if linear.size != self.bounds.dimension:
             raise ValueError("linear objective and bounds have incompatible dimensions.")
         if not np.all(np.isfinite(linear)) or not np.isfinite(self.constant):
             raise ValueError("linear and constant coefficients must be finite.")
-        inequality = _matrix(self.inequality_matrix, linear.size)
-        equality = _matrix(self.equality_matrix, linear.size)
+        inequality = _matrix(self.inequality_matrix, linear.size, "inequality_matrix")
+        equality = _matrix(self.equality_matrix, linear.size, "equality_matrix")
         object.__setattr__(self, "linear", linear.copy())
         object.__setattr__(self, "inequality_matrix", inequality)
-        object.__setattr__(self, "inequality_rhs", _rhs(self.inequality_rhs, inequality.shape[0]))
+        object.__setattr__(
+            self, "inequality_rhs", _rhs(self.inequality_rhs, inequality.shape[0], "inequality_rhs")
+        )
         object.__setattr__(self, "equality_matrix", equality)
-        object.__setattr__(self, "equality_rhs", _rhs(self.equality_rhs, equality.shape[0]))
+        object.__setattr__(
+            self, "equality_rhs", _rhs(self.equality_rhs, equality.shape[0], "equality_rhs")
+        )
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -132,7 +154,12 @@ class QuadraticProgram(ImmutableArrayRecord):
     Attributes
     ----------
     quadratic : FloatArray
-        Coefficients of x.T @ Q @ x; the symmetric part must be positive semidefinite.
+        Symmetric coefficients of x.T @ Q @ x; the input symmetric part must be
+        positive semidefinite. Antisymmetric terms are removed before storage,
+        so objective, derivative, native and adapter evaluations use one model.
+        Validation preserves representable subnormal diagonal coefficients and
+        balances diagonal units before checking positive semidefiniteness.
+        An unrepresentable symmetric half-coefficient raises ValueError.
     linear : FloatArray
         Linear coefficient vector.
     constant : float
@@ -175,12 +202,24 @@ class QuadraticProgram(ImmutableArrayRecord):
         -------
         QuadraticProgram
             Equivalent ``x.T @ quadratic @ x`` model with half the input Q.
+
+        Raises
+        ------
+        ValueError
+            A nonzero quadratic coefficient would be lost when halved in
+            finite precision.
         """
         quadratic = (
             np.zeros((bounds.dimension, bounds.dimension))
             if coefficients.quadratic is None
             else 0.5 * coefficients.quadratic
         )
+        if coefficients.quadratic is not None and np.any(
+            (coefficients.quadratic != 0.0) & (quadratic == 0.0)
+        ):
+            raise ValueError(
+                "quadratic half-coefficients are not representable in finite precision."
+            )
         return cls(
             quadratic,
             coefficients.linear,
@@ -193,8 +232,9 @@ class QuadraticProgram(ImmutableArrayRecord):
         )
 
     def __post_init__(self) -> None:
-        quadratic = np.asarray(self.quadratic, dtype=np.float64)
-        linear = np.asarray(self.linear, dtype=np.float64).reshape(-1)
+        _normalize_real_fields(self)
+        quadratic = _as_real_array(self.quadratic, name="quadratic")
+        linear = _as_real_array(self.linear, name="linear").reshape(-1)
         dimension = self.bounds.dimension
         if not np.all(np.isfinite(quadratic)):
             raise ValueError("quadratic coefficients must be finite.")
@@ -202,19 +242,57 @@ class QuadraticProgram(ImmutableArrayRecord):
             raise ValueError("quadratic objective and bounds have incompatible dimensions.")
         if not np.all(np.isfinite(linear)) or not np.isfinite(self.constant):
             raise ValueError("linear and constant coefficients must be finite.")
-        symmetric = 0.5 * (quadratic + quadratic.T)
-        if np.min(np.linalg.eigvalsh(symmetric)) < -1e-12 * max(
-            1.0, np.linalg.norm(symmetric, ord=2)
-        ):
+        diagonal = np.diag(quadratic)
+        if np.any(diagonal < 0.0):
             raise ValueError("quadratic symmetric part must be positive semidefinite.")
-        inequality = _matrix(self.inequality_matrix, dimension)
-        equality = _matrix(self.equality_matrix, dimension)
-        object.__setattr__(self, "quadratic", quadratic.copy())
+        zero = diagonal == 0.0
+        # A zero diagonal requires exact cancellation in the raw symmetric
+        # row. A lone subnormal offdiagonal can have an unrepresentable half,
+        # yet its quadratic effect over wide coordinates remains material.
+        if np.any(quadratic[zero] != -quadratic.T[zero]):
+            raise ValueError("quadratic symmetric part must be positive semidefinite.")
+        positive = ~zero
+        if np.any(positive):
+            coordinate_scale = np.sqrt(diagonal[positive])
+            balanced = quadratic[np.ix_(positive, positive)].copy()
+            balanced[balanced == -balanced.T] = 0.0
+            with np.errstate(over="ignore", divide="ignore"):
+                normalized = balanced / coordinate_scale[:, None]
+                normalized = normalized / coordinate_scale[None, :]
+            if not np.all(np.isfinite(normalized)):
+                raise ValueError("quadratic symmetric part must be positive semidefinite.")
+            # Balance before averaging: fractional-subnormal coupling is
+            # representable in these dimensionless units.
+            normalized = _symmetric_part(normalized)
+            correlation_roundoff = 32.0 * np.finfo(np.float64).eps * normalized.shape[0]
+            if np.any(np.abs(normalized) > 1.0 + correlation_roundoff):
+                raise ValueError("quadratic symmetric part must be positive semidefinite.")
+            roundoff = (
+                32.0
+                * np.finfo(np.float64).eps
+                * normalized.shape[0]
+                * np.linalg.norm(normalized, ord=2)
+            )
+            if np.min(np.linalg.eigvalsh(normalized)) < -roundoff:
+                raise ValueError("quadratic symmetric part must be positive semidefinite.")
+        symmetric = _symmetric_part(quadratic)
+        subnormal = np.abs(symmetric) < np.finfo(np.float64).tiny
+        if np.any(2.0 * symmetric[subnormal] != quadratic[subnormal] + quadratic.T[subnormal]):
+            raise ValueError(
+                "quadratic symmetric coefficients are not representable in finite precision."
+            )
+        inequality = _matrix(self.inequality_matrix, dimension, "inequality_matrix")
+        equality = _matrix(self.equality_matrix, dimension, "equality_matrix")
+        object.__setattr__(self, "quadratic", symmetric)
         object.__setattr__(self, "linear", linear.copy())
         object.__setattr__(self, "inequality_matrix", inequality)
-        object.__setattr__(self, "inequality_rhs", _rhs(self.inequality_rhs, inequality.shape[0]))
+        object.__setattr__(
+            self, "inequality_rhs", _rhs(self.inequality_rhs, inequality.shape[0], "inequality_rhs")
+        )
         object.__setattr__(self, "equality_matrix", equality)
-        object.__setattr__(self, "equality_rhs", _rhs(self.equality_rhs, equality.shape[0]))
+        object.__setattr__(
+            self, "equality_rhs", _rhs(self.equality_rhs, equality.shape[0], "equality_rhs")
+        )
         ImmutableArrayRecord.__post_init__(self)
 
 

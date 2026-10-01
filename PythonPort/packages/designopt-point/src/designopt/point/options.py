@@ -14,6 +14,7 @@ from numpy.random import Generator
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.evaluation import EvaluationOptions
 from designopt.point.line_search import GoldenSectionOptions
+from designopt.point.problem import _normalize_real_fields
 from designopt.point.results import StopCallback
 
 
@@ -36,6 +37,16 @@ class LocalOptions(ImmutableArrayRecord):
     history_stride : int
         Retain the first, latest, and each stride-th iteration; one keeps the
         full trace. Stop callbacks still observe every completed iteration.
+    history_limit : int | None
+        Maximum retained iteration records after stride thinning. None keeps
+        every selected record; a positive cap keeps the most recent records.
+    retain_evaluations : bool
+        Retain objective decomposition records at accepted endpoints.
+    retain_line_search : bool
+        Retain the detailed line-search evaluation trace.
+    retain_derivatives : bool
+        Retain gradients, directions, and method curvature matrices. False
+        stores empty arrays and disables corresponding trace visualizations.
     max_iterations : int
         Maximum number of algorithm iterations.
     objective_tolerance : float
@@ -52,16 +63,23 @@ class LocalOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_limit: int | None = None
     history_stride: int = 1
     max_iterations: int = 100
     objective_tolerance: float = 1e-6
     gradient_step: float = np.sqrt(np.finfo(np.float64).eps)
+    retain_evaluations: bool = True
+    retain_line_search: bool = True
+    retain_derivatives: bool = True
     normalize_direction: bool = False
     line_search: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
         _validate_integer(self.history_stride, "history_stride", 1)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         if self.objective_tolerance < 0.0 or not np.isfinite(self.objective_tolerance):
@@ -72,6 +90,9 @@ class LocalOptions(ImmutableArrayRecord):
             raise TypeError("line_search must be GoldenSectionOptions.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
+        for name in ("retain_evaluations", "retain_line_search", "retain_derivatives"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         if not isinstance(self.normalize_direction, bool):
             raise TypeError("normalize_direction must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):
@@ -88,6 +109,9 @@ class PopulationOptions(ImmutableArrayRecord):
     history_stride : int
         Retain the first, latest, and each stride-th iteration; one keeps the
         full trace. Stop callbacks still observe every completed iteration.
+    history_limit : int | None
+        Maximum retained iteration records after stride thinning. None keeps
+        every selected record; a positive cap keeps the most recent records.
     max_iterations : int
         Maximum number of algorithm iterations.
     population_size : int
@@ -102,6 +126,7 @@ class PopulationOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    history_limit: int | None = None
     history_stride: int = 1
     max_iterations: int = 100
     population_size: int = 40
@@ -111,6 +136,9 @@ class PopulationOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 1)
         _validate_integer(self.history_stride, "history_stride", 1)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.population_size, "population_size", 1)

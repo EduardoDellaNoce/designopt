@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
@@ -29,7 +30,9 @@ class _NumberedIteration(Protocol):
         ...
 
 
-def _retain_history[T: _NumberedIteration](history: list[T], stride: int) -> None:
+def _retain_history[T: _NumberedIteration](
+    history: list[T], stride: int, limit: int | None = None
+) -> None:
     """Retain the first, stride-aligned, and latest appended iteration records.
 
     Parameters
@@ -38,10 +41,15 @@ def _retain_history[T: _NumberedIteration](history: list[T], stride: int) -> Non
         Mutable retained history after appending its newest record.
     stride : int
         Validated positive iteration spacing. The first and latest records
-        are retained regardless of this spacing.
+        are retained regardless of this spacing before applying the optional cap.
+    limit : int | None
+        Optional nonnegative cap retaining the latest selected records. Zero
+        clears retained history; callers separately track completed work.
     """
     if len(history) > 1 and history[-2].iteration != 1 and history[-2].iteration % stride:
         del history[-2]
+    if limit is not None and len(history) > limit:
+        del history[: len(history) - limit]
 
 
 class OptimizationStatus(StrEnum):
@@ -168,6 +176,13 @@ class LineSearchResult(ImmutableArrayRecord):
     iterations: tuple[LineSearchIteration, ...]
     converged: bool
 
+    @property
+    def last_rejected_trial(self) -> LineSearchIteration | None:
+        """Last evaluated rejected trial when no step was accepted."""
+        if not self.converged and self.iterations and self.iterations[-1].iteration > 0:
+            return self.iterations[-1]
+        return None
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class IterationRecord(ImmutableArrayRecord):
@@ -238,12 +253,15 @@ class PopulationIteration(IterationRecord):
 
     Attributes
     ----------
+    starting_population : FloatArray | None
+        Population before this update, independent of history stride.
     population : FloatArray
         Population after selection or movement, shape (n_population, n_variables).
     population_objectives : FloatArray
         Evaluator scalar values aligned with the recorded population.
     """
 
+    starting_population: FloatArray | None = None
     population: FloatArray
     population_objectives: FloatArray
 
@@ -296,6 +314,17 @@ class OptimizationResult(ImmutableArrayRecord):
         Stored constraint log.
     feasibility_result : OptimizationResult | None
         Stored feasibility result.
+    feasible : bool | None
+        Final bound and configured constraint feasibility when verified by the
+        callback-accounted route; None means the route did not certify it.
+    merit_function : Callable | None
+        Saved sample-major evaluation policy for subsequent landscape plots.
+        These later evaluations are outside the completed optimization counts.
+    evaluation_options : object | None
+        Saved scalarization/penalty policy used by merit_function.
+    backend_result : object | None
+        Native backend output retained by adapters, including available
+        multipliers, derivatives or populations. Its fields remain backend-specific.
     """
 
     problem: OptimizationProblem
@@ -312,6 +341,23 @@ class OptimizationResult(ImmutableArrayRecord):
     objective_log: object | None = None
     constraint_log: object | None = None
     feasibility_result: OptimizationResult | None = None
+    feasible: bool | None = None
+    merit_function: Callable[[object], FloatArray] | None = None
+    evaluation_options: object | None = None
+    backend_result: object | None = None
+
+    @property
+    def converged(self) -> bool:
+        """Whether termination established the method's convergence criterion."""
+        return self.status in (OptimizationStatus.CONVERGED, OptimizationStatus.OPTIMAL)
+
+    @property
+    def budget_exhausted(self) -> bool:
+        """Whether termination reached an iteration or evaluation budget."""
+        return self.status in (
+            OptimizationStatus.MAX_ITERATIONS,
+            OptimizationStatus.MAX_EVALUATIONS,
+        )
 
     @property
     def point_history(self) -> FloatArray:

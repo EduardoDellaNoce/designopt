@@ -16,7 +16,9 @@ from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
+    _as_real_array,
     _normalize_constraint_output,
+    _normalize_real_fields,
     as_points,
 )
 from designopt.point.results import ObjectiveEvaluation
@@ -74,12 +76,12 @@ def evaluate_optimization_constraint(
         equality_raw = np.empty((samples.shape[0], 0), dtype=np.float64)
         single_output = True
     inequality = _normalize_constraint_output(
-        np.asarray(inequality_raw, dtype=np.float64),
+        _as_real_array(inequality_raw, name="inequality"),
         sample_count=samples.shape[0],
         name="inequality",
     )
     equality = _normalize_constraint_output(
-        np.asarray(equality_raw, dtype=np.float64),
+        _as_real_array(equality_raw, name="equality"),
         sample_count=samples.shape[0],
         name="equality",
     )
@@ -114,11 +116,12 @@ class ScalarizationOptions(ImmutableArrayRecord):
     upper: FloatArray | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         for name in ("weights", "normalization", "nominal", "lower", "upper"):
             value = getattr(self, name)
             if value is None:
                 continue
-            array = np.asarray(value, dtype=np.float64)
+            array = _as_real_array(value, name=name)
             if array.ndim > 1 or array.size == 0:
                 raise ValueError(f"{name} must be a nonempty scalar or vector.")
             if name in ("weights", "normalization") and not np.all(np.isfinite(array)):
@@ -183,6 +186,7 @@ class EvaluationOptions(ImmutableArrayRecord):
     equality_merit_weight: FloatArray | float = 0.0
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         if not np.isfinite(self.penalty_constant) or self.penalty_constant < 0.0:
             raise ValueError("penalty_constant must be finite and nonnegative.")
         for name in (
@@ -200,7 +204,7 @@ class EvaluationOptions(ImmutableArrayRecord):
             "inequality_merit_weight",
             "equality_merit_weight",
         ):
-            values = np.asarray(getattr(self, name), dtype=np.float64)
+            values = _as_real_array(getattr(self, name), name=name)
             if values.size == 0 or values.ndim > 1 or not np.all(np.isfinite(values)):
                 raise ValueError(f"{name} must contain finite scalar or vector values.")
             object.__setattr__(self, name, values)
@@ -223,7 +227,7 @@ def squared_inequality_penalty(values: FloatArray) -> FloatArray:
 
     """
 
-    return np.maximum(values, 0.0) ** 2
+    return np.maximum(_as_real_array(values, name="values"), 0.0) ** 2
 
 
 def squared_equality_penalty(values: FloatArray) -> FloatArray:
@@ -241,7 +245,7 @@ def squared_equality_penalty(values: FloatArray) -> FloatArray:
 
     """
 
-    return values**2
+    return _as_real_array(values, name="values") ** 2
 
 
 def logarithmic_barrier(values: FloatArray) -> FloatArray:
@@ -260,6 +264,7 @@ def logarithmic_barrier(values: FloatArray) -> FloatArray:
 
     """
 
+    values = _as_real_array(values, name="values")
     result = np.full(values.shape, np.inf, dtype=np.float64)
     feasible = values < 0.0
     result[feasible] = -np.log(-values[feasible])
@@ -282,6 +287,7 @@ def inverse_barrier(values: FloatArray) -> FloatArray:
 
     """
 
+    values = _as_real_array(values, name="values")
     result = np.full(values.shape, np.inf, dtype=np.float64)
     feasible = values < 0.0
     result[feasible] = -1.0 / values[feasible]
@@ -312,7 +318,7 @@ def objective_base_terms(
     """
 
     options = ScalarizationOptions() if options is None else options
-    base = np.asarray(values, dtype=np.float64)
+    base = _as_real_array(values, name="values")
     if base.ndim == 1:
         base = base.reshape(-1, 1)
     objective_count = base.shape[1]
@@ -444,7 +450,7 @@ def _vector_option(value: FloatArray | None, size: int, default: float) -> Float
     """Broadcast a scalar option or validate a vector with the requested width."""
     if value is None:
         return np.full(size, default, dtype=np.float64)
-    array = np.asarray(value, dtype=np.float64).reshape(-1)
+    array = _as_real_array(value, name="option").reshape(-1)
     if array.size == 1:
         return np.full(size, float(array[0]), dtype=np.float64)
     if array.size != size:
@@ -462,6 +468,9 @@ class ObjectiveEvaluator:
         self.options = EvaluationOptions() if options is None else options
         self.objective_evaluations = 0
         self.constraint_evaluations = 0
+        self.gradient_evaluations = 0
+        self.hessian_evaluations = 0
+        self.subproblem_evaluations = 0
 
     def evaluate(self, points: object) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
         """Evaluate one or more points and return scalar merits and records.
@@ -486,7 +495,7 @@ class ObjectiveEvaluator:
     ) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
         """Share merit validation while allocating records only for retained evaluations."""
         samples = as_points(points, dimension=self.problem.bounds.dimension)
-        base = np.asarray(self.problem.objective(samples), dtype=np.float64)
+        base = _as_real_array(self.problem.objective(samples), name="objective")
         if base.ndim == 0:
             if samples.shape[0] != 1:
                 raise ValueError("objective returned one scalar for multiple samples.")
@@ -508,23 +517,36 @@ class ObjectiveEvaluator:
         elif self.options.scalarizer is None:
             unconstrained = scalarize_linear(base)
         else:
-            unconstrained = np.asarray(self.options.scalarizer(base), dtype=np.float64).reshape(-1)
+            unconstrained = _as_real_array(
+                self.options.scalarizer(base), name="scalarizer"
+            ).reshape(-1)
         if unconstrained.shape != (samples.shape[0],) or not np.all(np.isfinite(unconstrained)):
             raise ValueError("scalarizer must return one finite scalar per sample.")
 
         constraints = ConstraintValues.empty(samples.shape[0])
         if self.problem.constraints is not None:
             constraints = self.problem.constraints.evaluate(samples)
-            self.constraint_evaluations += samples.shape[0]
+            self.constraint_evaluations += (
+                samples.shape[0] * self.problem.constraints.callback_count
+            )
 
         inequality_policy = self.options.inequality_penalty or squared_inequality_penalty
         equality_policy = self.options.equality_penalty or squared_equality_penalty
-        inequality_penalty_values = inequality_policy(constraints.inequality)
-        equality_penalty_values = equality_policy(constraints.equality)
+        inequality_penalty_values = _policy_values(
+            inequality_policy, constraints.inequality, "inequality_penalty"
+        )
+        equality_penalty_values = _policy_values(
+            equality_policy, constraints.equality, "equality_penalty"
+        )
         barrier_values = np.zeros_like(constraints.inequality)
         if self.options.inequality_penalty is None and self.options.inequality_barrier is not None:
             inequality_penalty_values = np.zeros_like(constraints.inequality)
-            barrier_values = self.options.inequality_barrier(constraints.inequality)
+            barrier_values = _policy_values(
+                self.options.inequality_barrier,
+                constraints.inequality,
+                "inequality_barrier",
+                allow_positive_infinity=True,
+            )
 
         inequality_penalty = np.sum(inequality_penalty_values, axis=1)
         equality_penalty = np.sum(equality_penalty_values, axis=1)
@@ -550,6 +572,8 @@ class ObjectiveEvaluator:
         if self.options.penalty_constant > 0.0:
             objective += self.options.penalty_constant * barrier
             objective += (inequality_penalty + equality_penalty) / self.options.penalty_constant
+        if np.any(np.isnan(objective)) or np.any(np.isneginf(objective)):
+            raise ValueError("merit must contain finite values or positive infinity barriers.")
 
         if not include_records:
             return objective, ()
@@ -592,3 +616,18 @@ class ObjectiveEvaluator:
         if values.size != 1:
             raise ValueError("scalar evaluation requires exactly one point.")
         return float(values[0])
+
+
+def _policy_values(
+    policy: PenaltyFunction,
+    residuals: FloatArray,
+    name: str,
+    *,
+    allow_positive_infinity: bool = False,
+) -> FloatArray:
+    """Validate elementwise custom merit policies before reducing their output."""
+    values = _as_real_array(policy(residuals), name=name)
+    valid = np.isfinite(values) | (allow_positive_infinity & np.isposinf(values))
+    if values.shape != residuals.shape or not np.all(valid):
+        raise ValueError(f"{name} must return valid values with the residual shape.")
+    return values

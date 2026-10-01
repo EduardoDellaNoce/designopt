@@ -7,9 +7,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Literal
 
 import numpy as np
 
+from designopt.core.arrays import as_float_array
 from designopt.core.evaluation import ScoreFunction, ScoreOptions, deficit_to_label_score
 from designopt.point.methods.pareto_search import MultiobjectiveOptimizationResult
 from designopt.point.problem import (
@@ -44,6 +46,8 @@ def optimize_quantities_of_interest(
     fixed_variables: object | None = None,
     solver: str | SolverFunction = "scipy-minimize",
     options: SolverOptions | None = None,
+    response_retention: Literal["none", "metrics", "all"] = "metrics",
+    maximum_response_records: int | None = None,
 ) -> MappedOptimizationResult:
     """Optimize arbitrary quantities derived from one cached bottom-up response.
 
@@ -71,6 +75,12 @@ def optimize_quantities_of_interest(
     options : SolverOptions | None
         Typed options for the selected solver, or a mapping for SciPy/custom
         backends; solver defaults are used when omitted.
+    response_retention : {"none", "metrics", "all"}, default="metrics"
+        Retain no responses, first/final responses, or every uncached response.
+        This control is independent of solver history and exact-last-call caching.
+    maximum_response_records : int or None
+        Optional hard cap on retained records in ``all`` mode; keep the newest
+        records when full. Actual evaluated rows are always counted.
 
     Returns
     -------
@@ -81,7 +91,9 @@ def optimize_quantities_of_interest(
     """
 
     initial, bounds, fixed = _workflow_inputs(initial_design, lower, upper, fixed_variables)
-    cache = _ResponseCache(mapping.response, initial, fixed)
+    cache = _ResponseCache(
+        mapping.response, initial, fixed, response_retention, maximum_response_records
+    )
 
     def mapped_objective(free_points: FloatArray) -> FloatArray | float:
         """Evaluate the objective through the configured mapping.
@@ -117,6 +129,9 @@ def optimize_quantities_of_interest(
         objective=optimization.objective_value,
         optimization=optimization,
         evaluations=tuple(cache.history),
+        number_of_evaluations=cache.number_of_evaluations,
+        response_retention=response_retention,
+        responses_truncated=cache.responses_truncated,
     )
 
 
@@ -135,6 +150,8 @@ def optimize_performance_score(
     score_bad_options: ScoreOptions = None,
     solver: str | SolverFunction = "scipy-minimize",
     options: SolverOptions | None = None,
+    response_retention: Literal["none", "metrics", "all"] = "metrics",
+    maximum_response_records: int | None = None,
 ) -> MappedOptimizationResult:
     """Minimize performance-deficit score subject to physical feasibility.
 
@@ -167,6 +184,10 @@ def optimize_performance_score(
     options : SolverOptions | None
         Typed options for the selected solver, or a mapping for SciPy/custom
         backends; solver defaults are used when omitted.
+    response_retention : {"none", "metrics", "all"}, default="metrics"
+        Response retention, independent of solver history and evaluation counts.
+    maximum_response_records : int or None
+        Optional bound on retained records in ``all`` mode.
 
     Returns
     -------
@@ -253,6 +274,8 @@ def optimize_performance_score(
         fixed_variables=fixed_variables,
         solver=solver,
         options=options,
+        response_retention=response_retention,
+        maximum_response_records=maximum_response_records,
     )
 
 
@@ -264,13 +287,27 @@ class _ResponseCache:
         response: Callable[[FloatArray], object],
         initial: FloatArray,
         fixed: np.ndarray,
+        retention: Literal["none", "metrics", "all"],
+        maximum_records: int | None,
     ) -> None:
+        if retention not in ("none", "metrics", "all"):
+            raise ValueError("response_retention must be none, metrics, or all")
+        if maximum_records is not None and (
+            isinstance(maximum_records, bool)
+            or not isinstance(maximum_records, int)
+            or maximum_records < 1
+        ):
+            raise ValueError("maximum_response_records must be a positive integer or None")
         self.response = response
         self.initial = initial[0].copy()
         self.fixed = fixed
         self.last_free: FloatArray | None = None
         self.last_record: ResponseRecord | None = None
         self.history: list[ResponseRecord] = []
+        self.retention = retention
+        self.maximum_records = maximum_records
+        self.number_of_evaluations = 0
+        self.responses_truncated = False
 
     def expand(self, free_points: object) -> FloatArray:
         """Expand unique evaluations back to the requested sample order.
@@ -315,7 +352,17 @@ class _ResponseCache:
         record = ResponseRecord(designs, performance, physical, metadata)
         self.last_free = free.copy()
         self.last_record = record
-        self.history.append(record)
+        self.number_of_evaluations += designs.shape[0]
+        if self.retention == "all":
+            self.history.append(record)
+            if self.maximum_records is not None and len(self.history) > self.maximum_records:
+                del self.history[0]
+                self.responses_truncated = True
+        elif self.retention == "metrics":
+            if len(self.history) < 2:
+                self.history.append(record)
+            else:
+                self.history[-1] = record
         return record
 
 
@@ -331,12 +378,13 @@ def _response_parts(
         performance_raw = value.performance_measure
         physical_raw = value.physical_feasibility_measure
         metadata = value.metadata
-    elif isinstance(value, tuple) and len(value) in (2, 3):
-        performance_raw, physical_raw = value[:2]
-        metadata = None if len(value) == 2 else value[2]
+    elif isinstance(value, tuple) and len(value) in (1, 2, 3):
+        performance_raw = value[0]
+        physical_raw = None if len(value) == 1 else value[1]
+        metadata = value[2] if len(value) == 3 else None
     else:
         raise TypeError(
-            "mapping response must be a two/three-item tuple or expose "
+            "mapping response must be a one/two/three-item tuple or expose "
             "performance and physical fields."
         )
     performance = _response_array(performance_raw, sample_count, "performance")
@@ -346,9 +394,18 @@ def _response_parts(
 
 def _response_array(value: object, sample_count: int, name: str) -> FloatArray:
     """Normalize a workflow response component to sample-major array form."""
-    array = np.asarray(value, dtype=np.float64)
-    if array.ndim == 1:
-        array = array.reshape(sample_count, -1)
+    if value is None:
+        return np.empty((sample_count, 0), dtype=np.float64)
+    array = as_float_array(value, name=name)
+    if array.ndim == 0 and sample_count == 1:
+        array = array.reshape(1, 1)
+    elif array.ndim == 1:
+        if array.size == 0:
+            array = np.empty((sample_count, 0), dtype=np.float64)
+        elif sample_count == 1:
+            array = array.reshape(1, -1)
+        elif array.size == sample_count:
+            array = array.reshape(sample_count, 1)
     if array.ndim != 2 or array.shape[0] != sample_count:
         raise ValueError(f"{name} must return one row per design sample.")
     if np.any(np.isnan(array)) or np.any(array == np.inf):

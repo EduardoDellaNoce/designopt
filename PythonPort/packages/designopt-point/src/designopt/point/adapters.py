@@ -6,6 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
@@ -14,7 +16,7 @@ from scipy.optimize import NonlinearConstraint, minimize
 from scipy.optimize import differential_evolution as scipy_de
 
 from designopt.point._accounting import account_evaluations
-from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.problem import FloatArray, OptimizationProblem, _as_real_array
 from designopt.point.results import (
     EvaluationCounts,
     IterationRecord,
@@ -37,6 +39,10 @@ def scipy_minimize(
     *,
     method: str = "SLSQP",
     options: dict[str, Any] | None = None,
+    gradient: Callable[[FloatArray], FloatArray] | None = None,
+    hessian: Callable[[FloatArray], FloatArray] | None = None,
+    history_limit: int | None = None,
+    retain_backend_result: bool = True,
 ) -> OptimizationResult:
     """Run ``scipy.optimize.minimize`` through the unified result contract.
 
@@ -49,6 +55,15 @@ def scipy_minimize(
     options : dict[str, Any] | None
         Keyword controls forwarded to :func:`scipy.optimize.minimize`; an empty
         mapping is used when omitted.
+    gradient : Callable | None
+        Analytic gradient taking one design vector, forwarded as jac.
+    hessian : Callable | None
+        Analytic Hessian taking one design vector, for methods supporting it.
+    retain_backend_result : bool
+        Retain the native OptimizeResult with backend-specific diagnostics.
+    history_limit : int | None
+        Optional nonnegative cap on retained callback iterations; counters
+        and n_iterations include all completed work.
 
     Returns
     -------
@@ -59,11 +74,34 @@ def scipy_minimize(
     """
 
     problem.require_continuous("scipy_minimize")
+    _validate_history_limit(history_limit)
+    if not isinstance(retain_backend_result, bool):
+        raise TypeError("retain_backend_result must be a boolean.")
+    bounded = np.any(np.isfinite(problem.bounds.lower)) or np.any(np.isfinite(problem.bounds.upper))
+    if bounded and method.casefold() not in {
+        "nelder-mead",
+        "powell",
+        "l-bfgs-b",
+        "tnc",
+        "slsqp",
+        "trust-constr",
+        "cobyla",
+        "cobyqa",
+    }:
+        raise ValueError(f"method {method} does not support bounds.")
+    if problem.constraints is not None and method.casefold() not in {
+        "slsqp",
+        "trust-constr",
+        "cobyla",
+        "cobyqa",
+    }:
+        raise ValueError(f"method {method} does not support constraints.")
     if problem.initial_design.shape[0] != 1:
         raise ValueError("SciPy local minimization requires one initial point.")
     initial = problem.initial_design[0].copy()
     initial_objective_value = _single_objective(problem, initial)
     history: list[IterationRecord] = []
+    iterations = 0
 
     def callback(intermediate: object, state: object | None = None) -> None:
         """Record the optimizer's current intermediate state.
@@ -74,6 +112,8 @@ def scipy_minimize(
             Current SciPy iterate, provided either as an array-like design vector
             or as a rich result exposing ``point`` and ``objective_value``.
         """
+        nonlocal iterations
+        iterations += 1
         if state is not None:
             intermediate = state
         if hasattr(intermediate, "x") and hasattr(intermediate, "fun"):
@@ -84,8 +124,9 @@ def scipy_minimize(
             point = np.asarray(intermediate, dtype=np.float64)
             value = _single_objective(problem, point)
         history.append(
-            IterationRecord(iteration=len(history) + 1, point=point.copy(), objective_value=value)
+            IterationRecord(iteration=iterations, point=point.copy(), objective_value=value)
         )
+        _limit_history(history, history_limit)
 
     scipy_constraints: tuple[NonlinearConstraint, ...] = ()
     if problem.constraints is not None:
@@ -108,6 +149,8 @@ def scipy_minimize(
                 )
             )
         scipy_constraints = tuple(entries)
+        if method.casefold() == "cobyla" and initial_constraints.equality.shape[1]:
+            raise ValueError("method COBYLA does not support equality constraints.")
     result = minimize(
         lambda point: _single_objective(problem, point),
         initial,
@@ -116,12 +159,15 @@ def scipy_minimize(
         constraints=scipy_constraints,
         callback=callback,
         options=options,
+        jac=None if gradient is None else partial(_real_derivative, gradient, name="gradient"),
+        hess=None if hessian is None else partial(_real_derivative, hessian, name="hessian"),
     )
     point = np.asarray(result.x, dtype=np.float64)
     value = float(result.fun)
     status = _scipy_status(method, int(getattr(result, "status", -1)), bool(result.success))
-    feasible = problem.constraints is None or bool(
-        problem.constraints.evaluate(point).feasible(problem.constraints.tolerance)[0]
+    feasible = bool(problem.bounds.contains(point, tolerance=1e-8)[0]) and (
+        problem.constraints is None
+        or bool(problem.constraints.evaluate(point).feasible(problem.constraints.tolerance)[0])
     )
     if not feasible:
         status = OptimizationStatus.INFEASIBLE
@@ -137,6 +183,7 @@ def scipy_minimize(
         initial_point=initial,
         initial_objective_value=initial_objective_value,
         history=tuple(history),
+        backend_result=result if retain_backend_result else None,
     )
 
 
@@ -146,6 +193,8 @@ def scipy_differential_evolution(
     *,
     seed: int | None = None,
     options: dict[str, Any] | None = None,
+    history_limit: int | None = None,
+    retain_backend_result: bool = True,
 ) -> OptimizationResult:
     """Run SciPy differential evolution through the unified result contract.
 
@@ -158,7 +207,12 @@ def scipy_differential_evolution(
     options : dict[str, Any] | None
         Keyword controls forwarded to
         :func:`scipy.optimize.differential_evolution`; an empty mapping is used
-        when omitted.
+        when omitted. SciPy maxiter limits generations; explicit polish may
+        add local evaluations after that budget.
+    retain_backend_result : bool
+        Retain the native OptimizeResult with backend-specific diagnostics.
+    history_limit : int | None
+        Optional nonnegative cap on retained generation callback records.
 
     Returns
     -------
@@ -169,16 +223,26 @@ def scipy_differential_evolution(
     """
 
     keyword_options = {} if options is None else dict(options)
+    _validate_history_limit(history_limit)
+    if not isinstance(retain_backend_result, bool):
+        raise TypeError("retain_backend_result must be a boolean.")
+    if problem.initial_design.shape[0] != 1:
+        raise ValueError("SciPy differential evolution requires one initial point.")
+    initial = problem.project(problem.initial_design[0])[0]
+    initial_objective_value = _single_objective(problem, initial)
     history: list[IterationRecord] = []
+    iterations = 0
 
-    def callback(intermediate_result: _IntermediateResult) -> bool:
+    def callback(xk: FloatArray, convergence: float = 0.0) -> bool:
         """Record the optimizer's current intermediate state.
 
         Parameters
         ----------
-        intermediate_result : _IntermediateResult
-            Current SciPy result exposing the best design in ``point`` and its
-            objective value in ``objective_value``.
+        xk : FloatArray
+            Best design under SciPy's legacy callback protocol, supported by
+            the minimum SciPy version.
+        convergence : float
+            SciPy population convergence measure; the adapter does not stop from it.
 
         Returns
         -------
@@ -186,16 +250,19 @@ def scipy_differential_evolution(
             Always ``False`` so SciPy continues the differential-evolution run.
 
         """
-        point = np.asarray(intermediate_result.x, dtype=np.float64)
-        value = float(intermediate_result.fun)
+        nonlocal iterations
+        iterations += 1
+        point = np.asarray(xk, dtype=np.float64)
+        value = _single_objective(problem, point)
         history.append(
-            IterationRecord(iteration=len(history) + 1, point=point.copy(), objective_value=value)
+            IterationRecord(iteration=iterations, point=point.copy(), objective_value=value)
         )
+        _limit_history(history, history_limit)
         return False
 
     scipy_constraints: tuple[NonlinearConstraint, ...] = ()
     if problem.constraints is not None:
-        initial_constraints = problem.constraints.evaluate(problem.initial_design[0])
+        initial_constraints = problem.constraints.evaluate(initial)
         entries: list[NonlinearConstraint] = []
         if initial_constraints.inequality.shape[1]:
             entries.append(
@@ -219,7 +286,7 @@ def scipy_differential_evolution(
     result = scipy_de(
         lambda point: _single_objective(problem, point),
         list(zip(problem.bounds.lower, problem.bounds.upper, strict=True)),
-        x0=problem.project(problem.initial_design[0])[0],
+        x0=initial,
         seed=seed,
         callback=callback,
         constraints=scipy_constraints,
@@ -227,7 +294,6 @@ def scipy_differential_evolution(
         **keyword_options,
     )
     point = np.asarray(result.x, dtype=np.float64)
-    initial_objective_value = _single_objective(problem, problem.initial_design[0])
     feasible = problem.constraints is None or bool(
         problem.constraints.evaluate(point).feasible(problem.constraints.tolerance)[0]
     )
@@ -247,17 +313,32 @@ def scipy_differential_evolution(
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
         counts=EvaluationCounts(),
-        initial_point=problem.initial_design[0].copy(),
+        initial_point=initial,
         initial_objective_value=initial_objective_value,
         history=tuple(history),
+        backend_result=result if retain_backend_result else None,
     )
+
+
+def _real_derivative(
+    callback: Callable[[FloatArray], FloatArray], point: FloatArray, *, name: str
+) -> FloatArray:
+    """Validate an analytic derivative before a backend can cast its raw output."""
+    values = _as_real_array(callback(point), name=name)
+    if not np.all(np.isfinite(values)):
+        raise ValueError(f"{name} must contain only finite values.")
+    return values
 
 
 def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
     """Return the sole scalar objective value and reject vector objectives."""
-    value = np.asarray(problem.objective(np.asarray(point).reshape(1, -1)), dtype=np.float64)
+    value = _as_real_array(
+        problem.objective(_as_real_array(point, name="point").reshape(1, -1)), name="objective"
+    )
     if value.size != 1:
         raise ValueError("SciPy adapters require a scalar objective.")
+    if not np.all(np.isfinite(value)):
+        raise ValueError("objective must return a finite scalar.")
     return float(value.reshape(-1)[0])
 
 
@@ -283,3 +364,17 @@ def _scipy_status(method: str, code: int, success: bool) -> OptimizationStatus:
         "l-bfgs-b": {1: OptimizationStatus.MAX_ITERATIONS, 2: OptimizationStatus.NUMERICAL_ERROR},
     }
     return known.get(method.casefold(), {}).get(code, OptimizationStatus.STOPPED)
+
+
+def _validate_history_limit(limit: int | None) -> None:
+    """Validate an optional retained-iteration cap independently of work budgets."""
+    from designopt.point.options import _validate_integer
+
+    if limit is not None:
+        _validate_integer(limit, "history_limit", 0)
+
+
+def _limit_history(history: list[IterationRecord], limit: int | None) -> None:
+    """Retain the latest capped iterations without resetting their actual IDs."""
+    if limit is not None and len(history) > limit:
+        del history[: len(history) - limit]

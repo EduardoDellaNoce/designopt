@@ -9,7 +9,9 @@ and decreases after the first iteration unless an update callback is supplied.
 The GP, acquisition functions, options, records, and outer loop live in this
 module. Dense linear algebra fits the GP; SciPy SLSQP is the default acquisition
 optimizer. Objective and constraint callbacks are evaluated directly, with
-feasibility considered when choosing the incumbent.
+feasibility considered when choosing the incumbent. Success and convergence
+require a feasible objective-threshold certificate; useful_completion separately
+identifies a finite feasible result at a threshold or completed search budget.
 
 BayesianIteration records trial starts, acquisition candidates and scores, and
 the newly evaluated data. Acquisition scores use the model before these
@@ -60,6 +62,9 @@ from designopt.point.problem import (
     FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
+    _as_real_array,
+    _as_real_scalar,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     EvaluationCounts,
@@ -67,6 +72,7 @@ from designopt.point.results import (
     OptimizationResult,
     OptimizationStatus,
     StopCallback,
+    _retain_history,
 )
 
 
@@ -78,6 +84,18 @@ class BayesianOptions(ImmutableArrayRecord):
     ----------
     max_iterations : int
         Maximum number of algorithm iterations.
+    allow_repeated_evaluations : bool
+        False deduplicates initial designs and excludes known acquisition
+        candidates. True enables explicit noisy repeated evaluations.
+    history_stride : int
+        Retain first, latest, and each stride-th acquisition iteration.
+    history_limit : int | None
+        Optional nonnegative cap on retained acquisition records; zero stores no
+        acquisition history while iteration counts and callbacks remain complete.
+    retain_surrogates : bool
+        Retain a refitted surrogate per recorded acquisition iteration.
+    retain_trial_points : bool
+        Retain trial and optimized candidate designs for acquisition plots.
     initial_evaluations : int
         Number of design points sampled to initialize the Gaussian-process
         surrogate before the acquisition loop begins.
@@ -124,6 +142,11 @@ class BayesianOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    allow_repeated_evaluations: bool = False
+    history_stride: int = 1
+    history_limit: int | None = None
+    retain_surrogates: bool = True
+    retain_trial_points: bool = True
     max_iterations: int = 30
     initial_evaluations: int = 10
     trial_batch_size: int = 100
@@ -143,6 +166,13 @@ class BayesianOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
+        _validate_integer(self.history_stride, "history_stride", 1)
+        if self.history_limit is not None:
+            _validate_integer(self.history_limit, "history_limit", 0)
+        for name in ("allow_repeated_evaluations", "retain_surrogates", "retain_trial_points"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.initial_evaluations, "initial_evaluations", 1)
         _validate_integer(self.trial_batch_size, "trial_batch_size", 1)
@@ -171,6 +201,11 @@ class BayesianOptions(ImmutableArrayRecord):
             raise ValueError("kernel_length_scale must be finite and positive.")
         if self.noise < 0.0 or not np.isfinite(self.noise):
             raise ValueError("noise must be finite and nonnegative.")
+        for name in ("length_scale_bounds", "noise_bounds"):
+            values = _as_real_array(getattr(self, name), name=name)
+            if values.ndim != 1 or values.size != 2:
+                raise ValueError(f"{name} must contain two bounds.")
+            object.__setattr__(self, name, tuple(float(value) for value in values))
         if (
             len(self.length_scale_bounds) != 2
             or not np.all(np.isfinite(self.length_scale_bounds))
@@ -230,6 +265,13 @@ class BayesianOptimizationResult(OptimizationResult):
 
     Attributes
     ----------
+    useful_completion : bool
+        Finite feasible incumbent from threshold, iteration-limit or no-new-design
+        completion. This can be true when success is false at a budget limit.
+    success : bool
+        Whether a feasible objective threshold was reached and certified.
+    converged : bool
+        Whether the same feasible objective-threshold certificate was reached.
     evaluated_points : FloatArray
         Accumulated evaluated designs, shape (n_evaluated, n_variables).
     evaluated_objectives : FloatArray
@@ -248,6 +290,12 @@ class BayesianOptimizationResult(OptimizationResult):
     evaluated_constraints: ConstraintValues
     surrogate: object
     initial_surrogate: object | None = None
+    useful_completion: bool = False
+
+    @property
+    def converged(self) -> bool:
+        """A successful feasible objective-threshold certificate was reached."""
+        return self.success and self.status is OptimizationStatus.OBJECTIVE_THRESHOLD
 
 
 BayesianSampler = Callable[[Bounds, int, Generator, str], FloatArray]
@@ -342,6 +390,8 @@ def bayesian_optimization(
         sampling_function,
     )
     points = np.vstack((problem.initial_design, sampled))
+    if not options.allow_repeated_evaluations:
+        points = np.unique(points, axis=0)
     objectives = _objective_values(problem, points)
     constraints = _constraint_values(problem, points)
     best_index, feasible_exists = _best_index(objectives, constraints, options.constraint_tolerance)
@@ -350,6 +400,7 @@ def bayesian_optimization(
     model = _train_model(points, objectives, options, model_trainer)
     initial_model = model
     history: list[BayesianIteration] = []
+    completed_iterations = 0
     status = OptimizationStatus.MAX_ITERATIONS
     acquisition: AcquisitionFunction = acquisition_function or (
         probability_of_improvement if use_probability_of_improvement else expected_improvement
@@ -363,7 +414,10 @@ def bayesian_optimization(
             exploration = (
                 exploration / 2.0
                 if exploration_update is None
-                else float(exploration_update(options.initial_exploration, exploration, iteration))
+                else _as_real_scalar(
+                    exploration_update(options.initial_exploration, exploration, iteration),
+                    name="exploration_update",
+                )
             )
             if exploration < 0.0 or not np.isfinite(exploration):
                 raise ValueError("exploration_update must return a finite nonnegative value.")
@@ -448,23 +502,41 @@ def bayesian_optimization(
                     result.x if result.x is not None else start, dtype=np.float64
                 )
             else:
-                candidate = np.asarray(
+                candidate = _as_real_array(
                     acquisition_optimizer(
                         acquisition_objective,
                         start.copy(),
                         problem.bounds,
                         tuple(scipy_constraints),
                     ),
-                    dtype=np.float64,
+                    name="acquisition_optimizer",
                 )
                 if candidate.shape != start.shape or not np.all(np.isfinite(candidate)):
                     raise ValueError("acquisition_optimizer must return one finite design vector.")
             candidate_points[index] = np.clip(candidate, problem.bounds.lower, problem.bounds.upper)
-            improvements[index] = float(
-                acquisition(candidate_points[index], model, best_objective_value, exploration)[0]
+            improvements[index] = _as_real_scalar(
+                acquisition(candidate_points[index], model, best_objective_value, exploration),
+                name="acquisition_function",
             )
-        selected = np.argsort(improvements)[-options.evaluate_from_batch :]
-        evaluate_points = np.unique(candidate_points[selected], axis=0)
+        if not np.all(np.isfinite(improvements)) or np.any(improvements < 0.0):
+            raise ValueError(
+                "acquisition_function must return finite nonnegative predicted improvement."
+            )
+        selected_points: list[FloatArray] = []
+        for candidate_index in np.argsort(-improvements, kind="stable"):
+            candidate = candidate_points[candidate_index]
+            if not options.allow_repeated_evaluations:
+                known = np.any(np.all(points == candidate, axis=1))
+                duplicate = any(np.array_equal(candidate, previous) for previous in selected_points)
+                if known or duplicate:
+                    continue
+            selected_points.append(candidate)
+            if len(selected_points) == options.evaluate_from_batch:
+                break
+        if not selected_points:
+            status = OptimizationStatus.NO_FEASIBLE_STEP
+            break
+        evaluate_points = np.asarray(selected_points)
         evaluate_objectives = _objective_values(problem, evaluate_points)
         evaluate_constraints = _constraint_values(problem, evaluate_points)
         points = np.vstack((points, evaluate_points))
@@ -478,21 +550,26 @@ def bayesian_optimization(
             objectives, constraints, options.constraint_tolerance
         )
         best_point, best_objective_value = points[best_index].copy(), float(objectives[best_index])
-        history.append(
-            BayesianIteration(
-                iteration=iteration,
-                point=best_point.copy(),
-                objective_value=best_objective_value,
-                exploration=exploration,
-                trial_points=trial_points,
-                candidate_points=candidate_points,
-                predicted_improvement=improvements,
-                evaluated_points=evaluate_points,
-                evaluated_objectives=evaluate_objectives,
-                surrogate=model,
-            )
+        current_record = BayesianIteration(
+            iteration=iteration,
+            point=best_point.copy(),
+            objective_value=best_objective_value,
+            exploration=exploration,
+            trial_points=trial_points
+            if options.retain_trial_points
+            else np.empty((0, problem.bounds.dimension)),
+            candidate_points=candidate_points
+            if options.retain_trial_points
+            else np.empty((0, problem.bounds.dimension)),
+            predicted_improvement=improvements,
+            evaluated_points=evaluate_points,
+            evaluated_objectives=evaluate_objectives,
+            surrogate=model if options.retain_surrogates else None,
         )
-        if options.stop_callback is not None and options.stop_callback(history[-1]):
+        completed_iterations = iteration
+        history.append(current_record)
+        _retain_history(history, options.history_stride, options.history_limit)
+        if options.stop_callback is not None and options.stop_callback(current_record):
             status = OptimizationStatus.STOPPED
             break
     if (
@@ -512,12 +589,15 @@ def bayesian_optimization(
         point=best_point,
         objective_value=best_objective_value,
         status=status,
-        success=(
-            status is OptimizationStatus.OBJECTIVE_THRESHOLD
-            or (
-                status is not OptimizationStatus.STOPPED
-                and problem.constraints is None
-                and np.isfinite(best_objective_value)
+        success=status is OptimizationStatus.OBJECTIVE_THRESHOLD,
+        useful_completion=(
+            feasible_exists
+            and np.isfinite(best_objective_value)
+            and status
+            in (
+                OptimizationStatus.OBJECTIVE_THRESHOLD,
+                OptimizationStatus.MAX_ITERATIONS,
+                OptimizationStatus.NO_FEASIBLE_STEP,
             )
         ),
         message=(
@@ -529,11 +609,15 @@ def bayesian_optimization(
                 else (
                     "No feasible point was found; returning the unconstrained sample minimum."
                     if status is OptimizationStatus.INFEASIBLE
-                    else "Maximum iterations reached."
+                    else (
+                        "Acquisition returned no unevaluated design."
+                        if status is OptimizationStatus.NO_FEASIBLE_STEP
+                        else "Maximum iterations reached."
+                    )
                 )
             )
         ),
-        n_iterations=len(history),
+        n_iterations=completed_iterations,
         counts=EvaluationCounts(),
         initial_point=initial_point,
         initial_objective_value=initial_objective_value,
@@ -587,8 +671,9 @@ class GaussianProcess(ImmutableArrayRecord):
     _mean: float = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        points = np.asarray(self.training_points, dtype=np.float64)
-        values = np.asarray(self.training_values, dtype=np.float64).reshape(-1)
+        _normalize_real_fields(self)
+        points = _as_real_array(self.training_points, name="training_points")
+        values = _as_real_array(self.training_values, name="training_values").reshape(-1)
         if points.ndim != 2 or points.shape[0] != values.size:
             raise ValueError("training_points and training_values are incompatible.")
         if points.size == 0 or not np.all(np.isfinite(points)) or not np.all(np.isfinite(values)):
@@ -626,7 +711,7 @@ class GaussianProcess(ImmutableArrayRecord):
 
         """
 
-        query = np.asarray(points, dtype=np.float64)
+        query = _as_real_array(points, name="points")
         if query.ndim == 1:
             query = query.reshape(1, -1)
         if (
@@ -707,15 +792,17 @@ class GaussianProcess(ImmutableArrayRecord):
         """
 
         initial = cls(
-            np.asarray(training_points, dtype=np.float64),
-            np.asarray(training_values, dtype=np.float64),
+            _as_real_array(training_points, name="training_points"),
+            _as_real_array(training_values, name="training_values"),
             length_scale,
             noise,
         )
         if not optimize_hyperparameters:
             return initial
-        _validate_hyperparameter_bounds(length_scale_bounds, "length_scale_bounds")
-        _validate_hyperparameter_bounds(noise_bounds, "noise_bounds")
+        length_scale_bounds = _validate_hyperparameter_bounds(
+            length_scale_bounds, "length_scale_bounds"
+        )
+        noise_bounds = _validate_hyperparameter_bounds(noise_bounds, "noise_bounds")
         if max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
         log_bounds = (
@@ -765,11 +852,18 @@ def _rbf_kernel(left: FloatArray, right: FloatArray, length_scale: float) -> Flo
     return np.asarray(np.exp(-0.5 * distance_squared / (length_scale**2)), dtype=np.float64)
 
 
-def _validate_hyperparameter_bounds(bounds: tuple[float, float], name: str) -> None:
+def _validate_hyperparameter_bounds(bounds: tuple[float, float], name: str) -> tuple[float, float]:
     """Validate positive ordered hyperparameter bounds."""
 
-    if len(bounds) != 2 or not 0.0 < bounds[0] <= bounds[1] or not np.all(np.isfinite(bounds)):
+    values = _as_real_array(bounds, name=name)
+    if (
+        values.ndim != 1
+        or values.size != 2
+        or not 0.0 < values[0] <= values[1]
+        or not np.all(np.isfinite(values))
+    ):
         raise ValueError(f"{name} must contain finite positive ordered values.")
+    return float(values[0]), float(values[1])
 
 
 def _log_marginal_likelihood(
@@ -841,6 +935,8 @@ def expected_improvement(
 
     """
 
+    current_best = _as_real_scalar(current_best, name="current_best")
+    exploration = _as_real_scalar(exploration, name="exploration")
     prediction = model.predict(points)
     improvement = current_best - prediction.mean - exploration
     standard_deviation = prediction.standard_deviation
@@ -881,6 +977,8 @@ def probability_of_improvement(
 
     """
 
+    current_best = _as_real_scalar(current_best, name="current_best")
+    exploration = _as_real_scalar(exploration, name="exploration")
     prediction = model.predict(points)
     improvement = current_best - prediction.mean - exploration
     result = (improvement > 0.0).astype(np.float64)
@@ -891,7 +989,7 @@ def probability_of_improvement(
 
 def _objective_values(problem: OptimizationProblem, points: FloatArray) -> FloatArray:
     """Evaluate objectives and normalize the result to sample-major form."""
-    values = np.asarray(problem.objective(points), dtype=np.float64).reshape(-1)
+    values = _as_real_array(problem.objective(points), name="objective").reshape(-1)
     if values.size != points.shape[0] or not np.all(np.isfinite(values)):
         raise ValueError("Bayesian objective must return one finite scalar per point.")
     return values
@@ -983,7 +1081,9 @@ def _bayesian_samples(
     samples = (
         generator.uniform(bounds.lower, bounds.upper, size=(count, bounds.dimension))
         if sampling_function is None
-        else np.asarray(sampling_function(bounds, count, generator, phase), dtype=np.float64)
+        else _as_real_array(
+            sampling_function(bounds, count, generator, phase), name="sampling_function"
+        )
     )
     if samples.shape != (count, bounds.dimension) or not np.all(np.isfinite(samples)):
         raise ValueError(
@@ -1016,4 +1116,6 @@ def _negative_custom_acquisition(
 ) -> float:
     """Adapt an injected positive acquisition to minimization convention."""
 
-    return -float(acquisition(point, model, current_best, exploration)[0])
+    return -_as_real_scalar(
+        acquisition(point, model, current_best, exploration), name="acquisition_function"
+    )

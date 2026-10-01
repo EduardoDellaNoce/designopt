@@ -51,7 +51,12 @@ from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designopt.point.methods._gradient import GradientFunction, _gradient, _single_initial_point
 from designopt.point.methods.modified_newton import HessianFunction
 from designopt.point.options import _validate_integer
-from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.problem import (
+    FloatArray,
+    OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
+)
 from designopt.point.results import (
     EvaluationCounts,
     GradientIteration,
@@ -103,6 +108,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.history_stride, "history_stride", 1)
         for name in ("gradient_step", "initial_radius", "maximum_radius", "minimum_radius"):
@@ -210,11 +216,11 @@ def trust_region(
             message = "Projected gradient is within tolerance."
             break
 
-        hessian = np.asarray(
+        hessian = _as_real_array(
             finite_difference_hessian(evaluator.scalar, current, bounds=problem.bounds)
             if hessian_function is None
             else hessian_function(evaluator.scalar, current.copy()),
-            dtype=np.float64,
+            name="hessian_function",
         )
         hessian_count += 1
         if (

@@ -52,7 +52,7 @@ from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designopt.point.methods._gradient import GradientFunction, _gradient, _single_initial_point
 from designopt.point.options import _validate_integer
-from designopt.point.problem import FloatArray, OptimizationProblem
+from designopt.point.problem import FloatArray, OptimizationProblem, _normalize_real_fields
 from designopt.point.results import (
     EvaluationCounts,
     GradientIteration,
@@ -109,6 +109,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         for name in ("memory_size", "max_line_search_iterations", "history_stride"):
             _validate_integer(getattr(self, name), name, 1)
         _validate_integer(self.max_iterations, "max_iterations", 0)

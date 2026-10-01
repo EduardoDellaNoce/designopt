@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from dataclasses import dataclass, fields
+from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 
@@ -15,6 +15,30 @@ from designopt.core.arrays import BoolArray as BoolArray
 from designopt.core.arrays import FloatArray as FloatArray
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.arrays import IntArray as IntArray
+from designopt.core.arrays import as_float_array as _core_as_real_array
+
+_as_real_array = _core_as_real_array
+
+
+def _as_real_scalar(value: object, *, name: str) -> float:
+    """Validate a real scalar before conversion, leaving sentinel policy to callers."""
+    array = _as_real_array(value, name=name)
+    if array.size != 1:
+        raise ValueError(f"{name} must contain one scalar value.")
+    return float(array.reshape(-1)[0])
+
+
+def _normalize_real_fields(record: object) -> None:
+    """Normalize declared float dataclass controls before their domain checks.
+
+    Array controls retain their owning validation. Scalar infinity and NaN
+    rules also remain with the caller; this helper only validates real input
+    and a single value, including NumPy and object-array scalar forms.
+    """
+    for field in fields(cast(Any, record)):
+        value = getattr(record, field.name) if field.init else None
+        if field.init and field.type in (float, "float", "float | None") and value is not None:
+            object.__setattr__(record, field.name, _as_real_scalar(value, name=field.name))
 
 
 @runtime_checkable
@@ -43,7 +67,7 @@ def _constraint_matrix(value: object | None, dimension: int, name: str) -> Float
 
     if value is None:
         return np.empty((0, dimension), dtype=np.float64)
-    matrix = np.asarray(value, dtype=np.float64)
+    matrix = _as_real_array(value, name=name)
     if matrix.size == 0:
         return np.empty((0, dimension), dtype=np.float64)
     if matrix.ndim == 1:
@@ -61,7 +85,7 @@ def _constraint_rhs(value: object | None, rows: int, name: str) -> FloatArray:
     if value is None:
         result = np.empty(0, dtype=np.float64)
     else:
-        result = np.asarray(value, dtype=np.float64).reshape(-1)
+        result = _as_real_array(value, name=name).reshape(-1)
     if result.size != rows:
         raise ValueError(f"{name} must contain one value per constraint row.")
     if not np.all(np.isfinite(result)):
@@ -88,7 +112,7 @@ def as_float_array(value: object, *, ndim: int | None = None, name: str = "value
 
     """
 
-    array = np.asarray(value, dtype=np.float64)
+    array = _as_real_array(value, name=name)
     if ndim is not None and array.ndim != ndim:
         raise ValueError(f"{name} must have {ndim} dimensions; got shape {array.shape}.")
     if not np.all(np.isfinite(array)):
@@ -115,7 +139,7 @@ def as_points(value: object, *, dimension: int | None = None, name: str = "point
 
     """
 
-    points = np.asarray(value, dtype=np.float64)
+    points = _as_real_array(value, name=name)
     if points.ndim == 1:
         points = points.reshape(1, -1)
     if points.ndim != 2:
@@ -143,8 +167,8 @@ class Bounds(ImmutableArrayRecord):
     upper: FloatArray
 
     def __post_init__(self) -> None:
-        lower = np.asarray(self.lower, dtype=np.float64).reshape(-1)
-        upper = np.asarray(self.upper, dtype=np.float64).reshape(-1)
+        lower = _as_real_array(self.lower, name="lower").reshape(-1)
+        upper = _as_real_array(self.upper, name="upper").reshape(-1)
         if lower.shape != upper.shape:
             raise ValueError("lower and upper bounds must have identical shapes.")
         if lower.size == 0:
@@ -221,6 +245,7 @@ class Bounds(ImmutableArrayRecord):
         """
 
         values = as_points(points, dimension=self.dimension)
+        tolerance = _as_real_scalar(tolerance, name="tolerance")
         return np.all(
             (values >= self.lower - tolerance) & (values <= self.upper + tolerance), axis=1
         )
@@ -301,8 +326,8 @@ class ConstraintValues(ImmutableArrayRecord):
         )
 
     def __post_init__(self) -> None:
-        inequality = np.asarray(self.inequality, dtype=np.float64)
-        equality = np.asarray(self.equality, dtype=np.float64)
+        inequality = _as_real_array(self.inequality, name="inequality")
+        equality = _as_real_array(self.equality, name="equality")
         if inequality.ndim == 1:
             inequality = inequality.reshape(-1, 1)
         if equality.ndim == 1:
@@ -347,6 +372,7 @@ class ConstraintValues(ImmutableArrayRecord):
 
         """
 
+        tolerance = _as_real_scalar(tolerance, name="tolerance")
         inequality_ok = np.all(self.inequality <= tolerance, axis=1)
         equality_ok = np.all(np.abs(self.equality) <= tolerance, axis=1)
         return inequality_ok & equality_ok
@@ -367,6 +393,7 @@ class ConstraintValues(ImmutableArrayRecord):
 
         """
 
+        tolerance = _as_real_scalar(tolerance, name="tolerance")
         inequality = np.sum(np.maximum(self.inequality - tolerance, 0.0), axis=1)
         equality = np.sum(np.maximum(np.abs(self.equality) - tolerance, 0.0), axis=1)
         return np.asarray(inequality + equality, dtype=np.float64)
@@ -404,6 +431,7 @@ class LinearConstraints(ImmutableArrayRecord):
             raise TypeError("dimension must be an integer.")
         if self.dimension < 1:
             raise ValueError("dimension must be a positive integer.")
+        _normalize_real_fields(self)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("constraint tolerance must be finite and nonnegative.")
         inequality = _constraint_matrix(self.inequality_matrix, self.dimension, "inequality_matrix")
@@ -470,10 +498,26 @@ class NonlinearConstraints:
     tolerance: float = 1e-6
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("constraint tolerance must be finite and nonnegative.")
         if self.combined is not None and (self.inequality is not None or self.equality is not None):
             raise ValueError("combined constraints cannot be mixed with separate callbacks.")
+
+    @property
+    def callback_count(self) -> int:
+        """Number of independent user callbacks invoked for each evaluated row.
+
+        Structured affine arithmetic adds no user-model evaluation. A combined
+        nonlinear callback counts once; separate inequality/equality callbacks
+        count independently.
+        """
+        if isinstance(self.combined, _CombinedConstraints):
+            nonlinear = self.combined.nonlinear
+            return 0 if nonlinear is None else nonlinear.callback_count
+        if self.combined is not None:
+            return 1
+        return int(self.inequality is not None) + int(self.equality is not None)
 
     def evaluate(self, points: object) -> ConstraintValues:
         """Evaluate constraints and normalize their sample-major layout.
@@ -518,7 +562,7 @@ def _normalize_constraint_output(
     value: FloatArray | float, *, sample_count: int, name: str
 ) -> FloatArray:
     """Normalize a constraint callback result to one row per input sample."""
-    array = np.asarray(value, dtype=np.float64)
+    array = _as_real_array(value, name=name)
     if array.size == 0:
         return np.empty((sample_count, 0), dtype=np.float64)
     if array.ndim == 0:
@@ -731,8 +775,8 @@ class OptimizationProblem(ImmutableArrayRecord):
 
         return cls(
             objective=objective,
-            initial_design=np.asarray(initial_design, dtype=np.float64),
-            bounds=Bounds(np.asarray(lower, dtype=np.float64), np.asarray(upper, dtype=np.float64)),
+            initial_design=_as_real_array(initial_design, name="initial_design"),
+            bounds=Bounds(_as_real_array(lower, name="lower"), _as_real_array(upper, name="upper")),
             constraints=constraints,
             linear_constraints=linear_constraints,
             integer_variables=(

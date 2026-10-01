@@ -43,6 +43,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods._population import (
     PopulationConvergence,
@@ -58,6 +59,7 @@ from designopt.point.problem import (
     FloatArray,
     IntArray,
     OptimizationProblem,
+    _normalize_real_fields,
 )
 from designopt.point.results import (
     OptimizationStatus,
@@ -84,6 +86,7 @@ class DifferentialEvolutionOptions(PopulationOptions):
     crossover_probability: float = 0.5
 
     def __post_init__(self) -> None:
+        _normalize_real_fields(self)
         PopulationOptions.__post_init__(self)
         if self.population_size < 3:
             raise ValueError("differential evolution requires at least three candidates.")
@@ -124,6 +127,7 @@ class DifferentialEvolutionIteration(PopulationIteration):
     accepted: BoolArray
 
 
+@account_evaluations
 def differential_evolution(
     problem: OptimizationProblem,
     *,
@@ -204,6 +208,7 @@ def differential_evolution(
         best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
         history.append(
             DifferentialEvolutionIteration(
+                starting_population=previous_population,
                 iteration=iteration,
                 point=best_point,
                 objective_value=best_objective_value,
@@ -216,7 +221,7 @@ def differential_evolution(
                 accepted=accepted,
             )
         )
-        _retain_history(history, options.history_stride)
+        _retain_history(history, options.history_stride, options.history_limit)
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             break

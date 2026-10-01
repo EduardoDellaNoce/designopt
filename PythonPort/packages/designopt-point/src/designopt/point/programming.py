@@ -24,7 +24,7 @@ from designopt.point.methods.active_set import (
 )
 from designopt.point.methods.linear_program import solve_linear_program
 from designopt.point.methods.simplex import SimplexOptions
-from designopt.point.problem import Bounds, FloatArray
+from designopt.point.problem import Bounds, FloatArray, _as_real_array, _as_real_scalar
 from designopt.point.program_models import LinearProgram, QuadraticProgram
 from designopt.point.results import (
     LinearProgrammingResult,
@@ -78,9 +78,10 @@ def optimization_linear_programming(
 
     """
 
-    initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
+    initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
     bounds = Bounds(
-        np.asarray(lower_bound, dtype=np.float64), np.asarray(upper_bound, dtype=np.float64)
+        _as_real_array(lower_bound, name="lower_bound"),
+        _as_real_array(upper_bound, name="upper_bound"),
     )
     if initial.size != bounds.dimension:
         raise ValueError("initial_design and bounds have incompatible dimensions.")
@@ -164,9 +165,10 @@ def optimization_quadratic_programming(
 
     """
 
-    initial = np.asarray(initial_design, dtype=np.float64).reshape(-1)
+    initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
     bounds = Bounds(
-        np.asarray(lower_bound, dtype=np.float64), np.asarray(upper_bound, dtype=np.float64)
+        _as_real_array(lower_bound, name="lower_bound"),
+        _as_real_array(upper_bound, name="upper_bound"),
     )
     if initial.size != bounds.dimension:
         raise ValueError("initial_design and bounds have incompatible dimensions.")
@@ -206,7 +208,7 @@ def _callback_matrix(
     function: Callable[..., object], points: FloatArray, options: Mapping[str, object]
 ) -> FloatArray:
     """Evaluate callbacks and stack their outputs as matrix columns."""
-    values = np.asarray(function(points, **dict(options)), dtype=np.float64)
+    values = _as_real_array(function(points, **dict(options)), name="objective_function")
     if values.ndim == 0:
         if points.shape[0] != 1:
             raise ValueError("callback returned one value for multiple samples.")
@@ -309,6 +311,7 @@ def _validate_callback_program(
     tolerance: float,
 ) -> None:
     """Compare coefficient-model and callback values at representative points."""
+    tolerance = _as_real_scalar(tolerance, name="validation_tolerance")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("validation_tolerance must be finite and nonnegative.")
     dimension = program.bounds.dimension
