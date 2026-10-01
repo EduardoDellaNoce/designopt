@@ -20,8 +20,6 @@ from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import root
 
-from designopt.core.numdiff import signal_derivative
-
 type FloatArray = NDArray[np.float64]
 type Curve = Callable[[FloatArray], FloatArray]
 
@@ -235,20 +233,20 @@ def bead_slide_time(
 ) -> FloatArray:
     """Estimate bead descent time along one or more height curves.
 
-    Each curve is sampled on an equally spaced horizontal grid. Its slope is
-    estimated by finite differences and the frictionless time derivative is
-    integrated with the trapezoidal rule under ``9.80 m/s²`` gravity.
+    Each curve is sampled on a horizontal grid concentrated at the launch
+    point. Time is integrated exactly along each straight polyline segment
+    under ``9.80 m/s²`` gravity, including the integrable launch singularity.
 
     Parameters
     ----------
     curves : sequence of callable
         Curve functions ``height = f(horizontal_position)``. Each callable
         must accept a one-dimensional grid and return one finite height per
-        grid point. Heights are absolute: ``distance_y`` is subtracted before
-        applying the equations of motion.
+        grid point. Heights are absolute: the curve must start at
+        ``distance_y``, finish at zero, and never rise above its start.
     system_parameters : array_like of shape (3,)
         ``[distance_x, distance_y, number_points]``. Distances must be positive
-        and ``number_points`` must be an integer of at least five. Use metres
+        and ``number_points`` must be an integer of at least two. Use metres
         for distances to obtain times in seconds.
 
     Returns
@@ -261,37 +259,36 @@ def bead_slide_time(
     ------
     ValueError
         If the configuration is invalid, a curve returns the wrong shape or
-        non-finite values, or a curve does not remain below its start after the
-        first point.
+        non-finite values, inconsistent endpoints, or rises above its start.
 
     Notes
     -----
-    The physical expression is singular at the zero-drop start point.
-    This value is replaced by a shape-preserving extrapolation from
-    downstream samples before integration.
+    A flat segment at the initial height has infinite travel time because
+    the bead starts at rest. Smooth-curve accuracy is controlled by polyline
+    refinement; every straight descent is exact at any supported grid size.
     """
 
     parameters = _vector(system_parameters, size=3, name="system_parameters")
     distance_x, distance_y, raw_count = parameters
     count = int(raw_count)
-    if distance_x <= 0.0 or distance_y <= 0.0 or raw_count != count or count < 5:
-        raise ValueError("parameters require positive distances and at least five points")
-    horizontal = np.linspace(0.0, distance_x, count)
+    if distance_x <= 0.0 or distance_y <= 0.0 or raw_count != count or count < 2:
+        raise ValueError("parameters require positive distances and at least two points")
+    horizontal = distance_x * np.linspace(0.0, 1.0, count) ** 2
     result = np.empty(len(curves), dtype=np.float64)
     for index, curve in enumerate(curves):
-        height = np.asarray(curve(horizontal), dtype=np.float64) - distance_y
+        height = np.asarray(curve(horizontal), dtype=np.float64)
         if height.shape != horizontal.shape or np.any(~np.isfinite(height)):
             raise ValueError("each curve must return one finite height per horizontal point")
-        if np.any(height[1:] >= 0.0):
-            raise ValueError("the curve must remain below its starting height after the start")
-        slope = signal_derivative(height, horizontal, derivative_order=1, n_point=5)
-        # The start point has zero potential-energy drop by construction.
-        # Compute the singular expression and replace its first
-        # value with a shape-preserving extrapolation from downstream points.
+        if (
+            abs(height[0] - distance_y) > 1e-8 * distance_y
+            or abs(height[-1]) > 1e-8 * distance_y
+            or np.any(height > distance_y + 1e-12 * distance_y)
+        ):
+            raise ValueError("curve endpoints must join distance_y to zero without rising")
+        speed = np.sqrt(2.0 * 9.80 * np.maximum(distance_y - height, 0.0))
+        segment_length = np.hypot(np.diff(horizontal), np.diff(height))
         with np.errstate(divide="ignore", invalid="ignore"):
-            derivative = np.sqrt((1.0 + slope**2) / (-2.0 * 9.80 * height))
-        derivative[0] = float(PchipInterpolator(horizontal[1:], derivative[1:])(0.0))
-        result[index] = np.trapezoid(derivative, horizontal)
+            result[index] = np.sum(2.0 * segment_length / (speed[:-1] + speed[1:]))
     return result
 
 

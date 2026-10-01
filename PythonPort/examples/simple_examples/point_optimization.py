@@ -167,7 +167,7 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
         weighted_paraboloid,
         np.array([0.5, 1.5, 2.5, 3.5])[:dimension],
         np.array([0.0, 1.0, 2.0, 3.0])[:dimension],
-        np.array([3.0, 4.0, 5.0, 6.0])[:dimension],
+        np.array([3.0, 3.0]) if dimension == 2 else np.array([3.0, 4.0, 5.0, 6.0]),
         name=family,
     )
 

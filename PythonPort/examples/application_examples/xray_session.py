@@ -83,9 +83,10 @@ def run(
     Parameters
     ----------
     optimize : bool, default=False
-        Run box SSO against the active quantities of interest (energy
-        remaining and deformation order stay disabled by the workbook;
-        maximum acceleration is active) before evaluating or exporting.
+        Run box SSO against the active quantities of interest before export.
+        Remaining energy and deformation order have upper bounds of zero;
+        their unavailable lower limits remove only those bounds. Maximum
+        acceleration is constrained to the interval ``[0, 320]``.
     save_directory : str | Path | None
         When given, writes a timestamped export folder below this directory.
     show : bool, default=False

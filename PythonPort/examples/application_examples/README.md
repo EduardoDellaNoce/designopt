@@ -51,13 +51,15 @@ result = run()  # Evaluate without writing files or opening a window.
 Pass `save_directory="my-results"` to save the export bundle, or `show=True`
 to open the interactive interface. See [Box X-Ray](../../docs/xray.md).
 Blank initial solution bounds select the central half of each design range.
-The workbook's NaN energy/order limits disable those requirements, so the
-shipped configuration demonstrates acceleration requirements.
+The unavailable energy/order lower limits remove only those bounds. Both
+requirements remain active with upper limits of zero; maximum acceleration
+is constrained to `[0, 320]`.
 
 ## Drone catalogue prerequisite
 
 The default catalogue directory is `data/quadrotor_catalogues` beside the example.
-It contains `motor_facets.csv`, `frame_facets.csv`, `esc_facets.csv`,
+These example inputs are not a runtime requirement of the Python distributions.
+The directory contains `motor_facets.csv`, `frame_facets.csv`, `esc_facets.csv`,
 `battery_facets.csv`, and `propeller_facets.csv`. Keep this directory when
 copying the Python scripts.
 

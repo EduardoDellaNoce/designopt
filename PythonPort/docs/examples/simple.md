@@ -1,0 +1,31 @@
+# Mathematical examples
+
+These source-checkout modules use abstract geometry and analytical functions
+to explain algorithms. After [installation](../releasing.md#installation-and-registry-status),
+run them from `PythonPort` or import their documented entry points to select
+a smaller workload.
+
+| Source module under `examples/simple_examples/` | Result to inspect |
+| --- | --- |
+| `solution_space_sphere.py` | Box bounds and an independent empirical validation fraction. |
+| `point_optimization.py` | Analytical objective solutions and retained solver phase results. |
+| `inspect_optimization_decisions.py` | Selected decisions from native optimization histories. |
+| `geometric_models.py` | Ellipse scores and distance-based requirement measures. |
+| `product_family_design.py` | Component-sharing assignments and a common design for feasible intervals. |
+| `data_to_model_to_solution_space.py` | Cross-validation errors and a region validated against the noise-free system. |
+
+```shell
+uv run python examples/simple_examples/solution_space_sphere.py
+uv run python examples/simple_examples/product_family_design.py
+```
+
+The validation fraction estimates sampled feasibility; it does not certify
+every design in the returned region. Benchmark modules
+`visualize_benchmark_functions.py`, `benchmarking_solution_compensation_spaces.py`,
+and `benchmarking_surrogate.py` expose plotting or sweep entry points. Select
+benchmarks, sample counts, and repetition budgets before a large study.
+Figures returned by plotting functions can be saved with `figure.savefig(path)`.
+Repeat scientific comparisons across seeds and report uncertainty.
+
+[Tutorials](tutorials.md) · [Physical applications](applications.md) ·
+[All examples](../examples.md)

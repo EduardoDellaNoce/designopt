@@ -15,7 +15,7 @@ def run() -> dict[str, float]:
     """Compare polynomial and Gaussian-process surrogate accuracy.
 
     Both models learn the same one-dimensional oscillatory quadratic from nine
-    training points and are evaluated on 31 interleaved validation points.
+    training points and are evaluated on eight held-out interval midpoints.
 
     Returns
     -------

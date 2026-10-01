@@ -173,6 +173,10 @@ def run(
     The purity is a Monte Carlo estimate, not a proof of robust feasibility.
     """
 
+    if isinstance(validation_samples, bool) or not isinstance(validation_samples, int):
+        raise TypeError("validation_samples must be a positive integer")
+    if validation_samples <= 0:
+        raise ValueError("validation_samples must be a positive integer")
     generator = np.random.default_rng(seed)
     designs, measures = training_data(rng=generator)
     cross_validation = cross_validate(

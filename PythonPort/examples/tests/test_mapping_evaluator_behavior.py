@@ -145,7 +145,7 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         assert_allclose(evaluation.physical_feasibility_deficit, [[-3.0], [-3.0]])
 
     def test_fast_forward_evaluator_marks_extrapolated_good_prediction_bad(self) -> None:
-        """Prediction-range checking flips otherwise-good extrapolated deficits."""
+        """Range validity rejects extrapolation while preserving raw predicted deficits."""
 
         model = LinearSurrogate().fit(
             np.array([[0.0], [1.0], [2.0]]),
@@ -156,7 +156,11 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
             performance_upper=4.0,
             treat_designs_outside_prediction_range_as_bad=True,
         ).evaluate(np.array([[1.0], [-1.0]]))
-        assert_allclose(evaluation.performance_deficit, [[-0.5], [1.5]])
+        assert_allclose(evaluation.metadata.raw_performance_deficit, [[-0.5], [-1.5]], atol=1e-12)
+        assert_array_equal(evaluation.metadata.performance_prediction_range_valid, [True, False])
+        assert_allclose(evaluation.performance_deficit[:, 0], [-0.5, -1.5], atol=1e-12)
+        self.assertTrue(np.isneginf(evaluation.performance_deficit[0, 1]))
+        self.assertGreater(evaluation.performance_deficit[1, 1], 0.0)
 
     def test_fixed_mapping_transforms_all_related_design_data(self) -> None:
         """Boolean-mask construction also transforms bounds, starts, and components."""

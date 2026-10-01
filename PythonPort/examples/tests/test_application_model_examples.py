@@ -53,7 +53,7 @@ class AnalyticalApplicationTests(unittest.TestCase):
             [solution.absolute_height], np.array([10.0, 5.0, 1001.0])
         )
         self.assertEqual(numerical.shape, (1,))
-        self.assertAlmostEqual(float(numerical[0]), 1.72652473, places=7)
+        self.assertAlmostEqual(float(numerical[0]), solution.travel_time, delta=2e-4)
 
 
 class QuadrotorApplicationTests(unittest.TestCase):

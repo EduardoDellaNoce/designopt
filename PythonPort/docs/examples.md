@@ -6,14 +6,16 @@ physical systems, with a separate tutorial path for learning the API.
 
 | Collection | What it is for | First example |
 | --- | --- | --- |
-| [Tutorials](../examples/tutorials/README.md) | Guided lessons: mappings, solution spaces, surrogates, multifidelity, compensation, point optimization, batch analysis, requirement spaces, and component spaces. | Tutorial 01: predict outputs from design choices. |
-| [Simple examples](../examples/simple_examples/README.md) | Abstract problems: spheres, ellipses, analytical minima, synthetic data, component-sharing intervals, and benchmark studies. | Find a box of acceptable points inside a sphere. |
-| [Application examples](../examples/application_examples/README.md) | Physical problems: trusses, bead descent, car crashes, and drones. | Compute displacement and stress in a loaded truss. |
+| [Tutorials](examples/tutorials.md) | Guided lessons: mappings, solution spaces, surrogates, multifidelity, compensation, point optimization, batch analysis, requirement spaces, and component spaces. | Tutorial 01: predict outputs from design choices. |
+| [Simple examples](examples/simple.md) | Abstract problems: spheres, ellipses, analytical minima, synthetic data, component-sharing intervals, and benchmark studies. | Find a box of acceptable points inside a sphere. |
+| [Application examples](examples/applications.md) | Physical problems: trusses, bead descent, car crashes, and drones. | Compute displacement and stress in a loaded truss. |
 
 Start with tutorials 01–02 if you are new to the toolbox. The distinction
 between simple and application examples is the problem's physical meaning,
-not its difficulty. See the [example navigation guide](../examples/README.md)
-for setup, expected output, imports, and a suggested reading path.
+not its difficulty. These collection guides are part of the built documentation.
+Runnable modules live under `examples/` in the full Python source checkout;
+they are development assets rather than installed package modules. Follow
+[installation](releasing.md#installation-and-registry-status) before running them.
 
 From `PythonPort`, after installing the workspace environment:
 

@@ -183,11 +183,17 @@ class PlottingTests(unittest.TestCase):
                 figure,
                 Path(folder) / "print",
                 print_format=("png", "pdf"),
-                page_layout="bestfit",
                 resolution=72,
             )
             self.assertEqual({path.suffix for path in created}, {".png", ".pdf"})
             self.assertTrue(all(path.is_file() for path in created))
+            with self.assertRaisesRegex(ValueError, "page_layout"):
+                save_print_figure(
+                    figure,
+                    Path(folder) / "unsupported-page",
+                    print_format=("pdf",),
+                    page_layout="bestfit",
+                )
             with self.assertRaisesRegex(ValueError, "require PDF"):
                 save_print_figure(
                     figure,
