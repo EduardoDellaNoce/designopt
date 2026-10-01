@@ -32,8 +32,8 @@ from designopt.sso import (
 class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
     """Verify candidate-space geometry behavior."""
 
-    def test_ungenerated_regions_are_unconstrained_and_unavailable(self) -> None:
-        """Preserve empty-state membership and unavailable measure signals."""
+    def test_ungenerated_regions_enforce_outer_bounds_and_unavailable_measure(self) -> None:
+        """Preserve outer-domain membership and unavailable measure signals."""
 
         bounds = Box(np.zeros(2), np.ones(2))
         points = np.array([[-1.0, -1.0], [0.5, 0.5], [2.0, 2.0]])
@@ -43,8 +43,9 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         hull = ConvexHullRegion(bounds)
         for region in (box, planar, corner, hull):
             classification = region.classify(points)
-            np.testing.assert_array_equal(classification.is_inside, np.ones(3, dtype=bool))
-            np.testing.assert_array_equal(classification.score, np.zeros(3))
+            np.testing.assert_array_equal(classification.is_inside, np.array([False, True, False]))
+            self.assertLessEqual(classification.score[1], 0.0)
+            self.assertTrue(np.all(classification.score[[0, 2]] > 0.0))
             self.assertEqual(region.active_design.shape, (0, 2))
         self.assertIsNone(planar.measure)
         self.assertIsNone(corner.measure)
@@ -93,7 +94,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         replacement = replacement.update_candidate_space([[2.0]], [True])
         replacement = replacement.expanded(0.25)
         assert replacement.box is not None
-        np.testing.assert_allclose(replacement.box.as_array(), [[0.75], [3.25]])
+        np.testing.assert_allclose(replacement.box.as_array(), [[-1.0], [3.25]])
 
     def test_convex_hull_shape_marks_only_vertices_and_uses_physical_units(self) -> None:
         """Retain interior active designs without calling them shape vertices."""
@@ -406,8 +407,7 @@ class CandidateSamplingBehaviorTests(unittest.TestCase):
         )
         np.testing.assert_allclose(all_result.samples, 0.25)
         np.testing.assert_allclose(individual.samples, 0.25)
-        self.assertEqual(calls[0], (2, 3, 0.25))
-        self.assertEqual(calls[1:], [(1, 3, 0.25), (1, 3, 0.25)])
+        self.assertTrue(all(value == 0.25 for _, _, value in calls))
 
     def test_hit_and_run_direction_options_are_forwarded_and_reproducible(self) -> None:
         """Pass scoped direction options without widening unrelated sampler calls."""

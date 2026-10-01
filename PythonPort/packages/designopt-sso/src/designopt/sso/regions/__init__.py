@@ -20,6 +20,7 @@ from .analytical import AnalyticalRegion
 from .base import (
     MEASURE_ESTIMATION_SEED,
     CandidateRegion,
+    MeasureEstimate,
     RegionClassification,
     RegionDefinition,
     SamplingMethod,
@@ -54,6 +55,7 @@ __all__ = [
     "ConvexHullRegion",
     "CornerCut",
     "CornerRemovalRegion",
+    "MeasureEstimate",
     "PlanarCut",
     "PlanarRegion",
     "RegionClassification",

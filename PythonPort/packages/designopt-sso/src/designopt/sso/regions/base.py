@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol, Self, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
 import numpy as np
 
@@ -22,6 +22,10 @@ from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.geometry import bounding_boxes
 
 from ..models import BoolArray, Box, FloatArray
+
+if TYPE_CHECKING:
+    from .corner import CornerRemovalRegion
+    from .planar import PlanarRegion
 
 MEASURE_ESTIMATION_SEED = 0
 """Seed of the local generator used by Monte Carlo region-measure estimates.
@@ -34,10 +38,37 @@ leaves any caller-supplied generator untouched.
 
 def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
     """Coerce finite sample-major points with a required column count."""
+    if np.iscomplexobj(np.asarray(value)):
+        raise ValueError(f"{name} must contain real points")
     points = np.asarray(value, dtype=float)
     if points.ndim != 2 or points.shape[1] != dimension or np.any(~np.isfinite(points)):
         raise ValueError(f"{name} must be finite with shape (n_samples, {dimension})")
     return points
+
+
+def _trim_inputs(
+    samples: object, mask: object, order: object, dimension: int | None, mask_name: str
+) -> tuple[FloatArray, BoolArray, np.ndarray]:
+    """Validate observable sample, binary-label and zero-based-index contracts."""
+    points = np.asarray(samples)
+    raw_mask, raw_order = np.asarray(mask), np.asarray(order)
+    if (
+        np.iscomplexobj(points)
+        or points.ndim != 2
+        or (dimension is not None and points.shape[1] != dimension)
+    ):
+        raise ValueError("samples must be a finite real matrix with the layout dimension")
+    points = np.asarray(points, dtype=float)
+    if np.any(~np.isfinite(points)):
+        raise ValueError("samples must be finite")
+    if raw_mask.shape != (points.shape[0],) or not np.all(np.isin(raw_mask, [False, True])):
+        raise ValueError(f"{mask_name} must contain one binary entry per sample")
+    if raw_order.ndim not in (1, 2) or (raw_order.size and raw_order.dtype.kind not in "iu"):
+        raise ValueError("order must contain zero-based integer sample indices")
+    removal = np.asarray(raw_order, dtype=int)
+    if np.any((removal < 0) | (removal >= points.shape[0])):
+        raise ValueError("order must contain valid nonnegative sample indices")
+    return points, np.asarray(raw_mask, dtype=bool), removal
 
 
 def _positive_integer(value: object, name: str) -> int:
@@ -87,8 +118,10 @@ def _validate_design_bounds(bounds: Box) -> None:
 
 
 def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, Box]:
-    """Return strict and relaxed definition boxes clipped to design bounds."""
+    """Return clipped evidence boxes, or domain proposals without inside evidence."""
 
+    if not np.any(definition.is_inside):
+        return bounds, bounds
     strict, relaxed = bounding_boxes(definition.samples, definition.is_inside)
     return (
         Box(np.maximum(strict.lower, bounds.lower), np.minimum(strict.upper, bounds.upper)),
@@ -172,6 +205,71 @@ class RegionClassification(ImmutableArrayRecord):
 
     is_inside: BoolArray
     score: FloatArray
+
+
+@dataclass(frozen=True, slots=True)
+class MeasureEstimate:
+    """Bounded Monte Carlo measure and reproducible estimation provenance.
+
+    ``standard_error`` is the binomial plug-in sampling error scaled by the
+    proposal volume, not a certificate. ``evaluations`` is zero on a cache hit;
+    ``sample_count`` describes the estimate actually returned.
+    """
+
+    value: float | None
+    sample_count: int
+    evaluations: int
+    seed: int
+    cache_hit: bool
+    standard_error: float | None
+
+
+def _estimate_measure(
+    region: PlanarRegion | CornerRemovalRegion,
+    number_samples: int | None,
+    seed: int,
+    maximum_evaluations: int | None,
+    refresh: bool,
+) -> MeasureEstimate:
+    """Estimate one immutable region without changing caller RNG state."""
+    seed = _integer(seed, "seed")
+    count = (
+        _positive_integer(number_samples, "number_samples")
+        if number_samples is not None
+        else (
+            region.measure_samples
+            or region.measure_estimation_factor
+            * max(1, region.definition.samples.shape[0] if region.definition else 1)
+        )
+    )
+    if maximum_evaluations is not None and (
+        isinstance(maximum_evaluations, bool)
+        or not isinstance(maximum_evaluations, int)
+        or maximum_evaluations < 0
+    ):
+        raise ValueError("maximum_evaluations must be a nonnegative integer or None")
+    cache = region._estimate_cache
+    key = (count, seed)
+    if not refresh and key in cache:
+        prior = cache[key]
+        return MeasureEstimate(prior.value, count, 0, seed, True, prior.standard_error)
+    if region.definition is None:
+        return MeasureEstimate(None, 0, 0, seed, False, None)
+    if maximum_evaluations is not None and count > maximum_evaluations:
+        raise ValueError("measure estimate exceeds maximum_evaluations")
+    box = region.sampling_box
+    points = np.random.default_rng(seed).uniform(box.lower, box.upper, (count, box.dimension))
+    fraction = float(np.mean(region.classify(points).is_inside))
+    result = MeasureEstimate(
+        box.measure * fraction,
+        count,
+        count,
+        seed,
+        False,
+        box.measure * float(np.sqrt(fraction * (1 - fraction) / count)),
+    )
+    cache[key] = result
+    return result
 
 
 class SamplingMethod(Protocol):
@@ -296,6 +394,8 @@ class RegionDefinition(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
+        if np.iscomplexobj(self.samples):
+            raise ValueError("definition samples must be real")
         samples = np.asarray(self.samples, dtype=float)
         if not np.all(np.isfinite(samples)):
             raise ValueError("definition samples must be finite")

@@ -83,7 +83,11 @@ class BoundingBoxRegion:
                 self.box.lower * (1 - slack) + self.bounds.lower * slack,
                 self.box.upper * (1 - slack) + self.bounds.upper * slack,
             )
-        strict, relaxed = _definition_boxes(self.definition, self.bounds)
+        _, relaxed = _definition_boxes(self.definition, self.bounds)
+        strict = self.box
+        relaxed = Box(
+            np.minimum(relaxed.lower, strict.lower), np.maximum(relaxed.upper, strict.upper)
+        )
         slack = self.sampling_box_slack
         return Box(
             strict.lower * (1 - slack) + relaxed.lower * slack,
@@ -226,7 +230,7 @@ class BoundingBoxRegion:
         is_inside: object | None = None,
         trimming_information: object | None = None,
     ) -> BoundingBoxRegion:
-        """Replace the definition, following the base-region lifecycle.
+        """Incrementally fit prior and newly supplied evidence.
 
         Parameters
         ----------
@@ -245,7 +249,16 @@ class BoundingBoxRegion:
         """
 
         del trimming_information
-        return self.generated(samples, is_inside)
+        points = _points(samples, self.bounds.dimension)
+        labels = (
+            np.ones(points.shape[0], dtype=bool)
+            if is_inside is None
+            else np.asarray(is_inside, dtype=bool)
+        )
+        if self.definition is not None:
+            points = np.vstack((self.definition.samples, points))
+            labels = np.r_[self.definition.is_inside, labels]
+        return self.generated(points, labels)
 
     def classify(self, samples: object) -> RegionClassification:
         """Classify points against the fitted box, inclusively.
@@ -262,10 +275,7 @@ class BoundingBoxRegion:
         """
         points = _points(samples, self.bounds.dimension)
         if self.box is None:
-            return RegionClassification(
-                np.ones(points.shape[0], dtype=bool),
-                np.zeros(points.shape[0], dtype=float),
-            )
+            return RegionClassification(*self.bounds.classify(points))
         inside, score = self.box.classify(points)
         return RegionClassification(inside, score)
 

@@ -14,13 +14,16 @@ import numpy as np
 
 from designopt.core import deficit_to_label_score
 from designopt.core.arrays import ImmutableArrayRecord, as_vector
+from designopt.core.geometry import grow_box
 
 from ..models import BoolArray, Box, FloatArray
 from .base import (
     MEASURE_ESTIMATION_SEED,
+    MeasureEstimate,
     RegionClassification,
     RegionDefinition,
     _definition_boxes,
+    _estimate_measure,
     _points,
     _positive_integer,
     _shape_definition,
@@ -209,7 +212,7 @@ class CornerRemovalRegion:
     definition : RegionDefinition | None
         Retained region evidence; ``None`` means not yet generated.
     measure_samples : int | None
-        Monte Carlo sample count for measure estimation; ``None`` disables estimation.
+        Monte Carlo row count; ``None`` uses the configured factor times evidence rows.
     sampling_bounds : Box | None
         Axis-aligned lower and upper limits in design-variable order.
     detach_tolerance : float
@@ -278,6 +281,9 @@ class CornerRemovalRegion:
     redundancy_check_count: int = 0
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
+    _estimate_cache: dict[tuple[int, int], MeasureEstimate] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -382,22 +388,25 @@ class CornerRemovalRegion:
             return self._measure_cache
         if self.definition is None:
             return None
-        rng = np.random.default_rng(MEASURE_ESTIMATION_SEED)
-        definition_count = self.definition.samples.shape[0]
-        number_samples = (
-            self.measure_estimation_factor * definition_count
-            if self.measure_samples is None
-            else self.measure_samples
-        )
-        sampling_box = self.sampling_box
-        points = rng.uniform(
-            sampling_box.lower,
-            sampling_box.upper,
-            (number_samples, self.bounds.dimension),
-        )
-        value = float(sampling_box.measure * np.mean(self.classify(points).is_inside))
-        object.__setattr__(self, "_measure_cache", value)
-        return value
+        result = self.estimate_measure()
+        object.__setattr__(self, "_measure_cache", result.value)
+        return result.value
+
+    def estimate_measure(
+        self,
+        number_samples: int | None = None,
+        *,
+        seed: int = MEASURE_ESTIMATION_SEED,
+        maximum_evaluations: int | None = 100_000,
+        refresh: bool = False,
+    ) -> MeasureEstimate:
+        """Return a bounded estimate with count, cache and sampling uncertainty.
+
+        Each immutable geometry owns its cache. Changing the requested sample
+        count or seed refines independently without changing the scalar
+        ``measure`` property's configured estimate. No caller RNG is consumed.
+        """
+        return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 
     def classify(
         self,
@@ -422,15 +431,8 @@ class CornerRemovalRegion:
         points = _points(samples, self.bounds.dimension)
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
         if self.definition is None and not self.cuts:
-            return RegionClassification(
-                np.ones(points.shape[0], dtype=bool),
-                np.zeros(points.shape[0], dtype=float),
-            )
-        definition_box = (
-            self.bounds
-            if self.definition is None
-            else _definition_boxes(self.definition, self.bounds)[0]
-        )
+            return RegionClassification(*self.sampling_box.classify(points))
+        definition_box = self.sampling_box
         if not self.cuts:
             inside, score = (definition_box if include_bounding_box else self.bounds).classify(
                 points
@@ -474,7 +476,7 @@ class CornerRemovalRegion:
         samples: object,
         trimming_information: Sequence[CornerCut] | None = None,
     ) -> CornerRemovalRegion:
-        """Append corner cuts/evidence and return a pruned immutable region.
+        """Replace corner cuts and definition evidence in a new immutable region.
 
         Parameters
         ----------
@@ -593,7 +595,7 @@ class CornerRemovalRegion:
             else definition.samples
         )
         if self.definition is None:
-            return self.generated(new_points, cuts)
+            return replace(self.generated(new_points, combined), sampling_bounds=self.sampling_box)
         evidence = np.vstack(
             (
                 self.definition.samples,
@@ -622,7 +624,7 @@ class CornerRemovalRegion:
             self,
             cuts=combined,
             definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
-            sampling_bounds=None,
+            sampling_bounds=self.sampling_box,
             redundancy_check_count=check_count,
         )
         labels = provisional.classify(evidence, include_bounding_box=False).is_inside
@@ -657,8 +659,12 @@ class CornerRemovalRegion:
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
-        if self.definition is None or growth_rate == 0:
+        if growth_rate == 0:
             return self
+        grown_envelope = grow_box(self.sampling_box, self.bounds, growth_rate)
+        if self.definition is None:
+            # Numeric box and point seeds have a real, expandable envelope.
+            return replace(self, sampling_bounds=grown_envelope)
         scale = (
             np.where(self.bounds.lengths > np.finfo(float).eps, self.bounds.lengths, 1.0)
             if self.normalize_growth_direction
@@ -759,7 +765,7 @@ class CornerRemovalRegion:
             self,
             cuts=anchors,
             definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
-            sampling_bounds=None,
+            sampling_bounds=grown_envelope,
         )
         labels = provisional.classify(evidence, include_bounding_box=False).is_inside
         shape = _shape_definition(

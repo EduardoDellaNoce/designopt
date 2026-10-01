@@ -16,14 +16,17 @@ from scipy.spatial import ConvexHull
 
 from designopt.core import deficit_to_label_score
 from designopt.core.arrays import ImmutableArrayRecord, as_vector
+from designopt.core.geometry import grow_box
 
 from ..models import BoolArray, Box, FloatArray, IntArray
 from .base import (
     MEASURE_ESTIMATION_SEED,
+    MeasureEstimate,
     RegionClassification,
     RegionDefinition,
     _binary_logical,
     _definition_boxes,
+    _estimate_measure,
     _integer,
     _points,
     _positive_integer,
@@ -239,7 +242,7 @@ class PlanarRegion:
     tolerance : float | None
         Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
     measure_samples : int | None
-        Monte Carlo sample count for measure estimation; ``None`` disables estimation.
+        Monte Carlo row count; ``None`` uses the configured factor times evidence rows.
     sampling_bounds : Box | None
         Axis-aligned lower and upper limits in design-variable order.
     normalize_growth_direction : bool
@@ -302,6 +305,10 @@ class PlanarRegion:
     redundancy_check_count: int = 0
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
+    _estimate_cache: dict[tuple[int, int], MeasureEstimate] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -369,11 +376,31 @@ class PlanarRegion:
         Box
             Explicit proposal limits, or bounds inferred from retained evidence.
         """
-        if self.sampling_bounds is not None:
-            return self.sampling_bounds
-        if self.definition is None:
-            return self.bounds
-        return _definition_boxes(self.definition, self.bounds)[0]
+        if self._sampling_cache is not None:
+            return self._sampling_cache
+        envelope = (
+            self.sampling_bounds
+            if self.sampling_bounds is not None
+            else self.bounds
+            if self.definition is None
+            else _definition_boxes(self.definition, self.bounds)[0]
+        )
+        if not self.cuts:
+            return envelope
+        matrix = -np.vstack([cut.direction for cut in self.cuts])
+        thresholds = -np.asarray([cut.threshold for cut in self.cuts])
+        lower, upper = envelope.lower.copy(), envelope.upper.copy()
+        for axis in range(self.bounds.dimension):
+            objective = np.eye(self.bounds.dimension)[axis]
+            limits = list(zip(envelope.lower, envelope.upper, strict=True))
+            low = linprog(objective, A_ub=matrix, b_ub=thresholds, bounds=limits, method="highs")
+            high = linprog(-objective, A_ub=matrix, b_ub=thresholds, bounds=limits, method="highs")
+            if not low.success or not high.success:
+                return envelope
+            lower[axis], upper[axis] = max(lower[axis], low.fun), min(upper[axis], -high.fun)
+        value = Box(lower, upper)
+        object.__setattr__(self, "_sampling_cache", value)
+        return value
 
     @property
     def active_design(self) -> FloatArray:
@@ -406,22 +433,25 @@ class PlanarRegion:
             return self._measure_cache
         if self.definition is None:
             return None
-        rng = np.random.default_rng(MEASURE_ESTIMATION_SEED)
-        definition_count = self.definition.samples.shape[0]
-        number_samples = (
-            self.measure_estimation_factor * definition_count
-            if self.measure_samples is None
-            else self.measure_samples
-        )
-        sampling_box = self.sampling_box
-        points = rng.uniform(
-            sampling_box.lower,
-            sampling_box.upper,
-            (number_samples, self.bounds.dimension),
-        )
-        value = float(sampling_box.measure * np.mean(self.classify(points).is_inside))
-        object.__setattr__(self, "_measure_cache", value)
-        return value
+        result = self.estimate_measure()
+        object.__setattr__(self, "_measure_cache", result.value)
+        return result.value
+
+    def estimate_measure(
+        self,
+        number_samples: int | None = None,
+        *,
+        seed: int = MEASURE_ESTIMATION_SEED,
+        maximum_evaluations: int | None = 100_000,
+        refresh: bool = False,
+    ) -> MeasureEstimate:
+        """Return a bounded estimate with count, cache and sampling uncertainty.
+
+        Each immutable geometry owns its cache. Changing the requested sample
+        count or seed refines independently without changing the scalar
+        ``measure`` property's configured estimate. No caller RNG is consumed.
+        """
+        return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 
     def classify(
         self,
@@ -454,10 +484,8 @@ class PlanarRegion:
         points = _points(samples, self.bounds.dimension)
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
         if self.definition is None and not self.cuts:
-            return RegionClassification(
-                np.ones(points.shape[0], dtype=bool),
-                np.zeros(points.shape[0], dtype=float),
-            )
+            return RegionClassification(*self.sampling_box.classify(points))
+        tolerance: float | FloatArray
         if distance_to_plane_tolerance is not None:
             tolerance = float(distance_to_plane_tolerance)
             if not np.isfinite(tolerance) or tolerance < 0:
@@ -465,37 +493,26 @@ class PlanarRegion:
         elif self.tolerance is not None:
             tolerance = self.tolerance
         else:
-            plane_terms = (
-                np.vstack([cut.direction for cut in self.cuts])
+            # The cut's declared normalization fixes the arithmetic scale.
+            tolerance = (
+                np.asarray(
+                    [
+                        10 * np.finfo(float).eps * float(np.sum(np.abs(cut.direction)))
+                        for cut in self.cuts
+                    ]
+                )
                 if self.cuts
-                else np.empty((0, self.bounds.dimension))
+                else np.empty(0)
             )
-            anchor_projection = np.asarray([cut.threshold for cut in self.cuts])
-            design_projection = (
-                points @ plane_terms.T if self.cuts else np.empty((points.shape[0], 0))
-            )
-            scale_values = np.concatenate(
-                (np.abs(anchor_projection), np.abs(design_projection).reshape(-1))
-            )
-            projection_scale = float(np.max(scale_values)) if scale_values.size else 0.0
-            tolerance = 10 * float(np.spacing(projection_scale)) if projection_scale else 0.0
-        definition_box = (
-            self.bounds
-            if self.definition is None
-            else _definition_boxes(self.definition, self.bounds)[0]
-        )
+        definition_box = self.sampling_box
         if not self.cuts:
             inside, score = (definition_box if include_bounding_box else self.bounds).classify(
                 points
             )
             return RegionClassification(inside, score)
-        distances = np.column_stack(
-            [
-                (cut.anchor @ (cut.inward_normal / cut.normalization))
-                - points @ (cut.inward_normal / cut.normalization)
-                - tolerance
-                for cut in self.cuts
-            ]
+        distances = (
+            np.column_stack([(cut.anchor - points) @ cut.direction for cut in self.cuts])
+            - tolerance
         )
         if self.compute_variant_score:
             inside, score = deficit_to_label_score(distances)
@@ -513,10 +530,10 @@ class PlanarRegion:
         samples: object,
         trimming_information: Sequence[PlanarCut] | None = None,
     ) -> PlanarRegion:
-        """Append cuts/evidence and return a pruned immutable region.
+        """Replace cuts and definition evidence in a new immutable region.
 
-        New evidence is combined with prior definition samples and cut anchors.
-        ``redundancy_check_count`` tracks cadence for detailed checks.
+        Prior cuts and evidence are discarded. Cut anchors contribute shape
+        evidence to the new definition; redundancy-check cadence restarts.
 
         Parameters
         ----------
@@ -634,7 +651,7 @@ class PlanarRegion:
             else definition.samples
         )
         if self.definition is None:
-            return self.generated(new_points, cuts)
+            return replace(self.generated(new_points, combined), sampling_bounds=self.sampling_box)
         evidence = np.vstack(
             (
                 self.definition.samples,
@@ -671,7 +688,7 @@ class PlanarRegion:
             self,
             cuts=combined,
             definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
-            sampling_bounds=None,
+            sampling_bounds=self.sampling_box,
             redundancy_check_count=check_count,
         )
         labels = provisional.classify(evidence, include_bounding_box=False).is_inside
@@ -693,8 +710,12 @@ class PlanarRegion:
         """
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
-        if self.definition is None or growth_rate == 0:
+        if growth_rate == 0:
             return self
+        grown_envelope = grow_box(self.sampling_box, self.bounds, growth_rate)
+        if self.definition is None:
+            # Numeric box and point seeds have a real, expandable envelope.
+            return replace(self, sampling_bounds=grown_envelope)
         active = self.active_design
         center = (
             np.mean(active, axis=0)
@@ -784,7 +805,7 @@ class PlanarRegion:
             self,
             cuts=grown,
             definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
-            sampling_bounds=None,
+            sampling_bounds=grown_envelope,
         )
         labels = provisional.classify(evidence, include_bounding_box=False).is_inside
         shape = _shape_definition(evidence, labels, [cut.anchor for cut in grown])
@@ -835,7 +856,7 @@ class PlanarRegion:
         ):
             raise ValueError("fixed variables must lie inside candidate-region bounds")
         free = np.flatnonzero(~fixed_mask)
-        effective_bounds = _definition_boxes(self.definition, self.bounds)[0]
+        effective_bounds = self.sampling_box
         normals = [cut.direction for cut in self.cuts]
         thresholds = [cut.threshold for cut in self.cuts]
         normals.extend(np.eye(self.bounds.dimension))

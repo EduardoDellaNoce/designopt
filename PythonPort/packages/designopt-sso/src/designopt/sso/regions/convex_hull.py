@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import product
 
 import numpy as np
 
@@ -62,6 +63,7 @@ class ConvexHullRegion:
     sampling_box_slack: float = 0.0
     normalize_variables: bool = False
     normalize_growth_direction: bool = False
+    sampling_bounds: Box | None = None
     _classification_hull: ConvexPolytope | None = field(
         init=False,
         default=None,
@@ -72,6 +74,12 @@ class ConvexHullRegion:
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
+        if self.sampling_bounds is not None and (
+            self.sampling_bounds.dimension != self.bounds.dimension
+            or np.any(self.sampling_bounds.lower < self.bounds.lower)
+            or np.any(self.sampling_bounds.upper > self.bounds.upper)
+        ):
+            raise ValueError("sampling_bounds must lie inside candidate-region bounds")
         if not 0 <= self.sampling_box_slack <= 1:
             raise ValueError("sampling_box_slack must lie in [0, 1]")
         normalize_variables = _strict_logical(self.normalize_variables, "normalize_variables")
@@ -194,7 +202,7 @@ class ConvexHullRegion:
             Axis-aligned proposal limits around the retained hull evidence.
         """
         if self.vertices is None:
-            return self.bounds
+            return self.bounds if self.sampling_bounds is None else self.sampling_bounds
         if self.definition is not None:
             active, relaxed = _definition_boxes(self.definition, self.bounds)
         else:
@@ -295,7 +303,7 @@ class ConvexHullRegion:
         is_inside: object | None = None,
         trimming_information: object | None = None,
     ) -> ConvexHullRegion:
-        """Replace the definition, following the base-region lifecycle.
+        """Incrementally refit prior and newly supplied labeled evidence.
 
         Parameters
         ----------
@@ -314,7 +322,16 @@ class ConvexHullRegion:
         """
 
         del trimming_information
-        return self.generated(samples, is_inside)
+        points = _points(samples, self.bounds.dimension)
+        labels = (
+            np.ones(points.shape[0], dtype=bool)
+            if is_inside is None
+            else np.asarray(is_inside, dtype=bool)
+        )
+        if self.definition is not None:
+            points = np.vstack((self.definition.samples, points))
+            labels = np.r_[self.definition.is_inside, labels]
+        return self.generated(points, labels)
 
     def classify(self, samples: object) -> RegionClassification:
         """Classify points by the maximum signed facet violation.
@@ -331,14 +348,12 @@ class ConvexHullRegion:
         """
         points = _points(samples, self.bounds.dimension)
         if self.equations is None:
-            return RegionClassification(
-                np.ones(points.shape[0], dtype=bool),
-                np.zeros(points.shape[0], dtype=float),
-            )
+            return RegionClassification(*self.sampling_box.classify(points))
         if self._classification_hull is None:
             raise RuntimeError("initialized hull is missing classification geometry")
         is_inside, score = self._classification_hull.classify(points)
-        return RegionClassification(is_inside, score)
+        bounds_inside, bounds_score = self.bounds.classify(points)
+        return RegionClassification(is_inside & bounds_inside, np.maximum(score, bounds_score))
 
     def expanded(self, growth_rate: float) -> ConvexHullRegion:
         """Move hull vertices outward, clip to bounds, and refit the hull.
@@ -356,7 +371,15 @@ class ConvexHullRegion:
         if not np.isfinite(growth_rate) or growth_rate < 0:
             raise ValueError("growth_rate must be nonnegative and finite")
         if self.vertices is None:
-            return self
+            from designopt.core.geometry import grow_box
+
+            box = grow_box(self.sampling_box, self.bounds, growth_rate)
+            if np.any(box.lengths == 0):
+                return replace(self, sampling_bounds=box)
+            if 2**box.dimension > 100_000:
+                raise ValueError("hull growth exceeds maximum_candidates")
+            points = np.asarray(list(product(*zip(box.lower, box.upper, strict=True))))
+            return self.generated(points)
         center = np.mean(self.vertices, axis=0)
         direction = self.vertices - center
         if self.normalize_growth_direction:

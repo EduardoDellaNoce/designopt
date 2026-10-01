@@ -108,7 +108,8 @@ def sample_all_feasible(
     maximum_batches : int, default=1000
         Hard proposal-batch limit.
     maximum_evaluations : int, optional
-        Hard proposal count; batches are not partially generated.
+        Hard total proposal count. Refills use only the remaining needed rows
+        and remaining allowance.
     sample_design_space : bool, default=False
         Sample full region bounds instead of tighter sampling boxes.
     sampler : callable, optional
@@ -150,8 +151,10 @@ def sample_all_feasible(
         upper[indices] = box.upper
     proposal_box = Box(lower, upper)
     while need > 0 and batches < maximum_batches:
-        batch_size = number_samples
-        if maximum_evaluations is not None and attempted + batch_size > maximum_evaluations:
+        batch_size = need
+        if maximum_evaluations is not None:
+            batch_size = min(batch_size, maximum_evaluations - attempted)
+        if batch_size <= 0:
             break
         points = _sample_from_method(
             base_sampler,
@@ -205,6 +208,7 @@ def sample_individual_feasible(
     maximum_padding: int | None = None,
     maximum_batches: int = 1_000,
     maximum_evaluations: int | None = None,
+    maximum_evaluations_per_component: int | None = None,
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
@@ -246,7 +250,10 @@ def sample_individual_feasible(
     maximum_batches : int
         Count or limit controlling maximum batches.
     maximum_evaluations : int | None
-        Count or limit controlling maximum evaluations.
+        Hard operation total counting proposals across all components and
+        padding completion.
+    maximum_evaluations_per_component : int | None
+        Additional optional proposal cap for each component.
     sample_design_space : bool
         Sample data or sampling control in sample-major convention.
     sampler : SamplingMethod | None
@@ -269,6 +276,9 @@ def sample_individual_feasible(
         raise ValueError("components must form a complete zero-based partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
     _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
+    _validate_sampling_limits(
+        number_samples, None, maximum_batches, maximum_evaluations_per_component
+    )
     if number_samples == 0:
         empty = np.empty((0, layout.dimension), dtype=float)
         return SamplingResult(empty, empty.copy(), 0, 0)
@@ -279,6 +289,7 @@ def sample_individual_feasible(
     retained_padding_bytes = 0
     attempted_total = 0
     batches_total = 0
+    attempted_components: list[int] = []
     for region, indices in zip(regions, layout.indices, strict=True):
         accepted: list[FloatArray] = []
         need = number_samples
@@ -287,8 +298,12 @@ def sample_individual_feasible(
         rejected: list[FloatArray] = []
         rejected_count = 0
         while need and batches < maximum_batches:
-            batch_size = number_samples
-            if maximum_evaluations is not None and attempted + batch_size > maximum_evaluations:
+            batch_size = need
+            if maximum_evaluations is not None:
+                batch_size = min(batch_size, maximum_evaluations - attempted_total - attempted)
+            if maximum_evaluations_per_component is not None:
+                batch_size = min(batch_size, maximum_evaluations_per_component - attempted)
+            if batch_size <= 0:
                 break
             box = region.bounds if sample_design_space else region.sampling_box
             points = _sample_from_method(
@@ -336,11 +351,30 @@ def sample_individual_feasible(
             np.vstack(rejected) if rejected else np.empty((0, indices.size), dtype=float)
         )
         padding_components.append(component_padding)
+        attempted_components.append(attempted)
         attempted_total += attempted
         batches_total += batches
     padding_count = max((item.shape[0] for item in padding_components), default=0)
     if maximum_padding is not None:
         padding_count = min(padding_count, maximum_padding)
+    # Padding is optional evidence: find the largest retained prefix whose
+    # fresh fillers fit the operation and component allowances.
+    low, high = 0, padding_count
+    while low < high:
+        proposed_count = (low + high + 1) // 2
+        missing = [max(proposed_count - item.shape[0], 0) for item in padding_components]
+        global_ok = (
+            maximum_evaluations is None or attempted_total + sum(missing) <= maximum_evaluations
+        )
+        component_ok = maximum_evaluations_per_component is None or all(
+            used + extra <= maximum_evaluations_per_component
+            for used, extra in zip(attempted_components, missing, strict=True)
+        )
+        if global_ok and component_ok:
+            low = proposed_count
+        else:
+            high = proposed_count - 1
+    padding_count = low
     if (
         padding_count * layout.dimension * np.dtype(float).itemsize * 3 + retained_padding_bytes
         > _MAXIMUM_UNBOUNDED_PADDING_BYTES
@@ -357,6 +391,8 @@ def sample_individual_feasible(
             padding[:retained, indices] = component_padding[:retained]
         if retained < padding_count:
             box = region.bounds if sample_design_space else region.sampling_box
+            attempted_total += padding_count - retained
+            batches_total += 1
             padding[retained:, indices] = _sample_from_method(
                 base_sampler,
                 box,
