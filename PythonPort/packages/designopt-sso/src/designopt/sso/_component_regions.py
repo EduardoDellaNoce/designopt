@@ -608,11 +608,26 @@ def _component_measures(regions: Sequence[CandidateRegion]) -> FloatArray:
     return np.asarray([_numeric_region_measure(region) for region in regions], dtype=float)
 
 
-def _region_shape_points(region: CandidateRegion) -> FloatArray:
-    """Return retained boundary-definition points for one region."""
+def _region_shape_points(region: CandidateRegion, sampling_box: Box) -> FloatArray:
+    """Return boundary-definition points within the current component box.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Component whose definition retains inside and excluded boundary evidence.
+    sampling_box : Box
+        Current component-coordinate limits for assembled shape samples.
+
+    Returns
+    -------
+    FloatArray
+        Unique eligible boundary rows; excluded evidence outside the box stays
+        in the region definition without becoming a new shape sample.
+    """
     definition = region.definition
     if definition is not None:
-        shape = definition.samples[definition.is_shape]
+        eligible = sampling_box.classify(definition.samples)[0]
+        shape = definition.samples[np.asarray(definition.is_shape, dtype=bool) & eligible]
         if shape.size:
             return np.unique(shape, axis=0)
     return np.empty((0, region.bounds.dimension), dtype=float)
@@ -637,13 +652,15 @@ def sample_component_shapes(
     layout : ComponentLayout
         Zero-based mapping from component to full-design coordinates.
     sampling_box : Box
-        Axis-aligned lower and upper limits in design-variable order.
+        Axis-aligned lower and upper limits in design-variable order. Boundary
+        definition rows outside these limits are omitted from augmentation.
     shape_type : ShapeType
         Strategy identifier selecting the shape type behavior.
     rng : np.random.Generator
         Random generator whose state is advanced by stochastic operations.
     maximum_shape_samples : int | None, default=100000
-        Preflight cap on constructed rows; ``None`` removes the cap.
+        Preflight cap on the total eligible constructed rows; ``None`` removes
+        the cap. The cap is checked before sampling complement coordinates.
     candidate_sampler : callable, optional
         Feasible full-design sampler used for advanced complement rows, with
         the same region/layout/count/generator inputs as component sampling.
@@ -654,22 +671,29 @@ def sample_component_shapes(
         Full-design shape samples with shape ``(n_shape_samples, layout.dimension)``.
     """
 
+    component_boxes = tuple(
+        Box(sampling_box.lower[indices], sampling_box.upper[indices]) for indices in layout.indices
+    )
     groups = tuple(
         tuple(
             np.unique(
                 region.definition.samples[
                     np.asarray(region.definition.is_shape, dtype=bool)
                     & (region.definition.is_inside if inside else ~region.definition.is_inside)
+                    & box.classify(region.definition.samples)[0]
                 ],
                 axis=0,
             )
             if region.definition is not None
             else np.empty((0, region.bounds.dimension))
-            for region in regions
+            for region, box in zip(regions, component_boxes, strict=True)
         )
         for inside in (True, False)
     )
-    definitions = tuple(_region_shape_points(region) for region in regions)
+    definitions = tuple(
+        _region_shape_points(region, box)
+        for region, box in zip(regions, component_boxes, strict=True)
+    )
     if not definitions or not any(points.shape[0] for points in definitions):
         return np.empty((0, layout.dimension), dtype=float)
     required = (
