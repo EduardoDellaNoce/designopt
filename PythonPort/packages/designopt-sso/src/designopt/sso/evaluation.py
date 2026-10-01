@@ -18,8 +18,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import partial
-from typing import Protocol, cast, runtime_checkable
+from typing import Literal, Protocol, cast, runtime_checkable
 
 import numpy as np
 from scipy.optimize import Bounds, minimize
@@ -29,8 +28,10 @@ from designopt.core import BottomUpMapping, CallableMapping, MappingResult, Surr
 from designopt.core import deficit_to_label_score as deficit_to_label_score
 from designopt.core import measure_to_deficit as measure_to_deficit
 from designopt.core import requirement_space_labels as requirement_space_labels
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
+from designopt.core.evaluation import ScoreFunction, ScoreOptions
 from designopt.core.mapping import Predictor
+from designopt.core.regions import prepare_distance_metric
 
 from .models import (
     BoolArray,
@@ -68,7 +69,7 @@ def coerce_evaluation(value: object, number_samples: int) -> DesignEvaluation:
     Parameters
     ----------
     value : object
-        A ``DesignEvaluation``; a two- or three-item tuple containing
+        A ``DesignEvaluation``; a one-, two- or three-item tuple containing
         performance deficits, physical deficits, and optional metadata; or an
         object exposing recognized singular/plural deficit attributes.
     number_samples : int
@@ -85,17 +86,23 @@ def coerce_evaluation(value: object, number_samples: int) -> DesignEvaluation:
         If an object result exposes no recognized deficit attributes.
     ValueError
         If a tuple has the wrong arity or the result has the wrong row count.
+        Absent channels normalize to aligned zero-column matrices; scalar
+        deficits are supported only for a single sample.
     """
 
     if isinstance(value, DesignEvaluation):
         result = value
     elif isinstance(value, tuple):
-        if len(value) not in (2, 3):
-            raise ValueError("evaluator tuples must contain two or three values")
+        if len(value) not in (1, 2, 3):
+            raise ValueError("evaluator tuples must contain one, two or three values")
         result = DesignEvaluation(
-            np.asarray(value[0], dtype=float),
-            np.asarray(value[1], dtype=float),
-            None if len(value) == 2 else value[2],
+            _deficit_array(value[0], number_samples, "performance_deficit"),
+            _deficit_array(
+                value[1] if len(value) >= 2 else None,
+                number_samples,
+                "physical_feasibility_deficit",
+            ),
+            value[2] if len(value) == 3 else None,
         )
     else:
         performance = _attribute(value, "performance_deficit", "performance_deficits")
@@ -111,13 +118,32 @@ def coerce_evaluation(value: object, number_samples: int) -> DesignEvaluation:
             getattr(value, "output", getattr(value, "evaluation_output", None)),
         )
         result = DesignEvaluation(
-            np.asarray(performance, dtype=float),
-            np.asarray(physical, dtype=float),
+            _deficit_array(performance, number_samples, "performance_deficit"),
+            _deficit_array(physical, number_samples, "physical_feasibility_deficit"),
             output,
         )
     if result.performance_deficit.shape[0] != number_samples:
         raise ValueError("evaluator returned the wrong number of sample rows")
     return result
+
+
+def _deficit_array(value: object, number_samples: int, name: str) -> FloatArray:
+    """Normalize scalar, vector, absent and shaped-empty channel results."""
+    if value is None:
+        return np.empty((number_samples, 0), dtype=float)
+    array = as_float_array(value, name=name)
+    if array.ndim == 0 and number_samples == 1:
+        array = array.reshape(1, 1)
+    elif array.ndim == 1:
+        if array.size == 0:
+            array = np.empty((number_samples, 0), dtype=float)
+        elif number_samples == 1:
+            array = array.reshape(1, -1)
+        elif array.size == number_samples:
+            array = array.reshape(number_samples, 1)
+    if array.ndim != 2 or array.shape[0] != number_samples:
+        raise ValueError(f"{name} must contain one row per sample")
+    return array
 
 
 def _attribute(value: object, *names: str) -> object:
@@ -148,6 +174,7 @@ def evaluate(
         Coerced deficits with exactly ``n_samples`` rows.
     """
 
+    samples = as_samples(samples)
     raw = evaluator.evaluate(samples) if hasattr(evaluator, "evaluate") else evaluator(samples)
     return coerce_evaluation(raw, samples.shape[0])
 
@@ -317,9 +344,7 @@ class MappingEvaluator(ImmutableArrayRecord):
             If ``samples`` is not two-dimensional or a mapping measure has a
             different number of rows.
         """
-        design_sample = np.asarray(samples, dtype=float)
-        if design_sample.ndim != 2:
-            raise ValueError("samples must be two-dimensional")
+        design_sample = as_samples(samples)
         result = self._mapping_response(design_sample)
         performance_measure = _measure_or_empty(result.performance, design_sample.shape[0])
         physical_measure = _measure_or_empty(
@@ -386,6 +411,40 @@ def _measure_deficit(
 
 
 @dataclass(frozen=True, slots=True)
+class FastForwardEvaluationOutput(MappingEvaluationOutput):
+    """Raw predictions and explicit range-validity evidence.
+
+    Raw deficits retain the declared model requirement schema. When range
+    rejection is enabled, the returned effective deficits have one additional
+    model-validity requirement per modeled channel. ``None`` masks mean range
+    validity was not checked; a false mask identifies an untrusted prediction.
+    """
+
+    raw_performance_deficit: FloatArray
+    raw_physical_feasibility_deficit: FloatArray
+    performance_prediction_range_valid: BoolArray | None
+    physical_prediction_range_valid: BoolArray | None
+
+    @property
+    def performance_validity_column(self) -> int | None:
+        """Identify the explicit validity requirement in effective performance."""
+        return (
+            None
+            if self.performance_prediction_range_valid is None
+            else self.raw_performance_deficit.shape[1]
+        )
+
+    @property
+    def physical_validity_column(self) -> int | None:
+        """Identify the explicit validity requirement in effective physical deficits."""
+        return (
+            None
+            if self.physical_prediction_range_valid is None
+            else self.raw_physical_feasibility_deficit.shape[1]
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class FastForwardEvaluator:
     """Evaluate independent fast-forward surrogate models.
 
@@ -416,7 +475,10 @@ class FastForwardEvaluator:
     physical_default_deficit : object | None
         Deficit row repeated when no physical model is supplied.
     treat_designs_outside_prediction_range_as_bad : bool
-        Whether extrapolated predictions are forced to violating deficits.
+        Whether effective deficits append an explicit model-validity requirement.
+    empty_prediction_range_policy : {"error", "reject_all"}, default="error"
+        Fail when no training row satisfies the configured limits, or explicitly
+        classify every prediction as outside the trusted range.
     """
 
     performance_model: Predictor | Callable[[FloatArray], object] | None = None
@@ -432,11 +494,14 @@ class FastForwardEvaluator:
     performance_default_deficit: object | None = None
     physical_default_deficit: object | None = None
     treat_designs_outside_prediction_range_as_bad: bool = False
+    empty_prediction_range_policy: Literal["error", "reject_all"] = "error"
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         if not isinstance(self.treat_designs_outside_prediction_range_as_bad, bool):
             raise TypeError("treat_designs_outside_prediction_range_as_bad must be a boolean")
+        if self.empty_prediction_range_policy not in ("error", "reject_all"):
+            raise ValueError("empty_prediction_range_policy must be error or reject_all")
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
         """Predict and convert a sample-major design array to deficits.
@@ -459,9 +524,7 @@ class FastForwardEvaluator:
             checking lacks a satisfying fitted training sample.
         """
 
-        design_sample = np.asarray(samples, dtype=float)
-        if design_sample.ndim != 2:
-            raise ValueError("samples must be two-dimensional")
+        design_sample = as_samples(samples)
         mapping = SurrogateMapping(
             performance_model=self.performance_model,
             feasibility_model=self.physical_model,
@@ -493,6 +556,10 @@ class FastForwardEvaluator:
             if self.physical_model is None
             else base.physical_feasibility_deficit.copy()
         )
+        raw_performance = performance.copy()
+        raw_physical = physical.copy()
+        performance_valid = None
+        physical_valid = None
         if self.treat_designs_outside_prediction_range_as_bad:
             if self.performance_model is not None:
                 outside = _outside_prediction_range(
@@ -500,25 +567,36 @@ class FastForwardEvaluator:
                     design_sample,
                     self.performance_lower,
                     self.performance_upper,
+                    self.empty_prediction_range_policy,
                 )
-                performance[outside] = np.where(
-                    np.isneginf(performance[outside]),
-                    -np.inf,
-                    np.maximum(np.abs(performance[outside]), np.finfo(float).eps),
-                )
+                performance_valid = ~outside
+                performance = np.column_stack((performance, np.where(outside, 1.0, -np.inf)))
             if self.physical_model is not None:
                 outside = _outside_prediction_range(
                     self.physical_model,
                     design_sample,
                     self.physical_lower,
                     self.physical_upper,
+                    self.empty_prediction_range_policy,
                 )
-                physical[outside] = np.where(
-                    np.isneginf(physical[outside]),
-                    -np.inf,
-                    np.maximum(np.abs(physical[outside]), np.finfo(float).eps),
-                )
-        return DesignEvaluation(performance, physical, base.metadata)
+                physical_valid = ~outside
+                physical = np.column_stack((physical, np.where(outside, 1.0, -np.inf)))
+        metadata = cast(MappingEvaluationOutput, base.metadata)
+        return DesignEvaluation(
+            performance,
+            physical,
+            FastForwardEvaluationOutput(
+                metadata.performance_measure,
+                metadata.physical_feasibility_measure,
+                metadata.bottom_up_mapping_output,
+                metadata.performance_normalization_factor,
+                metadata.physical_feasibility_normalization_factor,
+                raw_performance,
+                raw_physical,
+                performance_valid,
+                physical_valid,
+            ),
+        )
 
 
 def _repeat_deficit_default(value: object | None, n_sample: int, name: str) -> FloatArray:
@@ -536,6 +614,7 @@ def _outside_prediction_range(
     samples: FloatArray,
     lower: object,
     upper: object,
+    empty_policy: Literal["error", "reject_all"] = "error",
 ) -> BoolArray:
     """Mark predictions outside the satisfying-training-design bounding box."""
     train_samples = getattr(model, "design_samples", None)
@@ -546,9 +625,19 @@ def _outside_prediction_range(
         )
     training = np.asarray(train_samples, dtype=float)
     measures = np.asarray(train_measures, dtype=float)
+    if (
+        training.ndim != 2
+        or training.shape[1] != samples.shape[1]
+        or measures.ndim != 2
+        or measures.shape[0] != training.shape[0]
+        or not np.all(np.isfinite(training))
+    ):
+        raise ValueError("prediction-range training rows and dimensions must be aligned")
     deficits, _ = measure_to_deficit(measures, lower, upper)
     satisfying = np.all(deficits <= 0.0, axis=1)
     if not np.any(satisfying):
+        if empty_policy == "reject_all":
+            return np.ones(samples.shape[0], dtype=bool)
         raise ValueError("prediction-range checking requires a satisfying training design")
     box_lower = np.min(training[satisfying], axis=0)
     box_upper = np.max(training[satisfying], axis=0)
@@ -577,6 +666,8 @@ class MultiFidelityOutput(ImmutableArrayRecord):
     is_uncertain: BoolArray
     low_output: object | None
     high_output: object | None
+    performance_validity_column: int | None = None
+    physical_validity_column: int | None = None
 
 
 def _decision_accepts_samples(decision: Callable[..., BoolArray]) -> bool:
@@ -650,6 +741,7 @@ Callable[[DesignEvaluation], BoolArray]
         DesignEvaluation
             Combined low- and high-fidelity deficits aligned with ``samples``.
         """
+        samples = as_samples(samples)
         low = evaluate(self.low_fidelity, samples)
         if _decision_accepts_samples(self.decision):
             selected = cast(
@@ -658,26 +750,66 @@ Callable[[DesignEvaluation], BoolArray]
             )(samples, low)
         else:
             selected = cast(Callable[[DesignEvaluation], BoolArray], self.decision)(low)
-        uncertain = np.asarray(selected, dtype=bool)
+        uncertain = np.asarray(selected)
+        if uncertain.dtype != np.bool_:
+            raise TypeError("multi-fidelity decision must return a Boolean mask")
         if uncertain.shape != (samples.shape[0],):
             raise ValueError("multi-fidelity decision must return shape (n_samples,)")
         performance = low.performance_deficit.copy()
         physical = low.physical_feasibility_deficit.copy()
+        performance_validity = getattr(low.metadata, "performance_validity_column", None)
+        physical_validity = getattr(low.metadata, "physical_validity_column", None)
         high_output: object | None = None
         if np.any(uncertain):
             high = evaluate(self.high_fidelity, samples[uncertain])
-            if high.performance_deficit.shape[1] != performance.shape[1]:
-                raise ValueError("high- and low-fidelity performance schemas differ")
-            if high.physical_feasibility_deficit.shape[1] != physical.shape[1]:
-                raise ValueError("high- and low-fidelity physical schemas differ")
-            performance[uncertain] = high.performance_deficit
-            physical[uncertain] = high.physical_feasibility_deficit
+            performance, high_performance, performance_validity = _align_validity_requirement(
+                performance,
+                high.performance_deficit,
+                performance_validity,
+                getattr(high.metadata, "performance_validity_column", None),
+                "performance",
+            )
+            physical, high_physical, physical_validity = _align_validity_requirement(
+                physical,
+                high.physical_feasibility_deficit,
+                physical_validity,
+                getattr(high.metadata, "physical_validity_column", None),
+                "physical",
+            )
+            performance[uncertain] = high_performance
+            physical[uncertain] = high_physical
             high_output = high.metadata
         return DesignEvaluation(
             performance,
             physical,
-            MultiFidelityOutput(uncertain, low.metadata, high_output),
+            MultiFidelityOutput(
+                uncertain, low.metadata, high_output, performance_validity, physical_validity
+            ),
         )
+
+
+def _align_validity_requirement(
+    low: FloatArray,
+    high: FloatArray,
+    low_validity: int | None,
+    high_validity: int | None,
+    name: str,
+) -> tuple[FloatArray, FloatArray, int | None]:
+    """Align only an explicitly tagged final model-validity requirement."""
+    for values, column in ((low, low_validity), (high, high_validity)):
+        if column is not None and column != values.shape[1] - 1:
+            raise ValueError(f"{name} model-validity requirement must be the final column")
+    low_width = low.shape[1] - int(low_validity is not None)
+    high_width = high.shape[1] - int(high_validity is not None)
+    if low_width != high_width:
+        raise ValueError(f"high- and low-fidelity {name} schemas differ")
+    if low_validity is not None or high_validity is not None:
+        if low_validity is None:
+            low = np.column_stack((low, np.full(low.shape[0], -np.inf)))
+        if high_validity is None:
+            high = np.column_stack((high, np.full(high.shape[0], -np.inf)))
+        return low, high, low_width
+    return low, high, None
 
 
 def score_threshold_decision(
@@ -809,6 +941,35 @@ def _validate_deficit_weight(weight: object, width: int, name: str) -> None:
 
 
 @dataclass(frozen=True, slots=True)
+class CompensationScoring(ImmutableArrayRecord):
+    """One scoring policy for compensation objectives and candidate rankings.
+
+    Good/bad callbacks follow the core scorer contract. Positive physical
+    weights scale solver constraints. Satisfaction always uses the deficits
+    themselves, independently of an arbitrary custom score sign.
+    """
+
+    performance_weight: object = 1.0
+    physical_feasibility_weight: object = 1.0
+    score_good: ScoreFunction | str | None = None
+    score_bad: ScoreFunction | str | None = None
+    score_good_options: ScoreOptions = None
+    score_bad_options: ScoreOptions = None
+
+    def score(self, evaluation: DesignEvaluation) -> float:
+        """Return the configured score of one candidate evaluation."""
+        _, scores = deficit_to_label_score(
+            evaluation.performance_deficit,
+            self.performance_weight,
+            score_good=self.score_good,
+            score_bad=self.score_bad,
+            score_good_options=self.score_good_options,
+            score_bad_options=self.score_bad_options,
+        )
+        return float(scores[0])
+
+
+@dataclass(frozen=True, slots=True)
 class CompensationOptimizationStep(ImmutableArrayRecord):
     """Result returned by an injected B-space optimizer.
 
@@ -899,6 +1060,10 @@ class CompensationEvaluationOutput(ImmutableArrayRecord):
         Base-evaluator outputs at selected compensated designs.
     number_initial_evaluations : IntArray | None
         Initial evaluation count, or ``None`` when it was not retained.
+    number_of_evaluations : IntArray
+        Actual base-model rows per A-space row, always retained.
+    final_evaluation_source : tuple[str, ...]
+        Selected evidence source: initial, independently verified, or collaborator.
     """
 
     a_space_path_order: IntArray | None = None
@@ -909,6 +1074,8 @@ class CompensationEvaluationOutput(ImmutableArrayRecord):
     base_evaluator_output_optimization: tuple[tuple[object | None, ...], ...] | None = None
     base_evaluator_output_optimal: tuple[object | None, ...] | None = None
     number_initial_evaluations: IntArray | None = None
+    number_of_evaluations: IntArray = field(default_factory=lambda: np.empty(0, dtype=int))
+    final_evaluation_source: tuple[str, ...] = ()
 
     @property
     def samples(self) -> tuple[CompensationSampleResult, ...]:
@@ -975,6 +1142,8 @@ def scipy_compensation_optimizer(
     *,
     method: str = "SLSQP",
     minimize_options: Mapping[str, object] | None = None,
+    scoring: CompensationScoring | None = None,
+    noisy_repeats: bool = False,
 ) -> CompensationOptimizationStep:
     """Minimize performance deficit score over bounded B-space variables.
 
@@ -991,6 +1160,10 @@ def scipy_compensation_optimizer(
         feasibility constraints.
     minimize_options : mapping, optional
         Options forwarded to :func:`scipy.optimize.minimize`.
+    scoring : CompensationScoring, optional
+        Scoped performance and physical scoring policy used throughout the solve.
+    noisy_repeats : bool, default=False
+        Disable exact-point cache reuse for explicitly noisy model evaluation.
 
     Returns
     -------
@@ -1004,6 +1177,7 @@ def scipy_compensation_optimizer(
     Repeated evaluations of an identical byte representation are cached.
     """
 
+    scoring = CompensationScoring() if scoring is None else scoring
     cache: dict[bytes, tuple[DesignEvaluation, float]] = {}
 
     def evaluated(value: FloatArray) -> tuple[DesignEvaluation, float]:
@@ -1023,11 +1197,10 @@ def scipy_compensation_optimizer(
         """
         point = np.asarray(value, dtype=float)
         key = point.tobytes()
-        if key not in cache:
+        if noisy_repeats or key not in cache:
             result = evaluate_b_space(point)
-            _, score = deficit_to_label_score(result.performance_deficit)
             cache.clear()
-            cache[key] = result, float(score[0])
+            cache[key] = result, scoring.score(result)
         return cache[key]
 
     def objective(value: FloatArray) -> float:
@@ -1049,14 +1222,28 @@ def scipy_compensation_optimizer(
     initial_evaluation, _ = evaluated(initial_design)
     constraints: list[dict[str, object]] = []
     if initial_evaluation.physical_feasibility_deficit.shape[1]:
+        width = initial_evaluation.physical_feasibility_deficit.shape[1]
+        _validate_deficit_weight(scoring.physical_feasibility_weight, width, "physical")
+        physical_weight = np.broadcast_to(
+            np.asarray(scoring.physical_feasibility_weight, dtype=float).reshape(-1), (width,)
+        )
+
+        def physical_constraint(value: FloatArray) -> FloatArray:
+            """Supply finite neutral residuals for inactive physical requirements."""
+            deficit = evaluated(np.asarray(value, dtype=float))[0].physical_feasibility_deficit[0]
+            return np.asarray(
+                -np.where(np.isneginf(deficit), 0.0, deficit) * physical_weight, dtype=float
+            )
+
         constraints.append(
             {
                 "type": "ineq",
-                "fun": lambda value: (
-                    -evaluated(np.asarray(value, dtype=float))[0].physical_feasibility_deficit[0]
-                ),
+                "fun": physical_constraint,
             }
         )
+    if np.all(lower_bound == upper_bound):
+        final, score = evaluated(lower_bound)
+        return CompensationOptimizationStep(lower_bound, final, score)
     optimized = minimize(
         objective,
         initial_design,
@@ -1078,6 +1265,7 @@ def _minimum_distance_path(
     metric: str | Callable[[np.ndarray, np.ndarray], float] = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     maximum_initial_points: int = 256,
+    degenerate_distance_policy: str = "error",
 ) -> tuple[np.ndarray, FloatArray]:
     """Choose a nearest-neighbour path with the smallest maximum segment.
 
@@ -1092,9 +1280,12 @@ def _minimum_distance_path(
     metric : str or callable, default="euclidean"
         Metric accepted by :func:`scipy.spatial.distance.cdist`.
     distance_options : mapping, optional
-        Additional keyword arguments passed to ``cdist``.
+        Additional keyword arguments passed to ``cdist``. Missing V/VI for
+        scaled metrics are estimated once from all path coordinates.
     maximum_initial_points : int, default=256
         Hard cap on starting rows tried by the quadratic-time greedy path.
+    degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
+        Explicit policy for singular pooled scale or covariance estimates.
 
     Returns
     -------
@@ -1133,6 +1324,13 @@ def _minimum_distance_path(
         span[span <= 0.0] = 1.0
         points = (points - np.min(points, axis=0)) / span
     metric_options = dict(distance_options or {})
+    if isinstance(metric, str) and number_samples > 1:
+        metric, metric_options = prepare_distance_metric(
+            points,
+            metric,
+            metric_options,
+            degenerate_distance_policy=degenerate_distance_policy,
+        )
     best_order: list[int] | None = None
     best_distances: list[float] | None = None
     shortest_maximum = np.inf
@@ -1173,7 +1371,9 @@ class CompensationEvaluator:
 
     The Boolean ``a_space_mask`` partitions the full design vector: true
     entries are supplied by callers (A space), false entries are optimized (B
-    space).  Bounds use full-design shape ``(n_variables,)``.  Evaluation
+    space). Bounds may cover full design space or B space only. In the latter
+    case A-space bounds are unavailable. Fixed B coordinates are permitted.
+    Evaluation
     accepts A-space rows by default, or full-space rows when
     ``accept_full_space_sample`` is enabled, and always returns one deficit row
     per input row in original order.
@@ -1206,6 +1406,10 @@ class CompensationEvaluator:
         Distance metric accepted by ``scipy.spatial.distance.cdist``.
     a_space_distance_options : Mapping[str, object]
         Keyword arguments forwarded to the A-space distance metric.
+    a_space_degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}
+        Explicit fallback for singular pooled A-space metrics. Path estimates
+        use the normalized path population; closest-start estimates use all
+        raw input A coordinates and initial cache coordinates once per call.
     accept_full_space_sample : bool
         Whether a sample spanning the full compensation space may be accepted.
     use_closest_evaluated : bool
@@ -1250,6 +1454,19 @@ class CompensationEvaluator:
         Optional full-design component partition, given as zero-based variable
         indices per component.  It is remapped into A-space coordinates by
         ``a_space_component_index`` for downstream component SSO.
+    scoring : CompensationScoring
+        One policy for initial ranking, built-in objective, final ranking and
+        retained score. Satisfaction checks use deficits independently of scores.
+    use_additional_initial : bool, default=True
+        Enable the additional-start source independently of the given start.
+    noisy_repeats : bool, default=False
+        Retain repeated starts and disable built-in optimizer cache reuse.
+    verify_optimizer_evaluation : bool, default=True
+        Independently evaluate each returned solver design before decisions.
+        Disabling this trusts the collaborator's aligned evaluation and marks it.
+    maximum_cached_designs : int or None, default=1024
+        Bound closest-design storage, discarding oldest rows when full. ``None``
+        explicitly permits unbounded retention. Deterministic mode deduplicates.
     _a_indices : np.ndarray
         Derived zero-based full-design columns belonging to A space.
     _b_indices : np.ndarray
@@ -1270,6 +1487,7 @@ class CompensationEvaluator:
     a_space_normalize_dimensions: bool = True
     a_space_distance_metric: str | Callable[[np.ndarray, np.ndarray], float] = "euclidean"
     a_space_distance_options: Mapping[str, object] = field(default_factory=dict)
+    a_space_degenerate_distance_policy: str = "error"
     accept_full_space_sample: bool = False
     use_closest_evaluated: bool = True
     use_sample_current: bool = True
@@ -1291,9 +1509,15 @@ class CompensationEvaluator:
     precomputed_optimal_sample: FloatArray | None = None
     additional_initial_designs: FloatArray | None = None
     component_index: Sequence[Sequence[int]] | None = None
+    scoring: CompensationScoring = field(default_factory=CompensationScoring)
+    use_additional_initial: bool = True
+    noisy_repeats: bool = False
+    verify_optimizer_evaluation: bool = True
+    maximum_cached_designs: int | None = 1024
     _a_indices: np.ndarray = field(init=False, repr=False)
     _b_indices: np.ndarray = field(init=False, repr=False)
     _a_space_initial_design: FloatArray | None = field(init=False, repr=False, default=None)
+    _full_space_bounds: bool = field(init=False, repr=False, default=True)
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -1302,17 +1526,28 @@ class CompensationEvaluator:
         mask = np.array(self.a_space_mask, dtype=bool, copy=True).reshape(-1)
         lower = np.array(self.design_space_lower, dtype=float, copy=True).reshape(-1)
         upper = np.array(self.design_space_upper, dtype=float, copy=True).reshape(-1)
-        if mask.size == 0 or mask.shape != lower.shape or lower.shape != upper.shape:
-            raise ValueError("mask and full-space bounds must be equal non-empty vectors")
+        if mask.size == 0 or lower.shape != upper.shape:
+            raise ValueError("mask and bounds must be non-empty vectors with paired bounds")
         if not np.any(mask) or np.all(mask):
             raise ValueError("compensation requires at least one A- and one B-space variable")
-        if np.any(~np.isfinite(lower)) or np.any(~np.isfinite(upper)) or np.any(lower >= upper):
-            raise ValueError("full-space bounds must be finite and strictly ordered")
+        if lower.size not in (mask.size, np.count_nonzero(~mask)):
+            raise ValueError("bounds must cover either full space or B space")
+        if np.any(~np.isfinite(lower)) or np.any(~np.isfinite(upper)) or np.any(lower > upper):
+            raise ValueError("bounds must be finite and ordered")
+        self._full_space_bounds = lower.size == mask.size
         self.a_space_mask = mask
         self.design_space_lower = lower
         self.design_space_upper = upper
         self._a_indices = np.flatnonzero(mask)
         self._b_indices = np.flatnonzero(~mask)
+        if not isinstance(self.scoring, CompensationScoring):
+            raise TypeError("scoring must be CompensationScoring")
+        if self.maximum_cached_designs is not None and (
+            isinstance(self.maximum_cached_designs, bool)
+            or not isinstance(self.maximum_cached_designs, int)
+            or self.maximum_cached_designs < 1
+        ):
+            raise ValueError("maximum_cached_designs must be a positive integer or None")
         if self.b_space_initial_design is not None:
             initial = np.array(self.b_space_initial_design, dtype=float, copy=True).reshape(-1)
             if not np.all(np.isfinite(initial)):
@@ -1387,6 +1622,9 @@ class CompensationEvaluator:
             "use_sample_current",
             "use_given_initial",
             "use_b_space_center",
+            "use_additional_initial",
+            "noisy_repeats",
+            "verify_optimizer_evaluation",
             "skip_optimization_if_feasible",
             "include_bad_in_closest",
             "append_new_closest",
@@ -1403,28 +1641,49 @@ class CompensationEvaluator:
                 raise TypeError(f"{name} must be bool")
         self.optimizer_options = dict(self.optimizer_options)
         self.a_space_distance_options = dict(self.a_space_distance_options)
+        if self.a_space_degenerate_distance_policy not in ("error", "euclidean", "pseudoinverse"):
+            raise ValueError(
+                "a_space_degenerate_distance_policy must be error, euclidean, or pseudoinverse"
+            )
+        for starts in (self.b_space_initial_design, self.additional_initial_designs):
+            if starts is not None:
+                self._validate_b_design(starts)
+        if self.precomputed_optimal_sample is not None:
+            self._validate_b_design(self.precomputed_optimal_sample[:, self._b_indices])
+            if self.maximum_cached_designs is not None:
+                self.precomputed_optimal_sample = self.precomputed_optimal_sample[
+                    -self.maximum_cached_designs :
+                ].copy()
 
     @property
-    def a_space_lower_bound(self) -> FloatArray:
+    def a_space_lower_bound(self) -> FloatArray | None:
         """Return lower bounds for variables selected into A space.
 
         Returns
         -------
-        FloatArray
-            Lower A-space limit for each output dimension.
+        FloatArray | None
+            Lower A-space limits, unavailable when only B bounds were supplied.
         """
-        return np.asarray(self.design_space_lower[self._a_indices], dtype=float)
+        return (
+            np.asarray(self.design_space_lower[self._a_indices], dtype=float)
+            if self._full_space_bounds
+            else None
+        )
 
     @property
-    def a_space_upper_bound(self) -> FloatArray:
+    def a_space_upper_bound(self) -> FloatArray | None:
         """Return upper bounds for variables selected into A space.
 
         Returns
         -------
-        FloatArray
-            Upper A-space limit for each output dimension.
+        FloatArray | None
+            Upper A-space limits, unavailable when only B bounds were supplied.
         """
-        return np.asarray(self.design_space_upper[self._a_indices], dtype=float)
+        return (
+            np.asarray(self.design_space_upper[self._a_indices], dtype=float)
+            if self._full_space_bounds
+            else None
+        )
 
     @property
     def a_space_initial_design(self) -> FloatArray | None:
@@ -1471,7 +1730,12 @@ class CompensationEvaluator:
         FloatArray
             Lower B-space limit for each design variable.
         """
-        return np.asarray(self.design_space_lower[self._b_indices], dtype=float)
+        return np.asarray(
+            self.design_space_lower[self._b_indices]
+            if self._full_space_bounds
+            else self.design_space_lower,
+            dtype=float,
+        )
 
     @property
     def b_space_upper_bound(self) -> FloatArray:
@@ -1482,7 +1746,12 @@ class CompensationEvaluator:
         FloatArray
             Upper B-space limit for each design variable.
         """
-        return np.asarray(self.design_space_upper[self._b_indices], dtype=float)
+        return np.asarray(
+            self.design_space_upper[self._b_indices]
+            if self._full_space_bounds
+            else self.design_space_upper,
+            dtype=float,
+        )
 
     def _full_design(self, a_space: FloatArray, b_space: FloatArray) -> FloatArray:
         """Interleave A- and B-space vectors into one full design vector."""
@@ -1495,6 +1764,20 @@ class CompensationEvaluator:
         """Evaluate one assembled A/B pair as a single-row design batch."""
         full = self._full_design(a_space, b_space)[None, :]
         return evaluate(self.base_evaluator, full)
+
+    def _validate_b_design(self, design: FloatArray) -> None:
+        """Reject nonfinite or out-of-domain compensation designs."""
+        if (
+            not np.all(np.isfinite(design))
+            or np.any(design < self.b_space_lower_bound)
+            or np.any(design > self.b_space_upper_bound)
+        ):
+            raise ValueError("B-space design must lie within B-space bounds")
+
+    @staticmethod
+    def _satisfying(evaluation: DesignEvaluation) -> bool:
+        """Return performance satisfaction independently of custom score sign."""
+        return bool(np.all(evaluation.performance_deficit <= 0))
 
     @staticmethod
     def _feasible(evaluation: DesignEvaluation) -> bool:
@@ -1526,9 +1809,7 @@ class CompensationEvaluator:
             be constructed, or an injected optimizer violates its shape
             contract.
         """
-        design_sample = np.asarray(samples, dtype=float)
-        if design_sample.ndim != 2:
-            raise ValueError("samples must be two-dimensional")
+        design_sample = as_samples(samples)
         full_input = design_sample.shape[1] == self.a_space_mask.size
         if full_input:
             if not self.accept_full_space_sample:
@@ -1581,33 +1862,47 @@ class CompensationEvaluator:
             metric=self.a_space_distance_metric,
             distance_options=self.a_space_distance_options,
             maximum_initial_points=self.maximum_a_space_path_starts,
+            degenerate_distance_policy=self.a_space_degenerate_distance_policy,
         )
         performance_rows: list[FloatArray | None] = [None] * a_samples.shape[0]
         physical_rows: list[FloatArray | None] = [None] * a_samples.shape[0]
         sample_results: list[CompensationSampleResult | None] = [None] * a_samples.shape[0]
+        evaluation_counts = np.zeros(a_samples.shape[0], dtype=int)
+        final_sources = ["initial"] * a_samples.shape[0]
         initial_cached = (
             np.empty((0, self.a_space_mask.size), dtype=float)
             if self.precomputed_optimal_sample is None
             else self.precomputed_optimal_sample.copy()
         )
-        cache_store = np.empty(
-            (initial_cached.shape[0] + a_samples.shape[0], self.a_space_mask.size),
-            dtype=float,
-        )
-        cache_count = initial_cached.shape[0]
-        cache_store[:cache_count] = initial_cached
-        new_cache: list[FloatArray] = []
+        cached_designs = list(initial_cached)
+        closest_metric = self.a_space_distance_metric
+        closest_options = dict(self.a_space_distance_options)
+        if (
+            self.use_closest_evaluated
+            and isinstance(closest_metric, str)
+            and (initial_cached.shape[0] > 0 or a_samples.shape[0] > 1)
+        ):
+            closest_metric, closest_options = prepare_distance_metric(
+                np.vstack((a_samples, initial_cached[:, self._a_indices])),
+                closest_metric,
+                closest_options,
+                degenerate_distance_policy=self.a_space_degenerate_distance_policy,
+            )
+        optimizer_options = dict(self.optimizer_options)
+        if self.optimizer is scipy_compensation_optimizer:
+            optimizer_options["scoring"] = self.scoring
+            optimizer_options["noisy_repeats"] = self.noisy_repeats
 
         for original_index in path_order:
             a_current = a_samples[original_index]
             starts: list[FloatArray] = []
-            if self.use_closest_evaluated and cache_count:
-                cached = cache_store[:cache_count]
+            if self.use_closest_evaluated and cached_designs:
+                cached = np.vstack(cached_designs)
                 distances = cdist(
                     a_current[None, :],
                     cached[:, self._a_indices],
-                    metric=self.a_space_distance_metric,
-                    **dict(self.a_space_distance_options),
+                    metric=closest_metric,
+                    **closest_options,
                 )[0]
                 if (
                     self.maximum_closest_evaluated is not None
@@ -1617,8 +1912,7 @@ class CompensationEvaluator:
                     if limit == 0:
                         indices = np.empty(0, dtype=int)
                     else:
-                        indices = np.argpartition(distances, limit - 1)[:limit]
-                        indices = indices[np.lexsort((indices, distances[indices]))]
+                        indices = np.argsort(distances, kind="stable")[:limit]
                 else:
                     indices = np.argsort(distances, kind="stable")
                 starts.extend(cached[indices][:, self._b_indices])
@@ -1628,29 +1922,44 @@ class CompensationEvaluator:
                 starts.append(self.b_space_initial_design)
             if self.use_b_space_center:
                 starts.append((self.b_space_lower_bound + self.b_space_upper_bound) / 2)
-            if self.additional_initial_designs is not None:
+            if self.use_additional_initial and self.additional_initial_designs is not None:
                 starts.extend(self.additional_initial_designs)
             unique_starts: list[FloatArray] = []
             for start in starts:
-                clipped = np.clip(
-                    np.asarray(start, dtype=float),
-                    self.b_space_lower_bound,
-                    self.b_space_upper_bound,
-                )
-                if not any(np.array_equal(clipped, existing) for existing in unique_starts):
-                    unique_starts.append(clipped)
+                start = np.asarray(start, dtype=float)
+                self._validate_b_design(start)
+                if self.noisy_repeats or not any(
+                    np.array_equal(start, existing) for existing in unique_starts
+                ):
+                    unique_starts.append(start.copy())
             if not unique_starts:
                 raise ValueError("no B-space initial design is available")
 
             initial_candidates: list[CompensationOptimizationStep] = []
             fulfilling: CompensationOptimizationStep | None = None
+
+            def evaluate_current(
+                b_design: FloatArray,
+                *,
+                a_design: FloatArray = a_current,
+                row_index: int = int(original_index),
+            ) -> DesignEvaluation:
+                """Count every actual base row at the owned model boundary."""
+                point = np.asarray(b_design, dtype=float)
+                if point.shape != (self._b_indices.size,):
+                    raise ValueError("compensation evaluation requires one B-space vector")
+                self._validate_b_design(point)
+                evaluation_counts[row_index] += 1
+                return self._evaluate_pair(a_design, point)
+
             for start in unique_starts:
-                result = self._evaluate_pair(a_current, start)
-                _, score = deficit_to_label_score(result.performance_deficit)
-                candidate = CompensationOptimizationStep(start.copy(), result, float(score[0]))
+                result = evaluate_current(start)
+                candidate = CompensationOptimizationStep(
+                    start.copy(), result, self.scoring.score(result)
+                )
                 initial_candidates.append(candidate)
                 if (
-                    candidate.score <= 0
+                    self._satisfying(result)
                     and self._feasible(result)
                     and self.skip_optimization_if_feasible
                 ):
@@ -1660,11 +1969,14 @@ class CompensationEvaluator:
             optimizer_outputs: list[object | None] = []
             optimization_base_outputs: list[object | None] = []
             optimized_candidates: list[CompensationOptimizationStep] = []
-            evaluate_current = partial(self._evaluate_pair, a_current.copy())
             if fulfilling is None:
                 ranked_initial = sorted(
                     initial_candidates,
-                    key=lambda item: (not self._feasible(item.evaluation), item.score),
+                    key=lambda item: (
+                        not (self._satisfying(item.evaluation) and self._feasible(item.evaluation)),
+                        not self._feasible(item.evaluation),
+                        item.score,
+                    ),
                 )
                 maximum = (
                     len(ranked_initial)
@@ -1677,7 +1989,7 @@ class CompensationEvaluator:
                         initial_candidate.design,
                         self.b_space_lower_bound,
                         self.b_space_upper_bound,
-                        **dict(self.optimizer_options),
+                        **optimizer_options,
                     )
                     if optimized.design.shape != (self._b_indices.size,):
                         raise ValueError(
@@ -1691,12 +2003,15 @@ class CompensationEvaluator:
                         raise ValueError(
                             "compensation optimizer design must lie within B-space bounds"
                         )
-                    normalized = coerce_evaluation(optimized.evaluation, 1)
-                    _, actual_score = deficit_to_label_score(normalized.performance_deficit)
+                    normalized = (
+                        evaluate_current(optimized.design)
+                        if self.verify_optimizer_evaluation
+                        else coerce_evaluation(optimized.evaluation, 1)
+                    )
                     optimized = CompensationOptimizationStep(
                         optimized.design,
                         normalized,
-                        float(actual_score[0]),
+                        self.scoring.score(normalized),
                         optimized.optimizer_output,
                     )
                     optimized_candidates.append(optimized)
@@ -1704,16 +2019,26 @@ class CompensationEvaluator:
                         optimizer_outputs.append(optimized.optimizer_output)
                     if self.save_base_evaluator_output_optimization:
                         optimization_base_outputs.append(optimized.evaluation.metadata)
-                    if optimized.score <= 0 and self._feasible(optimized.evaluation):
+                    if self._satisfying(optimized.evaluation) and self._feasible(
+                        optimized.evaluation
+                    ):
                         fulfilling = optimized
                         break
             pool = initial_candidates + optimized_candidates
             best = min(
                 pool,
-                key=lambda item: (not self._feasible(item.evaluation), item.score),
+                key=lambda item: (
+                    not (self._satisfying(item.evaluation) and self._feasible(item.evaluation)),
+                    not self._feasible(item.evaluation),
+                    item.score,
+                ),
             )
             performance_rows[original_index] = best.evaluation.performance_deficit[0].copy()
             physical_rows[original_index] = best.evaluation.physical_feasibility_deficit[0].copy()
+            if any(best is candidate for candidate in optimized_candidates):
+                final_sources[original_index] = (
+                    "verified" if self.verify_optimizer_evaluation else "collaborator"
+                )
             sample_results[original_index] = CompensationSampleResult(
                 best.design.copy() if self.save_b_space_optimal else None,
                 best.score if self.save_performance_score_optimal else None,
@@ -1724,20 +2049,18 @@ class CompensationEvaluator:
                 else None,
                 best.evaluation.metadata if self.save_base_evaluator_output_optimal else None,
             )
-            successful = best.score <= 0 and self._feasible(best.evaluation)
+            successful = self._satisfying(best.evaluation) and self._feasible(best.evaluation)
             if successful or self.include_bad_in_closest:
                 full = self._full_design(a_current, best.design)
-                cache_store[cache_count] = full
-                cache_count += 1
-                new_cache.append(full)
+                if self.noisy_repeats or not any(
+                    np.array_equal(full, existing) for existing in cached_designs
+                ):
+                    cached_designs.append(full)
+                    if self.maximum_cached_designs is not None:
+                        cached_designs = cached_designs[-self.maximum_cached_designs :]
 
-        if self.append_new_closest and new_cache:
-            appended = np.vstack(new_cache)
-            self.precomputed_optimal_sample = (
-                appended
-                if self.precomputed_optimal_sample is None
-                else np.vstack((self.precomputed_optimal_sample, appended))
-            )
+        if self.append_new_closest and cached_designs:
+            self.precomputed_optimal_sample = np.vstack(cached_designs)
         performance = np.vstack([row for row in performance_rows if row is not None])
         physical = np.vstack([row for row in physical_rows if row is not None])
         retained_results = tuple(item for item in sample_results if item is not None)
@@ -1794,5 +2117,7 @@ class CompensationEvaluator:
                     if self.save_number_initial_evaluations
                     else None
                 ),
+                number_of_evaluations=evaluation_counts,
+                final_evaluation_source=tuple(final_sources),
             ),
         )
