@@ -133,7 +133,7 @@ RELEASE_TOOL_COVERAGE_FLOOR = 63
 def _configure_headless_environment(session: nox.Session) -> Path:
     """Set plotting and temporary-file policy before any test process starts."""
 
-    environment_root = Path(session.create_tmp()) / "environment"
+    environment_root = Path(session.create_tmp())
     environment_root.mkdir(parents=True, exist_ok=True)
     session.env["MPLBACKEND"] = "Agg"
     session.env["MPLCONFIGDIR"] = str(environment_root / "matplotlib")
@@ -883,12 +883,12 @@ def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None
     built sibling wheels. Public imports must work in that minimal environment.
     This integration check belongs to the package lane, not the unit suite.
     """
-    for wheel in wheels:
+    for index, wheel in enumerate(wheels):
         name = _artifact_distribution(wheel)
         if name == "designopt":
             continue
         runtime = _export_locked(session, ("--package", name, "--no-dev"), name)
-        environment = (Path(session.create_tmp()) / f"installed-{name}").resolve()
+        environment = (Path(session.create_tmp()) / f"i{index}").resolve()
         session.run(
             "uv",
             "venv",
@@ -951,7 +951,7 @@ def _test_artifact_set(
 ) -> None:
     """Install one exact wheel/sdist set and exercise library and CLI behavior."""
 
-    environment = (Path(session.create_tmp()) / f"installed-{kind}").resolve()
+    environment = (Path(session.create_tmp()) / f"i-{kind}").resolve()
     source_python = _venv_python(Path(session.virtualenv.location))
     session.run(
         "uv",

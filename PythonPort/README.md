@@ -166,6 +166,17 @@ receive its exact report path:
 uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-candidate-01/pre-release-report.json
 ```
 
+Execution storage is separate from the retained evidence bundle. Each gate owns
+a fresh temporary directory for Nox environments, native-library installations,
+build files, test files, and plotting caches, then removes it on success, failure,
+or cancellation. The stage commands and safe environment fields record those
+paths. The default parent is the system temporary directory; use
+`--environment-root <short-parent>` to select another local scratch parent.
+Windows limits the allocated execution root to 100 characters to reserve native
+loader headroom for the current dependency wheels. Choose a shorter parent when
+the guard fails. Deep report paths do not lengthen the native-library paths;
+existing scratch siblings and retained reports remain intact.
+
 The performance evidence is not a fixed-size timing smoke test. Each v4 probe
 records paired work sizes and deterministic operation counts, scaling, an
 independent reference or invariant with a numeric tolerance, an output SHA-256

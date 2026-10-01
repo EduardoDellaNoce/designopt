@@ -183,6 +183,17 @@ uv run --locked --all-packages --group dev --group docs python run_pre_release_c
   --artifact-root artifacts/pre-release/my-candidate-01 --fail-on-skips
 ```
 
+Retained evidence and execution storage have separate roots. The gate allocates
+one fresh execution tree under the system temporary directory and removes it
+on success, failure, or cancellation. Nox environments, temporary builds,
+temporary tests, and plotting caches use that tree; the report records their
+paths in stage commands and safe environment fields. To use a different local
+scratch parent, add `--environment-root <short-parent>`. Windows limits the
+allocated root to 100 characters to reserve native loader headroom for the
+current dependency wheels. Choose a shorter parent if this guard fails.
+Report, log, and tested artifact paths remain under `--artifact-root`; scratch
+cleanup preserves sibling runs and the evidence bundle.
+
 The gate validates the umbrella and every component project's metadata, then uses
 `uv sync --locked --check --active` to fail closed unless the lockfile and the
 active interpreter environment match the complete workspace plus the `dev` and

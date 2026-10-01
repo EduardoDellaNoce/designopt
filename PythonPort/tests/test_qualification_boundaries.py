@@ -7,9 +7,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -19,6 +21,129 @@ import noxfile
 import run_pre_release_checks as checks
 from tests.test_publish_qualified_artifacts import _qualified_report
 from tooling.distributions import RELEASE_DISTRIBUTIONS
+
+
+def test_execution_storage_is_exclusive_and_preserves_sibling_runs(tmp_path: Path) -> None:
+    """Concurrent runs receive fresh storage and remove only their owned trees."""
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    sentinel = sibling / "retained.txt"
+    sentinel.write_text("previous evidence", encoding="utf-8")
+    with checks.qualification_storage(tmp_path, windows=False) as first:
+        first_payload = first / "temporary.txt"
+        first_payload.write_text("run one", encoding="utf-8")
+        with checks.qualification_storage(tmp_path, windows=False) as second:
+            second_payload = second / "temporary.txt"
+            second_payload.write_text("run two", encoding="utf-8")
+            assert first != second
+            assert first.is_relative_to(tmp_path)
+            assert second.is_relative_to(tmp_path)
+            assert first_payload.read_text(encoding="utf-8") == "run one"
+        assert not second.exists()
+        assert first_payload.read_text(encoding="utf-8") == "run one"
+    assert not first.exists()
+    assert sentinel.read_text(encoding="utf-8") == "previous evidence"
+
+
+def test_execution_storage_cleans_up_after_cancellation(tmp_path: Path) -> None:
+    """An interrupted gate leaves its chosen parent and existing evidence intact."""
+    with (
+        pytest.raises(KeyboardInterrupt),
+        checks.qualification_storage(tmp_path, windows=False) as root,
+    ):
+        (root / "partial-build").write_bytes(b"temporary build")
+        raise KeyboardInterrupt
+    assert not root.exists()
+    assert tmp_path.is_dir()
+
+
+def test_nested_execution_storage_reuses_the_bound_short_parent(tmp_path: Path) -> None:
+    """Nested gates allocate fresh siblings rather than extending a session's TEMP."""
+    environment = {
+        "DESIGNOPT_QUALIFICATION": "1",
+        "DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path),
+        "TEMP": str(tmp_path / "session" / "tmp" / "pytest"),
+    }
+    with checks.qualification_storage(source=environment, windows=False) as root:
+        assert root.parent == tmp_path
+        assert not root.is_relative_to(Path(environment["TEMP"]))
+        (root / "controlled-build").write_bytes(b"temporary")
+    assert not root.exists()
+
+
+def test_windows_execution_storage_rejects_an_excessively_long_parent(tmp_path: Path) -> None:
+    """A long scratch base is rejected before launching native dependency imports."""
+    parent = tmp_path / ("long-parent-" * 8)
+    with (
+        pytest.raises(checks.ExecutionPathError, match="environment-root"),
+        checks.qualification_storage(parent, windows=True),
+    ):
+        pytest.fail("An over-budget execution root was accepted")
+    assert not tuple(parent.iterdir())
+
+
+def test_gate_routes_nox_and_transient_storage_away_from_retained_evidence(
+    tmp_path: Path,
+) -> None:
+    """A deep evidence path does not lengthen Nox installs or temporary test files."""
+    artifacts = tmp_path / "reports" / "deep" / "candidate"
+    scratch = Path(
+        os.environ.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
+    ).resolve()
+    observed_root: Path | None = None
+
+    def execute(
+        name: str,
+        command: tuple[str, ...],
+        environment: dict[str, str],
+        *,
+        timeout_seconds: int,
+        log_file: Path,
+        declared_outputs: tuple[str, ...] = (),
+    ) -> checks.StageResult:
+        """Validate the child execution contract, failing the first Nox stage."""
+        nonlocal observed_root
+        temporary = Path(environment["TEMP"])
+        observed_root = temporary.parent
+        assert temporary.is_dir()
+        assert temporary.is_relative_to(scratch)
+        assert not temporary.is_relative_to(artifacts)
+        assert environment["TMPDIR"] == environment["TMP"] == environment["TEMP"]
+        assert Path(environment["MPLCONFIGDIR"]).is_relative_to(observed_root)
+        assert Path(environment["DESIGNOPT_ARTIFACT_DIR"]).is_relative_to(artifacts)
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("controlled stage outcome\n", encoding="utf-8")
+        return_code = 0
+        if "--envdir" in command:
+            nox_root = Path(command[command.index("--envdir") + 1])
+            assert nox_root == observed_root
+            return_code = 7
+        return checks.StageResult(
+            name=name,
+            command=command,
+            duration_seconds=0.0,
+            return_code=return_code,
+            log_file=str(log_file),
+            declared_outputs=declared_outputs,
+            environment={key: environment[key] for key in ("TEMP", "TMP", "TMPDIR")},
+        )
+
+    with tempfile.TemporaryDirectory(dir=scratch) as neighbor:
+        retained = Path(neighbor) / "other-run.txt"
+        retained.write_text("other run", encoding="utf-8")
+        result = checks.main(
+            ["--artifact-root", str(artifacts), "--environment-root", str(scratch)],
+            stage_executor=execute,
+        )
+        assert retained.read_text(encoding="utf-8") == "other run"
+    assert result == 7
+    assert observed_root is not None
+    assert not observed_root.exists()
+    report = json.loads((artifacts / "pre-release-report.json").read_text(encoding="utf-8"))
+    failed = next(stage for stage in report["stages"] if stage["return_code"] == 7)
+    assert (artifacts / failed["log_file"]).read_text(encoding="utf-8")
+    assert Path(failed["environment"]["TEMP"]).parent == observed_root
+    assert report["release_qualified"] is False
 
 
 def test_qualification_does_not_inherit_test_selection(tmp_path: Path) -> None:

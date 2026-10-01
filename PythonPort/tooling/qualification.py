@@ -18,7 +18,8 @@ import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -37,16 +38,24 @@ DEFAULT_ARTIFACT_ROOT = (
 QUALIFICATION_POLICY_VERSION = "5"
 RELEASE_QUALIFICATION_MODE = "release"
 DIAGNOSTIC_MODE = "diagnostic"
+# Reserve native-loader headroom for current dependency wheels: the longest
+# observed minimum-wheel DLL suffix is 114 characters, plus 21 for a session.
+WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS = 100
 SAFE_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
         "CI",
         "DESIGNOPT_CLEAN_EXPORT_COMMIT",
         "DESIGNOPT_RELEASE_COVERAGE_XML",
         "DESIGNOPT_QUALIFICATION",
+        "DESIGNOPT_QUALIFICATION_STORAGE_PARENT",
+        "MPLCONFIGDIR",
         "MPLBACKEND",
         "NO_COLOR",
         "PYTHONHASHSEED",
         "PYTHONUTF8",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
         "UV_OFFLINE",
         "VIRTUAL_ENV",
     }
@@ -58,6 +67,7 @@ UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
         "PYTEST_ADDOPTS",
         "PYTEST_PLUGINS",
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+        "DESIGNOPT_QUALIFICATION_STORAGE_PARENT",
         "UV_ACTIVE",
         "UV_NO_PROJECT",
         "UV_NO_SYNC",
@@ -132,6 +142,10 @@ class StageExecutor(Protocol):
         ...
 
 
+class ExecutionPathError(ValueError):
+    """Reject execution storage that cannot safely load Windows native libraries."""
+
+
 def _parser() -> argparse.ArgumentParser:
     """Build the command-line parser for the composed local gate."""
 
@@ -145,6 +159,15 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "Report and coverage directory "
             "(default: a new timestamped PythonPort/artifacts/pre-release-* directory)."
+        ),
+    )
+    parser.add_argument(
+        "--environment-root",
+        type=Path,
+        help=(
+            "Short parent directory for a fresh private execution tree "
+            "(default: the system temporary directory). Environments and temporary "
+            "build/test files are removed after the gate; reports remain under --artifact-root."
         ),
     )
     parser.add_argument(
@@ -176,6 +199,62 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--check-prerequisites", action="store_true", help=argparse.SUPPRESS)
     return parser
+
+
+@contextmanager
+def qualification_storage(
+    parent: Path | None = None,
+    *,
+    windows: bool | None = None,
+    source: Mapping[str, str] | None = None,
+) -> Iterator[Path]:
+    """Own a fresh short execution tree and remove it on every exit path.
+
+    Parameters
+    ----------
+    parent : pathlib.Path or None, optional
+        Parent for an exclusively allocated child directory. ``None`` uses the
+        system temporary directory, or the short parent bound by an enclosing
+        qualification process. Existing sibling runs are never reused or removed.
+    windows : bool or None, optional
+        Enforce the Windows native-library path budget. ``None`` follows the
+        current platform; callers may select the policy independently for tests.
+    source : mapping of str to str or None, optional
+        Environment containing an enclosing qualification's storage binding.
+        ``None`` reads :data:`os.environ` without changing it.
+
+    Yields
+    ------
+    pathlib.Path
+        Absolute private root for Nox environments and transient files. On
+        Windows it reserves path space for session names, installed native
+        libraries, and nested artifact-install environments.
+
+    Raises
+    ------
+    ExecutionPathError
+        The allocated Windows root exceeds the native-library path budget.
+    """
+    ambient = os.environ if source is None else source
+    if parent is None and ambient.get("DESIGNOPT_QUALIFICATION") == "1":
+        inherited = ambient.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT")
+        if inherited:
+            parent = Path(inherited)
+    if parent is not None:
+        parent = parent.resolve()
+        parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="", dir=parent) as folder:
+        root = Path(folder).resolve()
+        if (os.name == "nt" if windows is None else windows) and (
+            len(str(root)) > WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS
+        ):
+            raise ExecutionPathError(
+                "environment-root: Windows execution paths are too long; choose a shorter "
+                "--environment-root parent directory. "
+                f"Allocated root has {len(str(root))} characters; "
+                f"maximum is {WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS}: {root}"
+            )
+        yield root
 
 
 def qualification_prerequisite_errors() -> list[str]:
@@ -390,6 +469,8 @@ def locked_environment_command() -> tuple[str, ...]:
 def qualification_environment(
     artifact_root: Path,
     source: Mapping[str, str] | None = None,
+    *,
+    environment_root: Path | None = None,
 ) -> dict[str, str]:
     """Bind qualification subprocesses to one sanitized active environment.
 
@@ -399,6 +480,9 @@ def qualification_environment(
         Root receiving private caches and release evidence.
     source : mapping of str to str or None, optional
         Ambient environment to copy. ``None`` uses :data:`os.environ`.
+    environment_root : pathlib.Path or None, optional
+        Private execution storage for temporary files and plotting caches.
+        ``None`` retains the standalone environment helper's cache defaults.
 
     Returns
     -------
@@ -417,6 +501,14 @@ def qualification_environment(
     environment.setdefault("UV_CACHE_DIR", str(Path(tempfile.gettempdir()) / "designopt-uv-cache"))
     environment.setdefault("PIP_CACHE_DIR", str(artifact_root / ".pip-cache"))
     environment.setdefault("MPLCONFIGDIR", str(artifact_root / ".mplconfig"))
+    if environment_root is not None:
+        temporary = environment_root / "t"
+        temporary.mkdir(parents=True, exist_ok=True)
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            environment[key] = str(temporary)
+        environment["MPLCONFIGDIR"] = str(environment_root / "m")
+        environment["PIP_CACHE_DIR"] = str(environment_root / "p")
+        environment["DESIGNOPT_QUALIFICATION_STORAGE_PARENT"] = str(environment_root.parent)
     environment.setdefault("MPLBACKEND", "Agg")
     environment["DESIGNOPT_ARTIFACT_DIR"] = str(artifact_root / "distributions")
     environment["DESIGNOPT_RELEASE_COVERAGE_XML"] = str(
@@ -1072,6 +1164,7 @@ def is_release_qualified(
 def stage_commands(
     artifact_root: Path,
     *,
+    environment_root: Path | None = None,
     test_paths: Sequence[str] = (),
     fail_on_skips: bool = True,
 ) -> tuple[_StageDefinition, ...]:
@@ -1080,7 +1173,11 @@ def stage_commands(
     Parameters
     ----------
     artifact_root : pathlib.Path
-        Directory receiving reports and isolated Nox environments.
+        Directory receiving retained reports and release evidence.
+    environment_root : pathlib.Path or None, optional
+        Private execution directory containing isolated Nox environments.
+        ``None`` uses ``artifact_root / '.nox'`` when inspecting the pure stage
+        specification; the gate supplies its exclusively allocated short root.
     test_paths : sequence of str, optional
         PythonPort-relative paths restricting the final test stage. An empty
         sequence (the default) runs the complete workspace suite.
@@ -1088,7 +1185,7 @@ def stage_commands(
         Forward ``--fail-on-skips`` to the final test stage.
     """
 
-    nox_environment_root = artifact_root / ".nox"
+    nox_environment_root = artifact_root / ".nox" if environment_root is None else environment_root
     test_command = (
         sys.executable,
         str(PYTHON_ROOT / "run_all_tests.py"),
@@ -1323,20 +1420,32 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                         file=sys.stderr,
                     )
                     return 2
-            return _execute_gate(options, stage_executor=stage_executor)
+            try:
+                with qualification_storage(options.environment_root) as environment_root:
+                    return _execute_gate(
+                        options,
+                        environment_root=environment_root,
+                        stage_executor=stage_executor,
+                    )
+            except ExecutionPathError as error:
+                print(error, file=sys.stderr)
+                return 2
     finally:
         lock_file.unlink(missing_ok=True)
 
 
 def _execute_gate(
-    options: argparse.Namespace, *, stage_executor: StageExecutor | None = None
+    options: argparse.Namespace,
+    *,
+    environment_root: Path,
+    stage_executor: StageExecutor | None = None,
 ) -> int:
     """Execute one exclusively owned qualification transaction."""
 
     execute = run_stage if stage_executor is None else stage_executor
     artifact_root = options.artifact_root.resolve()
     report_file = artifact_root / "pre-release-report.json"
-    stage_environment = qualification_environment(artifact_root)
+    stage_environment = qualification_environment(artifact_root, environment_root=environment_root)
     initial_repository = _repository_identity()
     initial_source = {**initial_repository, "uv_lock_sha256": _sha256(PYTHON_ROOT / "uv.lock")}
     source_drifted = False
@@ -1353,6 +1462,7 @@ def _execute_gate(
     print(f"Started: {started_at}", flush=True)
     all_stages = stage_commands(
         artifact_root,
+        environment_root=environment_root,
         test_paths=tuple(options.test_paths),
         fail_on_skips=True,
     )

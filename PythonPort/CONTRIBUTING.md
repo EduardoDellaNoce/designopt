@@ -61,6 +61,14 @@ JSON/HTML, artifact hashes, a CycloneDX SBOM, and unsigned provenance for
 independent review. Nox sessions remain available for focused isolation checks,
 including `uv run nox -s release_tools`.
 
+The composed gate allocates and cleans a fresh execution tree under the system
+temporary directory. Select a short local parent with
+`--environment-root <short-parent>` when needed, especially on Windows.
+Nox environments and transient build/test files use that tree while reports,
+logs, tested distributions, and hashes remain under `--artifact-root`.
+Concurrent runs use separate execution trees; completed evidence bundles must
+still be unique.
+
 Performance JSON/HTML is qualifying evidence, not an informational benchmark.
 Every v4 probe must pass paired-size operation scaling, correctness reference,
 tolerance and checksum, traced-memory, and calibrated wall-time checks; the
