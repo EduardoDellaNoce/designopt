@@ -190,7 +190,12 @@ temporary tests, and plotting caches use that tree; the report records their
 paths in stage commands and safe environment fields. To use a different local
 scratch parent, add `--environment-root <short-parent>`. Windows limits the
 allocated root to 100 characters to reserve native loader headroom for the
-current dependency wheels. Choose a shorter parent if this guard fails.
+current dependency wheels: the observed longest DLL suffix uses 114 characters
+and the longest session suffix uses 21, leaving 25 characters below the
+traditional Windows 260-character limit. Choose a shorter parent if this guard
+fails. Nested gates inherit the original short parent through the sanitized
+child environment and allocate fresh siblings, even when Nox changes `TEMP`
+for a session. An explicit `--environment-root` overrides that inherited parent.
 Report, log, and tested artifact paths remain under `--artifact-root`; scratch
 cleanup preserves sibling runs and the evidence bundle.
 

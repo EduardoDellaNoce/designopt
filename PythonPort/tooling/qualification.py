@@ -38,8 +38,9 @@ DEFAULT_ARTIFACT_ROOT = (
 QUALIFICATION_POLICY_VERSION = "5"
 RELEASE_QUALIFICATION_MODE = "release"
 DIAGNOSTIC_MODE = "diagnostic"
-# Reserve native-loader headroom for current dependency wheels: the longest
-# observed minimum-wheel DLL suffix is 114 characters, plus 21 for a session.
+# Reserve native-loader headroom for current dependency wheels: 100 characters
+# plus the observed 114-character DLL suffix and 21-character session suffix
+# leaves 25 characters below the traditional Windows 260-character limit.
 WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS = 100
 SAFE_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
@@ -482,7 +483,9 @@ def qualification_environment(
         Ambient environment to copy. ``None`` uses :data:`os.environ`.
     environment_root : pathlib.Path or None, optional
         Private execution storage for temporary files and plotting caches.
-        ``None`` retains the standalone environment helper's cache defaults.
+        Its parent is bound for nested gates after discarding any ambient
+        storage redirector. ``None`` retains the standalone environment
+        helper's cache defaults without propagating an ambient binding.
 
     Returns
     -------

@@ -59,14 +59,57 @@ def test_execution_storage_cleans_up_after_cancellation(tmp_path: Path) -> None:
 
 def test_nested_execution_storage_reuses_the_bound_short_parent(tmp_path: Path) -> None:
     """Nested gates allocate fresh siblings rather than extending a session's TEMP."""
+    with checks.qualification_storage(tmp_path, windows=False) as outer:
+        environment = checks.qualification_environment(
+            tmp_path / "evidence",
+            {"DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "ambient")},
+            environment_root=outer,
+        )
+        environment["TEMP"] = str(outer / "release_tools" / "tmp" / "pytest")
+        retained = outer / "other-stage.txt"
+        retained.write_text("outer stage", encoding="utf-8")
+        with checks.qualification_storage(source=environment, windows=False) as root:
+            assert root.parent == tmp_path
+            assert root != outer
+            assert not root.is_relative_to(outer)
+            (root / "controlled-build").write_bytes(b"temporary")
+        assert not root.exists()
+        assert retained.read_text(encoding="utf-8") == "outer stage"
+    assert not root.exists()
+    assert not outer.exists()
+
+
+def test_standalone_child_environment_discards_ambient_storage_binding(tmp_path: Path) -> None:
+    """An unbound child cannot inherit a scratch redirector from the caller."""
+    environment = checks.qualification_environment(
+        tmp_path / "evidence",
+        {
+            "DESIGNOPT_QUALIFICATION": "1",
+            "DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "ambient"),
+        },
+    )
+    assert "DESIGNOPT_QUALIFICATION_STORAGE_PARENT" not in environment
+
+
+def test_explicit_execution_parent_overrides_an_enclosing_binding(tmp_path: Path) -> None:
+    """The requested parent controls storage even inside another qualification run."""
+    requested = tmp_path / "requested"
     environment = {
         "DESIGNOPT_QUALIFICATION": "1",
-        "DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path),
-        "TEMP": str(tmp_path / "session" / "tmp" / "pytest"),
+        "DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(tmp_path / "enclosing"),
     }
+    with checks.qualification_storage(requested, source=environment, windows=False) as root:
+        assert root.parent == requested
+        (root / "controlled-build").write_bytes(b"temporary")
+    assert not root.exists()
+
+
+def test_unbound_storage_redirector_does_not_control_default_parent(tmp_path: Path) -> None:
+    """A storage binding takes effect only for an enclosing qualification environment."""
+    ambient_parent = tmp_path / "ambient"
+    environment = {"DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(ambient_parent)}
     with checks.qualification_storage(source=environment, windows=False) as root:
-        assert root.parent == tmp_path
-        assert not root.is_relative_to(Path(environment["TEMP"]))
+        assert not root.is_relative_to(ambient_parent)
         (root / "controlled-build").write_bytes(b"temporary")
     assert not root.exists()
 
