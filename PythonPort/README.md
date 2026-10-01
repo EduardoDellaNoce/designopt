@@ -80,6 +80,11 @@ contribute their own `designopt.*` packages without sharing source files.
 - Names are Python-native. `designopt.point.solve` dispatches solvers by name; see
   [docs/point-optimization.md](docs/point-optimization.md).
 
+The [standalone contracts](docs/contracts.md) define channel validation,
+inactive requirements, predictor counts, work/retention budgets, partial
+completion, and qualification. Public destinations remain owner TODOs in
+the [destination register](docs/project-destinations.md).
+
 For example:
 
 ```python
@@ -131,14 +136,14 @@ JUnit, XML coverage, and HTML coverage artifacts below `artifacts/`.
 Before a release or important handoff, run:
 
 ```shell
-uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py
+uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-candidate-01 --fail-on-skips
 ```
 
 The composed gate checks release metadata, then fails closed unless
 `uv sync --locked --check --active` confirms that the current lockfile and the
 active interpreter environment match the complete workspace plus the `dev` and
 `docs` groups. Ruff, strict mypy,
-internal dependency contracts, documentation,
+internal dependency contracts, Python-only API/repository policy, documentation,
 the repository source
 policy, Bandit, strict locked-and-hashed dependency auditing, isolated
 installs, a focused release-tool coverage ratchet, the CPython/dependency-edge
@@ -148,12 +153,18 @@ coverage. Stages have explicit timeouts, start/end timestamps, declared
 outputs, safe environment fields, and retained logs. The gate retains release
 tool coverage XML, performance JSON/HTML, the tested
 archives and their SHA-256 hashes, a CycloneDX SBOM, and unsigned in-toto/SLSA-style
-provenance below `artifacts/pre-release`. Required logs and outputs must be new
+provenance below the selected artifact root. Required logs and outputs must be new
 or changed since the run began, and their fresh paths are bound to the retained
 SHA-256 inventory. A dirty tree, a run using
 `--skip-stage`, or focused test paths is explicitly diagnostic and can never
 produce a release-qualified report. Independent review/attestation remains
 required.
+Choose a fresh unused bundle for every run. Verification and attestation must
+receive its exact report path:
+
+```shell
+uv run python publish_qualified_artifacts.py --report artifacts/pre-release/my-candidate-01/pre-release-report.json
+```
 
 The performance evidence is not a fixed-size timing smoke test. Each v4 probe
 records paired work sizes and deterministic operation counts, scaling, an
@@ -170,10 +181,12 @@ runs, not a claim that the dependency graph is vulnerability-free.
 
 ## Compatibility evidence
 
-Package metadata accepts exactly CPython 3.12 through 3.14, NumPy 1.26 through 2.point,
-SciPy 1.11.4 through 1.point, Matplotlib 3.8 through 3.point, and scikit-learn 1.4
-through 1.point. The optional ranges are OpenPyXL 3.1 through 3.point, defusedxml 0.7
-through 0.point, and cmocean 4.point. These ranges are compatibility declarations,
+Package metadata accepts CPython `>=3.12,<3.15`, NumPy `>=1.26,<3`,
+Matplotlib `>=3.8,<4`, and scikit-learn `>=1.4,<2` for surrogate models.
+SciPy ranges are component-specific: use the owning `pyproject.toml` as the
+source of truth, including the point solver's callback requirement. Optional
+core extras require OpenPyXL `>=3.1,<4`, defusedxml `>=0.7.1,<1`, and
+cmocean `>=4.0.3,<5`. These ranges are compatibility declarations,
 not evidence that every combination has been exercised.
 
 The required pre-release matrix runs library and X-Ray behavior in locked Nox
@@ -190,13 +203,14 @@ prove every intermediate transitive combination.
 
 ## Versions and releases
 
-All five reusable library modules share the `designopt` version because they
-ship in the same artifact. `designopt-xray` has an independent version because
-it is a separate distribution. Prepare metadata locally with:
+Every component, the X-Ray application, and the metadata-only umbrella has an
+independent version, changelog, wheel, and source archive. Release a changed
+component; release consumers or the umbrella when their implementation or
+compatible dependency selection changes. Prepare an owning component locally:
 
 ```shell
-uv run python prepare_release.py designopt 0.2.0.dev0 --dry-run
-uv run python prepare_release.py designopt 0.2.0.dev0
+uv run python prepare_release.py designopt-point 0.2.0.dev0 --dry-run
+uv run python prepare_release.py designopt-point 0.2.0.dev0
 ```
 
 Use `designopt-xray` instead when preparing the app. The helper updates only

@@ -42,10 +42,17 @@ vulnerability-free.
 
 Before requesting review, run `uv run python run_local_quality_checks.py` and
 inspect its JUnit and coverage output below `artifacts/`. Before a release or
-important handoff, run `uv run python run_pre_release_checks.py`; it composes
-the source, typing, dependency, documentation, isolation, installed
+important handoff, choose a fresh evidence bundle:
+
+```shell
+uv run python run_pre_release_checks.py \
+  --artifact-root artifacts/pre-release/my-candidate-01 --fail-on-skips
+```
+
+It composes the source, typing, dependency, public API policy, documentation, isolation, installed
 wheel/sdist behavior, test, and coverage gates that protect the whole
-workspace, including a separate release-tool coverage floor. Skipped-stage and
+workspace, including a separate release-tool coverage floor. Optional external
+comparison is selected separately and is nonqualifying. Skipped-stage and
 focused-path reports are diagnostic only and do
 not qualify a release; neither does a dirty source tree. Each stage has a
 timeout plus timestamps, declared outputs, safe environment fields, and a
@@ -60,9 +67,11 @@ tolerance and checksum, traced-memory, and calibrated wall-time checks; the
 stream probe must also pass a measured retained-byte ceiling. Treat a nonzero
 performance runner result as a failed release gate.
 
-Record library changes under `## Unreleased` in the root `CHANGELOG.md` and
-app changes in `apps/designopt-xray/CHANGELOG.md`. The library and app versions
-are independent; all five internal library modules share the library version. Use
+Record component changes under `## Unreleased` in the owning
+`packages/<distribution>/CHANGELOG.md`; app changes belong in
+`apps/designopt-xray/CHANGELOG.md`. The root `CHANGELOG.md` describes the
+metadata-only umbrella's dependency selection. Every project is independently
+versioned and released. Use
 `prepare_release.py <distribution> <version> --dry-run` to inspect a proposed
 metadata update, then run it without `--dry-run` when ready. The helper updates
 metadata and `uv.lock` only after an isolated candidate lock passes; final
@@ -74,6 +83,8 @@ evidence hash and does nothing else by default. Publication requires explicit
 `--publish` plus a structured, byte-bound attestation from an independent
 reviewer and a distinct publication owner; never rebuild archives between
 qualification and upload.
+Pass the exact fresh bundle's `--report <artifact-root>/pre-release-report.json`
+to every verification, template, and publication command.
 
 Plot tests must use a noninteractive backend and close figures. Optional
 dependencies belong behind actionable import errors. New library source files

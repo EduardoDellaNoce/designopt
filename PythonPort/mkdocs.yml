@@ -5,10 +5,16 @@ theme:
 nav:
   - Home: index.md
   - Architecture: architecture.md
+  - Execution contracts: contracts.md
   - Engineering governance: governance.md
+  - Project destinations: project-destinations.md
   - Distribution and releases: releasing.md
   - Security: security.md
-  - Examples: examples.md
+  - Examples:
+      - Overview: examples.md
+      - Tutorials: examples/tutorials.md
+      - Mathematical examples: examples/simple.md
+      - Physical applications: examples/applications.md
   - Point optimization: point-optimization.md
   - Solution-space optimization: solution-space-optimization.md
   - Surrogates: surrogates.md

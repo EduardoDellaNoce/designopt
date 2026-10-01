@@ -3,6 +3,9 @@
 This page records the decisions that govern the Python implementation. It is
 normative for new work. Earlier behavior is relevant only where a documented
 contract explicitly promises it.
+The [standalone contracts](contracts.md) record selected evaluator, work,
+completion, resource and native-boundary meanings. Ordinary Python installation
+and qualification are self-contained.
 
 ## Accepted decisions
 
@@ -63,8 +66,12 @@ qualification evidence is Windows-only; POSIX support is not claimed until its
 matrix runs. Publication remains blocked until package-name ownership,
 license/NOTICE interpretation, independent reviewer attestation, and
 repository-owner approval are recorded in the qualified evidence bundle.
-Package metadata uses the configured GitLab `origin` as the canonical
-repository, documentation, changelog, issue, and security-process host.
+Public destinations have not been selected. The
+[destination register](project-destinations.md) preserves the owner's
+`TODO_OWNER_PUBLIC_REPOSITORY_URL`, `TODO_OWNER_SUPPORT_URL`, and
+`TODO_OWNER_SECURITY_REPORTING_URL` labels. A configured Git remote does not
+establish a public source, support or private-reporting destination. Metadata and
+citation URLs will be added only after the owner supplies approved destinations.
 
 ## Compatibility and deprecation template
 
