@@ -41,6 +41,7 @@ from .base import (
     _artist_options,
     _finalize_plot,
     _objective_grid,
+    _population_start,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
@@ -402,7 +403,7 @@ def _differential_evolution_stage_update(
 
         """
         record = frames[frame]
-        current = result.initial_population if frame == 0 else frames[frame - 1].population
+        current = _population_start(result, frames, frame)
         donor_indices = np.atleast_2d(np.asarray(record.donor_indices, dtype=np.int64))
         donors = np.asarray(record.donor_vectors, dtype=np.float64)
         trials = np.asarray(record.trial_vectors, dtype=np.float64)
@@ -596,7 +597,7 @@ def _genetic_algorithm_stage_update(
 
         """
         record = frames[frame]
-        current = result.initial_population if frame == 0 else frames[frame - 1].population
+        current = _population_start(result, frames, frame)
         parent_indices = np.atleast_2d(np.asarray(record.parent_indices, dtype=np.int64))
         offspring = np.asarray(record.offspring, dtype=np.float64)
         mutated = np.asarray(record.mutated, dtype=np.float64)
@@ -744,15 +745,11 @@ def _particle_swarm_stage_update(
 
         """
         record = frames[frame]
-        if frame == 0:
-            current = result.initial_population
-            personal_best = result.initial_population
-            global_best = np.asarray(result.initial_point, dtype=np.float64).reshape(1, -1)
-        else:
-            previous = frames[frame - 1]
-            current = previous.population
-            personal_best = previous.personal_best
-            global_best = np.asarray(previous.point, dtype=np.float64).reshape(1, -1)
+        current = _population_start(result, frames, frame)
+        personal_best = record.starting_personal_best_positions
+        global_best = np.asarray(record.starting_global_best_position, dtype=np.float64).reshape(
+            1, -1
+        )
         following = np.asarray(record.population, dtype=np.float64)
         velocities = np.asarray(record.velocities, dtype=np.float64)
         updated: list[Artist] = []

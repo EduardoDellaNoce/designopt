@@ -76,7 +76,7 @@ def plot_results(
     figure, axes_array = plt.subplots(1, panel_count, figsize=(5.0 * panel_count, 4.0))
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     history = result.point_history
-    iterations = np.arange(history.shape[0])
+    iterations = np.asarray([0, *(item.iteration for item in result.history)])
     for index in range(dimension):
         axes[0].plot(iterations, history[:, index], marker="o", label=names[index])
     axes[0].set_xlabel("Iteration")
@@ -286,7 +286,7 @@ def plot_point_optimization_results(
         rows, columns = 1, panel_count
     figure = plt.figure(figsize=(5.0 * columns, 4.0 * rows))
     axes_list: list[Axes] = []
-    iterations = np.arange(history.shape[0], dtype=np.float64)
+    iterations = np.asarray([0, *(item.iteration for item in result.history)], dtype=np.float64)
     normalized = np.zeros_like(history)
     normalized_names = list(names)
     if make_normalized_design_variable_plots:

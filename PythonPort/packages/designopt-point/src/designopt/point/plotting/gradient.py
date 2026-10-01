@@ -33,6 +33,7 @@ from .base import (
     _gradient_iterations,
     _label_spatial_axis,
     _objective_grid,
+    _plot_objective,
     _plot_spatial_line,
     _set_grid,
     _set_spatial_limits,
@@ -106,6 +107,11 @@ def plot_point_gradient_progress(
     if not gradient_steps:
         raise ValueError("result has no gradient iterations.")
     dimension = result.problem.bounds.dimension
+    if any(
+        step.gradient.size != dimension or step.search_direction.size != dimension
+        for step in gradient_steps
+    ):
+        raise ValueError("gradient and search_direction evidence was not retained for this plot.")
     if dimension not in (2, 3):
         raise ValueError("gradient progress requires two or three variables.")
     if not np.isfinite(arrow_scale):
@@ -261,7 +267,7 @@ def plot_point_gradient_progress(
             artist.remove()
         vector_artists.clear()
         step = gradient_steps[frame]
-        previous = path[frame]
+        previous = np.asarray(step.starting_point, dtype=np.float64).reshape(-1)
         current = np.asarray(step.point, dtype=np.float64).reshape(-1)
         _set_spatial_line(previous_point, previous.reshape(1, -1))
         _set_spatial_line(current_point, current.reshape(1, -1))
@@ -376,7 +382,6 @@ def plot_point_line_search_progress(
         step = gradient_steps[iteration]
     except IndexError as error:
         raise IndexError("iteration is outside the gradient history.") from error
-    selected_index = iteration if iteration >= 0 else len(gradient_steps) + iteration
     if step.line_search is None or not step.line_search.iterations:
         raise ValueError("selected iteration has no line-search trace.")
     if (
@@ -395,15 +400,11 @@ def plot_point_line_search_progress(
     figure, axis = plt.subplots()
     maximum_step = max(float(np.max(step_sizes)), float(step.line_search.step_size), 0.0)
     if plot_objective_value_along_line:
-        current_design = (
-            result.initial_point
-            if selected_index == 0
-            else gradient_steps[selected_index - 1].point
-        )
+        current_design = np.asarray(step.starting_point, dtype=np.float64).reshape(-1)
         line_steps = np.linspace(0.0, maximum_step, objective_value_along_line_discretization)
         line_designs = current_design + line_steps[:, None] * step.search_direction
         line_objectives = np.asarray(
-            result.problem.objective(line_designs), dtype=np.float64
+            _plot_objective(result)(line_designs), dtype=np.float64
         ).reshape(-1)
         if line_objectives.size != line_steps.size or np.any(~np.isfinite(line_objectives)):
             raise ValueError("objective must return one finite scalar per line sample.")

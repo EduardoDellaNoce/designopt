@@ -34,6 +34,7 @@ from .base import (
     _artist_options,
     _close_new_figures_on_error,
     _constraint_grids,
+    _design_limits,
     _finalize_plot,
     _history_renderer,
     _objective_grid,
@@ -318,8 +319,8 @@ def plot_objective_value_progress_nd(
                 length_includes_head=True,
                 head_width=arrow_scale
                 * max(
-                    result.problem.bounds.width[first],
-                    result.problem.bounds.width[second],
+                    np.ptp(axis.get_xlim()),
+                    np.ptp(axis.get_ylim()),
                 ),
                 **_artist_options({"color": "tab:red"}, styles.direction_arrow),
             )
@@ -334,7 +335,7 @@ def plot_objective_value_progress_nd(
     objective_axis = axes[-1]
     objective_artists = _plot_history(
         objective_axis,
-        np.arange(objective_history.size, dtype=np.float64),
+        np.asarray([0, *(item.iteration for item in result.history)], dtype=np.float64),
         objective_history,
         line_type=renderer,
         options=_artist_options(
@@ -401,18 +402,25 @@ def plot_objective_value_progress_nd(
                     delta[1],
                     length_includes_head=True,
                     head_width=arrow_scale
-                    * max(result.problem.bounds.width[first], result.problem.bounds.width[second]),
+                    * max(np.ptp(axes[index].get_xlim()), np.ptp(axes[index].get_ylim())),
                     **_artist_options({"color": "tab:red"}, styles.direction_arrow),
                 )
                 arrow_artists[index] = new_arrow
                 updated.append(new_arrow)
         if objective_line is not None:
-            objective_line.set_data(np.arange(stop), objective_history[:stop])
+            iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
+            objective_line.set_data(iteration_coordinates[:stop], objective_history[:stop])
             updated.append(objective_line)
             for artist in objective_artists:
                 if isinstance(artist, LineCollection):
                     artist.set_segments(
-                        [[(i, 0.0), (i, objective_history[i])] for i in range(stop)]
+                        [
+                            [
+                                (iteration_coordinates[i], 0.0),
+                                (iteration_coordinates[i], objective_history[i]),
+                            ]
+                            for i in range(stop)
+                        ]
                     )
                     updated.append(artist)
         figure.suptitle(f"{algorithm or 'Optimization'} - Iteration {frame}")
@@ -579,9 +587,10 @@ def plot_constraint_optimization_progress(
         label="Path",
         **_artist_options({"color": "black", "linestyle": "--", "linewidth": 2.0}, styles.path),
     )[0]
-    span = result.problem.bounds.width[:2]
-    start = result.problem.bounds.lower[:2] + 0.1 * span
-    reference = path[min(1, path.shape[0] - 1)] - result.problem.bounds.lower[:2]
+    lower = np.asarray([_design_limits(result, coordinate)[0] for coordinate in range(2)])
+    span = np.asarray([np.ptp(_design_limits(result, coordinate)) for coordinate in range(2)])
+    start = lower + 0.1 * span
+    reference = path[min(1, path.shape[0] - 1)] - lower
     reference_norm = float(np.linalg.norm(reference))
     direction = np.zeros(2) if reference_norm == 0.0 else reference / reference_norm
     spatial_axis.quiver(
@@ -604,14 +613,14 @@ def plot_constraint_optimization_progress(
 
     objective_values = result.objective_history
     objective_line = history_axis.plot(
-        np.arange(objective_values.size),
+        np.asarray([0, *(item.iteration for item in result.history)]),
         objective_values,
         label="Objective",
         **_artist_options({"marker": "o"}, styles.objective_line),
     )[0]
     violation_values = np.asarray([float(item.violation()[0]) for item in constraints])
     violation_line = history_axis.plot(
-        np.arange(1, violation_values.size + 1),
+        np.asarray([item.iteration for item in result.history]),
         violation_values,
         label="Constraint violation",
         **_artist_options({"marker": "s", "color": "tab:red"}, styles.violation_history),
@@ -646,9 +655,12 @@ def plot_constraint_optimization_progress(
         final.set_offsets(
             path[stop - 1 : stop, :2] if frame == path.shape[0] - 1 else np.empty((0, 2))
         )
-        objective_line.set_data(np.arange(stop), objective_values[:stop])
+        iteration_coordinates = np.asarray([0, *(item.iteration for item in result.history)])
+        objective_line.set_data(iteration_coordinates[:stop], objective_values[:stop])
         violation_stop = min(frame, violation_values.size)
-        violation_line.set_data(np.arange(1, violation_stop + 1), violation_values[:violation_stop])
+        violation_line.set_data(
+            iteration_coordinates[1 : violation_stop + 1], violation_values[:violation_stop]
+        )
         figure.suptitle(f"{optimization_method or 'Constrained optimization'} - Iteration {frame}")
         return initial, intermediate, final, path_line, objective_line, violation_line
 

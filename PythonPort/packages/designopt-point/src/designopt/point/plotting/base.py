@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import wraps
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from time import sleep
 from typing import Any, Literal, Self, cast
 
@@ -568,9 +569,15 @@ class AnimationController:
                 **cast(dict[str, Any], dict(writer_options)),
             )
         selected_frame = self.current_frame
+        if isinstance(effective_writer, AbstractMovieWriter):
+            effective_writer.fps = cast(Any, frames_per_second)
+        with NamedTemporaryFile(
+            dir=target.parent, prefix=f".{target.stem}-", suffix=target.suffix, delete=False
+        ) as temporary_file:
+            staged = Path(temporary_file.name)
         try:
             self.animation.save(
-                target,
+                staged,
                 writer=effective_writer,
                 fps=(
                     None
@@ -579,7 +586,9 @@ class AnimationController:
                 ),
                 dpi=int(dpi),
             )
+            staged.replace(target)
         finally:
+            staged.unlink(missing_ok=True)
             self.set_frame(selected_frame)
         return target
 
@@ -679,6 +688,11 @@ def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None
         artist.set(**line_options)
 
 
+def _plot_objective(result: OptimizationResult) -> Callable[[np.ndarray], object]:
+    """Select the saved optimization merit callback or the configured objective."""
+    return result.merit_function if result.merit_function is not None else result.problem.objective
+
+
 def _objective_grid(
     result: OptimizationResult,
     first: int,
@@ -710,7 +724,7 @@ def _objective_grid(
     grid[:, first] = x_grid.reshape(-1)
     grid[:, second] = y_grid.reshape(-1)
     values = (
-        np.asarray(result.problem.objective(grid), dtype=np.float64).reshape(-1)
+        np.asarray(_plot_objective(result)(grid), dtype=np.float64).reshape(-1)
         if evaluate_objective
         else np.zeros(grid.shape[0])
     )
@@ -786,6 +800,20 @@ def _population_iterations(result: PopulationOptimizationResult) -> tuple[Popula
     return tuple(item for item in result.history if isinstance(item, PopulationIteration))
 
 
+def _population_start(
+    result: PopulationOptimizationResult, frames: Sequence[PopulationIteration], frame: int
+) -> np.ndarray:
+    """Resolve an actual pre-step population, rejecting unavailable sparse transitions."""
+    record = frames[frame]
+    if record.starting_population is not None:
+        return record.starting_population
+    if record.iteration == 1:
+        return result.initial_population
+    if frame > 0 and frames[frame - 1].iteration + 1 == record.iteration:
+        return frames[frame - 1].population
+    raise ValueError("starting_population is required to plot a sparse population transition.")
+
+
 def _constraint_grids(
     result: OptimizationResult,
     points: np.ndarray,
@@ -827,7 +855,7 @@ def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.nda
     """Evaluate a bounds-aware finite-difference objective gradient."""
     return finite_difference_gradient(
         lambda value: float(
-            np.asarray(result.problem.objective(value.reshape(1, -1))).reshape(-1)[0]
+            np.asarray(_plot_objective(result)(value.reshape(1, -1))).reshape(-1)[0]
         ),
         point,
         bounds=result.problem.bounds,

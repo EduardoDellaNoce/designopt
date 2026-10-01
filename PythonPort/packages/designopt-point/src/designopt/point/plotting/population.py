@@ -34,6 +34,7 @@ from .base import (
     _finite_limits,
     _objective_grid,
     _population_iterations,
+    _population_start,
     _set_design_axis_limits,
     _set_grid,
     _variable_names,
@@ -225,7 +226,7 @@ def plot_population_progress(
         return _finalize_plot(plot_population(result), plot_options, "population_progress.png")
     frames = _population_iterations(result)
     if not frames:
-        raise ValueError("result has no population history.")
+        return _finalize_plot(plot_population(result), plot_options, "population_progress.png")
     resolved_stage = _resolve_population_stage(stage, frames)
     if resolved_stage != "none":
         return _plot_population_stage_progress(
@@ -324,7 +325,7 @@ def plot_population_progress(
             Current- and next-population scatter artists for every projection.
 
         """
-        current = result.initial_population if frame == 0 else frames[frame - 1].population
+        current = _population_start(result, frames, frame)
         following = frames[frame].population
         updated: list[Artist] = []
         for axis, current_artist, next_artist, (row, column) in zip(
