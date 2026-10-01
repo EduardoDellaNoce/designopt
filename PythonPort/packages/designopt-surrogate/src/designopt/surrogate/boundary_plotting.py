@@ -28,6 +28,7 @@ def plot_surrogate_boundary(
     interpolation_points: int = 100,
     y_value: float = 0.0,
     resource_policy: ResourceBudgetPolicy | None = None,
+    domain_bounds: np.ndarray | None = None,
     **artist_options: object,
 ) -> tuple[Artist, ...]:
     """Plot a learned boundary with up to three free design dimensions.
@@ -56,34 +57,56 @@ def plot_surrogate_boundary(
         :meth:`Axes.contour` in two dimensions, or
         :class:`~mpl_toolkits.mplot3d.art3d.Poly3DCollection` in three.
 
+    domain_bounds : ndarray of shape (2, n_dimensions), optional
+        Finite ordered plotting bounds; defaults to training-data extrema.
+    resource_policy : ResourceBudgetPolicy, optional
+        Checks total grid points and estimated allocation before mesh creation.
+        Prediction batching does not bound total mesh and extraction storage.
     Returns
     -------
     tuple of matplotlib.artist.Artist
-        Created crossing-marker lines for one free dimension, the child artists
-        of the two-dimensional contour set, or a one-element tuple holding the
+        Created crossing-marker lines for one free dimension, the 2-D contour
+        set, or a one-element tuple holding the
         three-dimensional isosurface collection. The tuple can be empty when the
         requested level is not crossed.
 
     Notes
     -----
-    The method modifies ``axes`` in place and does not extrapolate the grid
-    beyond the coordinate-wise extrema of the model's training designs. The
+    The method modifies ``axes`` in place. Training extrema define the default
+    domain; explicit domain_bounds select a larger or smaller plotting box.
+    Borrowed figures/axes are never closed. Exact sampled level points are
+    emitted once; a constant-on-level 1-D field emits all sampled nodes. The
     three-dimensional isosurface reuses the package's marching-tetrahedra level-set
     extraction, so no additional dependency is required.
     """
     if model.design_samples is None:
         raise RuntimeError("the surrogate has not been fitted")
-    if interpolation_points < 2:
+    if (
+        isinstance(interpolation_points, bool)
+        or not isinstance(interpolation_points, int)
+        or interpolation_points < 2
+    ):
         raise ValueError("interpolation_points must be at least two")
     train = model.design_samples
     lower = np.min(train, axis=0)
     upper = np.max(train, axis=0)
+    if domain_bounds is not None:
+        bounds = np.asarray(domain_bounds)
+        if (
+            np.iscomplexobj(bounds)
+            or bounds.shape != (2, train.shape[1])
+            or not np.issubdtype(bounds.dtype, np.number)
+            or np.any(~np.isfinite(bounds))
+            or np.any(bounds[0] > bounds[1])
+        ):
+            raise ValueError("domain_bounds must contain finite ordered design bounds")
+        lower, upper = bounds
     fixed = (
         np.full(train.shape[1], np.nan)
         if fixed_variables is None
         else np.asarray(fixed_variables, dtype=float).reshape(-1)
     )
-    if fixed.shape != (train.shape[1],):
+    if fixed.shape != (train.shape[1],) or np.any(np.isinf(fixed)):
         raise ValueError("fixed_variables must match the design dimension")
     free = np.flatnonzero(np.isnan(fixed))
     if not 1 <= free.size <= 3:
@@ -97,9 +120,18 @@ def plot_surrogate_boundary(
         complete = np.tile(fixed, (interpolation_points, 1))
         complete[:, free[0]] = intervals[0]
         prediction = model.predict(complete).mean[:, measure_index]
-        residual = prediction - performance_limit
-        crossings = np.flatnonzero(residual[:-1] * residual[1:] < 0)
-        fraction = -residual[crossings] / (residual[crossings + 1] - residual[crossings])
+        response_scale = max(float(np.max(np.abs(prediction))), abs(performance_limit)) or 1.0
+        residual = prediction / response_scale - performance_limit / response_scale
+        crossings = np.flatnonzero(
+            (residual[:-1] != 0)
+            & (residual[1:] != 0)
+            & (np.signbit(residual[:-1]) != np.signbit(residual[1:]))
+        )
+        left = np.abs(residual[crossings])
+        right = np.abs(residual[crossings + 1])
+        magnitude = np.maximum(left, right)
+        left, right = left / magnitude, right / magnitude
+        fraction = left / (left + right)
         crossing_values = np.unique(
             np.concatenate(
                 (

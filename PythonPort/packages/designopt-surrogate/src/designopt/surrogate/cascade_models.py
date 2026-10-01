@@ -20,6 +20,7 @@ from designopt.core.arrays import FloatArray
 from designopt.surrogate.model_protocols import (
     Prediction,
     _appended_training_matrices,
+    _column_mean_scale,
     _matrix,
     _OptimizerConvergenceError,
     _training_matrices,
@@ -99,7 +100,9 @@ class CascadeForwardSurrogate:
             return 1.0 / (1.0 + np.exp(-clipped))
         if selected == "relu":
             return np.maximum(value, 0.0)
-        return value
+        if selected == "identity":
+            return value
+        raise ValueError("activation is not supported")
 
     def _activation_derivative(
         self,
@@ -113,7 +116,9 @@ class CascadeForwardSurrogate:
             return activation * (1.0 - activation)
         if self.activation == "relu":
             return np.asarray(preactivation > 0.0, dtype=np.float64)
-        return np.ones_like(preactivation)
+        if self.activation == "identity":
+            return np.ones_like(preactivation)
+        raise ValueError("activation is not supported")
 
     def _parameter_shapes(
         self,
@@ -203,13 +208,18 @@ class CascadeForwardSurrogate:
         RuntimeError
             If L-BFGS-B does not converge or returns nonfinite parameters.
         """
+        self.__post_init__()
         x, y = _training_matrices(design_samples, measures)
-        x_mean = np.mean(x, axis=0) if self.standardize_inputs else np.zeros(x.shape[1])
-        x_scale = np.std(x, axis=0) if self.standardize_inputs else np.ones(x.shape[1])
-        y_mean = np.mean(y, axis=0) if self.standardize_outputs else np.zeros(y.shape[1])
-        y_scale = np.std(y, axis=0) if self.standardize_outputs else np.ones(y.shape[1])
-        x_scale = np.where(x_scale <= np.finfo(float).eps, 1.0, x_scale)
-        y_scale = np.where(y_scale <= np.finfo(float).eps, 1.0, y_scale)
+        x_mean, x_scale = (
+            _column_mean_scale(x)
+            if self.standardize_inputs
+            else (np.zeros(x.shape[1]), np.ones(x.shape[1]))
+        )
+        y_mean, y_scale = (
+            _column_mean_scale(y)
+            if self.standardize_outputs
+            else (np.zeros(y.shape[1]), np.ones(y.shape[1]))
+        )
         normalized_x = (x - x_mean) / x_scale
         normalized_y = (y - y_mean) / y_scale
         hidden_shapes, output_shape = self._parameter_shapes(x.shape[1], y.shape[1])

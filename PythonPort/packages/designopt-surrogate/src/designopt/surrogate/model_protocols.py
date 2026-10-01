@@ -24,9 +24,31 @@ class _OptimizerConvergenceError(RuntimeError):
     """Identify a completed optimizer run that did not converge successfully."""
 
 
+def _real_numeric_array(value: object, name: str) -> FloatArray:
+    """Reject nonnumeric or complex observations before converting their dtype."""
+    raw = np.asarray(value)
+    if np.iscomplexobj(raw) or not np.issubdtype(raw.dtype, np.number):
+        raise ValueError(f"{name} must contain real numeric values")
+    return np.asarray(raw, dtype=np.float64)
+
+
+def _column_mean_scale(values: FloatArray) -> tuple[FloatArray, FloatArray]:
+    """Compute unit-invariant column means and population standard deviations.
+
+    Scaling before averaging and squaring avoids losing small nonconstant
+    columns to underflow. Exactly constant columns use a unit divisor.
+    """
+    magnitude = np.max(np.abs(values), axis=0)
+    divisor = np.where(magnitude == 0.0, 1.0, magnitude)
+    normalized = values / divisor
+    mean = np.mean(normalized, axis=0) * divisor
+    scale = np.std(normalized, axis=0) * divisor
+    return mean, np.where(scale == 0.0, 1.0, scale)
+
+
 def _matrix(value: FloatArray, name: str) -> FloatArray:
     """Normalize a finite vector or matrix to a sample-major two-dimensional array."""
-    array = np.asarray(value, dtype=np.float64)
+    array = _real_numeric_array(value, name)
     if array.ndim == 1:
         array = array[:, None]
     if array.ndim != 2 or not np.all(np.isfinite(array)):
@@ -39,8 +61,8 @@ def _training_matrices(
     measures: FloatArray,
 ) -> tuple[FloatArray, FloatArray]:
     """Filter paired design/measure matrices to rows finite in every column."""
-    x = np.asarray(design_samples, dtype=np.float64)
-    y = np.asarray(measures, dtype=np.float64)
+    x = _real_numeric_array(design_samples, "design_samples")
+    y = _real_numeric_array(measures, "measures")
     if y.ndim == 1:
         y = y[:, None]
     if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
@@ -88,9 +110,12 @@ class Prediction(ImmutableArrayRecord):
 
     mean: FloatArray
     standard_deviation: FloatArray | None = None
+    uncertainty_kind: Literal["response", "latent"] | None = None
 
     def __post_init__(self) -> None:
         mean = _matrix(self.mean, "mean")
+        if self.uncertainty_kind not in (None, "response", "latent"):
+            raise ValueError("uncertainty_kind must be response, latent, or None")
         object.__setattr__(self, "mean", mean)
         if self.standard_deviation is not None:
             deviation = _matrix(self.standard_deviation, "standard_deviation")
@@ -151,6 +176,7 @@ def select_prediction(
     return Prediction(
         prediction.mean[:, indices],
         None if deviation is None else deviation[:, indices],
+        prediction.uncertainty_kind,
     )
 
 

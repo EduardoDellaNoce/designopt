@@ -73,7 +73,7 @@ class WorkbookDataTests(unittest.TestCase):
         )
         module = _openpyxl_module(workbook)
         with patch.dict(sys.modules, {"openpyxl": module}):
-            data = read_workbook_model_data("unused.xlsx", quantity_columns=(1,))
+            data = read_workbook_model_data("unused.xlsx", has_header=True, quantity_columns=(1,))
         assert_allclose(data.design_samples, [[1.0, 1.0], [2.0, 0.0]])
         assert_allclose(data.measure_samples[0], [3.0])
         self.assertTrue(np.isnan(data.measure_samples[1, 0]))
@@ -90,7 +90,7 @@ class WorkbookDataTests(unittest.TestCase):
         )
         module = _openpyxl_module(workbook)
         with patch.dict(sys.modules, {"openpyxl": module}):
-            data = read_workbook_model_data("unused.xlsx")
+            data = read_workbook_model_data("unused.xlsx", has_header=True)
         assert_allclose(data.design_samples, [[1, 2], [3, 4]])
         assert_allclose(data.measure_samples, [[5], [6]])
         self.assertEqual(data.design_variable_names, ("x", "y"))
@@ -100,7 +100,7 @@ class WorkbookDataTests(unittest.TestCase):
         workbook = _FakeWorkbook([_FakeWorksheet((("A", "B", "C"), (1, 2, 3), (4, 5, 6)))])
         module = _openpyxl_module(workbook)
         with patch.dict(sys.modules, {"openpyxl": module}):
-            data = read_workbook_model_data("unused.xlsx", quantity_columns=(2, 0))
+            data = read_workbook_model_data("unused.xlsx", has_header=True, quantity_columns=(2, 0))
         assert_allclose(data.design_samples, [[2], [5]])
         assert_allclose(data.measure_samples, [[3, 1], [6, 4]])
         self.assertEqual(data.design_variable_names, ("B",))
@@ -114,7 +114,7 @@ class WorkbookDataTests(unittest.TestCase):
         )
         module = _openpyxl_module(workbook)
         with patch.dict(sys.modules, {"openpyxl": module}):
-            data = read_workbook_model_data("unused.xlsx", quantity_columns=1)
+            data = read_workbook_model_data("unused.xlsx", has_header=True, quantity_columns=1)
         assert_allclose(data.design_samples, [[1.0, 1.0], [2.0, 0.0]])
         assert_allclose(data.measure_samples[0], [3.0])
         self.assertTrue(np.isnan(data.measure_samples[1, 0]))
@@ -122,7 +122,7 @@ class WorkbookDataTests(unittest.TestCase):
     def test_quantity_validation_precedes_optional_import(self) -> None:
         for value in (-1, 1.5, np.nan, np.inf, 1 + 1j, "1", (1, 1)):
             with self.subTest(value=value), self.assertRaises((TypeError, ValueError)):
-                read_workbook_model_data("unused.xlsx", quantity_columns=value)  # type: ignore[arg-type]
+                read_workbook_model_data("unused.xlsx", has_header=True, quantity_columns=value)  # type: ignore[arg-type]
 
     def test_out_of_range_quantity_column_is_rejected_and_workbook_closed(self) -> None:
         """Workbook-dependent shape validation retains resource cleanup."""
@@ -130,14 +130,14 @@ class WorkbookDataTests(unittest.TestCase):
         workbook = _FakeWorkbook([_FakeWorksheet((("A", "B"), (1, 2)))])
         module = _openpyxl_module(workbook)
         with patch.dict(sys.modules, {"openpyxl": module}), self.assertRaises(ValueError):
-            read_workbook_model_data("unused.xlsx", quantity_columns=2)
+            read_workbook_model_data("unused.xlsx", has_header=True, quantity_columns=2)
         self.assertTrue(workbook.closed)
 
     def test_three_sheets_are_rejected_and_closed(self) -> None:
         workbook = _FakeWorkbook([_FakeWorksheet(()) for _ in range(3)])
         module = _openpyxl_module(workbook)
         with patch.dict(sys.modules, {"openpyxl": module}), self.assertRaises(ValueError):
-            read_workbook_model_data("unused.xlsx")
+            read_workbook_model_data("unused.xlsx", has_header=True)
         self.assertTrue(workbook.closed)
 
     def test_workbook_resource_limits_bound_materialization(self) -> None:
@@ -151,6 +151,7 @@ class WorkbookDataTests(unittest.TestCase):
         ):
             read_workbook_model_data(
                 "unused.xlsx",
+                has_header=True,
                 limits=WorkbookReadLimits(maximum_rows=2),
             )
         self.assertTrue(workbook.closed)
@@ -163,6 +164,7 @@ class WorkbookDataTests(unittest.TestCase):
         ):
             read_workbook_model_data(
                 "unused.xlsx",
+                has_header=True,
                 limits=WorkbookReadLimits(maximum_cell_text_length=4),
             )
         self.assertTrue(text_workbook.closed)
@@ -172,8 +174,8 @@ class ClassifierPlotTests(unittest.TestCase):
     """Exercise protocol-only two- and three-dimensional boundaries."""
 
     def test_two_dimensional_boundary_returns_configured_artists(self) -> None:
-        self.addCleanup(plt.close, "all")
-        _, axes = plt.subplots()
+        figure, axes = plt.subplots()
+        self.addCleanup(plt.close, figure)
         artists = plot_classifier_decision_boundary_2d(
             axes,
             _PlanarClassifier(),
@@ -186,8 +188,8 @@ class ClassifierPlotTests(unittest.TestCase):
         self.assertTrue(all(isinstance(artist, Collection) for artist in artists))
 
     def test_three_dimensional_boundary_returns_surface_collection(self) -> None:
-        self.addCleanup(plt.close, "all")
         figure = plt.figure()
+        self.addCleanup(plt.close, figure)
         axes = figure.add_subplot(projection="3d")
         axes.view_init(elev=11.0, azim=23.0)
         surface = plot_classifier_decision_boundary_3d(
@@ -207,13 +209,13 @@ class ClassifierPlotTests(unittest.TestCase):
         self.assertEqual(axes.azim, -37.5)
 
     def test_bad_score_shape_is_rejected(self) -> None:
-        self.addCleanup(plt.close, "all")
 
         class BadClassifier:
             def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
                 return np.ones((design_samples.shape[0] - 1, 1))
 
-        _, axes = plt.subplots()
+        figure, axes = plt.subplots()
+        self.addCleanup(plt.close, figure)
         with self.assertRaises(ValueError):
             plot_classifier_decision_boundary_2d(
                 axes, BadClassifier(), [[0.0, 0.0], [1.0, 1.0]], resolution=5
@@ -224,7 +226,6 @@ class ClassifierPlotTests(unittest.TestCase):
     ) -> None:
         """The SVM training-data routes keep labels and support points distinct."""
 
-        self.addCleanup(plt.close, "all")
         samples_2d = np.array([[0.0, 0.0], [1.0, 1.0], [0.4, 0.6]])
         labels = np.array([False, True, True])
         _, axes_2d = plt.subplots()
@@ -242,6 +243,7 @@ class ClassifierPlotTests(unittest.TestCase):
 
         samples_3d = np.column_stack((samples_2d, [0.0, 1.0, 0.5]))
         figure = plt.figure()
+        self.addCleanup(plt.close, figure)
         axes_3d = figure.add_subplot(projection="3d")
         artists_3d = plot_classifier_training_data_3d(
             axes_3d,
@@ -258,11 +260,11 @@ class ClassifierPlotTests(unittest.TestCase):
     def test_training_plot_option_precedence_and_support_coordinates(self) -> None:
         """Per-series styles override overall styles without moving support vectors."""
 
-        self.addCleanup(plt.close, "all")
         samples = np.array([[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]])
         labels = np.array([False, True, True])
         support = np.array([[10.0, 20.0], [12.0, 23.0]])
-        _, axes = plt.subplots()
+        figure, axes = plt.subplots()
+        self.addCleanup(plt.close, figure)
         true_artist, false_artist, support_artist = plot_classifier_training_data_2d(
             axes,
             _PlanarClassifier(),

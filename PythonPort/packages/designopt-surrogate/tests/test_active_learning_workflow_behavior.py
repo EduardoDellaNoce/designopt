@@ -480,6 +480,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             iterations=1,
             number_initial_evaluations=2,
             model_factory=lambda: StubSurrogate(deviation_function=deviation),
+            allow_repeated_evaluations=True,
             batch_size=3,
             initial_sampling_function=sampler,
             sampling_function=sampler,
@@ -540,6 +541,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             iterations=3,
             initial_model=initial,
             batch_size=2,
+            allow_repeated_evaluations=True,
             sampling_function=sampler,
             optimizer=lambda acquisition, box, starts, rng: starts.copy(),
             snapshot_policy=ActiveLearningSnapshotPolicy(

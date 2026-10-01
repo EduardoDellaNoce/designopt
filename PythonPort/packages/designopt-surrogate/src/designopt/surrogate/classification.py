@@ -17,6 +17,7 @@ import numpy as np
 from designopt.core import BottomUpMapping
 from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.validation import is_binary_label_array
 from designopt.surrogate.active_learning import (
     ActiveLearningSnapshotPolicy,
@@ -25,6 +26,7 @@ from designopt.surrogate.active_learning import (
     SnapshotMode,
     _chosen_measure,
     _evaluate_bottom_up,
+    _evaluation_limit,
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
@@ -374,6 +376,9 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     options: SvmActiveLearningOptions
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[SvmActiveLearningIteration, ...]
+    evaluated_rows: int = 0
+    stop_reason: str = "iterations_completed"
+    model_fits: int = 0
 
 
 def classify_designs(
@@ -457,6 +462,10 @@ def train_svm_active(
     snapshot_policy: ActiveLearningSnapshotPolicy | None = None,
     retain_candidates: bool = True,
     trace_sink: Callable[[SvmActiveLearningIteration], None] | None = None,
+    allow_repeated_evaluations: bool = False,
+    max_evaluations: int | None = None,
+    maximum_model_fits: int | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> SvmActiveLearningResult:
     """Train a classifier by repeatedly sampling nearest its decision boundary.
 
@@ -510,6 +519,23 @@ def train_svm_active(
     rng : Generator, optional
         Random source whose initial state is saved in the result.
 
+    allow_repeated_evaluations : bool, default=False
+        Suppress existing designs, including duplicate initialization rows.
+        Set True to evaluate noisy repeat observations deliberately.
+    max_evaluations : int, optional
+        Hard cap on new expensive rows including initialization; resumed rows
+        are uncharged. The final batch is truncated to the remaining budget.
+    maximum_model_fits : int, optional
+        Cap initial and update fits. None permits all configured iterations.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds known candidate counts/estimated arrays and, when explicitly
+        supplied, expensive evaluations. Custom backend workspace is excluded.
+    snapshot_policy : ActiveLearningSnapshotPolicy, optional
+        Controls full, checkpoint, parameter-only, or absent model snapshots.
+    retain_candidates : bool, default=True
+        Retain candidate designs and scores in each iteration record.
+    trace_sink : callable, optional
+        Receive each completed trace record for external streaming.
     Returns
     -------
     SvmActiveLearningResult
@@ -527,6 +553,17 @@ def train_svm_active(
         duplicate_retry_multiplier,
     )
     policy = snapshot_policy or ActiveLearningSnapshotPolicy()
+    resource = resource_policy or ResourceBudgetPolicy()
+    limit = _evaluation_limit(max_evaluations)
+    if resource_policy is not None:
+        limit = min(limit, resource.maximum_evaluations)
+    fit_limit = _evaluation_limit(maximum_model_fits, name="maximum_model_fits")
+    resource.require_at_most(candidate_count, "maximum_samples", "SVM candidate pool")
+    resource.estimate_allocation(
+        candidate_count, design_space.dimension + 2, copies=3, operation="SVM candidates"
+    )
+    evaluated_rows, fits = 0, 0
+    stop_reason = "iterations_completed"
     level = _logging_level(logging_level)
     output_logger = logging.getLogger(__name__) if logger is None else logger
     generator = np.random.default_rng() if rng is None else rng
@@ -540,6 +577,9 @@ def train_svm_active(
     all_physical: FloatArray | None = None
 
     if initial_model is None:
+        initial_count = int(min(number_initial_evaluations, limit))
+        if initial_count == 0 or fit_limit == 0:
+            raise ValueError("initialization requires an evaluation and model fit")
         if level is not None:
             output_logger.log(level, "Performing initial random sampling...")
         region = (
@@ -547,18 +587,18 @@ def train_svm_active(
             if initial_region is None
             else initial_region.grown(design_space, initial_region_growth)
         )
-        initial_designs = _stable_unique_rows(
-            _validate_box_sample(
-                initial_sampling_function(
-                    region,
-                    number_initial_evaluations,
-                    generator,
-                    **dict(initial_sampling_options or {}),
-                ),
+        initial_designs = _validate_box_sample(
+            initial_sampling_function(
                 region,
-                expected_rows=number_initial_evaluations,
-            )
+                initial_count,
+                generator,
+                **dict(initial_sampling_options or {}),
+            ),
+            region,
+            expected_rows=initial_count,
         )
+        if not allow_repeated_evaluations:
+            initial_designs = _stable_unique_rows(initial_designs)
         initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
         selected_measures = _chosen_measure(initial_evaluation, use_performance)
         lower = np.broadcast_to(
@@ -579,6 +619,7 @@ def train_svm_active(
         )
         all_performance = initial_evaluation.performance
         all_physical = initial_evaluation.physical_feasibility
+        evaluated_rows, fits = initial_designs.shape[0], 1
     else:
         model = initial_model
         designs = np.asarray(model.design_samples, dtype=float)
@@ -605,6 +646,12 @@ def train_svm_active(
 
     records: list[SvmActiveLearningIteration] = []
     for iteration in range(1, iterations + 1):
+        if evaluated_rows >= limit:
+            stop_reason = "evaluation_budget"
+            break
+        if fits >= fit_limit:
+            stop_reason = "fit_budget"
+            break
         if level is not None:
             output_logger.log(level, "Starting iteration %d...", iteration)
         candidates = _validate_box_sample(
@@ -621,7 +668,8 @@ def train_svm_active(
         uncertainty = np.abs(prediction.boundary_distance)
         order = np.argsort(uncertainty, kind="stable")
         ranked = _stable_unique_rows(candidates[order])
-        selected = ranked[~_is_existing(ranked, designs)][:number_new_samples_per_iteration]
+        eligible = ranked if allow_repeated_evaluations else ranked[~_is_existing(ranked, designs)]
+        selected = eligible[:number_new_samples_per_iteration]
         used_retry = False
         if selected.shape[0] == 0:
             used_retry = True
@@ -631,6 +679,10 @@ def train_svm_active(
                     "  No new unique samples to evaluate. Trying with larger candidate pool...",
                 )
             retry_count = candidate_count * duplicate_retry_multiplier
+            resource.require_at_most(retry_count, "maximum_samples", "SVM retry candidates")
+            resource.estimate_allocation(
+                retry_count, design_space.dimension + 2, copies=3, operation="SVM retry candidates"
+            )
             candidates = _validate_box_sample(
                 sampling_function(
                     design_space,
@@ -658,6 +710,8 @@ def train_svm_active(
             else:
                 model_before = copy.deepcopy(model)
         evaluation = BottomUpEvaluation(None, None)
+        if np.isfinite(limit):
+            selected = selected[: int(limit - evaluated_rows)]
         new_labels = np.empty(0, dtype=bool)
         if selected.shape[0]:
             evaluation = _evaluate_bottom_up(bottom_up_mapping, selected)
@@ -680,6 +734,8 @@ def train_svm_active(
                 two_class_options,
                 one_class_options,
             )
+            evaluated_rows += selected.shape[0]
+            fits += 1
         records.append(
             SvmActiveLearningIteration(
                 iteration,
@@ -716,4 +772,7 @@ def train_svm_active(
         options,
         initial_rng_state,
         tuple(records),
+        evaluated_rows,
+        stop_reason,
+        fits,
     )

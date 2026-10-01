@@ -1,5 +1,9 @@
 """Active-learning candidate sampling workflows.
 
+Known candidate/start arrays use the default ResourceBudgetPolicy: at most
+2,000,000 rows and 512 MiB estimated simultaneous storage. These preflights
+exclude arbitrary optimizer and pairwise-distance backend workspaces.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -16,12 +20,14 @@ from scipy.optimize import minimize
 from designopt.core import measure_normalization_factor, measure_to_deficit
 from designopt.core.arrays import FloatArray, IntArray
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.active_learning import (
     BoxSamplingFunction,
+    _validate_box_sample,
     gaussian_misclassification_acquisition,
     uniform_design_box_sampler,
 )
-from designopt.surrogate.model_protocols import Prediction, SurrogateModel
+from designopt.surrogate.model_protocols import Prediction, SurrogateModel, _real_numeric_array
 
 type ScalarAcquisition = Callable[[FloatArray], FloatArray]
 type ConstraintFunction = Callable[[FloatArray], FloatArray]
@@ -270,7 +276,9 @@ def _candidate_count(parameters: object) -> int:
                 break
         else:
             raise ValueError("acquisition_parameters must contain NumberOfCandidates")
-    return _positive_integer(value, "NumberOfCandidates")
+    count = _positive_integer(value, "NumberOfCandidates")
+    ResourceBudgetPolicy().require_at_most(count, "maximum_samples", "regional candidate pool")
+    return count
 
 
 def _exploration_factor(parameters: object) -> float:
@@ -295,7 +303,7 @@ def _limit(value: object, measure_index: int, default: float) -> float:
     """Broadcast one lower or upper measure limit to the selected output width."""
     if value is None:
         return default
-    array = np.asarray(value, dtype=float).reshape(-1)
+    array = _real_numeric_array(value, "measure limits").reshape(-1)
     if array.size == 1:
         result = float(array[0])
     elif 0 <= measure_index < array.size:
@@ -319,8 +327,8 @@ def _training(
     measures = model.measures
     if designs is None or measures is None:
         raise ValueError("model must contain fitted training data")
-    x = np.asarray(designs, dtype=float)
-    y = np.asarray(measures, dtype=float)
+    x = _real_numeric_array(designs, "model training designs")
+    y = _real_numeric_array(measures, "model training measures")
     if y.ndim == 1:
         y = y[:, None]
     if (
@@ -344,21 +352,23 @@ def _sample(
     rng: np.random.Generator,
     options: Mapping[str, object] | None = None,
 ) -> FloatArray:
-    """Draw and validate the requested finite sample-major candidate batch."""
-    candidates = np.asarray(sampler(box, count, rng, **dict(options or {})), dtype=float)
-    if (
-        candidates.shape != (count, box.dimension)
-        or np.any(~np.isfinite(candidates))
-        or not np.all(box.classify(candidates)[0])
-    ):
-        raise ValueError("sampling_function returned invalid or out-of-bounds candidates")
-    return candidates
+    """Bound known storage, then draw and validate a finite candidate batch."""
+    policy = ResourceBudgetPolicy()
+    policy.require_at_most(count, "maximum_samples", "regional candidate/start pool")
+    policy.estimate_allocation(
+        count, 4 * box.dimension + 8, operation="regional candidate/start arrays"
+    )
+    return _validate_box_sample(
+        sampler(box, count, rng, **dict(options or {})),
+        box,
+        expected_rows=count,
+    )
 
 
 def _predict_measure(model: SurrogateModel, designs: FloatArray, index: int) -> FloatArray:
     """Return one selected column of predicted mean responses."""
     prediction = model.predict(designs).mean
-    if index >= prediction.shape[1]:
+    if prediction.shape[0] != designs.shape[0] or index >= prediction.shape[1]:
         raise ValueError("model prediction does not contain the requested measure")
     return prediction[:, index]
 
@@ -583,6 +593,9 @@ def _line_inputs(
 ) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None]:
     """Build validated ray-search inputs from a model, selected measure, and options."""
     count = _candidate_count(acquisition_parameters)
+    ResourceBudgetPolicy().estimate_allocation(
+        count, 12 * design_space.dimension + 8, operation="regional line-search arrays"
+    )
     if np.isnan(vector_norm) or vector_norm < 1:
         raise ValueError("vector_norm must be at least one or positive infinity")
     lower = (
@@ -616,21 +629,23 @@ def _line_inputs(
     ):
         raise ValueError("initial_point_selector returned invalid indices")
     starts = starts_available[selected_indices]
-    directions = np.asarray(
+    directions = _real_numeric_array(
         direction_sampler(
             count,
             design_space.dimension,
             rng,
             **dict(direction_options or {}),
         ),
-        dtype=float,
+        "direction_sampling_function",
     )
     if directions.shape != starts.shape or np.any(~np.isfinite(directions)):
         raise ValueError("direction_sampling_function returned an invalid matrix")
-    norms = np.linalg.norm(directions, ord=vector_norm, axis=1)
-    if np.any(norms == 0):
+    magnitude = np.max(np.abs(directions), axis=1)
+    if np.any(magnitude == 0):
         raise ValueError("direction_sampling_function returned a zero direction")
-    return training, starts, directions / norms[:, None], lower, upper
+    scaled = directions / magnitude[:, None]
+    norms = np.linalg.norm(scaled, ord=vector_norm, axis=1)
+    return training, starts, scaled / norms[:, None], lower, upper
 
 
 def sample_limit_line_search(
@@ -895,9 +910,12 @@ def _single_measure_prediction(
     """Extract one output column from a surrogate prediction with aligned uncertainty."""
     prediction = model.predict(designs)
     deviation = prediction.standard_deviation
+    if prediction.mean.shape[0] != designs.shape[0] or measure_index >= prediction.mean.shape[1]:
+        raise ValueError("model prediction does not contain an aligned requested measure")
     return Prediction(
         prediction.mean[:, measure_index : measure_index + 1],
         None if deviation is None else deviation[:, measure_index : measure_index + 1],
+        prediction.uncertainty_kind,
     )
 
 

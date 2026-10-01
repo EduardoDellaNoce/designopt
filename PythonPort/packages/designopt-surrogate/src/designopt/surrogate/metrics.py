@@ -10,24 +10,125 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 
 
-def _weighted_median(values: FloatArray, weights: FloatArray) -> float:
-    """Return the 50th weighted percentile after sorting finite values."""
+def _weighted_median(
+    values: FloatArray, weights: FloatArray, factors: FloatArray | float = 1.0
+) -> float:
+    """Order finite difference parts and restore only the selected median."""
     positive = weights > 0
     selected_values = values[positive]
+    selected_factors = np.broadcast_to(factors, values.shape)[positive]
     selected_weights = weights[positive]
-    order = np.argsort(selected_values, kind="stable")
+    selected_weights /= np.max(selected_weights)
+    fraction, exponent = np.frexp(np.abs(selected_values))
+    fraction, factor_shift = np.frexp(fraction * selected_factors)
+    exponent += factor_shift
+    signs = np.sign(selected_values)
+    order = np.lexsort((fraction * signs, exponent * signs, signs))
     ordered_values = selected_values[order]
+    ordered_factors = selected_factors[order]
     cumulative = np.cumsum(selected_weights[order])
     half = cumulative[-1] / 2
-    index = int(np.searchsorted(cumulative, half, side="left"))
     tolerance = 8 * np.spacing(max(1.0, float(cumulative[-1])))
+    index = int(np.searchsorted(cumulative, half - tolerance, side="left"))
     if index < ordered_values.size - 1 and abs(cumulative[index] - half) <= tolerance:
-        return float(np.mean(ordered_values[index : index + 2]))
-    return float(ordered_values[index])
+        with np.errstate(over="ignore"):
+            return float(
+                (ordered_values[index] / 2) * ordered_factors[index]
+                + (ordered_values[index + 1] / 2) * ordered_factors[index + 1]
+            )
+    with np.errstate(over="ignore"):
+        return float(ordered_values[index] * ordered_factors[index])
+
+
+def _difference_parts(left: FloatArray, right: FloatArray) -> tuple[FloatArray, FloatArray]:
+    """Represent a difference with finite mantissas before applying weights."""
+    with np.errstate(over="ignore"):
+        difference = left - right
+    overflow = np.isinf(difference)
+    factors = np.where(overflow, 2.0, 1.0)
+    difference[overflow] = left[overflow] / 2 - right[overflow] / 2
+    return difference, factors
+
+
+def _weighted_location(
+    values: FloatArray, root_weights: FloatArray, factors: FloatArray | float = 1.0
+) -> FloatArray:
+    """Compute a signed weighted average without overflowing partial sums."""
+    terms = (values * root_weights[:, None]) * root_weights[:, None]
+    scale = np.max(np.abs(terms), axis=0)
+    divisor = np.where(scale > 0.0, scale, 1.0)
+    with np.errstate(over="ignore"):
+        result: FloatArray = np.sum((terms / divisor) * factors, axis=0) * scale
+    expanded_factors = np.broadcast_to(factors, values.shape)
+    constant = np.all(values == values[0], axis=0) & np.all(
+        expanded_factors == expanded_factors[0], axis=0
+    )
+    with np.errstate(over="ignore"):
+        result[constant] = values[0, constant] * expanded_factors[0, constant]
+    return result
+
+
+def _root_moment_parts(
+    values: FloatArray, root_weights: FloatArray, factors: FloatArray | float = 1.0
+) -> tuple[FloatArray, NDArray[np.int32]]:
+    """Return independently scaled binary root-moment representations."""
+    value_fraction, value_exponent = np.frexp(np.abs(values))
+    weight_fraction, weight_exponent = np.frexp(root_weights[:, None])
+    factor_fraction, factor_exponent = np.frexp(factors)
+    fractions = value_fraction * weight_fraction * factor_fraction
+    exponents = value_exponent + weight_exponent + factor_exponent
+    exponents = np.where(fractions > 0, exponents, -4096)
+    largest_exponent: NDArray[np.int32] = np.max(exponents, axis=0)
+    normalized: FloatArray = np.hypot.reduce(
+        np.ldexp(fractions, exponents - largest_exponent), axis=0
+    )
+    return normalized, largest_exponent
+
+
+def _root_mean_square(
+    values: FloatArray, root_weights: FloatArray, factors: FloatArray | float = 1.0
+) -> FloatArray:
+    """Compute root second moments without unscaled products or squares."""
+    normalized, exponent = _root_moment_parts(values, root_weights, factors)
+    with np.errstate(over="ignore"):
+        result: FloatArray = np.ldexp(normalized, exponent)
+    return result
+
+
+def _root_moment_ratio(
+    numerator: FloatArray,
+    denominator: FloatArray,
+    root_weights: FloatArray,
+    numerator_factors: FloatArray,
+    denominator_factors: FloatArray,
+) -> FloatArray:
+    """Divide independent root moments without imposing common data units."""
+    numerator_norm, numerator_exponent = _root_moment_parts(
+        numerator, root_weights, numerator_factors
+    )
+    denominator_norm, denominator_exponent = _root_moment_parts(
+        denominator, root_weights, denominator_factors
+    )
+    numerator_fraction, numerator_shift = np.frexp(numerator_norm)
+    denominator_fraction, denominator_shift = np.frexp(denominator_norm)
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        result: FloatArray = np.ldexp(
+            numerator_fraction / denominator_fraction,
+            numerator_exponent + numerator_shift - denominator_exponent - denominator_shift,
+        )
+    return result
+
+
+def _scale_tolerance(scale: FloatArray) -> FloatArray:
+    """Return representable local spacings even at the largest finite value."""
+    with np.errstate(over="ignore"):
+        tolerance = np.spacing(scale)
+    return np.where(np.isfinite(tolerance), tolerance, scale - np.nextafter(scale, 0.0))
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +169,7 @@ def regression_metrics(
     predicted_measures: FloatArray,
     *,
     sample_weights: FloatArray | None = None,
-    n_predictors: int = 0,
+    n_predictors: int | None = None,
 ) -> RegressionMetrics:
     """Compute robust multi-output regression metrics.
 
@@ -79,21 +180,30 @@ def regression_metrics(
         interpreted as a single output.
     sample_weights : array_like, optional
         Nonnegative finite weight per sample with at least one positive entry.
-        Weights are rescaled to sum to ``n_samples``.
-    n_predictors : int, default=0
-        Nonnegative predictor count used for adjusted R-squared.
+        Zero-weight rows are excluded before weighted arithmetic, scale
+        estimates, and logarithmic-domain checks. Maximum error remains the
+        unweighted maximum across all supplied rows.
+    n_predictors : int or None, default=None
+        Model- or caller-supplied nonnegative predictor count for adjusted
+        R-squared. Unknown counts leave adjusted R-squared unavailable (NaN).
+        Its sample count is the number of positive-weight observations.
 
     Returns
     -------
     RegressionMetrics
         One value per output for each regression diagnostic. Logarithmic
-        metrics are NaN for outputs containing negative values; constant-output
-        R-squared quantities and unavailable adjusted R-squared are also NaN.
+        metrics are NaN for outputs with negative positive-weight observations.
+        Constant-output R-squared quantities and unavailable adjusted
+        R-squared are also NaN.
 
-    Weights are normalized to have a sum equal to the sample count.
+    All weighted averages use normalized positive weights. Root metrics are
+    computed independently of squared metrics, so RMSE and residual standard
+    deviation remain finite when their squared counterparts exceed float64.
+    Opposite-sign differences use finite representations before weighting;
+    unweighted maximum error may be infinite.
     """
-    truth = np.asarray(true_measures, dtype=np.float64)
-    prediction = np.asarray(predicted_measures, dtype=np.float64)
+    truth = as_float_array(true_measures, name="true_measures")
+    prediction = as_float_array(predicted_measures, name="predicted_measures")
     if truth.ndim == 1:
         truth = truth[:, None]
     if prediction.ndim == 1:
@@ -102,7 +212,7 @@ def regression_metrics(
         raise ValueError("true and predicted measures must be equal, nonempty matrices")
     if not np.all(np.isfinite(truth)) or not np.all(np.isfinite(prediction)):
         raise ValueError("measure arrays must be finite")
-    if (
+    if n_predictors is not None and (
         isinstance(n_predictors, bool)
         or not isinstance(n_predictors, (int, np.integer))
         or n_predictors < 0
@@ -112,7 +222,7 @@ def regression_metrics(
     if sample_weights is None:
         weights = np.ones(n_samples)
     else:
-        weights = np.asarray(sample_weights, dtype=np.float64).reshape(-1)
+        weights = as_float_array(sample_weights, name="sample_weights").reshape(-1)
         if (
             weights.shape != (n_samples,)
             or np.any(~np.isfinite(weights))
@@ -120,29 +230,72 @@ def regression_metrics(
             or not np.any(weights > 0)
         ):
             raise ValueError("sample_weights must be finite and nonnegative with a positive entry")
-        weights = weights / np.max(weights)
-        weights = weights * (n_samples / np.sum(weights))
-    weighted = weights[:, None]
-    residual = truth - prediction
+    # Maximum error deliberately retains all rows, including zero-mass rows.
+    with np.errstate(over="ignore"):
+        maximum = np.max(np.abs(truth - prediction), axis=0)
+    positive = weights > 0.0
+    truth = truth[positive]
+    prediction = prediction[positive]
+    weights = weights[positive]
+    n_samples = truth.shape[0]
+    root_weights = np.sqrt(weights)
+    root_weights /= np.hypot.reduce(root_weights)
+    residual, residual_factors = _difference_parts(truth, prediction)
     absolute = np.abs(residual)
-    mae = np.sum(weighted * absolute, axis=0) / n_samples
-    mse = np.sum(weighted * residual**2, axis=0) / n_samples
-    rmse = np.sqrt(mse)
-    tolerance = np.spacing(np.max(np.abs(truth), axis=0))
+    mae = _weighted_location(absolute, root_weights, residual_factors)
+    rmse = _root_mean_square(residual, root_weights, residual_factors)
+    with np.errstate(over="ignore", under="ignore"):
+        mse = rmse**2
+    tolerance = _scale_tolerance(np.max(np.abs(truth), axis=0))
     denominator = np.maximum(np.abs(truth), tolerance)
-    mape = np.sum(weighted * absolute / denominator, axis=0) * 100 / n_samples
+    with np.errstate(over="ignore"):
+        percentage = absolute / denominator
+    finite_percentage = np.isfinite(percentage)
+    finite_terms = np.where(finite_percentage, percentage, 0.0)
+    mape = _weighted_location(finite_terms, root_weights, residual_factors)
+    if not np.all(finite_percentage):
+        weighted_numerator = (absolute * root_weights[:, None]) * root_weights[:, None]
+        with np.errstate(over="ignore"):
+            overflow_terms = (
+                np.where(finite_percentage, 0.0, weighted_numerator / denominator)
+                * residual_factors
+            )
+            mape += np.sum(overflow_terms, axis=0)
+    mape *= 100
     symmetric_scale = np.max(np.vstack((np.abs(truth), np.abs(prediction))), axis=0)
-    symmetric_tolerance = np.spacing(symmetric_scale)
+    symmetric_tolerance = _scale_tolerance(symmetric_scale)
     symmetric_denominator = np.maximum(
-        (np.abs(truth) + np.abs(prediction)) / 2, symmetric_tolerance
+        np.abs(truth) / 2 + np.abs(prediction) / 2, symmetric_tolerance
     )
-    smape = np.sum(weighted * absolute / symmetric_denominator, axis=0) * 100 / n_samples
+    smape = (
+        _weighted_location(absolute / symmetric_denominator, root_weights, residual_factors) * 100
+    )
     median_absolute = np.array(
-        [_weighted_median(absolute[:, column], weights) for column in range(truth.shape[1])]
+        [
+            _weighted_median(absolute[:, column], weights, residual_factors[:, column])
+            for column in range(truth.shape[1])
+        ]
     )
-    bias = np.sum(weighted * residual, axis=0) / n_samples
-    mean_absolute_deviation = np.sum(weighted * np.abs(residual - bias), axis=0) / n_samples
-    maximum = np.max(absolute, axis=0)
+    bias = _weighted_location(residual, root_weights, residual_factors)
+    finite_bias = np.where(np.isfinite(bias), bias, 0.0)
+    centered_residual, centered_factors = _difference_parts(
+        residual, np.broadcast_to(finite_bias, residual.shape) / residual_factors
+    )
+    centered_factors *= residual_factors
+    oversized_bias = ~np.isfinite(bias)
+    if np.any(oversized_bias):
+        common_factors = np.max(residual_factors[:, oversized_bias], axis=0)
+        normalized_residual = residual[:, oversized_bias] * (
+            residual_factors[:, oversized_bias] / common_factors
+        )
+        normalized_bias = _weighted_location(normalized_residual, root_weights)
+        centered_residual[:, oversized_bias], normalized_factors = _difference_parts(
+            normalized_residual, np.broadcast_to(normalized_bias, normalized_residual.shape)
+        )
+        centered_factors[:, oversized_bias] = normalized_factors * common_factors
+    mean_absolute_deviation = _weighted_location(
+        np.abs(centered_residual), root_weights, centered_factors
+    )
     invalid_log = np.any((truth < 0) | (prediction < 0), axis=0)
     if np.any(invalid_log):
         warnings.warn(
@@ -153,43 +306,48 @@ def regression_metrics(
     msle = np.full(truth.shape[1], np.nan)
     valid_log = ~invalid_log
     msle[valid_log] = (
-        np.sum(
-            weighted * (np.log1p(truth[:, valid_log]) - np.log1p(prediction[:, valid_log])) ** 2,
-            axis=0,
+        _root_mean_square(
+            np.log1p(truth[:, valid_log]) - np.log1p(prediction[:, valid_log]), root_weights
         )
-        / n_samples
+        ** 2
     )
-    mean_truth = np.sum(weighted * truth, axis=0) / n_samples
-    centered_truth = truth - mean_truth
-    positive = weights > 0
-    constant_tolerance = np.spacing(np.max(np.abs(truth[positive]), axis=0))
-    nonconstant = np.max(np.abs(centered_truth[positive]), axis=0) > constant_tolerance
+    mean_truth = _weighted_location(truth, root_weights)
+    centered_truth, truth_factors = _difference_parts(
+        truth, np.broadcast_to(mean_truth, truth.shape)
+    )
+    constant_tolerance = _scale_tolerance(np.max(np.abs(truth), axis=0))
+    with np.errstate(over="ignore"):
+        nonconstant = np.max(truth, axis=0) - np.min(truth, axis=0) > constant_tolerance
     r_squared = np.full(truth.shape[1], np.nan)
-    scale = np.maximum(
-        np.max(np.abs(residual[positive][:, nonconstant]), axis=0),
-        np.max(np.abs(centered_truth[positive][:, nonconstant]), axis=0),
-    )
-    positive_weights = weights[positive, None]
-    scaled_residual = residual[positive][:, nonconstant] / scale
-    scaled_truth = centered_truth[positive][:, nonconstant] / scale
-    r_squared[nonconstant] = 1 - np.sum(positive_weights * scaled_residual**2, axis=0) / np.sum(
-        positive_weights * scaled_truth**2, axis=0
-    )
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        r_squared[nonconstant] = (
+            1
+            - _root_moment_ratio(
+                residual[:, nonconstant],
+                centered_truth[:, nonconstant],
+                root_weights,
+                residual_factors[:, nonconstant],
+                truth_factors[:, nonconstant],
+            )
+            ** 2
+        )
     adjusted = np.full(truth.shape[1], np.nan)
-    if n_samples > n_predictors + 1:
+    if n_predictors is not None and n_samples > n_predictors + 1:
         adjusted = 1 - (1 - r_squared) * (n_samples - 1) / (n_samples - n_predictors - 1)
-    centered_residual = residual - bias
-    residual_variance = np.sum(weighted * centered_residual**2, axis=0) / n_samples
+    standard_deviation = _root_mean_square(centered_residual, root_weights, centered_factors)
     explained = np.full(truth.shape[1], np.nan)
-    variance_scale = np.maximum(
-        np.max(np.abs(centered_residual[positive][:, nonconstant]), axis=0),
-        np.max(np.abs(centered_truth[positive][:, nonconstant]), axis=0),
-    )
-    scaled_centered_residual = centered_residual[positive][:, nonconstant] / variance_scale
-    scaled_centered_truth = centered_truth[positive][:, nonconstant] / variance_scale
-    explained[nonconstant] = 1 - np.sum(
-        positive_weights * scaled_centered_residual**2, axis=0
-    ) / np.sum(positive_weights * scaled_centered_truth**2, axis=0)
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        explained[nonconstant] = (
+            1
+            - _root_moment_ratio(
+                centered_residual[:, nonconstant],
+                centered_truth[:, nonconstant],
+                root_weights,
+                centered_factors[:, nonconstant],
+                truth_factors[:, nonconstant],
+            )
+            ** 2
+        )
     return RegressionMetrics(
         mae,
         mse,
@@ -205,5 +363,5 @@ def regression_metrics(
         r_squared,
         adjusted,
         explained,
-        np.sqrt(residual_variance),
+        standard_deviation,
     )

@@ -222,12 +222,21 @@ def plot_classifier_training_data_2d(
     samples, binary = _training_data(training_samples, labels, 2)
     support = _support_vectors(classifier, support_vectors, 2)
     overall = {
-        "marker": ".",
         "linestyle": "none",
         **({} if overall_options is None else overall_options),
     }
-    true_style = {**overall, "color": "green", **({} if true_options is None else true_options)}
-    false_style = {**overall, "color": "red", **({} if false_options is None else false_options)}
+    true_style = {
+        "marker": "o",
+        **overall,
+        "color": "green",
+        **({} if true_options is None else true_options),
+    }
+    false_style = {
+        "marker": "x",
+        **overall,
+        "color": "red",
+        **({} if false_options is None else false_options),
+    }
     support_style = {
         **overall,
         "marker": "o",
@@ -285,12 +294,21 @@ def plot_classifier_training_data_3d(
     samples, binary = _training_data(training_samples, labels, 3)
     support = _support_vectors(classifier, support_vectors, 3)
     overall = {
-        "marker": ".",
         "linestyle": "none",
         **({} if overall_options is None else overall_options),
     }
-    true_style = {**overall, "color": "green", **({} if true_options is None else true_options)}
-    false_style = {**overall, "color": "red", **({} if false_options is None else false_options)}
+    true_style = {
+        "marker": "o",
+        **overall,
+        "color": "green",
+        **({} if true_options is None else true_options),
+    }
+    false_style = {
+        "marker": "x",
+        **overall,
+        "color": "red",
+        **({} if false_options is None else false_options),
+    }
     support_style = {
         **overall,
         "marker": "o",
@@ -459,17 +477,23 @@ def _tetrahedron_intersections(
 ) -> list[FloatArray]:
     """Interpolate unique isosurface intersections on tetrahedron edges."""
     intersections: list[FloatArray] = []
-    relative_scores = scores - level
+    response_scale = max(float(np.max(np.abs(scores))), abs(level)) or 1.0
+    relative_scores = scores / response_scale - level / response_scale
     for first_index, second_index in _TETRAHEDRON_EDGES:
         first_score = relative_scores[first_index]
         second_score = relative_scores[second_index]
         if first_score == 0.0 and second_score == 0.0:
             continue
-        if first_score * second_score > 0.0:
+        if (
+            first_score != 0.0
+            and second_score != 0.0
+            and np.signbit(first_score) == np.signbit(second_score)
+        ):
             continue
-        denominator = first_score - second_score
-        fraction = 0.0 if denominator == 0.0 else first_score / denominator
-        intersection = points[first_index] + fraction * (points[second_index] - points[first_index])
+        magnitude = max(abs(first_score), abs(second_score))
+        first_scaled, second_scaled = abs(first_score) / magnitude, abs(second_score) / magnitude
+        fraction = first_scaled / (first_scaled + second_scaled)
+        intersection = (1.0 - fraction) * points[first_index] + fraction * points[second_index]
         tolerance = 64 * np.finfo(float).eps * np.max(np.ptp(points, axis=0))
         if not any(
             np.max(np.abs(intersection - existing)) <= tolerance for existing in intersections

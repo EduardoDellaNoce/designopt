@@ -26,9 +26,11 @@ from designopt.core.arrays import FloatArray, read_only_array
 from designopt.surrogate.model_protocols import (
     FitFailureKind,
     Prediction,
+    _column_mean_scale,
     _matrix,
     _OptimizerConvergenceError,
     _positive_integer,
+    _real_numeric_array,
     _training_matrices,
 )
 
@@ -87,12 +89,19 @@ class GaussianProcessSurrogate:
     deviation arrays are outside that working-memory allowance. The estimate
     covers the two dominant cross-covariance work arrays, not arbitrary kernel
     temporaries, BLAS workspace, or total process memory.
+
+    Response uncertainty is the default: ``noise`` is a covariance variance
+    in normalized response units. Explicit ``uncertainty_kind="latent"``
+    omits modeled observation noise. ``maximum_model_selection_fits`` (256)
+    caps the product of kernel families, basis families, and scoring folds plus
+    the final fit. Invalid pending configuration is rejected before refitting.
     """
 
     kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
     basis: GaussianBasisName | GaussianBasisFunction = "constant"
     length_scale: float | Sequence[float] | None = None
     noise: float = 1e-8
+    uncertainty_kind: Literal["response", "latent"] = "response"
     standardize: bool = True
     optimize_hyperparameters: bool | str | Sequence[str] = True
     optimizer_method: str = "L-BFGS-B"
@@ -104,6 +113,7 @@ class GaussianProcessSurrogate:
     kernel_candidates: Sequence[GaussianKernelName] | None = None
     basis_candidates: Sequence[GaussianBasisName] | None = None
     model_selection_folds: int = 5
+    maximum_model_selection_fits: int = 256
     maximum_covariance_matrix_bytes: int = _DEFAULT_MAXIMUM_GP_COVARIANCE_BYTES
     prediction_working_memory_bytes: int = _DEFAULT_GP_PREDICTION_WORKING_BYTES
     design_samples: FloatArray | None = field(default=None, init=False)
@@ -144,6 +154,9 @@ class GaussianProcessSurrogate:
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
+        _positive_integer(self.maximum_model_selection_fits, "maximum_model_selection_fits")
+        if self.uncertainty_kind not in {"response", "latent"}:
+            raise ValueError("uncertainty_kind must be response or latent")
         if not np.isfinite(self.noise) or self.noise < 0:
             raise ValueError("noise must be a nonnegative finite scalar")
         if self.fit_failure_action not in {"fallback", "error"}:
@@ -193,6 +206,8 @@ class GaussianProcessSurrogate:
         if not np.isfinite(self.rational_quadratic_alpha) or self.rational_quadratic_alpha <= 0:
             raise ValueError("rational_quadratic_alpha must be positive and finite")
         if not callable(self.kernel):
+            if not isinstance(self.kernel, str):
+                raise ValueError("kernel must be a supported name or callable")
             kernel_name = self.kernel.casefold().replace("_", "").replace("-", "")
             aliases: dict[str, GaussianKernelName] = {
                 "rbf": "squared_exponential",
@@ -211,6 +226,8 @@ class GaussianProcessSurrogate:
                 raise ValueError("kernel is not a supported native kernel")
             self.kernel = aliases[kernel_name]
         if not callable(self.basis):
+            if not isinstance(self.basis, str):
+                raise ValueError("basis must be a supported name or callable")
             basis_name = self.basis.casefold().replace("_", "").replace("-", "")
             basis_aliases: dict[str, GaussianBasisName] = {
                 "none": "zero",
@@ -279,6 +296,16 @@ class GaussianProcessSurrogate:
             (self.basis,) if self.basis_candidates is None else self.basis_candidates
         )
         folds = min(self.model_selection_folds, x.shape[0])
+        if len(kernel_choices) * len(basis_choices) * folds + 1 > self.maximum_model_selection_fits:
+            raise ValueError("Gaussian-process search exceeds maximum_model_selection_fits")
+        for kernel_name, basis_name in product(kernel_choices, basis_choices):
+            replace(
+                self,
+                kernel=kernel_name,
+                basis=basis_name,
+                kernel_candidates=None,
+                basis_candidates=None,
+            )
         if folds < 2:
             self.kernel = kernel_choices[0]
             self.basis = basis_choices[0]
@@ -305,7 +332,7 @@ class GaussianProcessSurrogate:
                     squared_error += float(np.sum(difference**2))
                     value_count += difference.size
                 score = squared_error / value_count
-            except (ArithmeticError, RuntimeError, TypeError, ValueError):
+            except (ArithmeticError, RuntimeError):
                 score = np.inf
             scores.append((kernel_name, basis_name, score))
         finite = [entry for entry in scores if np.isfinite(entry[2])]
@@ -357,7 +384,7 @@ class GaussianProcessSurrogate:
         """Build the selected finite Gaussian-process mean-function matrix."""
         basis = self._fitted_basis if fitted else self.basis
         if callable(basis):
-            matrix = np.asarray(basis(designs), dtype=np.float64)
+            matrix = _real_numeric_array(basis(designs), "basis")
             if matrix.ndim == 1:
                 matrix = matrix[:, None]
         elif basis == "zero":
@@ -366,8 +393,10 @@ class GaussianProcessSurrogate:
             matrix = np.ones((designs.shape[0], 1), dtype=np.float64)
         elif basis == "linear":
             matrix = np.column_stack((np.ones(designs.shape[0]), designs))
-        else:
+        elif basis == "quadratic":
             matrix = np.column_stack((np.ones(designs.shape[0]), designs, designs**2))
+        else:
+            raise ValueError("basis is not supported")
         if matrix.ndim != 2 or matrix.shape[0] != designs.shape[0] or np.any(~np.isfinite(matrix)):
             raise ValueError("basis callable must return a finite sample-major matrix")
         return matrix
@@ -387,7 +416,7 @@ class GaussianProcessSurrogate:
             else self._fitted_rational_quadratic_alpha
         )
         if callable(selected):
-            matrix = np.asarray(selected(left, right, length_scale), dtype=np.float64)
+            matrix = _real_numeric_array(selected(left, right, length_scale), "kernel")
         else:
             scaled_left = left / length_scale
             scaled_right = right / length_scale
@@ -413,7 +442,7 @@ class GaussianProcessSurrogate:
                 matrix += 1.0
                 np.exp(-distance, out=distance)
                 matrix *= distance
-            else:
+            elif selected == "rational_quadratic":
                 matrix /= 2.0 * alpha
                 matrix += 1.0
                 np.power(
@@ -421,6 +450,8 @@ class GaussianProcessSurrogate:
                     -alpha,
                     out=matrix,
                 )
+            else:
+                raise ValueError("kernel is not supported")
         if matrix.shape != (left.shape[0], right.shape[0]) or np.any(~np.isfinite(matrix)):
             raise ValueError("kernel must return a finite left-sample by right-sample matrix")
         if left is right:
@@ -623,9 +654,10 @@ class GaussianProcessSurrogate:
         RuntimeError
             If fitting fails and ``fit_failure_action`` is ``"error"``.
         """
-        x, y = _training_matrices(design_samples, measures)
-        self._validate_covariance_budget(x.shape[0])
         candidate = copy(self)
+        candidate.__post_init__()
+        x, y = _training_matrices(design_samples, measures)
+        candidate._validate_covariance_budget(x.shape[0])
         candidate._fit_validated(x, y)
         for model_field in fields(self):
             setattr(self, model_field.name, getattr(candidate, model_field.name))
@@ -635,12 +667,16 @@ class GaussianProcessSurrogate:
         """Fit validated matrices on an isolated candidate before atomic commit."""
 
         self._select_discrete_configuration(x, y)
-        self._x_mean = np.mean(x, axis=0) if self.standardize else np.zeros(x.shape[1])
-        self._x_scale = np.std(x, axis=0) if self.standardize else np.ones(x.shape[1])
-        self._x_scale[self._x_scale <= np.finfo(float).eps] = 1.0
-        self._y_mean = np.mean(y, axis=0) if self.standardize else np.zeros(y.shape[1])
-        self._y_scale = np.std(y, axis=0) if self.standardize else np.ones(y.shape[1])
-        self._y_scale[self._y_scale <= np.finfo(float).eps] = 1.0
+        self._x_mean, self._x_scale = (
+            _column_mean_scale(x)
+            if self.standardize
+            else (np.zeros(x.shape[1]), np.ones(x.shape[1]))
+        )
+        self._y_mean, self._y_scale = (
+            _column_mean_scale(y)
+            if self.standardize
+            else (np.zeros(y.shape[1]), np.ones(y.shape[1]))
+        )
         xs = (x - self._x_mean) / self._x_scale
         ys = (y - self._y_mean) / self._y_scale
         basis = self._basis_matrix(xs)
@@ -662,7 +698,7 @@ class GaussianProcessSurrogate:
             fallback = (False,) * y.shape[1]
         except _OptimizerConfigurationError:
             raise
-        except Exception as error:
+        except (np.linalg.LinAlgError, _OptimizerConvergenceError, ArithmeticError) as error:
             if self.fit_failure_action == "error":
                 raise RuntimeError("Gaussian-process fitting failed") from error
             fitted_length = np.full(x.shape[1], max(np.sqrt(x.shape[1]), 1.0))
@@ -712,13 +748,22 @@ class GaussianProcessSurrogate:
             return self.fit(x, y)
         return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
 
-    def predict(self, design_samples: FloatArray) -> Prediction:
+    def predict(
+        self,
+        design_samples: FloatArray,
+        *,
+        uncertainty_kind: Literal["response", "latent"] | None = None,
+    ) -> Prediction:
         """Predict GP posterior means and marginal standard deviations.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
             Query designs matching the fitted input width.
+        uncertainty_kind : {"response", "latent"}, optional
+            Response uncertainty includes fitted observation noise. The default
+            is the model's ``uncertainty_kind`` (response). Noise is a variance
+            in standardized response units, and predictions use response units.
 
         Returns
         -------
@@ -731,6 +776,9 @@ class GaussianProcessSurrogate:
         RuntimeError
             If the model has not been fitted.
         """
+        kind = self.uncertainty_kind if uncertainty_kind is None else uncertainty_kind
+        if kind not in {"response", "latent"}:
+            raise ValueError("uncertainty_kind must be response or latent")
         if any(
             item is None
             for item in (
@@ -762,7 +810,7 @@ class GaussianProcessSurrogate:
         mean = np.empty((query.shape[0], self._y_mean.size), dtype=np.float64)
         deviation = np.empty_like(mean)
         if query.shape[0] == 0:
-            return Prediction(mean, deviation)
+            return Prediction(mean, deviation, kind)
         chunk_rows = self._prediction_chunk_rows(train.shape[0])
         for start in range(0, query.shape[0], chunk_rows):
             stop = min(start + chunk_rows, query.shape[0])
@@ -787,10 +835,13 @@ class GaussianProcessSurrogate:
                 prior_variance - np.einsum("ij,ji->i", cross_covariance, solved),
                 0.0,
             )
+            if kind == "response":
+                assert self._fitted_noise is not None
+                variance += self._fitted_noise
             mean[start:stop] = normalized_mean * self._y_scale + self._y_mean
             deviation[start:stop] = np.sqrt(variance)[:, None] * self._y_scale[None, :]
             del cross_covariance, solved
-        return Prediction(mean, deviation)
+        return Prediction(mean, deviation, kind)
 
 
 def gaussian_process_search_surrogate(

@@ -266,6 +266,7 @@ def plot_top_down_iteration_progress(
     lower_boundary_options: dict[str, object] | None = None,
     upper_boundary_options: dict[str, object] | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    plot_domain: str = "training",
 ) -> tuple[Figure, ...]:
     """Plot every measure/iteration boundary from top-down active learning.
 
@@ -289,16 +290,20 @@ def plot_top_down_iteration_progress(
         Artist properties used for finite lower and upper limits: contour
         properties in two dimensions and surface-collection properties in three.
 
+    plot_domain : {"training", "design_space"}, default="training"
+        Training extrema or the full design-space box, consistently in 2-D/3-D.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds figure count and estimated grid/extraction allocations.
     Returns
     -------
     tuple of matplotlib.figure.Figure
         One newly created figure per measure and iteration having a fitted model
-        with retained designs. The tuple is empty if no record qualifies.
+        with retained designs. Absent model snapshots raise ValueError.
 
-    Two-dimensional models use prediction contours over the design space and
-    three-dimensional models use marching-tetrahedra isosurfaces over the
-    model's training bounding box. Both cases draw the lower and upper limit
-    boundaries.
+    Both dimensional routes use the same selected plot domain. Retain full
+    models or model checkpoints during training to draw progress boundaries.
+    Owned figures are closed when rendering fails; returned figures belong to
+    the caller.
     """
 
     for name, value in (
@@ -309,6 +314,8 @@ def plot_top_down_iteration_progress(
             raise ValueError(f"{name} must be an integer of at least two")
     if result.design_space is None:
         raise ValueError("result does not contain its design space")
+    if plot_domain not in {"training", "design_space"}:
+        raise ValueError("plot_domain must be training or design_space")
     if not any(record.model_before_update is not None for record in result.iterations):
         raise ValueError(
             "result does not contain model snapshots; use a checkpoint/full-model "
@@ -350,18 +357,8 @@ def plot_top_down_iteration_progress(
         else {"facecolor": "blue", "edgecolor": "none", "alpha": 0.1}
     )
     upper_style.update(upper_boundary_options or {})
-    if dimension == 2:
-        coordinates = [
-            np.linspace(lower, upper, interpolation_points)
-            for lower, upper in zip(
-                result.design_space.lower,
-                result.design_space.upper,
-                strict=True,
-            )
-        ]
-        mesh = np.meshgrid(*coordinates, indexing="xy")
-        query = np.column_stack([coordinate.reshape(-1) for coordinate in mesh])
     prediction_cache: dict[int, np.ndarray] = {}
+    mesh_cache: dict[int, tuple[np.ndarray, ...]] = {}
     volume_cache: dict[int, tuple[tuple[np.ndarray, ...], np.ndarray]] = {}
     figures: list[Figure] = []
     try:
@@ -378,7 +375,25 @@ def plot_top_down_iteration_progress(
                     axis = figure.add_subplot(111)
                     plot_axis = cast(Any, axis)
                     if record_index not in prediction_cache:
+                        lower = (
+                            np.min(model.design_samples, axis=0)
+                            if plot_domain == "training"
+                            else result.design_space.lower
+                        )
+                        upper = (
+                            np.max(model.design_samples, axis=0)
+                            if plot_domain == "training"
+                            else result.design_space.upper
+                        )
+                        coordinates = [
+                            np.linspace(lo, hi, interpolation_points)
+                            for lo, hi in zip(lower, upper, strict=True)
+                        ]
+                        mesh = tuple(np.meshgrid(*coordinates, indexing="xy"))
+                        query = np.column_stack([coordinate.ravel() for coordinate in mesh])
+                        mesh_cache[record_index] = mesh
                         prediction_cache[record_index] = model.predict(query).mean
+                    mesh = mesh_cache[record_index]
                     surface = prediction_cache[record_index][:, measure_index].reshape(
                         mesh[0].shape
                     )
@@ -411,10 +426,20 @@ def plot_top_down_iteration_progress(
                     plot_axis = cast(Any, axis)
                     if record_index not in volume_cache:
                         train = model.design_samples
+                        lower = (
+                            np.min(train, axis=0)
+                            if plot_domain == "training"
+                            else result.design_space.lower
+                        )
+                        upper = (
+                            np.max(train, axis=0)
+                            if plot_domain == "training"
+                            else result.design_space.upper
+                        )
                         intervals = tuple(
                             np.linspace(
-                                float(np.min(train[:, index])),
-                                float(np.max(train[:, index])),
+                                float(lower[index]),
+                                float(upper[index]),
                                 isosurface_points,
                             )
                             for index in range(3)

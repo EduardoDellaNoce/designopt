@@ -23,6 +23,7 @@ from designopt.surrogate.model_protocols import (
     Prediction,
     _matrix,
     _OptimizerConvergenceError,
+    _real_numeric_array,
 )
 
 NonlinearModelFunction = Callable[[FloatArray, FloatArray], FloatArray]
@@ -61,7 +62,10 @@ class NonlinearSurrogate:
 
     The default model is the intercept-plus-linear-plus-quadratic
     response.  A failed nonlinear fit can either raise or use a transparent
-    linear least-squares fallback for that output.
+    linear least-squares fallback for that output. Only numerical arithmetic
+    failures or explicit optimizer nonconvergence permit fallback; malformed
+    callback outputs, configuration errors, and other callback exceptions
+    propagate.
     """
 
     model_function: NonlinearModelFunction = quadratic_response
@@ -159,8 +163,8 @@ class NonlinearSurrogate:
             If training shapes or initial parameters are invalid.
         """
         self.__post_init__()
-        raw_x = np.asarray(design_samples, dtype=np.float64)
-        raw_y = np.asarray(measures, dtype=np.float64)
+        raw_x = _real_numeric_array(design_samples, name="design_samples")
+        raw_y = _real_numeric_array(measures, name="measures")
         if raw_x.ndim != 2:
             raise ValueError("design_samples must be a sample-major matrix")
         if raw_y.ndim == 1:
@@ -202,7 +206,9 @@ class NonlinearSurrogate:
                     ndarray of shape (n_samples,)
                         Prediction minus target at each training design.
                     """
-                    prediction = np.asarray(self.model_function(beta, x), dtype=np.float64)
+                    prediction = _real_numeric_array(
+                        self.model_function(beta, x), name="model_function"
+                    )
                     if prediction.shape not in {(x.shape[0],), (x.shape[0], 1)} or np.any(
                         ~np.isfinite(prediction)
                     ):
@@ -222,7 +228,7 @@ class NonlinearSurrogate:
                 used_fallback = False
                 failure = None
                 failure_kind = None
-            except (ArithmeticError, RuntimeError) as error:
+            except (ArithmeticError, _OptimizerConvergenceError) as error:
                 if self.fit_failure_action == "error":
                     raise
                 fitted = np.linalg.lstsq(linear_design, y[:, index], rcond=None)[0]

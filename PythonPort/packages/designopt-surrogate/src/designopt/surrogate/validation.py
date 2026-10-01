@@ -20,6 +20,7 @@ from designopt.core import (
 )
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box, bounding_boxes
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.active_learning import (
     BoxSamplingFunction,
     _chosen_measure,
@@ -133,6 +134,7 @@ def cross_validate(
     shuffle: bool = True,
     rng: np.random.Generator | None = None,
     logging_level: int | str | None = None,
+    n_predictors: int | None = None,
 ) -> CrossValidationResult:
     """Fit deterministic folds without depending on scikit-learn.
 
@@ -164,6 +166,10 @@ def cross_validate(
     logging_level : int or str, optional
         Standard logging severity used for one progress message per fold. No
         progress messages are emitted when omitted.
+    n_predictors : int, optional
+        Predictor count excluding the intercept. Omission uses the fitted
+        model's ``n_predictors`` when available; otherwise adjusted R-squared
+        remains unavailable while ordinary R-squared is still reported.
 
     Returns
     -------
@@ -249,7 +255,10 @@ def cross_validate(
         model = model_factory().fit(x[~held_out], y[~held_out])
         fold_prediction = model.predict(x[held_out]).mean
         predictions[held_out] = fold_prediction
-        metrics = regression_metrics(y[held_out], fold_prediction, n_predictors=x.shape[1])
+        predictors = (
+            n_predictors if n_predictors is not None else getattr(model, "n_predictors", None)
+        )
+        metrics = regression_metrics(y[held_out], fold_prediction, n_predictors=predictors)
         fold_metrics.append(metrics)
         if not save_only_performance_metrics:
             fold_records.append(
@@ -269,7 +278,13 @@ def cross_validate(
         predictions=predictions,
         true_measures=y.copy(),
         fold_index=folds,
-        metrics=regression_metrics(y, predictions, n_predictors=x.shape[1]),
+        metrics=regression_metrics(
+            y,
+            predictions,
+            n_predictors=n_predictors
+            if n_predictors is not None
+            else getattr(fitted, "n_predictors", None),
+        ),
         model=fitted,
         fold_metrics=tuple(fold_metrics),
         folds=tuple(fold_records),
@@ -363,6 +378,7 @@ def find_uncertainty_score(
     number_neighbor_evaluations: int = 3,
     rng: np.random.Generator | None = None,
     maximum_evaluations: int = 1000,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> UncertaintyScoreSearchResult:
     """Estimate the smallest observed error score over score-stratified candidates.
 
@@ -386,12 +402,17 @@ def find_uncertainty_score(
     number_candidate_samples : int, default=100000
         Positive candidate-pool size.
     number_neighbor_evaluations : int, default=3
-        Nonnegative number of adjacent score-ranked candidates checked on each
-        side of a score-stratified batch center.
+        Nonnegative batch-size parameter: each batch holds up to
+        2*number_neighbor_evaluations+1 evenly spaced score-rank selections.
     rng : numpy.random.Generator, optional
         Random source for candidate sampling; a new default generator is created
         when omitted.
 
+    maximum_evaluations : int, default=1000
+        Hard expensive-row cap over the candidate pool; unchecked results are
+        NaN, and no observed misclassification returns an infinite threshold.
+    resource_policy : ResourceBudgetPolicy, optional
+        Bounds candidate arrays/counts and the expensive-row cap.
     Returns
     -------
     UncertaintyScoreSearchResult
@@ -417,12 +438,22 @@ def find_uncertainty_score(
         if isinstance(value, bool) or not isinstance(value, int) or value < int(not allow_zero):
             qualifier = "nonnegative" if allow_zero else "positive"
             raise ValueError(f"{name} must be a {qualifier} integer")
+    resource = resource_policy or ResourceBudgetPolicy()
+    resource.require_at_most(number_candidate_samples, "maximum_samples", "uncertainty candidates")
+    if resource_policy is not None:
+        maximum_evaluations = min(maximum_evaluations, resource.maximum_evaluations)
     use_performance = _use_performance(measure_choice)
     training = model.design_samples
     measure_train = model.measures
     if training is None or measure_train is None:
         raise ValueError("model must contain fitted training designs and measures")
     training_designs = np.asarray(training, dtype=float)
+    if training_designs.ndim == 2:
+        resource.estimate_allocation(
+            number_candidate_samples,
+            training_designs.shape[1] + 8,
+            operation="uncertainty candidates",
+        )
     training_measures = np.asarray(measure_train, dtype=float)
     if training_measures.ndim == 1:
         training_measures = training_measures[:, None]

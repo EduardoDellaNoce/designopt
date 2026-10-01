@@ -68,14 +68,14 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
 
         def broken_model(parameters: np.ndarray, designs: np.ndarray) -> np.ndarray:
             del parameters, designs
-            raise RuntimeError("deliberate failure")
+            raise FloatingPointError("controlled numerical failure")
 
         model = NonlinearSurrogate(
             model_function=broken_model,
             initial_parameters=np.array([0.0]),
         ).fit(x, y)
         self.assertEqual(model.used_fallback, (True,))
-        self.assertIn("deliberate failure", model.fit_failures[0] or "")
+        self.assertTrue(model.fit_failures[0])
         self.assertEqual(model.fit_failure_kinds, ("numerical",))
         np.testing.assert_allclose(
             model.predict(np.array([[3.0]])).mean,
