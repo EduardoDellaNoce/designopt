@@ -35,13 +35,13 @@ order have upper limit zero, and maximum acceleration lies in `[0, 320]`.
 See [Box X-Ray](../xray.md) for readiness and export contracts.
 
 The drone example uses the adjacent
-[`examples/application_examples/data/quadrotor_catalogues`](../../examples/application_examples/data/quadrotor_catalogues/README.md)
+`examples/application_examples/data/quadrotor_catalogues`
 snapshots by default, or an explicit compatible `feasibility_data_folder`.
 Preserve that directory when copying the Python source examples. The snapshots retain the original
 catalogue values. They are source-example inputs,
 excluded from Python runtime distributions, and their redistribution rights
-remain unresolved. Public release is blocked as recorded in the adjacent
-[data provenance](../../examples/application_examples/data/quadrotor_catalogues/provenance.json).
+remain unresolved. Public release is blocked as recorded in that directory's
+`provenance.json` data provenance record.
 Call `refresh_component_catalogues()` after changing catalogue bytes at the
 same path.
 
