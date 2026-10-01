@@ -1,9 +1,10 @@
 """Evaluate quadrotor unmanned aerial vehicle (UAV) performance and component feasibility.
 
-The five original catalogue hulls remain the source of physical-feasibility
-scores. They are loaded lazily from the ``data/quadrotor_catalogues`` folder beside
-this module, so the module has no import-time I/O. Model calls can inject a
-different data folder when deployed independently.
+Python-local snapshots of the five original catalogue hulls determine
+physical-feasibility scores. They are loaded lazily, so this module has no
+import-time I/O and model calls can inject a different data folder. Catalogue
+redistribution rights remain unresolved; the adjacent data provenance records
+their origin and release restriction independently of this module's license.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -185,7 +186,7 @@ def component_physical_feasibility(
         battery, and propeller and two for frame and ESC.
     data_folder : pathlib.Path, optional
         Directory that contains compatible ``<component>_facets.csv`` files.
-        By default the adjacent catalogue snapshots are used.
+        By default the adjacent Python-local catalogue snapshots are used.
 
     Returns
     -------
@@ -241,7 +242,7 @@ def quadrotor_uav_model(
         Payload mass in grams. It must be finite and nonnegative.
     feasibility_data_folder : pathlib.Path, optional
         Alternate folder that contains the five compatible ``<component>_facets.csv``
-        catalogue files. By default the adjacent catalogue snapshots are used.
+        catalogue files. The default snapshots are owned by this Python example.
 
     Returns
     -------
@@ -365,7 +366,8 @@ def drone_individual_design_model(
         lower effective unit costs at larger quantities; zero removes the
         economies-of-scale adjustment.
     feasibility_data_folder : pathlib.Path, optional
-        Alternate component-catalogue directory.
+        Alternate component-catalogue directory. By default the adjacent
+        Python-local snapshots are used.
 
     Returns
     -------
@@ -447,7 +449,7 @@ def run() -> QuadrotorResult:
 
 
 def _default_data_folder() -> Path:
-    """Return the catalogue snapshot folder ``data/quadrotor_catalogues`` beside this module."""
+    """Return this Python example's independently retained catalogue folder."""
 
     return Path(__file__).resolve().parent / "data" / "quadrotor_catalogues"
 

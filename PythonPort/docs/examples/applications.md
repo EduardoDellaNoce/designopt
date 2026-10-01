@@ -34,10 +34,16 @@ three crash quantities retain active upper limits: energy and deformation
 order have upper limit zero, and maximum acceleration lies in `[0, 320]`.
 See [Box X-Ray](../xray.md) for readiness and export contracts.
 
-The drone example needs the component catalogues in an
-explicit compatible `feasibility_data_folder`. These data are example inputs,
-not runtime dependencies of the Python packages. Call
-`refresh_component_catalogues()` after changing catalogue bytes at the same path.
+The drone example uses the adjacent
+[`examples/application_examples/data/quadrotor_catalogues`](../../examples/application_examples/data/quadrotor_catalogues/README.md)
+snapshots by default, or an explicit compatible `feasibility_data_folder`.
+Preserve that directory when copying the Python source examples. The snapshots retain the original
+catalogue values. They are source-example inputs,
+excluded from Python runtime distributions, and their redistribution rights
+remain unresolved. Public release is blocked as recorded in the adjacent
+[data provenance](../../examples/application_examples/data/quadrotor_catalogues/provenance.json).
+Call `refresh_component_catalogues()` after changing catalogue bytes at the
+same path.
 
 [Tutorials](tutorials.md) · [Mathematical examples](simple.md) ·
 [All examples](../examples.md)

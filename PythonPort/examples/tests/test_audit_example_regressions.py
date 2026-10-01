@@ -14,6 +14,7 @@ from numpy.typing import ArrayLike
 from examples.application_examples.engineering_applications import solve_brachistochrone
 from examples.application_examples.quadrotor_uav import (
     drone_individual_design_model,
+    quadrotor_uav_model,
     reference_design,
 )
 from examples.simple_examples.benchmarking_solution_compensation_spaces import (
@@ -148,3 +149,48 @@ def test_component_catalogue_can_be_injected_and_refreshed(tmp_path: Path) -> No
         assert component_physical_feasibility("frame", [[2.0, 2.0]], data_folder=tmp_path)[0] > 0.0
     finally:
         refresh_component_catalogues()
+
+
+def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) -> None:
+    """Controlled box hulls give analytic signed distances in both model entry points."""
+
+    two_dimensional_points = np.array([[1.0, 0.0], [3.0, 0.0], [0.0, 1.0], [0.0, 3.0]])
+    two_dimensional_normals = np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])
+    three_dimensional_points = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 3.0],
+        ]
+    )
+    three_dimensional_normals = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+        ]
+    )
+    for component, (_, properties) in _CATALOGUE_PROPERTIES.items():
+        width = len(properties)
+        points = two_dimensional_points if width == 2 else three_dimensional_points
+        normals = two_dimensional_normals if width == 2 else three_dimensional_normals
+        _write_catalogue(tmp_path, component, points, normals)
+
+    designs = np.array([[2.0] * 13, [4.0] * 13])
+    expected = [[-1.0] * 5, [1.0] * 5]
+    system = quadrotor_uav_model(designs, 0.0, feasibility_data_folder=tmp_path)
+    fleet = drone_individual_design_model(
+        designs,
+        payload_mass=0.0,
+        number_units=2,
+        economies_of_scale_factor=0.0,
+        feasibility_data_folder=tmp_path,
+    )
+    np.testing.assert_allclose(system.physical_feasibility, expected, atol=1e-12)
+    np.testing.assert_allclose(fleet.physical_feasibility, expected, atol=1e-12)

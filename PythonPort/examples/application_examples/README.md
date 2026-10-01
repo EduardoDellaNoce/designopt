@@ -14,7 +14,7 @@ use it in an optimization workflow.
 | [truss_analysis.py](truss_analysis.py) | A triangular three-bar structure carries a downward load. How much does it move, and what stress develops? | Prints nodal displacements and bar stresses. `run()` also returns reactions, strains, and bar forces. Recommended first application. |
 | [engineering_applications.py](engineering_applications.py) | A bead slides under gravity; a simplified vehicle absorbs crash energy through two deforming structures. | Running the file solves the bead's fastest-descent curve and prints analytical/numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, acceleration, and deformation order. |
 | [xray_session.py](xray_session.py) | Which combinations of crash forces, vehicle mass, and deformation distances meet the configured limits? | Evaluates two-variable views of the five-variable design space and saves projection images and result data. Uses the adjacent workbook. |
-| [quadrotor_uav.py](quadrotor_uav.py) | How do component choices affect a drone carrying a payload, and are those choices compatible with component catalogues? | Prints performance and physical-feasibility responses for a reference design. Requires catalogue files from the full repository. |
+| [quadrotor_uav.py](quadrotor_uav.py) | How do component choices affect a drone carrying a payload, and are those choices compatible with component catalogues? | Prints performance and physical-feasibility responses for a reference design using adjacent catalogue snapshots. |
 
 From `PythonPort`, after [environment setup](../../README.md#installation-and-availability):
 
@@ -55,13 +55,22 @@ The unavailable energy/order lower limits remove only those bounds. Both
 requirements remain active with upper limits of zero; maximum acceleration
 is constrained to `[0, 320]`.
 
-## Drone catalogue prerequisite
+## Drone catalogues
 
-The default catalogue directory is `data/quadrotor_catalogues` beside the example.
-These example inputs are not a runtime requirement of the Python distributions.
-The directory contains `motor_facets.csv`, `frame_facets.csv`, `esc_facets.csv`,
-`battery_facets.csv`, and `propeller_facets.csv`. Keep this directory when
-copying the Python scripts.
+The default catalogues are Python-local snapshots in
+[data/quadrotor_catalogues](data/quadrotor_catalogues/README.md). Keep this data
+directory alongside the example when copying a Python source checkout. The
+model resolves it relative to its own file, so it works from another working
+directory. The snapshots preserve the
+original catalogue values and the shared 13-variable model definition. These
+source-example inputs are not included in Python runtime distributions.
+
+The snapshots derive from imported commercial-component data whose
+redistribution rights remain unresolved. Their
+[provenance record](data/quadrotor_catalogues/provenance.json) retains the file
+hashes. Public release is blocked until rights are resolved or
+an approved replacement is supplied; the Python code's license does not grant
+rights in these data.
 
 The model's `feasibility_data_folder` argument accepts another compatible
 catalogue directory. After editing catalogue files at the same path, call
