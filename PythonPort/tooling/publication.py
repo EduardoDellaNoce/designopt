@@ -17,7 +17,12 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity, complete_artifact_set
+from tooling.distributions import (
+    RELEASE_DISTRIBUTIONS,
+    artifact_identity,
+    complete_artifact_set,
+    matching_artifact_pairs,
+)
 from tooling.qualification import (
     QUALIFICATION_POLICY_VERSION,
     RELEASE_QUALIFICATION_MODE,
@@ -503,13 +508,9 @@ def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) ->
     An empty selection retains the full release. Unknown names or missing pairs
     fail before any upload can begin.
     """
-    if not distributions:
-        return tuple(artifacts)
-    requested = set(distributions)
+    requested = set(distributions) or {item.name for item in RELEASE_DISTRIBUTIONS}
     selected = tuple(path for path in artifacts if artifact_identity(path.name)[0] in requested)
-    identities = [artifact_identity(path.name) for path in selected]
-    required = {(name, kind) for name in requested for kind in ("wheel", "sdist")}
-    if len(identities) != len(required) or set(identities) != required:
+    if not matching_artifact_pairs((path.name for path in selected), requested):
         raise ValueError("Selected distributions require one qualified wheel and sdist each")
     return selected
 

@@ -68,6 +68,90 @@ def _parse_module(path: Path) -> ast.Module:
     return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
 
+def _bound_names(target: ast.AST) -> set[str]:
+    """Return names assigned by a simple or unpacked module-level target."""
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, ast.Tuple | ast.List):
+        return {name for child in target.elts for name in _bound_names(child)}
+    if isinstance(target, ast.Starred):
+        return _bound_names(target.value)
+    return set()
+
+
+def _module_bindings(
+    statements: list[ast.stmt],
+    initial: dict[str, set[tuple[str, str]]],
+    dotted: str,
+    is_package: bool,
+    known_modules: set[str],
+) -> dict[str, set[tuple[str, str]]]:
+    """Track surviving module bindings across possible control-flow branches.
+
+    Missing optional imports do not prove another origin. Conflicting origins
+    or a possible local replacement cannot be credited as equivalent APIs.
+    Function and class bodies never contribute bindings to module scope.
+    """
+    state = {name: set(origins) for name, origins in initial.items()}
+
+    def merge(branches: list[dict[str, set[tuple[str, str]]]]) -> None:
+        state.clear()
+        for branch in branches:
+            for name, origins in branch.items():
+                state.setdefault(name, set()).update(origins)
+
+    def walk(body: list[ast.stmt]) -> dict[str, set[tuple[str, str]]]:
+        return _module_bindings(body, state, dotted, is_package, known_modules)
+
+    for node in statements:
+        if isinstance(node, ast.If):
+            merge([walk(node.body), walk(node.orelse)])
+        elif isinstance(node, ast.Try | ast.TryStar):
+            success = _module_bindings(
+                node.orelse, walk(node.body), dotted, is_package, known_modules
+            )
+            alternatives = [success, *(walk(handler.body) for handler in node.handlers)]
+            merge(alternatives)
+            state = walk(node.finalbody)
+        elif isinstance(node, ast.For | ast.AsyncFor | ast.While):
+            body_state = {name: set(origins) for name, origins in state.items()}
+            if isinstance(node, ast.For | ast.AsyncFor):
+                for name in _bound_names(node.target):
+                    body_state[name] = {("", "attribute")}
+            body_state = _module_bindings(node.body, body_state, dotted, is_package, known_modules)
+            merge([state.copy(), body_state])
+            state = walk(node.orelse)
+        elif isinstance(node, ast.With | ast.AsyncWith):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    for name in _bound_names(item.optional_vars):
+                        state[name] = {("", "attribute")}
+            state = walk(node.body)
+        elif isinstance(node, ast.Match):
+            merge([state.copy(), *(walk(case.body) for case in node.cases)])
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            state[node.name] = {("", "callable")}
+        elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Delete):
+            targets = node.targets if isinstance(node, ast.Assign | ast.Delete) else [node.target]
+            for target in targets:
+                for name in _bound_names(target):
+                    state[name] = {("", "attribute")}
+        elif isinstance(node, ast.ImportFrom):
+            source = _resolve_relative_module(dotted, is_package, node.level, node.module)
+            workspace_import = source in known_modules
+            for alias in node.names:
+                if alias.name != "*":
+                    state[alias.asname or alias.name] = {
+                        (source, alias.name) if workspace_import else ("", "external")
+                    }
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                state[alias.asname or alias.name.split(".")[0]] = {("", "external")}
+        elif isinstance(node, ast.TypeAlias):
+            state[node.name.id] = {("", "attribute")}
+    return state
+
+
 class WorkspaceIndex:
     """Public ``__all__`` names and the intra-workspace import graph, in one pass."""
 
@@ -96,7 +180,6 @@ class WorkspaceIndex:
                 dotted = _module_dotted_name(src_root, module_path)
                 tree = _parse_module(module_path)
                 self._index_all(dotted, tree)
-                self._index_attributes(dotted, tree)
                 self._index_imports(dotted, module_path.stem == "__init__", tree, known_modules)
         self.public_symbol_count = sum(len(names) for names in self.public_names.values())
         if not self.public_symbol_count:
@@ -122,36 +205,22 @@ class WorkspaceIndex:
             if names:
                 self.public_names[dotted] = names
 
-    def _index_attributes(self, dotted: str, tree: ast.Module) -> None:
-        names: set[str] = set()
-        for node in tree.body:
-            if isinstance(node, ast.TypeAlias):
-                names.add(node.name.id)
-            elif isinstance(node, ast.Assign | ast.AnnAssign):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                names.update(target.id for target in targets if isinstance(target, ast.Name))
-        names.discard("__all__")
-        self.non_callable_attribute_names[dotted] = names
-
     def _index_imports(
         self, dotted: str, is_package: bool, tree: ast.Module, known_modules: set[str]
     ) -> None:
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ImportFrom):
-                continue
-            source_module = _resolve_relative_module(dotted, is_package, node.level, node.module)
-            if source_module not in known_modules and not any(
-                source_module.startswith(f"{m}.") or m == source_module for m in known_modules
-            ):
-                continue
-            for alias in node.names:
-                if alias.name == "*":
-                    continue
-                local_name = alias.asname or alias.name
-                self.imported_from[(dotted, local_name)] = (source_module, alias.name)
-                self.imported_by.setdefault((source_module, alias.name), []).append(
-                    (dotted, local_name)
-                )
+        bindings = _module_bindings(tree.body, {}, dotted, is_package, known_modules)
+        self.non_callable_attribute_names[dotted] = {
+            name for name, origins in bindings.items() if origins == {("", "attribute")}
+        } - {"__all__"}
+        for name, origins in bindings.items():
+            if len(origins) == 1:
+                origin = next(iter(origins))
+                if origin[0]:
+                    self.imported_from[(dotted, name)] = origin
+        # Build reverse edges from surviving aliases only.
+        self.imported_by.clear()
+        for local, origin in self.imported_from.items():
+            self.imported_by.setdefault(origin, []).append(local)
 
     def _origin(self, module: str, name: str) -> tuple[str, str]:
         """Follow re-export chains back to the module that actually defines ``name``."""

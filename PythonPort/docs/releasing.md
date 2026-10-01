@@ -14,8 +14,23 @@ not synchronized exact versions.
 
 ## Installation and registry status
 
-See the [package overview](index.md#package-layout-and-compatibility)
-for source installs before publication. After publication, `pip install designopt`
+From a standalone Python source checkout, use its own workspace and lock:
+
+```shell
+uv sync --locked --all-packages --group dev --group docs
+uv run python run_all_tests.py --fail-on-skips
+```
+
+For a narrower source environment, `uv sync --locked --package designopt-point
+--no-dev` selects point and its declared dependencies. With pip, explicitly
+select the owning local projects together while registry releases are unavailable:
+
+```shell
+python -m pip install -e ./packages/designopt-core -e ./packages/designopt-point
+```
+
+The [package overview](index.md#package-layout-and-compatibility) explains import
+ownership. After publication, `pip install designopt`
 installs the complete family, including workbook and palette support and the
 X-Ray command. `pip install designopt-point` installs just point and core plus
 their runtime dependencies. Core exposes `io`, `colors`, and `all` extras.
@@ -30,13 +45,13 @@ a project name in this checkout is not evidence of a public release.
 
 The current compatibility declaration and evidence are deliberately separate:
 
-| Area | Declared by metadata | Current complete qualification evidence |
+| Area | Declared by metadata | Required qualification lanes |
 | --- | --- | --- |
 | Python | CPython `>=3.12,<3.15` | Required locked library + X-Ray Nox matrix on 3.12, 3.13, and 3.14 |
 | Operating system | Windows qualification policy; no platform classifier | Windows only; Linux and macOS are not claimed |
-| Runtime dependencies | NumPy `>=1.26,<3`; SciPy `>=1.11.4,<2`; Matplotlib `>=3.8,<4`; scikit-learn `>=1.4,<2` | locked matrix plus lowest-direct resolution on 3.12 and highest-compatible resolution on 3.14 |
+| Runtime dependencies | Each owning `pyproject.toml` declares its ranges, including NumPy, SciPy, Matplotlib, and scikit-learn where used | locked matrix plus lowest-direct resolution on 3.12 and highest-compatible resolution on 3.14 |
 | `io` extra | OpenPyXL `>=3.1,<4`; defusedxml `>=0.7.1,<1` | same locked/minimum/latest edge lanes |
-| `colors` extra | cmocean `>=4,<5` | same locked/minimum/latest edge lanes |
+| `colors` extra | cmocean `>=4.0.3,<5` | same locked/minimum/latest edge lanes |
 
 The pre-release report is qualified only when all three CPython sessions pass;
 3.15+ is unsupported until both metadata and the executed matrix change.
@@ -47,35 +62,17 @@ fail-closed report and explicit policy update.
 
 ## Coverage policy
 
-`pyproject.toml` is the source of truth. The current complete-suite gate
-requires 78% combined line-plus-branch coverage and a separate 65% branch-only
-floor. Risk-module line ratchets additionally require:
-
-- 45% for `packages/designopt-core/src/designopt/core/validation.py`;
-- 55% for `packages/designopt-core/src/designopt/core/functions.py`;
-- 85% for `packages/designopt-core/src/designopt/core/arrays.py`;
-- 70% for `packages/designopt-core/src/designopt/core/geometry/convex_hull.py`;
-- 75% for `packages/designopt-core/src/designopt/core/io/run_archive.py`;
-- 70% for `packages/designopt-core/src/designopt/core/io/workbooks.py`;
-- 70% for `packages/designopt-core/src/designopt/core/resources.py`;
-- 65% for `packages/designopt-core/src/designopt/core/plotting/colors.py`;
-- 65% for `packages/designopt-point/src/designopt/point/plotting/animation.py`;
-- 75% for `packages/designopt-sso/src/designopt/sso/_xray_domain.py`;
-- 80% for `packages/designopt-sso/src/designopt/sso/_xray_export.py`;
-- 85% for `packages/designopt-sso/src/designopt/sso/_xray_runtime.py`;
-- 75% for `packages/designopt-sso/src/designopt/sso/_xray_types.py`;
-- 78% for `packages/designopt-surrogate/src/designopt/surrogate/gaussian_process.py`;
-- 68% for `packages/designopt-surrogate/src/designopt/surrogate/nonlinear_models.py`; and
-- 80% for `apps/designopt-xray/src/designopt/xray/_jobs.py`.
-
-`run_all_tests.py --coverage` reads these values directly and fails if a named
-module disappears from the report. The prose is guarded by a consistency test
-so a policy change cannot leave this page with old numbers.
+`pyproject.toml` is the source of truth for the combined line-plus-branch
+floor, the separate branch-only floor, and risk-module line ratchets.
+`run_all_tests.py --coverage` reads those values and fails if a configured
+module disappears from the report. Inspect `[tool.designopt.coverage]` and
+its `module_line_fail_under` table when changing coverage policy; avoid
+duplicating the live thresholds in prose.
 
 Root release tools are intentionally outside coverage.py's library-only
 `source = ["designopt"]` setting. The required `nox -s release_tools` lane runs
 their focused failure, tamper, and evidence tests with branch measurement and a
-separately configured 63% combined floor. This independent ratchet prevents
+separately configured combined floor. This independent ratchet prevents
 release tooling from hiding behind the library aggregate. Its XML
 report is retained as `release-tools-coverage.xml` during qualification.
 
@@ -182,17 +179,21 @@ runs over identical bytes produce identical evidence and do not mutate source.
 After preparation, run the complete local gate:
 
 ```shell
-uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py
+uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py \
+  --artifact-root artifacts/pre-release/my-candidate-01 --fail-on-skips
 ```
 
-The gate validates both projects' metadata, then uses
+The gate validates the umbrella and every component project's metadata, then uses
 `uv sync --locked --check --active` to fail closed unless the lockfile and the
 active interpreter environment match the complete workspace plus the `dev` and
 `docs` groups. Only after that required stage does it run direct source/import
-quality, performance, and final-coverage commands. It also checks the external evaluator boundary,
+quality, performance, and final-coverage commands. Ordinary qualification uses
+the Python implementation and its native fixtures only.
+An external evaluator or a neutral result comparison is an optional,
+separately selected diagnostic lane. The required gate
 tests the repository source policy, runs Bandit and strict locked/hashed
 dependency auditing, enforces focused release-tool coverage, tests isolated
-installs, builds both wheels and source distributions from a clean Git export,
+installs, builds each project's wheel and source distribution from a clean Git export,
 checks every recursive archive member against that exact committed source,
 enforces the 3.12/3.13/3.14 CPython matrix, minimum/latest dependency-edge
 sessions, and bounded algorithmic performance checks, and runs numerical behavior
@@ -209,7 +210,8 @@ retention evidence. Large-case wall ceilings are calibrated from the measured
 small case and estimated-work ratio, bounded by conservative absolute probe
 ceilings whose total retains headroom inside the 300-second stage timeout.
 The tested archives are retained under
-`artifacts/pre-release/distributions`, and their SHA-256 hashes are recorded in
+`artifacts/pre-release/my-candidate-01/distributions` for the example invocation,
+and their SHA-256 hashes are recorded in
 the report. Required logs and declared outputs must be new or changed from the
 transaction's pre-run fingerprint snapshot; the report binds every fresh path
 to the retained hash inventory. The same directory contains a lock-derived CycloneDX
@@ -227,14 +229,15 @@ deliberately performs none of those network or registry operations.
 Verify the retained bytes without publishing:
 
 ```shell
-uv run python publish_qualified_artifacts.py
+uv run python publish_qualified_artifacts.py \
+  --report artifacts/pre-release/my-candidate-01/pre-release-report.json
 ```
 
 `publish_qualified_artifacts.py` fails closed unless the report is
 release-qualified under the current policy, identifies a clean commit, contains
 the exact required stage and declared-output manifest, carries a complete
-freshness transaction, lists both wheels and both source
-distributions, and every archive, log, declared output, SBOM, and provenance
+freshness transaction, lists a wheel and source distribution for every project,
+and every archive, log, declared output, SBOM, and provenance
 size and SHA-256 digest matches. It also validates CycloneDX structure and
 binds the unsigned in-toto statement back to the source commit, `uv.lock`,
 stage records, and a wheel/source pair for every distribution.
@@ -243,7 +246,8 @@ After verification, create a byte-bound template without publishing:
 
 ```shell
 uv run python publish_qualified_artifacts.py \
-  --write-attestation-template artifacts/pre-release/release-attestation.json
+  --report artifacts/pre-release/my-candidate-01/pre-release-report.json \
+  --write-attestation-template artifacts/pre-release/my-candidate-01/release-attestation.json
 ```
 
 An independent technical reviewer and a distinct publication owner must fill
@@ -256,7 +260,8 @@ owner may explicitly invoke:
 
 ```shell
 uv run python publish_qualified_artifacts.py \
-  --attestation artifacts/pre-release/release-attestation.json --publish
+  --report artifacts/pre-release/my-candidate-01/pre-release-report.json \
+  --attestation artifacts/pre-release/my-candidate-01/release-attestation.json --publish
 ```
 
 Use a matching `--publish-url URL` both when approving a non-PyPI target and
@@ -269,9 +274,10 @@ nor template generation authorizes publication automatically.
 The local gate records platform/interpreter details, commit identity, dirty
 state, stage results, artifact hashes, and a lock-derived SBOM. It is the
 auditable substitute for the Python workspace's intentionally absent hosted
-CI job. Both language implementations use their dedicated local QA runners; the Python gate
-does not qualify or publish the Python distributions, and the local Python
-gate cannot enforce branch protection by itself. A release reviewer must reject
+CI job. Each language implementation uses its dedicated local QA runner. The
+Python gate qualifies Python artifacts; uploading those bytes requires the
+separate publication authorization above. A local gate cannot enforce branch
+protection by itself. A release reviewer must reject
 dirty-source reports, diagnostic reports, missing/failed/skipped stages, and
 artifacts whose hashes differ from the retained report.
 
@@ -315,8 +321,10 @@ identity; dirty starts and any detected identity drift prevent qualification.
 The live-checkout checks detect drift at stage boundaries, so maintainers must
 still run qualification exclusively without concurrent source edits.
 
-Default runs use a timestamped artifact directory. Pass that report explicitly
-to `publish_qualified_artifacts.py --report PATH`; do not reuse a completed bundle.
+Default runs use a timestamped artifact directory. The walkthrough instead
+chooses `artifacts/pre-release/my-candidate-01` before qualification and passes
+that exact bundle's report to every verifier, template, and publisher command.
+Choose a new directory for each invocation; do not reuse a completed bundle.
 Stage log paths are relative to the bundle, and JSON reports are replaced
 atomically per file. Archive validation compares copied source/data bytes with
 the export, excluding backend-generated metadata. Library sdists include only
@@ -336,7 +344,10 @@ Build a single project with `uv build --package designopt-point`. For a public
 release, use the retained qualified archives and existing review attestation:
 
 ```shell
-uv run python publish_qualified_artifacts.py --report artifacts/pre-release/pre-release-report.json --distribution designopt-point --attestation artifacts/pre-release/approval.json --publish
+uv run python publish_qualified_artifacts.py \
+  --report artifacts/pre-release/my-candidate-01/pre-release-report.json \
+  --distribution designopt-point \
+  --attestation artifacts/pre-release/my-candidate-01/release-attestation.json --publish
 ```
 
 Repeat `--distribution` to select multiple projects. Omitting it selects all

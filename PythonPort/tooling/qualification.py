@@ -34,7 +34,7 @@ PYTHON_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ARTIFACT_ROOT = (
     PYTHON_ROOT / "artifacts" / ("pre-release-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
 )
-QUALIFICATION_POLICY_VERSION = "4"
+QUALIFICATION_POLICY_VERSION = "5"
 RELEASE_QUALIFICATION_MODE = "release"
 DIAGNOSTIC_MODE = "diagnostic"
 SAFE_STAGE_ENVIRONMENT_KEYS = frozenset(
@@ -174,7 +174,55 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help=argparse.SUPPRESS,  # Internal entry point used by the metadata stage.
     )
+    parser.add_argument("--check-prerequisites", action="store_true", help=argparse.SUPPRESS)
     return parser
+
+
+def qualification_prerequisite_errors() -> list[str]:
+    """Diagnose native filesystem links used by strict containment tests.
+
+    Windows probes ordinary directory junctions and hardlinks; POSIX probes
+    directory symbolic links. All paths are temporary and cleaned up. Missing
+    native link support fails qualification rather than skipping containment.
+    """
+    try:
+        with tempfile.TemporaryDirectory(prefix="designopt-link-prerequisite-") as folder:
+            root = Path(folder)
+            target = root / "target"
+            target.mkdir()
+            payload = target / "sentinel"
+            payload.write_text("controlled", encoding="utf-8")
+            link = root / "link"
+            if os.name == "nt":
+                subprocess.run(
+                    [
+                        str(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe"),
+                        "/d",
+                        "/c",
+                        "mklink",
+                        "/J",
+                        str(link),
+                        str(target),
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+                hardlink = root / "hardlink"
+                os.link(payload, hardlink)
+                if not hardlink.samefile(payload) or hardlink.stat().st_nlink < 2:
+                    return ["filesystem-link-prerequisite: hardlink identity was not preserved"]
+            else:
+                link.symlink_to(target, target_is_directory=True)
+            if (link / "sentinel").read_text(encoding="utf-8") != "controlled":
+                return ["filesystem-link-prerequisite: directory link did not resolve its payload"]
+    except (OSError, subprocess.SubprocessError) as error:
+        guidance = (
+            "Use a local filesystem that supports directory junctions and hardlinks."
+            if os.name == "nt"
+            else "Use a filesystem that supports directory symbolic links."
+        )
+        return [f"filesystem-link-prerequisite: {error}; {guidance}"]
+    return []
 
 
 def release_metadata_errors(python_root: Path) -> list[str]:
@@ -366,7 +414,7 @@ def qualification_environment(
     environment["VIRTUAL_ENV"] = str(Path(sys.prefix).resolve())
     environment["PYTHONNOUSERSITE"] = "1"
     environment["DESIGNOPT_QUALIFICATION"] = "1"
-    environment.setdefault("UV_CACHE_DIR", str(artifact_root / ".uv-cache"))
+    environment.setdefault("UV_CACHE_DIR", str(Path(tempfile.gettempdir()) / "designopt-uv-cache"))
     environment.setdefault("PIP_CACHE_DIR", str(artifact_root / ".pip-cache"))
     environment.setdefault("MPLCONFIGDIR", str(artifact_root / ".mplconfig"))
     environment.setdefault("MPLBACKEND", "Agg")
@@ -556,7 +604,7 @@ def _atomic_json(path: Path, payload: object) -> None:
 def _repository_identity() -> dict[str, str | bool | None]:
     """Capture the source commit and dirty state without trusting global Git config."""
 
-    repository_root = PYTHON_ROOT.parent
+    repository_root = PYTHON_ROOT
 
     def git(*arguments: str) -> subprocess.CompletedProcess[str]:
         """Run one read-only Git identity query against the repository root.
@@ -577,6 +625,8 @@ def _repository_identity() -> dict[str, str | bool | None]:
                 "git",
                 "-c",
                 f"safe.directory={repository_root.as_posix()}",
+                "-c",
+                f"safe.directory={repository_root.parent.as_posix()}",
                 *arguments,
             ),
             cwd=repository_root,
@@ -587,7 +637,7 @@ def _repository_identity() -> dict[str, str | bool | None]:
 
     try:
         commit_result = git("rev-parse", "HEAD")
-        status_result = git("status", "--porcelain", "--untracked-files=all")
+        status_result = git("status", "--porcelain", "--untracked-files=all", "--", ".")
     except OSError as error:
         return {"commit": None, "dirty": True, "error": str(error)}
     if commit_result.returncode != 0 or status_result.returncode != 0:
@@ -1066,6 +1116,16 @@ def stage_commands(
             timeout_seconds=120,
         ),
         _StageDefinition(
+            "prerequisites",
+            "Strict filesystem containment prerequisites",
+            (
+                sys.executable,
+                str(PYTHON_ROOT / "run_pre_release_checks.py"),
+                "--check-prerequisites",
+            ),
+            timeout_seconds=120,
+        ),
+        _StageDefinition(
             "ruff-check",
             "Ruff source checks",
             (sys.executable, "-m", "ruff", "check", "."),
@@ -1091,7 +1151,7 @@ def stage_commands(
         ),
         _StageDefinition(
             "repository-policy",
-            "Documentation, metadata, and license policy",
+            "Python documentation, metadata, license, and owner policy",
             (
                 sys.executable,
                 "-m",
@@ -1233,6 +1293,11 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
     options = _parser().parse_args(argv)
     if options.check_metadata:
         return _run_metadata_check(PYTHON_ROOT)
+    if options.check_prerequisites:
+        errors = qualification_prerequisite_errors()
+        for error in errors:
+            print(error, file=sys.stderr)
+        return int(bool(errors))
 
     artifact_root = options.artifact_root.resolve()
     artifact_root.mkdir(parents=True, exist_ok=True)

@@ -397,20 +397,31 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
                     raise ValueError(f"Source bytes differ: {package_member}")
 
 
-def clean_git_export(commit: str, destination: Path) -> Path:
-    """Materialize the committed Python workspace without ignored/local files."""
+def clean_git_export(commit: str, destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
+    """Materialize the committed Python workspace in combined or standalone Git trees.
 
-    repository_root = Path(__file__).resolve().parent.parent
+    Only the owning workspace subtree is archived. Export safety is checked
+    before extraction; peer folders and local ignored files never participate.
+    """
+    workspace = workspace.resolve()
+    git = (
+        "git",
+        "-c",
+        f"safe.directory={workspace.as_posix()}",
+        "-c",
+        f"safe.directory={workspace.parent.as_posix()}",
+    )
+    location = subprocess.run(
+        (*git, "rev-parse", "--show-toplevel"),
+        cwd=workspace,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    repository_root = Path(location.stdout.strip()).resolve()
+    prefix = workspace.relative_to(repository_root).as_posix()
     completed = subprocess.run(
-        (
-            "git",
-            "-c",
-            f"safe.directory={repository_root.as_posix()}",
-            "archive",
-            "--format=tar",
-            commit,
-            "PythonPort",
-        ),
+        (*git, "archive", "--format=tar", commit, prefix),
         cwd=repository_root,
         check=True,
         capture_output=True,
@@ -422,12 +433,15 @@ def clean_git_export(commit: str, destination: Path) -> Path:
             not (member.isfile() or member.isdir())
             or Path(member.name).is_absolute()
             or ".." in Path(member.name).parts
-            or not (member.name == "PythonPort" or member.name.startswith("PythonPort/"))
+            or (
+                prefix != "."
+                and not (member.name == prefix or member.name.startswith(prefix + "/"))
+            )
             for member in members
         ):
             raise ValueError("Git export contains an unsafe or out-of-scope member")
         archive.extractall(destination, members=members, filter="data")
-    exported = destination / "PythonPort"
+    exported = destination if prefix == "." else destination / prefix
     if not (exported / "pyproject.toml").is_file():
         raise ValueError("Git export did not contain the Python workspace")
     return exported
@@ -524,8 +538,10 @@ for dependency in ('openpyxl', 'defusedxml', 'cmocean'):
         raise RuntimeError('base-install lane unexpectedly contains ' + dependency)
 deficit, _ = measure_to_deficit([[0.5]], [0.0], [1.0])
 assert np.all(deficit <= 0)
-for callback, token in ((lambda: read_workbook_model_data('unused.xlsx'), 'designopt-core[io]'),
-                        (lambda: colormap_cmocean('thermal'), 'designopt-core[colors]')):
+callbacks = ((lambda: read_workbook_model_data('unused.xlsx', has_header=True),
+              'designopt-core[io]'),
+             (lambda: colormap_cmocean('thermal'), 'designopt-core[colors]'))
+for callback, token in callbacks:
     try:
         callback()
     except ImportError as error:
@@ -1021,3 +1037,5 @@ def _test_artifact_set(
                     "pythonpath=",
                     external=True,
                 )
+
+

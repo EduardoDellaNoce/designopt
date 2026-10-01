@@ -102,7 +102,7 @@ def test_pre_release_lock_check_binds_and_sanitizes_the_active_environment(
     assert environment["VIRTUAL_ENV"] == str(Path(run_pre_release_checks.sys.prefix).resolve())
     assert environment["PYTHONNOUSERSITE"] == "1"
     assert not run_pre_release_checks.UNTRUSTED_STAGE_ENVIRONMENT_KEYS & environment.keys()
-    assert environment["UV_CACHE_DIR"] == str(tmp_path / "evidence" / ".uv-cache")
+    assert not Path(environment["UV_CACHE_DIR"]).is_relative_to(tmp_path / "evidence")
 
 
 @pytest.mark.parametrize("return_code", [0, 3])

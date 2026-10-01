@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 import noxfile
 from tooling.distributions import (
@@ -22,12 +23,12 @@ from tooling.distributions import (
 @pytest.mark.parametrize(
     ("filename", "expected"),
     [
-        ("designopt-1.2-py3-none-any.whl", ("designopt", "wheel")),
-        ("designopt_xray-1.2.tar.gz", ("designopt-xray", "sdist")),
+        ("designopt-1.2-py3-none-any.whl", ("designopt", "wheel", Version("1.2"))),
+        ("designopt_xray-1.2.tar.gz", ("designopt-xray", "sdist", Version("1.2"))),
     ],
 )
 def test_artifact_identity_normalizes_supported_projects(
-    filename: str, expected: tuple[str, str]
+    filename: str, expected: tuple[str, str, Version]
 ) -> None:
     """Wheel and sdist naming conventions yield the supported project identity."""
     assert artifact_identity(filename) == expected

@@ -339,26 +339,102 @@ def _measure_probe(
     return summarize_probe(name, measured)
 
 
+def polynomial_rows_are_distinct(exponents: np.ndarray) -> bool:
+    """Check uniqueness of bounded monomial rows independently of their count."""
+    return bool(len({tuple(row) for row in exponents}) == exponents.shape[0])
+
+
+def family_prefix_starts_correctly(prefix: Sequence[tuple[int, ...]], variants: int) -> bool:
+    """Check the hand-derived beginning of canonical lexicographic RGS order."""
+    if variants < 3:
+        expected = [(0,) * variants]
+        if variants == 2:
+            expected.append((0, 1))
+    else:
+        expected = [(0,) * variants, (0,) * (variants - 1) + (1,), (0,) * (variants - 2) + (1, 0)]
+    return bool(prefix) and list(prefix) == expected[: len(prefix)]
+
+
+def enumerate_polynomial(
+    dimensions: int, degree: int, *, enumerator: Callable[..., np.ndarray] = polynomial_exponents
+) -> dict[str, Any]:
+    """Check a bounded enumerator against count, degree and uniqueness oracles."""
+    exponents = enumerator(dimensions, degree)
+    expected_terms = math.comb(dimensions + degree, degree)
+    shape_passed = exponents.shape == (expected_terms, dimensions)
+    degree_passed = bool(np.all(exponents >= 0) and np.all(np.sum(exponents, axis=1) <= degree))
+    return {
+        "inputs": {"dimensions": dimensions, "degree": degree},
+        "outputs": {"terms": int(exponents.shape[0])},
+        "work_units": expected_terms * max(dimensions, 1),
+        "correctness": _correctness(
+            reference="closed-form monomial count comb(dimensions + degree, degree)",
+            maximum_absolute_error=float(abs(exponents.shape[0] - expected_terms)),
+            tolerance=0.0,
+            checksum_sha256=_checksum(exponents),
+            conditions_passed=shape_passed
+            and degree_passed
+            and polynomial_rows_are_distinct(exponents),
+        ),
+    }
+
+
+def stream_family_assignments(
+    variants: int, consume: int, *, enumerator: Callable[..., Any] = iter_assignment_schemes
+) -> dict[str, Any]:
+    """Qualify RGS order/distinctness with one previous row and a literal prefix.
+
+    Strict lexicographic increase certifies uniqueness for the declared RGS
+    order without retaining the consumed prefix in the measured workload.
+    """
+    digest = hashlib.sha256()
+    before_current, _ = tracemalloc.get_traced_memory()
+    stream = enumerator(
+        variants,
+        order="rgs",
+        maximum_schemes=consume,
+    )
+    consumed = 0
+    canonical = True
+    previous: tuple[int, ...] | None = None
+    prefix: list[tuple[int, ...]] = []
+    for scheme in islice(stream, consume):
+        digest.update(bytes(scheme.groups))
+        labels = tuple(scheme.groups)
+        canonical = canonical and (previous is None or previous < labels)
+        previous = labels
+        if len(prefix) < 3:
+            prefix.append(labels)
+        canonical = canonical and len(labels) == variants and labels[0] == 0
+        largest = 0
+        for label in labels[1:]:
+            canonical = canonical and 0 <= label <= largest + 1
+            largest = max(largest, label)
+        consumed += 1
+    canonical = canonical and family_prefix_starts_correctly(prefix, variants)
+    if consumed:
+        del scheme
+    del stream
+    gc.collect()
+    after_current, _ = tracemalloc.get_traced_memory()
+    retained = max(after_current - before_current, 0)
+    return {
+        "inputs": {"variants": variants, "prefix_limit": consume},
+        "outputs": {"schemes_consumed": consumed},
+        "work_units": consume * max(variants, 1),
+        "streaming_retained_bytes_measured": retained,
+        "correctness": _correctness(
+            reference="the requested canonical restricted-growth prefix is consumed exactly",
+            maximum_absolute_error=float(abs(consumed - consume)),
+            tolerance=0.0,
+            checksum_sha256=digest.hexdigest(),
+            conditions_passed=canonical and consumed == consume,
+        ),
+    }
+
+
 def _probes() -> list[dict[str, Any]]:
     """Run paired representatives of the highest-risk numerical kernels."""
-
-    def enumerate_polynomial(dimensions: int, degree: int) -> dict[str, Any]:
-        exponents = polynomial_exponents(dimensions, degree)
-        expected_terms = math.comb(dimensions + degree, degree)
-        shape_passed = exponents.shape == (expected_terms, dimensions)
-        degree_passed = bool(np.all(exponents >= 0) and np.all(np.sum(exponents, axis=1) <= degree))
-        return {
-            "inputs": {"dimensions": dimensions, "degree": degree},
-            "outputs": {"terms": int(exponents.shape[0])},
-            "work_units": expected_terms * max(dimensions, 1),
-            "correctness": _correctness(
-                reference="closed-form monomial count comb(dimensions + degree, degree)",
-                maximum_absolute_error=float(abs(exponents.shape[0] - expected_terms)),
-                tolerance=0.0,
-                checksum_sha256=_checksum(exponents),
-                conditions_passed=shape_passed and degree_passed,
-            ),
-        }
 
     def evaluate_polynomial(samples_count: int) -> dict[str, Any]:
         dimensions = 8
@@ -472,45 +548,6 @@ def _probes() -> list[dict[str, Any]]:
                     and np.all(np.isfinite(prediction.mean))
                     and np.all(prediction.standard_deviation >= 0.0)
                 ),
-            ),
-        }
-
-    def stream_family_assignments(variants: int, consume: int) -> dict[str, Any]:
-        digest = hashlib.sha256()
-        before_current, _ = tracemalloc.get_traced_memory()
-        stream = iter_assignment_schemes(
-            variants,
-            order="rgs",
-            maximum_schemes=consume,
-        )
-        consumed = 0
-        canonical = True
-        for scheme in islice(stream, consume):
-            digest.update(bytes(scheme.groups))
-            labels = scheme.groups
-            canonical = canonical and len(labels) == variants and labels[0] == 0
-            largest = 0
-            for label in labels[1:]:
-                canonical = canonical and 0 <= label <= largest + 1
-                largest = max(largest, label)
-            consumed += 1
-        if consumed:
-            del scheme
-        del stream
-        gc.collect()
-        after_current, _ = tracemalloc.get_traced_memory()
-        retained = max(after_current - before_current, 0)
-        return {
-            "inputs": {"variants": variants, "prefix_limit": consume},
-            "outputs": {"schemes_consumed": consumed},
-            "work_units": consume * max(variants, 1),
-            "streaming_retained_bytes_measured": retained,
-            "correctness": _correctness(
-                reference="the requested canonical restricted-growth prefix is consumed exactly",
-                maximum_absolute_error=float(abs(consumed - consume)),
-                tolerance=0.0,
-                checksum_sha256=digest.hexdigest(),
-                conditions_passed=canonical and consumed == consume,
             ),
         }
 

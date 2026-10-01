@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import argparse
 import ast
 import sys
 from collections.abc import Iterable, Sequence
@@ -190,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     Parameters
     ----------
     argv : sequence of str or None, optional
-        Reserved for forward-compatible command-line options.
+        Arguments without the executable name. Only ``--help`` is accepted.
 
     Returns
     -------
@@ -198,8 +199,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         Zero when every source passes, otherwise one.
     """
 
-    if argv:
-        raise ValueError("run_security_checks.py does not accept arguments")
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
     errors = [
         error
         for path in _source_files()

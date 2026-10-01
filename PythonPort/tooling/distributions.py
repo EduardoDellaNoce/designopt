@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from packaging.utils import parse_sdist_filename, parse_wheel_filename
+from packaging.version import Version
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,7 @@ def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
 RELEASE_DISTRIBUTIONS = discover_distributions(Path(__file__).resolve().parents[1])
 
 
-def artifact_identity(filename: str) -> tuple[str, str]:
+def artifact_identity(filename: str) -> tuple[str, str, Version]:
     """Identify a supported wheel or source archive, rejecting foreign projects.
 
     Parameters
@@ -68,8 +69,9 @@ def artifact_identity(filename: str) -> tuple[str, str]:
 
     Returns
     -------
-    tuple of str
-        Normalized project name and archive kind (``wheel`` or ``sdist``).
+    tuple
+        Normalized project name, archive kind (``wheel`` or ``sdist``), and
+        parsed PEP 440 version.
 
     Raises
     ------
@@ -77,23 +79,41 @@ def artifact_identity(filename: str) -> tuple[str, str]:
         If the filename is malformed, unsupported, or belongs to another project.
     """
     if filename.endswith(".whl"):
-        name, _, _, _ = parse_wheel_filename(filename)
+        name, version, _, _ = parse_wheel_filename(filename)
         kind = "wheel"
     elif filename.endswith(".tar.gz"):
-        name, _ = parse_sdist_filename(filename)
+        name, version = parse_sdist_filename(filename)
         kind = "sdist"
     else:
         raise ValueError(f"Unsupported artifact filename: {filename}")
     if name not in {item.name for item in RELEASE_DISTRIBUTIONS}:
         raise ValueError(f"Unsupported artifact distribution: {name}")
-    return str(name), kind
+    return str(name), kind, version
 
 
-def complete_artifact_set(filenames: Iterable[str]) -> bool:
-    """Require exactly one wheel and sdist for every supported release project."""
+def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -> bool:
+    """Require one wheel and sdist at a matching version for every selected project.
+
+    Projects may use independent versions. Duplicate archive kinds, foreign
+    projects, and within-project version mismatches all fail closed.
+    """
+    required_projects = set(projects)
     try:
         identities = [artifact_identity(name) for name in filenames]
     except ValueError:
         return False
-    required = {(item.name, kind) for item in RELEASE_DISTRIBUTIONS for kind in ("wheel", "sdist")}
-    return len(identities) == len(required) and set(identities) == required
+    required = {(name, kind) for name in required_projects for kind in ("wheel", "sdist")}
+    if (
+        len(identities) != len(required)
+        or {(name, kind) for name, kind, _ in identities} != required
+    ):
+        return False
+    return all(
+        len({version for name, _, version in identities if name == project}) == 1
+        for project in required_projects
+    )
+
+
+def complete_artifact_set(filenames: Iterable[str]) -> bool:
+    """Require exactly one wheel and sdist for every supported release project."""
+    return matching_artifact_pairs(filenames, (item.name for item in RELEASE_DISTRIBUTIONS))

@@ -53,8 +53,35 @@ def metadata_errors(root: Path) -> list[Diagnostic]:
     return errors
 
 
+def discover_component_owners(root: Path) -> dict[str, tuple[str, ...]]:
+    """Discover suite ownership from live Python projects and their test trees.
+
+    New suites automatically belong to their buildable project. No maintained
+    suite list participates in qualification.
+    """
+    projects = [
+        root,
+        *sorted(root.glob("packages/*")),
+        *sorted(root.glob("apps/*")),
+        root / "examples",
+    ]
+    owners: dict[str, tuple[str, ...]] = {}
+    for project in projects:
+        metadata = project / "pyproject.toml"
+        if not metadata.is_file():
+            continue
+        name = tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]["name"]
+        suites = tuple(
+            path.relative_to(root).as_posix()
+            for path in sorted((project / "tests").rglob("test_*.py"))
+        )
+        owners[name] = suites
+    return owners
+
+
 def check_repository(root: Path) -> list[Diagnostic]:
     """Run local static policy separately from numerical and behavioral tests."""
+    root = root.resolve()
     errors: list[Diagnostic] = []
     projects = [
         root,
@@ -76,9 +103,12 @@ def check_repository(root: Path) -> list[Diagnostic]:
         documentation_policy.check_python_docs_are_utf8_without_known_mojibake,
     ):
         try:
-            check()
+            check(root)
         except (AssertionError, ValueError, OSError) as error:
             errors.append(Diagnostic("documentation", str(root / "docs"), str(error)))
+    owners = discover_component_owners(root)
+    if not any(owners.values()):
+        errors.append(Diagnostic("suite-discovery", str(root), "No Python behavior suites"))
     return errors
 
 
