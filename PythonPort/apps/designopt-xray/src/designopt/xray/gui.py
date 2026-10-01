@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
@@ -33,7 +33,7 @@ from matplotlib.backend_bases import Event, MouseEvent, TimerBase
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
-from matplotlib.widgets import Button, CheckButtons, RangeSlider
+from matplotlib.widgets import Button, CheckButtons, RangeSlider, TextBox
 
 from designopt.sso.plotting import ProjectionEvaluation
 from designopt.sso.xray import XRayDomain, XRaySession, parse_xray_workbook
@@ -113,9 +113,14 @@ class XRayController:
 
     Notes
     -----
-    Construction builds the complete figure and immediately evaluates all
-    requested projections. Use :func:`create_xray_gui` for the validated public
-    factory and optional display behavior.
+    Construction builds the figure. ``synchronous_initial=True`` completes the
+    initial projection before returning; false starts a background job. The
+    public factory defaults to asynchronous initial work when ``show=True``
+    and synchronous work when ``show=False``. Inspect ``ready``, ``active_job``
+    and ``last_error``; an interactive canvas polls automatically, while a
+    headless caller uses ``poll_jobs()``. The supplied RNG advances during
+    synchronous work. Background submission advances it to draw a child seed
+    and uses an independently seeded worker generator.
     """
 
     domain: XRayDomain
@@ -133,10 +138,20 @@ class XRayController:
     _boundary_lines: dict[Line2D, _Boundary] = field(init=False, default_factory=dict)
     _boundary_patches: dict[Rectangle, _Boundary] = field(init=False, default_factory=dict)
     _active_drag: _Boundary | None = field(init=False, default=None)
+    _drag_axes: Axes | None = field(init=False, default=None)
+    _qoi_widget_status: tuple[bool, ...] = field(init=False, default=())
+    _variable_page: int = field(init=False, default=0)
+    _qoi_page: int = field(init=False, default=0)
+    editor_figure: Figure | None = field(init=False, default=None)
+    editors: dict[str, TextBox] = field(init=False, default_factory=dict)
+    _editor_buttons: list[Button] = field(init=False, default_factory=list)
+    _editor_kind: str = field(init=False, default="Design")
+    _editor_page: int = field(init=False, default=0)
+    _editor_focus: int = field(init=False, default=0)
     _slider_callback_enabled: bool = field(init=False, default=True)
     _job_timer: TimerBase = field(init=False)
     _active_job: XRayJobHandle | None = field(init=False, default=None)
-    _active_job_signature: int | None = field(init=False, default=None)
+    _active_job_signature: tuple[str, int] | None = field(init=False, default=None)
     _ui_thread_identifier: int = field(init=False)
     _closed: bool = field(init=False, default=False)
 
@@ -148,11 +163,11 @@ class XRayController:
         if not self.domain.variables:
             raise ValueError("Box X-Ray GUI requires at least one design variable")
         self._ui_thread_identifier = get_ident()
-        self.runtime.domain = self.domain
+        self.runtime.bind_domain(self.domain)
         try:
             self._build_figure()
             self._job_timer = self.figure.canvas.new_timer(interval=50)
-            self._job_timer.add_callback(self._poll_background_jobs)
+            self._job_timer.add_callback(self.poll_jobs)
             self._job_timer.start()
             self.refresh(evaluate=self.synchronous_initial)
             if not self.synchronous_initial:
@@ -166,6 +181,18 @@ class XRayController:
         """Return the currently owned background job, if any."""
 
         return self._active_job
+
+    @property
+    def ready(self) -> bool:
+        """Return whether current-domain evidence is available with no active job."""
+        return (
+            not self._closed
+            and self.active_job is None
+            and self.last_error is None
+            and bool(self.runtime.projections)
+            and self.runtime.projection_domain_identity == self.domain.identity
+            and self.runtime.projection_revision == self.domain.revision
+        )
 
     def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
         """Re-evaluate projections and redraw plots and box boundaries.
@@ -188,6 +215,7 @@ class XRayController:
         """
 
         self.last_error = None
+        self._sync_qoi_checkboxes()
         if evaluate:
             try:
                 projections = self.runtime.evaluate_projections(rng=self.rng)
@@ -209,7 +237,19 @@ class XRayController:
             axes.clear()
             projection = projection_map.get(pair)
             if projection is not None:
-                self._plot_projection(axes, projection)
+                try:
+                    self._plot_projection(axes, projection)
+                except Exception as error:
+                    self.last_error = error
+                    axes.clear()
+                    axes.text(
+                        0.5,
+                        0.5,
+                        "Rendering failed; edit settings and refresh",
+                        transform=axes.transAxes,
+                        ha="center",
+                        wrap=True,
+                    )
             self._format_axes(axes, pair)
             lines = self._plot_boundaries(axes, pair)
             vertical[pair[0]].extend(lines[:2])
@@ -391,11 +431,43 @@ class XRayController:
         scale = self.domain.design_space.lengths[dimensions]
         target = np.asarray([x, y])
         distance = np.linalg.norm((projection.samples[:, dimensions] - target) / scale, axis=1)
-        selected = cast(np.ndarray, projection.samples[int(np.argmin(distance))].copy())
+        row = int(np.argmin(distance))
+        selected = cast(np.ndarray, projection.samples[row].copy())
         self.runtime.selected_values = selected
+        evaluation = self.runtime.evaluation_data[self.runtime.projections.index(projection)]
+        metadata = getattr(evaluation, "metadata", None)
+        quantities: dict[str, object] = {}
+        for name in (
+            "performance_measure",
+            "physical_feasibility_measure",
+            "raw_performance_deficit",
+            "raw_physical_feasibility_deficit",
+        ):
+            values = (
+                metadata.get(name)
+                if isinstance(metadata, Mapping)
+                else getattr(metadata, name, None)
+            )
+            array = np.asarray(values) if values is not None else None
+            quantities[name] = array[row].copy() if array is not None and array.ndim == 2 else None
+        for name in ("performance_deficit", "physical_feasibility_deficit"):
+            values = np.asarray(getattr(evaluation, name))
+            quantities[name] = values[row].copy()
+        self.runtime.selected_quantities = quantities
         text = ", ".join(
-            f"{name}={value:.5g}"
-            for name, value in zip(self.domain.get_design_variable_names(), selected, strict=True)
+            f"{name}={value:.17g}"
+            for name, value in list(
+                zip(self.domain.get_design_variable_names(), selected, strict=True)
+            )[:2]
+        )
+        if selected.size > 2:
+            text += f" (+{selected.size - 2} design values)"
+        raw = quantities["performance_measure"]
+        values = quantities["performance_deficit"] if raw is None else raw
+        prefix = "deficit" if raw is None else "measure"
+        text += "; " + ", ".join(
+            f"{prefix}_{index + 1}={value:.17g}"
+            for index, value in enumerate(cast(np.ndarray, values)[:2])
         )
         self._set_status(text)
         for callback in self.selection_callbacks:
@@ -532,7 +604,12 @@ class XRayController:
             stem = f"plot_axis_x-{x_name}_y-{y_name}"
             filename = f"{stem}.png"
             if filename.casefold() in used_filenames:
-                filename = f"{stem}_x-{pair[0]}_y-{pair[1]}.png"
+                candidate = f"{stem}_x-{pair[0]}_y-{pair[1]}"
+                filename = f"{candidate}.png"
+                suffix = 1
+                while filename.casefold() in used_filenames:
+                    filename = f"{candidate}_{suffix}.png"
+                    suffix += 1
             used_filenames.add(filename.casefold())
             self.figure.savefig(folder / filename, dpi=300, bbox_inches=extent)
 
@@ -560,6 +637,11 @@ class XRayController:
         if hasattr(self, "_job_timer"):
             self._job_timer.stop()
         self.job_service.shutdown(wait=wait)
+        if self.editor_figure is not None:
+            for editor in self.editors.values():
+                editor.stop_typing()
+            plt.close(self.editor_figure)
+            self.editor_figure = None
         self._active_job = None
         self._active_job_signature = None
         if hasattr(self, "figure"):
@@ -605,7 +687,7 @@ class XRayController:
             self._set_status(str(error), error=True)
             return
         self._active_job = handle
-        self._active_job_signature = self.domain.revision
+        self._active_job_signature = (self.domain.identity, self.domain.revision)
         self._set_background_controls(False)
         self._set_status("Evaluating projections…")
         self.figure.canvas.draw_idle()
@@ -625,12 +707,12 @@ class XRayController:
             self._set_status(str(error), error=True)
             return
         self._active_job = handle
-        self._active_job_signature = self.domain.revision
+        self._active_job_signature = (self.domain.identity, self.domain.revision)
         self._set_background_controls(False)
         self._set_status("Optimizing…")
         self.figure.canvas.draw_idle()
 
-    def _poll_background_jobs(self) -> None:
+    def poll_jobs(self) -> None:
         """Apply worker messages on the controller's owning event thread."""
         if get_ident() != self._ui_thread_identifier:
             raise RuntimeError("X-Ray job events must be applied on the controller thread")
@@ -660,7 +742,7 @@ class XRayController:
                 self.last_error = event.error
                 self._set_status(str(event.error), error=True)
             elif isinstance(event, XRayJobCompleted):
-                if signature != self.domain.revision:
+                if signature != (self.domain.identity, self.domain.revision):
                     self._set_status("Discarded stale background result")
                 else:
                     self._apply_background_result(event.result)
@@ -671,7 +753,7 @@ class XRayController:
         result: XRayProjectionJobResult | XRayOptimizationJobResult,
     ) -> None:
         """Commit one isolated result and redraw exclusively on the UI thread."""
-        self.runtime._apply_result(result)
+        self.runtime.commit_result(result)
         if isinstance(result, XRayProjectionJobResult):
             self.refresh(evaluate=False)
             return
@@ -701,7 +783,7 @@ class XRayController:
         count = max(1, len(pairs))
         columns = min(self.domain.maximum_number_of_plots_per_row, count)
         rows = ceil(count / columns)
-        control_height = min(0.38, 0.10 + 0.035 * len(self.domain.variables))
+        control_height = 0.36
         self.figure, grid = plt.subplots(
             rows,
             columns,
@@ -716,7 +798,7 @@ class XRayController:
             left=0.07,
             right=0.98,
             top=0.92,
-            bottom=control_height,
+            bottom=control_height + 0.07,
             wspace=0.25,
             hspace=0.28,
         )
@@ -728,12 +810,13 @@ class XRayController:
             flat[0].text(0.5, 0.5, "At least two variables are needed for projections", ha="center")
         self.runtime.figure = self.figure
         self.runtime.plot_axes = tuple(self.axes.values())
-        self._status_artist = self.figure.text(0.70, 0.025, "", fontsize=9, va="bottom")
+        self._status_artist = self.figure.text(0.07, 0.96, "", fontsize=9, va="top")
         self._build_controls(control_height)
         self.figure.canvas.mpl_connect("button_press_event", self._on_mouse_press)
         self.figure.canvas.mpl_connect("close_event", self._on_close_event)
         self.figure.canvas.mpl_connect("motion_notify_event", self._on_mouse_motion)
         self.figure.canvas.mpl_connect("button_release_event", self._on_mouse_release)
+        self.figure.canvas.mpl_connect("key_press_event", self._on_key_press)
 
     def _place_on_monitor(self, manager: object) -> None:
         """Best-effort monitor selection for GUI backends that expose screens."""
@@ -761,14 +844,17 @@ class XRayController:
             Fraction of figure height reserved beneath the projection grid.
         """
 
-        variable_count = len(self.domain.variables)
+        start = self._variable_page * 6
+        visible_variables = self.domain.variables[start : start + 6]
+        variable_count = len(visible_variables)
         usable_height = max(0.08, control_height - 0.08)
         spacing = usable_height / max(variable_count, 1)
         slider_height = min(0.025, spacing * 0.65)
         sliders: list[RangeSlider] = []
-        for index, variable in enumerate(self.domain.variables):
-            bottom = 0.055 + index * spacing
-            slider_axes = self.figure.add_axes((0.12, bottom, 0.47, slider_height))
+        for offset, variable in enumerate(visible_variables):
+            index = start + offset
+            bottom = 0.055 + offset * spacing
+            slider_axes = self.figure.add_axes((0.12, bottom, 0.40, slider_height))
             label = (
                 f"{variable.display_name} [{variable.unit}]"
                 if variable.unit
@@ -776,16 +862,19 @@ class XRayController:
             )
             slider = RangeSlider(
                 slider_axes,
-                label,
+                wrap_text_to_limit(label, 14),
                 variable.lower,
                 variable.upper,
                 valinit=(variable.box_lower, variable.box_upper),
+                valfmt="%.12g",
             )
+            slider.label.set_fontsize(8)
+            slider.valtext.set_fontsize(8)
             slider.on_changed(partial(self._on_slider, index))
             sliders.append(slider)
         self.sliders = tuple(sliders)
 
-        button_y = min(control_height - 0.045, 0.30)
+        button_y = control_height - 0.045
         for index, (name, label, callback) in enumerate(
             (
                 ("update", "Update plot", self._on_update),
@@ -796,16 +885,39 @@ class XRayController:
         ):
             axes = self.figure.add_axes((0.60 + index * 0.095, button_y, 0.085, 0.04))
             button = Button(axes, label)
+            button.label.set_fontsize(8)
             button.on_clicked(callback)
             self.buttons[name] = button
 
         if self.domain.quantities_of_interest:
-            height = min(0.18, 0.028 * len(self.domain.quantities_of_interest) + 0.035)
-            axes = self.figure.add_axes((0.63, 0.06, 0.34, height), frame_on=True)
-            labels = self.domain.get_quantities_of_interest_display_names()
-            status = self.domain.get_quantities_of_interest_active_status().tolist()
-            self.qoi_checkboxes = CheckButtons(axes, labels, status)
+            height = 0.20
+            axes = self.figure.add_axes((0.64, 0.06, 0.33, height), frame_on=True)
+            qoi_start = self._qoi_page * 6
+            labels = self.domain.get_quantities_of_interest_display_names()[
+                qoi_start : qoi_start + 6
+            ]
+            status = self.domain.get_quantities_of_interest_active_status()[
+                qoi_start : qoi_start + 6
+            ].tolist()
+            self._qoi_widget_status = tuple(status)
+            self.qoi_checkboxes = CheckButtons(
+                axes, [wrap_text_to_limit(label, 26) for label in labels], status
+            )
+            for label_artist in self.qoi_checkboxes.labels:
+                label_artist.set_fontsize(9)
             self.qoi_checkboxes.on_clicked(self._on_qoi_toggle)
+        for index, (name, label, editor_callback) in enumerate(
+            (
+                ("edit", "Edit [E]", lambda event: self.open_editor()),
+                ("variables", "Variables >", lambda event: self._page_controls(True)),
+                ("quantities", "QoIs >", lambda event: self._page_controls(False)),
+            )
+        ):
+            axis = self.figure.add_axes((0.60 + index * 0.13, 0.005, 0.12, 0.035))
+            button = Button(axis, label)
+            button.label.set_fontsize(9)
+            button.on_clicked(editor_callback)
+            self.buttons[name] = button
         self.runtime.controls = {
             "sliders": self.sliders,
             "buttons": self.buttons,
@@ -830,8 +942,7 @@ class XRayController:
         self.sliders = ()
         self.buttons.clear()
         self.qoi_checkboxes = None
-        bottom = self.figure.subplotpars.bottom
-        self._build_controls(bottom)
+        self._build_controls(0.36)
 
     def _plot_projection(self, axes: Axes, projection: ProjectionEvaluation) -> None:
         """Scatter one projection using feasibility and requirement classes.
@@ -885,7 +996,7 @@ class XRayController:
             if "color" in style:
                 style.pop("c", None)
             axes.scatter(projection.samples[mask, x], projection.samples[mask, y], **style)
-        axes.legend(**dict(self.domain.legend_options))
+        axes.legend(**{"fontsize": 8, **dict(self.domain.legend_options)})
 
     def _bad_requirement_indices(self, projection: ProjectionEvaluation) -> np.ndarray:
         """Choose the QOI used to color each feasible-but-bad sample.
@@ -915,8 +1026,9 @@ class XRayController:
         evaluation = self.runtime.evaluation_data[index]
         deficit = np.asarray(getattr(evaluation, "performance_deficit", None), dtype=float)
         quantities = self.domain.quantities_of_interest
-        if deficit.ndim != 2 or deficit.shape[1] != len(quantities) or not quantities:
+        if deficit.ndim != 2 or deficit.shape[1] < len(quantities) or not quantities:
             return fallback
+        deficit = deficit[:, : len(quantities)]
         active = self.domain.get_quantities_of_interest_active_status()
         violations = (deficit > 0) & active
         bad_rows = np.flatnonzero(np.any(violations, axis=1))
@@ -1035,13 +1147,15 @@ class XRayController:
         if not self._slider_callback_enabled:
             return
         lower, upper = values
-        current = self.domain.variables[variable]
-        if lower <= current.box_upper:
-            self.domain.update_design_box_lower_bounds(lower, variable)
-            self.domain.update_design_box_upper_bounds(upper, variable)
-        else:
-            self.domain.update_design_box_upper_bounds(upper, variable)
-            self.domain.update_design_box_lower_bounds(lower, variable)
+        bounds = self.domain.get_design_box()
+        bounds[:, variable] = (lower, upper)
+        try:
+            self.domain.set_solution_box(bounds)
+        except Exception as error:
+            self.last_error = error
+            self._sync_sliders()
+            self._set_status(str(error), error=True)
+            return
         self._update_boundary_positions()
 
     def _on_qoi_toggle(self, label: str | None) -> None:
@@ -1051,12 +1165,17 @@ class XRayController:
             return
         if self.qoi_checkboxes is None:
             return
-        active = tuple(bool(value) for value in self.qoi_checkboxes.get_status())
-        quantities = tuple(
-            replace(quantity, active=status)
-            for quantity, status in zip(self.domain.quantities_of_interest, active, strict=True)
-        )
-        self.domain.set_quantities_of_interest(quantities)
+        status = tuple(bool(value) for value in self.qoi_checkboxes.get_status())
+        changed = [
+            index
+            for index, (old, new) in enumerate(zip(self._qoi_widget_status, status, strict=True))
+            if old != new
+        ]
+        for index in changed:
+            self.domain.update_quantities_of_interest_active_status(
+                status[index], self._qoi_page * 6 + index
+            )
+        self._sync_qoi_checkboxes()
         self._start_projection_job()
 
     def _on_update(self, _event: Event) -> None:
@@ -1117,6 +1236,7 @@ class XRayController:
         distance, boundary = min(candidates, key=lambda item: item[0])
         if distance <= 1:
             self._active_drag = boundary
+            self._drag_axes = event.inaxes
         else:
             self.select_nearest(pair, event.xdata, event.ydata)
 
@@ -1124,7 +1244,7 @@ class XRayController:
         """Move the active boundary while clamping it to valid box limits."""
 
         boundary = self._active_drag
-        if boundary is None:
+        if boundary is None or event.inaxes is not self._drag_axes:
             return
         coordinate = event.xdata if boundary.vertical else event.ydata
         if coordinate is None:
@@ -1144,6 +1264,7 @@ class XRayController:
 
         if self._active_drag is not None:
             self._active_drag = None
+            self._drag_axes = None
             self._start_projection_job()
 
     def _sync_sliders(self) -> None:
@@ -1151,7 +1272,11 @@ class XRayController:
 
         self._slider_callback_enabled = False
         try:
-            for slider, variable in zip(self.sliders, self.domain.variables, strict=True):
+            for slider, variable in zip(
+                self.sliders,
+                self.domain.variables[self._variable_page * 6 : self._variable_page * 6 + 6],
+                strict=True,
+            ):
                 slider.set_val((variable.box_lower, variable.box_upper))
         finally:
             self._slider_callback_enabled = True
@@ -1182,6 +1307,263 @@ class XRayController:
         artist.set_text(message)
         artist.set_color("C3" if error else "black")
 
+    def _sync_qoi_checkboxes(self) -> None:
+        """Synchronize visible checkbox values from authoritative domain state."""
+        if self.qoi_checkboxes is None:
+            return
+        widget = self.qoi_checkboxes
+        start = self._qoi_page * 6
+        status = tuple(
+            bool(value)
+            for value in self.domain.get_quantities_of_interest_active_status()[start : start + 6]
+        )
+        events = widget.eventson
+        widget.eventson = False
+        try:
+            for index, (shown, desired) in enumerate(zip(widget.get_status(), status, strict=True)):
+                if shown != desired:
+                    widget.set_active(index)
+        finally:
+            widget.eventson = events
+        self._qoi_widget_status = status
+
+    def _page_controls(self, variables: bool) -> None:
+        """Cycle a six-row page of readable variables or requirements."""
+        if self._active_job is not None:
+            return
+        if variables:
+            self._variable_page = (self._variable_page + 1) % max(
+                1, ceil(len(self.domain.variables) / 6)
+            )
+        else:
+            self._qoi_page = (self._qoi_page + 1) % max(
+                1, ceil(len(self.domain.quantities_of_interest) / 6)
+            )
+        self._rebuild_controls()
+        self.figure.canvas.draw_idle()
+
+    def _on_key_press(self, event: Event) -> None:
+        """Offer keyboard commands; numeric fields support normal TextBox entry."""
+        key = getattr(event, "key", None)
+        if key == "escape":
+            self.cancel_background_job()
+        elif self._active_job is None:
+            if key == "e":
+                self.open_editor()
+            elif key == "u":
+                self._start_projection_job()
+            elif key == "o":
+                self._start_optimization_job()
+            elif key == "s":
+                self.save_safely(self.runtime.save_directory)
+            elif key == "right":
+                self._page_controls(True)
+            elif key == "left":
+                self._page_controls(False)
+
+    def open_editor(self, kind: str = "Design", page: int = 0) -> Figure:
+        """Open exact numeric editors for configuration and output.
+
+        Parameters
+        ----------
+        kind : str
+            ``Design``, ``QoI``, ``Parameters`` or ``Output`` editor page.
+        page : int
+            Zero-based page, containing at most six editable records.
+
+        Returns
+        -------
+        matplotlib.figure.Figure
+            Controller-owned editor window. Each Apply button validates the
+            entire row atomically; rejected edits restore authoritative values.
+        """
+        if kind not in {"Design", "QoI", "Parameters", "Output"}:
+            raise ValueError("unknown editor kind")
+        if page < 0:
+            raise ValueError("editor page must be nonnegative")
+        if self.editor_figure is None or not plt.fignum_exists(self.editor_figure.number):
+            self.editor_figure = plt.figure(figsize=(11, 5.5))
+            self.editor_figure.canvas.mpl_connect("key_press_event", self._on_editor_key)
+            manager = self.editor_figure.canvas.manager
+            if manager is not None:
+                manager.set_window_title("X-Ray exact configuration")
+        for editor in self.editors.values():
+            editor.stop_typing()
+        for widget in (*self.editors.values(), *self._editor_buttons):
+            widget.disconnect_events()
+        figure = self.editor_figure
+        figure.clear()
+        self.editors.clear()
+        self._editor_buttons.clear()
+        self._editor_kind, self._editor_page = kind, page
+        for index, name in enumerate(("Design", "QoI", "Parameters", "Output")):
+            button = Button(figure.add_axes((0.03 + index * 0.17, 0.9, 0.15, 0.065)), name)
+            button.on_clicked(partial(self._open_editor_event, name))
+            self._editor_buttons.append(button)
+        if kind == "Output":
+            records: Sequence[Any] = (object(),)
+            columns: tuple[str, ...] = ("samples", "directory")
+            values = [
+                [
+                    str(self.domain.number_samples_per_plot or 3000),
+                    str(self.runtime.save_directory or Path.cwd() / "RESULTS" / "XRay"),
+                ]
+            ]
+        else:
+            source = {
+                "Design": self.domain.variables,
+                "QoI": self.domain.quantities_of_interest,
+                "Parameters": self.domain.parameters,
+            }[kind]
+            total_pages = max(1, ceil(len(source) / 6))
+            page %= total_pages
+            self._editor_page = page
+            records = source[page * 6 : page * 6 + 6]
+            columns = {
+                "Design": ("space_lower", "space_upper", "box_lower", "box_upper"),
+                "QoI": ("lower", "upper", "color"),
+                "Parameters": ("value",),
+            }[kind]
+            values = []
+            for item in records:
+                record = cast(Any, item)
+                if kind == "Design":
+                    values.append(
+                        [
+                            f"{getattr(record, field):.17g}"
+                            for field in ("lower", "upper", "box_lower", "box_upper")
+                        ]
+                    )
+                elif kind == "QoI":
+                    values.append(
+                        [f"{getattr(record, field):.17g}" for field in ("lower", "upper")]
+                        + [", ".join(f"{value:.17g}" for value in record.violation_color)]
+                    )
+                else:
+                    values.append([f"{record.value:.17g}"])
+            next_button = Button(
+                figure.add_axes((0.78, 0.9, 0.19, 0.065)), f"Page {page + 1}/{total_pages} >"
+            )
+            next_button.on_clicked(lambda event: self.open_editor(kind, (page + 1) % total_pages))
+            self._editor_buttons.append(next_button)
+        for offset, (item, row_values) in enumerate(zip(records, values, strict=True)):
+            row = page * 6 + offset
+            bottom = 0.76 - offset * 0.105
+            label = getattr(item, "display_name", "Output")
+            figure.text(0.02, bottom + 0.025, f"{row + 1}: {label}", fontsize=9)
+            width = 0.65 / len(columns)
+            for index, (column, value) in enumerate(zip(columns, row_values, strict=True)):
+                axis = figure.add_axes((0.25 + index * width, bottom, width - 0.025, 0.055))
+                editor = TextBox(axis, "", initial=value)
+                axis.set_title(column.replace("_", " "), fontsize=8)
+                self.editors[f"{kind}:{row}:{column}"] = editor
+            button = Button(figure.add_axes((0.91, bottom, 0.075, 0.055)), "Apply")
+            button.on_clicked(partial(self._apply_editor_event, row))
+            self._editor_buttons.append(button)
+        self._editor_focus = 0
+        figure.text(
+            0.03,
+            0.025,
+            "Tab: next field; Ctrl+Enter: Apply row; Alt+D/Q/P/O: editor; Esc: close.",
+            fontsize=10,
+        )
+        figure.canvas.draw_idle()
+        return figure
+
+    def _open_editor_event(self, kind: str, event: Event) -> None:
+        """Open the configured editor in response to a button event."""
+        self.open_editor(kind)
+
+    def _apply_editor_event(self, row: int, event: Event) -> None:
+        """Apply one complete row in response to its button event."""
+        self._apply_editor_row(row)
+
+    def _on_editor_key(self, event: Event) -> None:
+        """Navigate exact editors by keyboard and apply the focused row."""
+        key = getattr(event, "key", None)
+        if key in {"alt+d", "alt+q", "alt+p", "alt+o"}:
+            self.open_editor(
+                {"alt+d": "Design", "alt+q": "QoI", "alt+p": "Parameters", "alt+o": "Output"}[key]
+            )
+            return
+        entries = tuple(self.editors.items())
+        if not entries:
+            return
+        focused = next(
+            (index for index, (_, editor) in enumerate(entries) if editor.capturekeystrokes),
+            self._editor_focus,
+        )
+        if key in {"tab", "shift+tab"}:
+            for _, editor in entries:
+                editor.stop_typing()
+            self._editor_focus = (focused + (-1 if key == "shift+tab" else 1)) % len(entries)
+            entries[self._editor_focus][1].begin_typing()
+        elif key == "ctrl+enter":
+            self._apply_editor_row(int(entries[focused][0].split(":")[1]))
+        elif key == "escape":
+            for _, editor in entries:
+                editor.stop_typing()
+            if self.editor_figure is not None:
+                plt.close(self.editor_figure)
+                self.editor_figure = None
+
+    def _apply_editor_row(self, row: int) -> None:
+        """Validate a whole editor row and restore rejected values visibly."""
+        if self._active_job is not None:
+            self._set_status("Wait for the active job before editing", error=True)
+            return
+        kind = self._editor_kind
+        text = {
+            key.split(":")[-1]: editor.text
+            for key, editor in self.editors.items()
+            if key.startswith(f"{kind}:{row}:")
+        }
+        try:
+            if kind == "Design":
+                variables = list(self.domain.variables)
+                variables[row] = replace(
+                    variables[row],
+                    lower=float(text["space_lower"]),
+                    upper=float(text["space_upper"]),
+                    box_lower=float(text["box_lower"]),
+                    box_upper=float(text["box_upper"]),
+                )
+                self.domain.set_design_variables(variables)
+                self._rebuild_controls()
+                self.refresh()
+            elif kind == "QoI":
+                color = tuple(float(value.strip()) for value in text["color"].split(","))
+                quantities = list(self.domain.quantities_of_interest)
+                quantities[row] = replace(
+                    quantities[row],
+                    lower=float(text["lower"]),
+                    upper=float(text["upper"]),
+                    violation_color=cast(tuple[float, float, float], color),
+                )
+                if hasattr(self.domain.evaluator, "evaluate") and (
+                    quantities[row].lower != self.domain.quantities_of_interest[row].lower
+                    or quantities[row].upper != self.domain.quantities_of_interest[row].upper
+                ):
+                    raise ValueError(
+                        "measure limits are unavailable for normalized-deficit evaluators"
+                    )
+                self.domain.set_quantities_of_interest(quantities)
+                self.refresh()
+            elif kind == "Parameters":
+                self.set_parameter(row, float(text["value"]))
+            else:
+                count = int(text["samples"])
+                destination = Path(text["directory"]).expanduser()
+                self.domain.resource_limits.validate_output_destination(destination / "data.npz")
+                self.domain.update_points_per_figure(count)
+                self.runtime.save_directory = destination
+                self.refresh()
+        except Exception as error:
+            self.last_error = error
+            self._set_status(str(error), error=True)
+        finally:
+            self.open_editor(kind, self._editor_page)
+
 
 def create_xray_gui(
     domain_configuration: XRayDomain,
@@ -1204,20 +1586,26 @@ def create_xray_gui(
         ``domain_configuration``. An injected session is rebound to the supplied
         domain before controller construction.
     show : bool, default=True
-        Display the completed figure. Set false for tests, headless rendering,
+        Display the figure while initial work runs. Set false for tests, headless rendering,
         or embedding in another application.
     block : bool or None, optional
         Blocking behavior forwarded to :meth:`XRayController.show` when
         ``show`` is true.
     rng : numpy.random.Generator, optional
         Generator for projection sampling and optimization. A fresh generator
-        is created when omitted.
+        is created when omitted. Background submission advances it to draw a
+        child seed; synchronous sampling also advances the supplied generator.
+    synchronous_initial : bool or None, optional
+        Complete initial evaluation before returning when true. False submits
+        it in the background. None selects false for ``show=True`` and true
+        for ``show=False``. Inspect ``ready``, ``active_job`` and ``last_error``;
+        headless asynchronous callers apply queue messages with ``poll_jobs``.
 
     Returns
     -------
     XRayController
-        Reusable controller with its figure, controls, runtime, and initial
-        projection evaluation already initialized.
+        Controller with its figure and controls initialized; initial evidence
+        is ready after synchronous work or successful queue commitment.
 
     Raises
     ------
@@ -1233,7 +1621,7 @@ def create_xray_gui(
     runtime = XRaySession(domain_configuration) if gui_runtime_state is None else gui_runtime_state
     if not isinstance(runtime, XRaySession):
         raise TypeError("gui_runtime_state must be XRaySession or None")
-    runtime.domain = domain_configuration
+    runtime.bind_domain(domain_configuration)
     controller = XRayController(
         domain_configuration,
         runtime,

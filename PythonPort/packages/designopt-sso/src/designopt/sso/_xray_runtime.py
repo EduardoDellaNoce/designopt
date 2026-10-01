@@ -14,13 +14,14 @@ from typing import cast
 import numpy as np
 
 from ._xray_domain import XRayDomain, _positive_integer
+from ._xray_evaluator import evaluate_projection_batches
 from ._xray_types import (
     XRayEvaluationCancelledError,
     XRayOptimizationWorkPlan,
     XRayWorkPlan,
 )
 from .box import optimize_box
-from .evaluation import evaluate, label_evaluation
+from .evaluation import label_evaluation
 from .models import (
     Box,
     BoxOptimizationResult,
@@ -49,6 +50,8 @@ class XRayProjectionResult:
     projections: tuple[ProjectionEvaluation, ...]
     evaluation_data: tuple[object, ...]
     work_plan: XRayWorkPlan
+    domain_identity: str
+    domain_revision: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +71,8 @@ class XRayOptimizationResult:
     optimization: BoxOptimizationResult
     solution_box: Box
     work_plan: XRayOptimizationWorkPlan
+    domain_identity: str
+    domain_revision: int
 
 
 @dataclass(slots=True)
@@ -111,6 +116,7 @@ class XRaySession:
     optimization: BoxOptimizationResult | None = None
     save_directory: Path | None = None
     selected_values: FloatArray | None = None
+    selected_quantities: dict[str, object] = field(default_factory=dict)
     figure: object | None = None
     plot_axes: tuple[object, ...] = ()
     controls: dict[str, object] = field(default_factory=dict)
@@ -121,6 +127,17 @@ class XRaySession:
 
     projection_revision: int | None = None
     optimization_revision: int | None = None
+    projection_domain_identity: str | None = None
+    optimization_domain_identity: str | None = None
+
+    def bind_domain(self, domain: XRayDomain) -> None:
+        """Bind a domain, clearing old evidence before a different-domain computation."""
+        if not isinstance(domain, XRayDomain):
+            raise TypeError("domain must be XRayDomain")
+        if domain.identity != self.domain.identity:
+            self.reset_for_new_domain(domain)
+        else:
+            self.domain = domain
 
     def reset_for_new_domain(self, domain: XRayDomain | None = None) -> None:
         """Clear domain-dependent state while retaining the save directory.
@@ -136,9 +153,14 @@ class XRaySession:
         self.projections = ()
         self.evaluation_data = ()
         self.optimization = None
+        self.projection_revision = None
+        self.optimization_revision = None
+        self.projection_domain_identity = None
+        self.optimization_domain_identity = None
         self.last_work_plan = None
         self.last_optimization_work_plan = None
         self.selected_values = None
+        self.selected_quantities.clear()
         self.figure = None
         self.plot_axes = ()
         self.controls.clear()
@@ -149,6 +171,7 @@ class XRaySession:
         self,
         *,
         number_samples: int | None = None,
+        maximum_evaluation_batch_size: int = 10_000,
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
         rng: np.random.Generator | None = None,
         cancel_requested: Callable[[], bool] | None = None,
@@ -161,6 +184,9 @@ class XRaySession:
         number_samples : int | None
             Positive sample count for each selected variable pair. ``None``
             uses the domain setting and then a 3,000-sample fallback.
+        maximum_evaluation_batch_size : int, default=10000
+            Maximum rows sent to a row-wise evaluator per call, independently
+            of the total-work cap in the domain resource policy.
         requirement_space : RequirementSpace
             Policy used to combine performance and feasibility labels.
         rng : np.random.Generator | None
@@ -179,40 +205,53 @@ class XRaySession:
             Projection evaluations in the selected variable-pair order.
         """
 
-        result = self._compute_projections(
+        result = self.compute_projections(
             number_samples=number_samples,
+            maximum_evaluation_batch_size=maximum_evaluation_batch_size,
             requirement_space=requirement_space,
             rng=rng,
             cancel_requested=cancel_requested,
             progress_callback=progress_callback,
         )
-        self._apply_result(result)
+        self.commit_result(result)
         return self.projections
 
-    def _compute_projections(
+    def compute_projections(
         self,
         *,
         number_samples: int | None = None,
+        maximum_evaluation_batch_size: int = 10_000,
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
         rng: np.random.Generator | None = None,
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> XRayProjectionResult:
-        """Compute an atomic projection result without replacing retained state."""
-        count = self.domain.number_samples_per_plot if number_samples is None else number_samples
+        """Compute an atomic projection result without replacing retained state.
+
+        Numeric value configuration is snapshotted before work. Known raw and
+        deficit channels are validated in bounded row chunks. Arbitrary callback
+        allocations and hidden mutable state remain caller-owned. The completed
+        result binds domain identity and revision; ``commit_result`` rejects a
+        different or edited domain before replacing any retained evidence.
+        """
+        domain = self.domain.snapshot()
+        count = domain.number_samples_per_plot if number_samples is None else number_samples
         if count is None:
             count = 3_000
         count = _positive_integer(count, "number_samples")
-        work_plan = self.plan_projection_evaluation(number_samples=count)
+        batch_size = _positive_integer(
+            maximum_evaluation_batch_size, "maximum_evaluation_batch_size"
+        )
+        work_plan = domain.plan_workload(count)
         generator = np.random.default_rng() if rng is None else rng
-        evaluator = self.domain.effective_evaluator()
+        evaluator = domain.effective_evaluator()
         output: list[ProjectionEvaluation] = []
         evaluations: list[object] = []
-        solution_box = self.domain.solution_box
-        design_space = self.domain.design_space
-        total_pairs = len(self.domain.desired_pairs)
+        solution_box = domain.solution_box
+        design_space = domain.design_space
+        total_pairs = len(domain.desired_pairs)
         deficit_widths: tuple[int, int] | None = None
-        for pair_index, pair in enumerate(self.domain.desired_pairs):
+        for pair_index, pair in enumerate(domain.desired_pairs):
             if cancel_requested is not None and cancel_requested():
                 raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
             lower = solution_box.lower.copy()
@@ -221,15 +260,15 @@ class XRaySession:
             lower[dimensions] = design_space.lower[dimensions]
             upper[dimensions] = design_space.upper[dimensions]
             sampling_box = Box(lower, upper)
-            samples = self._sample(sampling_box, count, generator)
-            evaluation = evaluate(evaluator, samples)
+            samples = self._sample(sampling_box, count, generator, domain=domain)
+            evaluation = evaluate_projection_batches(evaluator, samples, batch_size=batch_size)
             widths = (
                 evaluation.performance_deficit.shape[1],
                 evaluation.physical_feasibility_deficit.shape[1],
             )
             if deficit_widths is None:
                 deficit_widths = widths
-                extra_columns = max(0, sum(widths) - len(self.domain.quantities_of_interest))
+                extra_columns = max(0, sum(widths) - len(domain.quantities_of_interest))
                 work_plan = replace(
                     work_plan,
                     memory_estimate_bytes=work_plan.memory_estimate_bytes
@@ -237,7 +276,7 @@ class XRaySession:
                     export_byte_estimate=work_plan.export_byte_estimate
                     + extra_columns * 40 * work_plan.sample_count,
                 )
-                work_plan.validate(self.domain.resource_limits)
+                work_plan.validate(domain.resource_limits)
             elif widths != deficit_widths:
                 raise ValueError("evaluator deficit columns must be consistent across projections")
             if cancel_requested is not None and cancel_requested():
@@ -264,7 +303,9 @@ class XRaySession:
             evaluations.append(evaluation)
             if progress_callback is not None:
                 progress_callback(pair_index + 1, total_pairs)
-        return XRayProjectionResult(tuple(output), tuple(evaluations), work_plan)
+        return XRayProjectionResult(
+            tuple(output), tuple(evaluations), work_plan, domain.identity, domain.revision
+        )
 
     def plan_projection_evaluation(
         self,
@@ -307,45 +348,57 @@ class XRaySession:
             Optimization result including the best design and retained diagnostics.
         """
 
-        result = self._compute_optimization(options=options, rng=rng)
-        self._apply_result(result)
+        result = self.compute_optimization(options=options, rng=rng)
+        self.commit_result(result)
         return result.optimization
 
-    def _compute_optimization(
+    def compute_optimization(
         self,
         *,
         options: BoxSsoOptions | None = None,
         rng: np.random.Generator | None = None,
     ) -> XRayOptimizationResult:
         """Compute an optimization result without changing the owned domain."""
+        domain = self.domain.snapshot()
         selected_options = self._selected_optimization_options(options)
         work_plan = self.plan_optimization(selected_options)
         optimization = optimize_box(
-            self.domain.effective_evaluator(),
-            self.domain.solution_box,
-            self.domain.design_space,
+            domain.effective_evaluator(),
+            domain.solution_box,
+            domain.design_space,
             options=selected_options,
             rng=rng,
         )
-        self.domain._solution_variables(optimization.candidate_box)
-        return XRayOptimizationResult(optimization, optimization.candidate_box, work_plan)
+        domain._solution_variables(optimization.candidate_box)
+        return XRayOptimizationResult(
+            optimization, optimization.candidate_box, work_plan, domain.identity, domain.revision
+        )
 
-    def _apply_result(self, result: XRayProjectionResult | XRayOptimizationResult) -> None:
+    def commit_result(self, result: XRayProjectionResult | XRayOptimizationResult) -> None:
         """Commit completed model work on the session owner's thread.
 
         Background callers check ownership and the originating domain revision
         before applying. Computation errors or cancellation never reach here.
         """
+        if not isinstance(result, (XRayProjectionResult, XRayOptimizationResult)):
+            raise TypeError("result must be an XRay engine result")
+        if (result.domain_identity, result.domain_revision) != (
+            self.domain.identity,
+            self.domain.revision,
+        ):
+            raise ValueError("stale XRay result: domain identity or revision changed")
         if isinstance(result, XRayProjectionResult):
             self.projections = result.projections
             self.evaluation_data = result.evaluation_data
             self.last_work_plan = result.work_plan
             self.projection_revision = self.domain.revision
+            self.projection_domain_identity = self.domain.identity
         else:
             self.domain.set_solution_box(result.solution_box)
             self.optimization = result.optimization
             self.last_optimization_work_plan = result.work_plan
             self.optimization_revision = self.domain.revision
+            self.optimization_domain_identity = self.domain.identity
 
     def plan_optimization(
         self,
@@ -478,6 +531,16 @@ class XRaySession:
 
         return _export_npz(self, filename)
 
+    def session_record(self) -> dict[str, object]:
+        """Return a serializable configuration and completion record.
+
+        The record describes native engine evidence and unavailable channels.
+        It does not claim portable replay of arbitrary callback hidden state.
+        """
+        from ._xray_export import _session_record
+
+        return _session_record(self)
+
     def _optimization_arrays(self) -> dict[str, object]:
         """Flatten the retained box-optimization result into archive arrays."""
         from ._xray_export import _optimization_arrays
@@ -511,12 +574,14 @@ class XRaySession:
         box: Box,
         count: int,
         rng: np.random.Generator,
+        *,
+        domain: XRayDomain,
     ) -> FloatArray:
         """Generate or validate internal sampling sample data."""
-        sampler = self.domain.sampling_method
+        sampler = domain.sampling_method
         if sampler is None:
             return rng.uniform(box.lower, box.upper, (count, box.dimension))
-        raw = sampler(box, count, rng, **dict(self.domain.sampling_options))
+        raw = sampler(box, count, rng, **dict(domain.sampling_options))
         samples = np.asarray(raw, dtype=float)
         if samples.shape != (count, box.dimension) or np.any(~np.isfinite(samples)):
             raise ValueError("sampling_method must return a finite count-by-dimension array")

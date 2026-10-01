@@ -152,11 +152,19 @@ def test_worker_deadline_releases_ownership_and_discards_late_result() -> None:
         assert timeout.handle == handle
         assert timeout.timeout_seconds == 30.0
         assert not service.is_running(handle)
+        diagnostics = service.worker_diagnostics()
+        assert handle in diagnostics.residual_callbacks
+        assert handle in diagnostics.timed_out_callbacks
+        assert diagnostics.interpreter_exit_may_wait
+        service.shutdown(wait=False)
+        assert service.worker_diagnostics().closed
         with pytest.raises(RuntimeError):
             service.submit_projection_evaluation(session, number_samples=2)
         evaluator.release.set()
         assert evaluator.finished.wait(5)
         assert service.wait_for_worker(handle, 5)
+        assert not service.worker_diagnostics().residual_callbacks
+        assert not service.worker_diagnostics().interpreter_exit_may_wait
         assert not any(isinstance(event, XRayJobCompleted) for event in service.poll_events())
         assert session.projections == ()
     finally:
@@ -325,7 +333,7 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         evaluator.release.set()
         assert controller.job_service.wait(handle, 5)
         assert session.projections is prior
-        controller._poll_background_jobs()
+        controller.poll_jobs()
         assert session.projections is not prior
         assert controller.active_job is None
 
@@ -334,7 +342,7 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         def _wrong_thread_poll() -> None:
             """Capture controller ownership enforcement from another thread."""
             try:
-                controller._poll_background_jobs()
+                controller.poll_jobs()
             except Exception as error:
                 errors.append(error)
 
@@ -363,13 +371,13 @@ def test_controller_optimization_handoff_chains_a_projection_job() -> None:
         optimization_handle = controller.active_job
         assert optimization_handle is not None
         assert controller.job_service.wait(optimization_handle, 10)
-        controller._poll_background_jobs()
+        controller.poll_jobs()
         assert session.optimization is not None
         projection_handle = controller.active_job
         assert projection_handle is not None
         assert projection_handle != optimization_handle
         assert controller.job_service.wait(projection_handle, 5)
-        controller._poll_background_jobs()
+        controller.poll_jobs()
         assert controller.active_job is None
         assert session.projections
     finally:
@@ -439,7 +447,7 @@ def test_sync_and_worker_results_share_numerical_and_commit_behavior(operation: 
         assert queued.projections == ()
         assert queued.optimization is None
         np.testing.assert_allclose(queued.domain.solution_box.lower, [-0.25, -0.25], atol=1e-12)
-        queued._apply_result(completed.result)
+        queued.commit_result(completed.result)
         np.testing.assert_allclose(
             queued.domain.solution_box.as_array(),
             synchronous.domain.solution_box.as_array(),

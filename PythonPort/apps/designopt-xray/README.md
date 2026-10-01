@@ -48,3 +48,38 @@ Python callback code; new jobs are rejected until a timed-out callback returns.
 The `--evaluator` target imports and executes Python code
 with the current process's permissions, so both the workbook and evaluator
 module must be trusted.
+
+
+`create_xray_gui(..., show=True)` starts initial work asynchronously by default.
+With `show=False` it completes the initial projection synchronously. Override
+this with `synchronous_initial`; inspect `controller.ready`, `active_job` and
+`last_error`. Interactive canvases poll automatically; headless asynchronous
+callers use `controller.poll_jobs()`. Synchronous sampling advances the supplied
+RNG. Background submission advances it once to reserve a child seed, then uses
+an independent worker generator.
+
+Edit opens paginated exact fields for outer/solution bounds, scalar parameters,
+QoI limits/colors and sample count/output directory. Apply validates a whole row
+and restores rejected values. Main keyboard shortcuts are E (edit), U (update),
+O (optimize), S (save), Escape (cancel), and Left/Right (QoI/variable pages).
+The editor supports Tab/Shift+Tab field navigation, Ctrl+Enter to apply a row,
+Alt+D/Q/P/O to choose an editor and Escape to close. Exact fields retain
+17-digit numeric precision. Nearest selection uses cached quantities without
+reevaluation; complete designs and raw/effective quantity arrays are exposed
+through `runtime.selected_values` and `runtime.selected_quantities`.
+
+The engine facade provides `compute_projections`, `compute_optimization`,
+`commit_result` and serializable `session_record` without the application.
+Results bind domain identity plus revision; changing the bound domain clears
+old samples. Projection chunks validate every raw and deficit channel before
+aggregation; per-call limits remain independent from total work/evidence caps.
+General projection rendering can retain only projected coordinates, labels and
+scores with raw arrays explicitly unavailable. Session NPZ exports preserve raw
+measures, deficits, normalization/range metadata and a versioned JSON record.
+This is partial native evidence; callback hidden state is unverifiable.
+
+`controller.job_service.worker_diagnostics()` reports surviving and timed-out
+callbacks independently from supervisory job completion. Closing a window can
+leave a running Python callback, which can delay interpreter exit. Its late
+result is discarded; diagnostics clear when it finishes. A killable process
+worker is outside this thread-worker contract.

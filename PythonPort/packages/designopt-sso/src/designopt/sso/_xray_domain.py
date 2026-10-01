@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from itertools import combinations
@@ -142,7 +143,7 @@ class XRayDomain:
     sampling_method: Sampler | None = None
     sampling_options: Mapping[str, object] = field(default_factory=dict)
     number_samples_per_plot: int | None = None
-    marker_colors_criterion: object | None = None
+    marker_colors_criterion: object | None = "worst"
     plot_options_good: PlotOptions = field(default_factory=dict)
     plot_options_bad: PlotOptions = field(default_factory=dict)
     plot_options_physically_infeasible: PlotOptions = field(default_factory=dict)
@@ -158,6 +159,23 @@ class XRayDomain:
     resource_limits: XRayResourceLimits = field(default_factory=XRayResourceLimits)
 
     _revision: int = field(default=0, init=False, repr=False)
+    _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
+
+    @property
+    def identity(self) -> str:
+        """Stable domain identity used together with revision to bind evidence."""
+        return self._identity
+
+    def snapshot(self) -> XRayDomain:
+        """Copy validated value configuration while preserving its evidence identity.
+
+        Evaluator and sampler callbacks remain caller owned; their hidden state
+        cannot be certified immutable. Session metadata records this limitation.
+        """
+        snapshot = replace(self)
+        object.__setattr__(snapshot, "_identity", self.identity)
+        object.__setattr__(snapshot, "_revision", self.revision)
+        return snapshot
 
     @property
     def revision(self) -> int:

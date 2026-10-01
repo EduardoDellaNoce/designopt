@@ -475,15 +475,17 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
     """Variable names cannot create paths or overwrite another axis export."""
 
     variables = (
+        DesignVariable("a", 0, 1, 0.2, 0.8),
         DesignVariable("gain/input", 0, 1, 0.2, 0.8),
         DesignVariable("gain\\input", 0, 1, 0.2, 0.8),
-        DesignVariable("torque:*?", 0, 1, 0.2, 0.8),
+        DesignVariable("gain_input_x-0_y-2", 0, 1, 0.2, 0.8),
     )
     domain = XRayDomain(
         _DeficitEvaluator(),
         variables,
         (QuantityOfInterest("q", upper=0.5),),
         number_samples_per_plot=8,
+        desired_pairs=((0, 3), (0, 1), (0, 2), (1, 2), (1, 3), (2, 3)),
     )
     runtime = XRaySession(domain, save_directory=tmp_path)
     controller = create_xray_gui(
@@ -495,11 +497,11 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
     try:
         folder = controller.save(tmp_path)
         filenames = {path.name for path in folder.glob("plot_axis_x-*_y-*.png")}
-        assert filenames == {
-            "plot_axis_x-gain_input_y-gain_input.png",
-            "plot_axis_x-gain_input_y-torque___.png",
-            "plot_axis_x-gain_input_y-torque____x-1_y-2.png",
-        }
+        payloads = [(folder / name).read_bytes() for name in filenames]
+        assert len(set(payloads)) == len(controller.axes)
+        assert len(filenames) == len(controller.axes)
+        assert len({name.casefold() for name in filenames}) == len(controller.axes)
+        assert all((folder / name).resolve().is_relative_to(folder.resolve()) for name in filenames)
     finally:
         controller.close()
 
@@ -706,3 +708,28 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
         main([str(filename), "--evaluator", "xray_command_line_model"])
     with patch.dict(sys.modules, modules), pytest.raises(ValueError):
         main([str(filename), "--evaluator", "xray_command_line_model:missing"])
+
+
+@pytest.mark.parametrize("optional", [None, "", "[]"])
+def test_blank_optional_workbook_options_restore_defaults(tmp_path: Path, optional: object) -> None:
+    """Absent optional monitor/sample cells restore defaults before option validation."""
+    workbook = _Workbook()
+    workbook._sheets["Other Options"] = _Sheet(
+        [
+            ["Description", "Value"],
+            ["Monitor", optional],
+            ["Number Of Samples Per Plot", optional],
+        ]
+    )
+    workbook._sheets["Quantities of Interest"]._rows[1][4].value = "NaN"
+    workbook._sheets["Quantities of Interest"]._rows[1][5].value = "Infinity"
+    module = ModuleType("openpyxl")
+    module.load_workbook = lambda *_args, **_kwargs: workbook
+    filename = tmp_path / "defaults.xlsx"
+    _write_mock_reader_xlsx(filename)
+    with patch.dict(sys.modules, {"openpyxl": module}):
+        domain, _ = parse_xray_workbook(filename)
+    assert domain.monitor == 1
+    assert domain.number_samples_per_plot is None
+    assert np.isneginf(domain.quantities_of_interest[0].lower)
+    assert np.isposinf(domain.quantities_of_interest[0].upper)

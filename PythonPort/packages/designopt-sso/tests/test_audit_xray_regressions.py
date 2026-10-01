@@ -83,7 +83,7 @@ class _Deficits:
 
 @pytest.mark.parametrize("physical", [False, True])
 def test_outside_boundary_predictions_have_strict_positive_deficits(physical: bool) -> None:
-    """The outside-range policy includes predictions exactly on a limit."""
+    """A separate validity requirement rejects an outside boundary prediction."""
     evaluator = FastForwardEvaluator(
         physical_model=_BoundaryPredictor() if physical else None,
         performance_model=None if physical else _BoundaryPredictor(),
@@ -91,12 +91,17 @@ def test_outside_boundary_predictions_have_strict_positive_deficits(physical: bo
     )
     result = evaluator.evaluate(np.array([[2.0]]))
     deficit = result.physical_feasibility_deficit if physical else result.performance_deficit
-    assert np.all(np.isfinite(deficit))
-    assert np.all(deficit > 0)
+    np.testing.assert_allclose(deficit, [[0.0, 1.0]], atol=1e-12)
+    validity = (
+        result.metadata.physical_prediction_range_valid
+        if physical
+        else result.metadata.performance_prediction_range_valid
+    )
+    np.testing.assert_array_equal(validity, [False])
 
 
 def test_outside_policy_preserves_disabled_requirements() -> None:
-    """An unbounded requirement remains disabled under extrapolation policy."""
+    """Raw unbounded requirements remain neutral while model validity rejects."""
     evaluator = FastForwardEvaluator(
         performance_model=_BoundaryPredictor(),
         performance_lower=-np.inf,
@@ -104,7 +109,9 @@ def test_outside_policy_preserves_disabled_requirements() -> None:
         treat_designs_outside_prediction_range_as_bad=True,
     )
     result = evaluator.evaluate(np.array([[2.0]]))
-    assert np.all(result.performance_deficit <= 0)
+    assert np.isneginf(result.metadata.raw_performance_deficit[0, 0])
+    assert np.isneginf(result.performance_deficit[0, 0])
+    assert result.performance_deficit[0, 1] > 0
     assert not np.any(np.isposinf(result.performance_deficit))
 
 
@@ -177,7 +184,8 @@ def test_box_rejects_expanding_trim_result() -> None:
             Box([0], [1]),
             Box([0], [1]),
             options=BoxSsoOptions(
-                maximum_iterations=1,
+                maximum_exploration_iterations=1,
+                maximum_consolidation_iterations=0,
                 number_samples=2,
                 trimmer=trimmer,
                 apply_leanness=LeannessPolicy.NEVER,

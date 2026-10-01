@@ -12,23 +12,21 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import Enum
 from queue import Empty, SimpleQueue
 from threading import Event, Lock, Timer
 
 import numpy as np
 
-from designopt.sso._xray_runtime import (
-    XRayOptimizationResult,
-    XRayProjectionResult,
-)
 from designopt.sso.models import (
     BoxSsoOptions,
     RequirementSpace,
 )
 from designopt.sso.xray import (
     XRayEvaluationCancelledError,
+    XRayOptimizationResult,
+    XRayProjectionResult,
     XRaySession,
 )
 
@@ -57,6 +55,20 @@ class XRayJobHandle:
 
     identifier: int
     kind: XRayJobKind
+
+
+@dataclass(frozen=True, slots=True)
+class XRayWorkerDiagnostics:
+    """Observable callback lifetime, separate from supervisory job completion.
+
+    A residual callback can delay interpreter exit even after its GUI closes.
+    Running Python threads cannot be forcibly terminated by this service.
+    """
+
+    closed: bool
+    residual_callbacks: tuple[XRayJobHandle, ...]
+    timed_out_callbacks: tuple[XRayJobHandle, ...]
+    interpreter_exit_may_wait: bool
 
 
 type XRayJobResult = XRayProjectionJobResult | XRayOptimizationJobResult
@@ -216,7 +228,7 @@ class XRayJobService:
             Handle used for cancellation and completion waiting.
         """
         work_plan = session.plan_projection_evaluation(number_samples)
-        domain = replace(session.domain)
+        domain = session.domain.snapshot()
         worker_rng = np.random.default_rng() if rng is None else rng
 
         def _operation(
@@ -225,7 +237,7 @@ class XRayJobService:
         ) -> XRayJobResult:
             """Evaluate projections on an isolated runtime."""
             isolated = XRaySession(domain)
-            return isolated._compute_projections(
+            return isolated.compute_projections(
                 number_samples=number_samples,
                 requirement_space=requirement_space,
                 rng=worker_rng,
@@ -264,7 +276,7 @@ class XRayJobService:
             Handle used for cancellation and completion waiting.
         """
         session.plan_optimization(options)
-        domain = replace(session.domain)
+        domain = session.domain.snapshot()
         worker_rng = np.random.default_rng() if rng is None else rng
 
         def _operation(
@@ -273,7 +285,7 @@ class XRayJobService:
         ) -> XRayJobResult:
             """Optimize an isolated runtime and return its proposed state."""
             isolated = XRaySession(domain)
-            result = isolated._compute_optimization(options=options, rng=worker_rng)
+            result = isolated.compute_optimization(options=options, rng=worker_rng)
             progress_callback(1, 1)
             return result
 
@@ -372,6 +384,21 @@ class XRayJobService:
                 return self._active is not None
             state = self._states.get(handle.identifier)
             return state is not None and state.handle == handle and not state.done.is_set()
+
+    def worker_diagnostics(self) -> XRayWorkerDiagnostics:
+        """Report callbacks that survive cancellation, timeout or window close."""
+        with self._lock:
+            residual = tuple(
+                state.handle
+                for state in self._states.values()
+                if not state.worker_finished.is_set()
+            )
+            timed_out = tuple(
+                state.handle
+                for state in self._states.values()
+                if state.timed_out and not state.worker_finished.is_set()
+            )
+            return XRayWorkerDiagnostics(self._closed, residual, timed_out, bool(residual))
 
     def poll_events(self) -> tuple[XRayJobEvent, ...]:
         """Drain all currently available worker messages without blocking.

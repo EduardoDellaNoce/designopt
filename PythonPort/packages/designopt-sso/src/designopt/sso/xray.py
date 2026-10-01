@@ -1,4 +1,4 @@
-"""Public compatibility façade for Box X-Ray.
+"""Public engine façade for Box X-Ray configuration, computation and export.
 
 The implementation is partitioned by capability: typed policies, validated
 configuration, runtime/session computation, workbook input, and export
@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from ._xray_domain import XRayDomain
-from ._xray_runtime import XRaySession
+from ._xray_runtime import XRayOptimizationResult, XRayProjectionResult, XRaySession
 from ._xray_types import (
     DesignParameter,
     DesignVariable,
@@ -35,7 +35,9 @@ __all__ = [
     "QuantityOfInterest",
     "XRayDomain",
     "XRayEvaluationCancelledError",
+    "XRayOptimizationResult",
     "XRayOptimizationWorkPlan",
+    "XRayProjectionResult",
     "XRayResourceLimits",
     "XRaySession",
     "XRayWorkPlan",
@@ -50,6 +52,8 @@ for _public_object in (
     XRayDomain,
     XRayEvaluationCancelledError,
     XRayOptimizationWorkPlan,
+    XRayOptimizationResult,
+    XRayProjectionResult,
     XRayResourceLimits,
     XRaySession,
     XRayWorkPlan,

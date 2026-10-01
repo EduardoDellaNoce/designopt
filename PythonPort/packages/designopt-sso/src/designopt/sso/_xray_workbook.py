@@ -569,16 +569,35 @@ def _options_from_rows(
     ]
     if len(set(names)) != len(names):
         raise ValueError("workbook canonical option names must be unique")
-    return {
-        _text(row.get("description")): parse_spreadsheet_value(
-            row.get("value"),
-            maximum_text_length=resource_limits.maximum_string_length,
-            maximum_nesting_depth=resource_limits.maximum_literal_depth,
-            maximum_elements=resource_limits.maximum_literal_elements,
+    output: dict[str, object] = {}
+    from dataclasses import MISSING, fields
+
+    defaults = {item.name: item for item in fields(XRayDomain) if item.init}
+    for row, _ in data.rows:
+        description = _text(row.get("description"))
+        if not description:
+            continue
+        raw_value = row.get("value")
+        value = (
+            None
+            if _is_empty(raw_value)
+            else parse_spreadsheet_value(
+                raw_value,
+                maximum_text_length=resource_limits.maximum_string_length,
+                maximum_nesting_depth=resource_limits.maximum_literal_depth,
+                maximum_elements=resource_limits.maximum_literal_elements,
+            )
         )
-        for row, _ in data.rows
-        if _text(row.get("description"))
-    }
+        if _is_empty(value) or (isinstance(value, np.ndarray) and value.size == 0):
+            item = defaults[_option_name(description)]
+            if item.default is not MISSING:
+                value = item.default
+            elif item.default_factory is not MISSING:
+                value = item.default_factory()
+            else:
+                raise ValueError(f"optional workbook option {description!r} has no default")
+        output[description] = value
+    return output
 
 
 def _numeric_entry(value: object) -> float:

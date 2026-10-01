@@ -14,7 +14,7 @@ solution spaces X-Ray projects, see
 `XRayDomain` holds design variables (`DesignVariable`), quantities of
 interest with acceptable limits (`QuantityOfInterest`), constant system
 parameters (`DesignParameter`), the design space and solution box, and the
-evaluator bound to the problem. It exposes 21 configuration properties with
+evaluator bound to the problem. It exposes configuration properties with
 CamelCase aliases through `configure(**options)`, plus focused setters
 (`set_design_variables`, `set_quantities_of_interest`,
 `set_system_parameters`, `set_solution_box`, `set_plot_desired_pairs`) and
@@ -56,15 +56,18 @@ Limits cannot be disabled with `None` or an environment variable.
 
 ## Sessions and projections
 
-`XRaySession` holds the runtime state for one domain: evaluated projections,
-retained optimization results, and RNG state. `evaluate_projections(rng=...)`
+`XRaySession` holds the runtime state for one domain: evaluated projections
+and retained optimization results. Pass a NumPy generator explicitly to
+`evaluate_projections(rng=...)`, which
 computes the configured two-variable projections (`get_plot_desired_pairs`,
 or every pairwise combination when unset) with the same sampling and
 classification contracts as the selective-projection helper, and
 `optimize(rng=...)` runs box solution-space optimization against the active
 quantities of interest to update the solution box.
-`reset_for_new_domain(domain=...)` rebinds a session to a new or edited
-domain without losing accumulated configuration. `export_npz` and
+`reset_for_new_domain(domain=...)` clears domain-dependent caches, revisions,
+results, and GUI references while retaining the save directory. `bind_domain`
+clears evidence when the domain identity changes. Domain identity and revision
+bind a computed result to the configuration it describes. `export_npz` and
 `export_results_table` write the evaluated projections and a per-sample
 results table headlessly, without going through the GUI.
 Exports enforce exact retained row counts and conservative byte estimates
@@ -75,12 +78,33 @@ before opening a destination, then stage and atomically replace CSV/NPZ files.
 ```python
 from designopt.xray import create_xray_gui
 
-controller = create_xray_gui(domain, session, rng=rng)
+controller = create_xray_gui(
+    domain,
+    session,
+    rng=rng,
+    show=False,
+    synchronous_initial=True,
+)
 controller.show()
 ```
 
 `create_xray_gui` builds an `XRayController` with Matplotlib sliders, buttons, checkboxes, and
 click-and-drag bound editing on each projection axes.
+The factory defaults to `show=True`. With `synchronous_initial=None`, shown
+controllers submit their initial projection work asynchronously; `show=False`
+constructs a headless controller with synchronous initial evaluation. Set
+`synchronous_initial` explicitly to choose either behavior. The controller
+owns its generator: each background submission advances it to allocate a
+child seed for an independent worker generator. Synchronous operations use
+and advance the supplied generator directly.
+
+For asynchronous operation inspect `controller.ready`, `active_job`, and
+`last_error`. A supported GUI canvas polls and applies completed work through
+its timer. Headless callers must call `controller.poll_jobs()` to apply job
+messages and observe completion or failure. Synchronous methods return their
+result or raise directly; GUI buttons submit work and report errors through
+controller state.
+
 Projection and optimization jobs run against isolated session snapshots on a
 single background worker. Cooperative cancellation is checked between
 projections. A supervising deadline releases the controller and permanently
@@ -90,11 +114,20 @@ isolation until it returns; the application never commits that result and does
 not block shutdown waiting for it. The service rejects new jobs while that
 timed-out callback still owns its only worker, preventing queued jobs from
 timing out before they start.
+`controller.job_service.worker_diagnostics()` exposes `closed`,
+`residual_callbacks`, `timed_out_callbacks`, and `interpreter_exit_may_wait`.
+Closing the controller releases its owned GUI resources and disqualifies late
+results; it cannot terminate a running Python thread. An unfinished callback
+can therefore keep the interpreter alive after the window closes.
 Accordingly, `XRayOptimizationWorkPlan.hard_deadline_enforced` is false for the
 current in-process application worker. A release policy requiring termination
 of untrusted or indefinitely blocked callbacks must fail closed until a
 separately reviewed, killable worker-process protocol exists.
-`XRayController.optimize()` and `.save(directory)` mirror the domain's
+The engine's `compute_projections` and `compute_optimization` produce isolated
+results; `commit_result` validates their identity/revision before applying
+them, and `session_record` exports retained state. The typed
+`XRayProjectionResult` and `XRayOptimizationResult` carry that evidence.
+`XRayController.optimize()` and `.save(directory)` mirror the session's
 `optimize` and export methods while additionally writing one 300 dpi PNG per
 projection axes plus the combined figure. The `designopt-xray` console
 script (`designopt-xray workbook.xlsx --evaluator module:function`) parses a
