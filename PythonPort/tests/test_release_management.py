@@ -163,16 +163,11 @@ def test_candidate_lock_failure_cannot_change_real_workspace(
         _command: tuple[str, ...],
         *,
         cwd: Path,
-        check: bool,
-        capture_output: bool,
-        text: bool,
+        **_options: object,
     ) -> object:
         """Simulate a lock failure inside the disposable candidate copy."""
 
         assert cwd != tmp_path
-        assert check is False
-        assert capture_output is True
-        assert text is True
         return type("Completed", (), {"returncode": 1, "stderr": "bad lock", "stdout": ""})()
 
     monkeypatch.setattr(prepare_release.subprocess, "run", fail_candidate)
@@ -184,9 +179,11 @@ def test_candidate_lock_failure_cannot_change_real_workspace(
     assert all(path.read_bytes() == content for path, content in originals.items())
 
 
+@pytest.mark.parametrize("check_succeeds", [True, False])
 def test_apply_changes_validates_candidate_lock_before_committing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    check_succeeds: bool,
 ) -> None:
     """Both lock generation and lock checking see only prepared candidate metadata."""
 
@@ -202,23 +199,32 @@ def test_apply_changes_validates_candidate_lock_before_committing(
         "1.3.0.dev0",
         date(2026, 8, 23),
     )
-    commands: list[tuple[str, ...]] = []
+    originals = {path: path.read_bytes() for path in (*changes, tmp_path / "uv.lock")}
+    validation_seen = False
 
     def fake_uv(
         command: tuple[str, ...],
         *,
         cwd: Path,
-        check: bool,
-        capture_output: bool,
-        text: bool,
+        **_options: object,
     ) -> object:
         """Confirm the isolated candidate is prepared before both uv commands."""
 
         assert cwd != tmp_path
         assert 'version = "1.3.0.dev0"' in (cwd / "pyproject.toml").read_text(encoding="utf-8")
         assert 'version: "1.3.0.dev0"' in (cwd / "CITATION.cff").read_text(encoding="utf-8")
-        assert check is False and capture_output is True and text is True
-        commands.append(command)
+        nonlocal validation_seen
+        if "--check" in command:
+            validation_seen = True
+            return type(
+                "Completed",
+                (),
+                {
+                    "returncode": 0 if check_succeeds else 1,
+                    "stderr": "invalid candidate" if not check_succeeds else "",
+                    "stdout": "",
+                },
+            )()
         (cwd / "uv.lock").write_text(
             'version = 1\n\n[[package]]\nname = "designopt"\nversion = "1.3.0.dev0"\n',
             encoding="utf-8",
@@ -226,11 +232,15 @@ def test_apply_changes_validates_candidate_lock_before_committing(
         return type("Completed", (), {"returncode": 0, "stderr": "", "stdout": ""})()
 
     monkeypatch.setattr(prepare_release.subprocess, "run", fake_uv)
-    prepare_release.apply_changes(changes, tmp_path, lock=True)
-
-    assert {tuple(command[1:]) for command in commands} == {("lock",), ("lock", "--check")}
-    assert b"1.3.0.dev0" in (tmp_path / "uv.lock").read_bytes()
-    assert 'version = "1.3.0.dev0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    if check_succeeds:
+        prepare_release.apply_changes(changes, tmp_path, lock=True)
+        assert b"1.3.0.dev0" in (tmp_path / "uv.lock").read_bytes()
+        assert 'version = "1.3.0.dev0"' in (tmp_path / "pyproject.toml").read_text(encoding="utf-8")
+    else:
+        with pytest.raises(RuntimeError, match="Candidate lock"):
+            prepare_release.apply_changes(changes, tmp_path, lock=True)
+        assert all(path.read_bytes() == content for path, content in originals.items())
+    assert validation_seen
 
 
 def test_release_preparation_rolls_back_injected_commit_failure(

@@ -282,6 +282,22 @@ def test_application_trusses_support_each_loaded_degree(load: float, extra_load:
     )
     assert_allclose(fixed.performance, dependent.performance)
     assert_allclose(fixed.performance, full.performance)
+    # Symmetric bars: L=sqrt(5)/2, Kxx=8EA/(5L), Kyy=2EA/(5L).
+    area = 0.0036 * np.pi
+    load_scale = np.sqrt(load**2 + extra_load**2 + 0.2**2)
+    expected_displacement = (
+        5 * np.sqrt(5) * (extra_load**2 / 16 + load**2 / 4) / (100 * area * load_scale)
+    )
+    expected_stresses = np.abs(
+        np.array(
+            [
+                np.sqrt(5) * (extra_load / 4 + load / 2),
+                np.sqrt(5) * (extra_load / 4 - load / 2),
+            ]
+        )
+    ) / (10 * area)
+    assert_allclose(fixed.performance[0, 0], expected_displacement, rtol=1e-12, atol=1e-12)
+    assert_allclose(fixed.performance[0, 2:4], expected_stresses, rtol=1e-12, atol=1e-12)
     assert fixed.performance.shape[1] == len(truss_performance_names(definition))
     mapped = CallableMapping(lambda _: fixed.to_mapping_result()).response(np.array([[0.0]]))
     assert np.isfinite(mapped.performance).all()
@@ -292,9 +308,14 @@ def test_application_trusses_support_each_loaded_degree(load: float, extra_load:
         young_moduli=100.0,
         available_measures_only=True,
     )
-    assert np.isfinite(
+    movable_performance = (
         SurrogateMapping(performance_model=movable).response(np.empty((1, 0))).performance
-    ).all()
+    )
+    assert np.isfinite(movable_performance).all()
+    assert_allclose(movable_performance[0, 0], expected_displacement * area, rtol=1e-12, atol=1e-12)
+    assert_allclose(
+        movable_performance[0, 1:3], expected_stresses * 10 * area, rtol=1e-12, atol=1e-12
+    )
 
 
 def test_linear_truss_strain_and_reused_geometry_follow_changed_materials() -> None:
@@ -309,6 +330,10 @@ def test_linear_truss_strain_and_reused_geometry_follow_changed_materials() -> N
     )
     geometry = prepare_truss_geometry(model)
     result = analyze_truss(model, geometry=geometry)
+    # The bar projects half its axial stiffness onto the only free x coordinate.
+    assert_allclose(result.displacements, [[0, 0], [2 * np.sqrt(2), 0]], atol=1e-12)
+    assert_allclose(result.strain, [np.sqrt(2)], atol=1e-12)
+    assert_allclose(result.stress, [np.sqrt(2)], atol=1e-12)
     assert_allclose(result.strain, result.stress, atol=1e-12)
     stiffened = analyze_truss(replace(model, young_moduli=np.array([2.0])), geometry=geometry)
     assert_allclose(stiffened.displacements, result.displacements / 2, atol=1e-12)

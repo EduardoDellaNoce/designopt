@@ -109,11 +109,17 @@ def test_security_default_argv_rejects_unknown_option() -> None:
     """The actual script entry point reads process arguments and fails unknown options."""
     script = Path(__file__).resolve().parents[1] / "run_security_checks.py"
     result = subprocess.run(
-        [sys.executable, str(script), "--invalid-qa-option"], capture_output=True, check=False
+        [sys.executable, str(script), "--invalid-qa-option"],
+        capture_output=True,
+        check=False,
+        timeout=30,
     )
     assert result.returncode == 2
     help_result = subprocess.run(
-        [sys.executable, str(script), "--help"], capture_output=True, check=False
+        [sys.executable, str(script), "--help"],
+        capture_output=True,
+        check=False,
+        timeout=30,
     )
     assert help_result.returncode == 0
 

@@ -340,8 +340,9 @@ def test_publication_uses_only_attested_verified_paths(
     attestation = _approved_attestation(report_file, tmp_path / "approval.json", target=target)
     observed: dict[str, object] = {}
 
-    def fake_run(command: list[str], *, cwd: Path, check: bool) -> SimpleNamespace:
-        observed.update(command=command, cwd=cwd, check=check)
+    def fake_run(command: list[str], *, cwd: Path, **_options: object) -> SimpleNamespace:
+        """Observe the actual upload target and retained archive selection."""
+        observed.update(command=command, cwd=cwd)
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", fake_run)
@@ -359,19 +360,17 @@ def test_publication_uses_only_attested_verified_paths(
     )
 
     assert result == 0
-    assert observed["command"] == [
-        "uv",
-        "publish",
-        "--publish-url",
-        target,
-        *(
-            str(path)
-            for path in artifacts
-            if selection is None or path.name.startswith("designopt_point-")
-        ),
-    ]
+    command = observed["command"]
+    assert command[:2] == ["uv", "publish"]
+    assert command[command.index("--publish-url") + 1] == target
+    expected = {
+        str(path)
+        for path in artifacts
+        if selection is None or path.name.startswith("designopt_point-")
+    }
+    uploaded = {value for value in command if value.endswith((".whl", ".tar.gz"))}
+    assert uploaded == expected
     assert observed["cwd"] == publish_qualified_artifacts.PYTHON_ROOT
-    assert observed["check"] is False
 
 
 def test_publication_rechecks_bytes_after_attestation(
@@ -443,10 +442,13 @@ def test_attestation_approvals_must_follow_qualification(tmp_path: Path) -> None
         publish_qualified_artifacts.verify_attestation(path, release, None)
 
 
-def test_template_is_bound_but_cannot_authorize_publication(tmp_path: Path) -> None:
+def test_template_is_bound_but_cannot_authorize_publication(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Template generation is verify-only and defaults every decision to denied."""
 
-    report_file, _ = _qualified_report(tmp_path)
+    report_file, artifacts = _qualified_report(tmp_path)
     template = tmp_path / "attestation-template.json"
     assert (
         publish_qualified_artifacts.main(
@@ -462,6 +464,41 @@ def test_template_is_bound_but_cannot_authorize_publication(tmp_path: Path) -> N
     payload = json.loads(template.read_text(encoding="utf-8"))
     assert payload["independent_review"]["approved"] is False
     assert payload["publication_owner"]["approved"] is False
+    binding = payload["qualification"]
+    assert binding["report_sha256"] == hashlib.sha256(report_file.read_bytes()).hexdigest()
+    assert binding["source_commit"] == "abc123"
+    assert binding["artifacts"] == {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in artifacts
+    }
+    report = json.loads(report_file.read_text(encoding="utf-8"))
+    expected_evidence = {
+        entry["file"]: hashlib.sha256((tmp_path / entry["file"]).read_bytes()).hexdigest()
+        for entry in report["evidence"]["retained_files"]
+    }
+    for channel in ("sbom", "provenance"):
+        entry = report["evidence"][channel]
+        expected_evidence[channel] = hashlib.sha256(
+            (tmp_path / entry["file"]).read_bytes()
+        ).hexdigest()
+    assert binding["evidence"] == expected_evidence
+
+    def forbidden_upload(*_args: object, **_kwargs: object) -> None:
+        """An unapproved template cannot dispatch publication."""
+        pytest.fail("uploader invoked without approval")
+
+    monkeypatch.setattr(publish_qualified_artifacts.subprocess, "run", forbidden_upload)
+    assert (
+        publish_qualified_artifacts.main(
+            (
+                "--report",
+                str(report_file),
+                "--attestation",
+                str(template),
+                "--publish",
+            )
+        )
+        == 2
+    )
 
 
 def test_select_component_artifacts_leaves_siblings_out() -> None:

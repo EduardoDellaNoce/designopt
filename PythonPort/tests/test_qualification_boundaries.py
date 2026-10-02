@@ -225,9 +225,16 @@ def test_publisher_accepts_relocated_evidence(tmp_path: Path) -> None:
     from publish_qualified_artifacts import verified_artifacts
 
     report, artifacts = _qualified_report(tmp_path / "original")
-    shutil.copytree(report.parent, tmp_path / "relocated")
-    relocated = verified_artifacts(tmp_path / "relocated" / report.name)
+    relocated_root = tmp_path / "relocated"
+    shutil.copytree(report.parent, relocated_root)
+    shutil.rmtree(report.parent)
+    relocated_report = relocated_root / report.name
+    relocated = verified_artifacts(relocated_report)
     assert {path.name for path in relocated} == {path.name for path in artifacts}
+    assert all(path.resolve().is_relative_to(relocated_root.resolve()) for path in relocated)
+    relocated[0].write_bytes(b"tampered relocated artifact")
+    with pytest.raises(ValueError, match="does not match"):
+        verified_artifacts(relocated_report)
 
 
 def test_source_drift_cannot_qualify(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
