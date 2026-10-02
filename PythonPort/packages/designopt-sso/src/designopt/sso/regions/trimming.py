@@ -1,0 +1,506 @@
+"""Immutable proposal settings and sample-driven candidate trimming geometry.
+
+Proposal functions return one removal-mask column and one geometry payload per
+candidate. Region objects own these settings; component coordinators only rank
+the resulting candidates.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from ..models import BoolArray, FloatArray
+
+if TYPE_CHECKING:
+    from .corner import CornerCut
+    from .planar import PlanarCut
+
+
+@dataclass(frozen=True, slots=True)
+class PlanarTrimmingOptions:
+    """Validated settings used by planar, box, and hull removal proposals.
+
+    Parameters
+    ----------
+    reference_designs : str
+        References defining candidate normals: all, keep, boundary,
+        boundary-center, or center. A retained-row centroid is always included.
+    trimming_slack : float
+        Fraction in [0, 1] interpolating toward the rejected sample.
+    consider_only_keep_in_slack : bool
+        Restrict limiting displacement evidence to retained rows.
+    normalize_variables : bool
+        Scale distances by retained-row variable spans.
+    tolerance : float | None
+        Nonnegative distance offset; None selects a scale-aware offset.
+    """
+
+    reference_designs: str = "keep"
+    trimming_slack: float = 0.5
+    consider_only_keep_in_slack: bool = True
+    normalize_variables: bool = True
+    tolerance: float | None = None
+
+    def __post_init__(self) -> None:
+        """Normalize the reference selector and reject invalid proposal settings."""
+        if not isinstance(self.reference_designs, str):
+            raise TypeError("reference_designs must be str")
+        mode = self.reference_designs.casefold().replace("_", "-")
+        if mode not in {"all", "keep", "boundary", "boundary-center", "center"}:
+            raise ValueError("reference_designs has an unsupported value")
+        object.__setattr__(self, "reference_designs", mode)
+        _validate_slack(self.trimming_slack)
+        for name in ("consider_only_keep_in_slack", "normalize_variables"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
+        if self.tolerance is not None and (
+            isinstance(self.tolerance, bool)
+            or not np.isfinite(self.tolerance)
+            or self.tolerance < 0
+        ):
+            raise ValueError("tolerance must be finite and nonnegative or None")
+
+
+@dataclass(frozen=True, slots=True)
+class CornerTrimmingOptions:
+    """Validated settings used by corner-removal proposals.
+
+    Parameters
+    ----------
+    corners_to_test : str
+        Enumerate all orthants or only the orthant away from the kept centroid.
+    trimming_slack : float
+        Fraction in [0, 1] interpolating toward the rejected sample.
+    consider_only_keep_in_slack : bool
+        Restrict limiting displacement evidence to retained rows.
+    normalize_variables : bool
+        Scale distances by all supplied variable spans.
+    use_vectorized_operations : bool
+        Compute all candidate distances together instead of one cut at a time.
+    maximum_candidates : int | None
+        Optional orthant enumeration cap; None permits any candidate count.
+    maximum_work_bytes : int | None
+        Estimated work-array allocation cap; default 256 MiB, None removes it.
+    """
+
+    corners_to_test: str = "all"
+    trimming_slack: float = 0.5
+    consider_only_keep_in_slack: bool = True
+    normalize_variables: bool = True
+    use_vectorized_operations: bool = False
+    maximum_candidates: int | None = None
+    maximum_work_bytes: int | None = 256 * 1024**2
+
+    def __post_init__(self) -> None:
+        """Normalize the corner selector and reject invalid proposal settings."""
+        if not isinstance(self.corners_to_test, str):
+            raise TypeError("corners_to_test must be str")
+        mode = self.corners_to_test.casefold().replace("_", "-")
+        if mode not in {"all", "away"}:
+            raise ValueError("corners_to_test must be all or away")
+        object.__setattr__(self, "corners_to_test", mode)
+        _validate_slack(self.trimming_slack)
+        for name in ("maximum_candidates", "maximum_work_bytes"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 1
+            ):
+                raise ValueError(f"{name} must be a positive integer or None")
+        for name in (
+            "consider_only_keep_in_slack",
+            "normalize_variables",
+            "use_vectorized_operations",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be bool")
+
+
+def _validate_slack(value: float) -> None:
+    """Require a finite real interpolation fraction in the closed unit interval."""
+    if isinstance(value, bool) or not np.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError("trimming_slack must lie in [0, 1]")
+
+
+def planar_cut_candidates(
+    remove: object,
+    keep: object,
+    *,
+    slack: float = 0.5,
+) -> tuple[PlanarCut, ...]:
+    """Construct separating planes from a rejected point toward retained references.
+
+    Parameters
+    ----------
+    remove : object
+        Component design point(s) to remove during cut construction.
+    keep : object
+        Component design point(s) to keep during cut construction.
+    slack : float
+        Interpolation fraction between rejected and retained boundary evidence.
+
+    Returns
+    -------
+    tuple[PlanarCut, ...]
+        Candidate separating half-spaces. Costs are assigned independently by
+        the configured cut-ranking strategy.
+    """
+
+    from .planar import PlanarCut
+
+    rejected = np.asarray(remove, dtype=float)
+    retained = np.asarray(keep, dtype=float)
+    if rejected.ndim != 1 or retained.ndim != 2 or retained.shape[1] != rejected.size:
+        raise ValueError("remove/keep dimensions differ")
+    if not 0 <= slack <= 1:
+        raise ValueError("slack must lie in [0, 1]")
+    if retained.shape[0] == 0:
+        return ()
+    center = np.mean(retained, axis=0)
+    references = np.vstack((retained, center[None, :]))
+    scale = np.ptp(retained, axis=0)
+    scale = np.where(scale != 0, scale, 1.0)
+    cuts: list[PlanarCut] = []
+    for reference in references:
+        normal = reference - rejected
+        if not np.any(normal != 0):
+            continue
+        anchor = rejected * slack + reference * (1 - slack)
+        cuts.append(PlanarCut(anchor, normal, scale))
+    return tuple(cuts)
+
+
+def corner_cut_candidates(
+    remove: object,
+    keep: object,
+    *,
+    away_only: bool = True,
+    slack: float = 0.5,
+) -> tuple[CornerCut, ...]:
+    """Construct corner-orthant cuts anchored between reject and keep center.
+
+    Parameters
+    ----------
+    remove : object
+        Component design point(s) to remove during cut construction.
+    keep : object
+        Component design point(s) to keep during cut construction.
+    away_only : bool
+        If true, generate only the corner directed away from the retained-row
+        centroid; otherwise enumerate every orthant direction.
+    slack : float
+        Interpolation fraction between rejected and retained boundary evidence.
+
+    Returns
+    -------
+    tuple[CornerCut, ...]
+        Candidate removed orthants. Costs are assigned independently by the
+        configured cut-ranking strategy.
+    """
+
+    from .corner import CornerCut
+
+    rejected = np.asarray(remove, dtype=float)
+    retained = np.asarray(keep, dtype=float)
+    if rejected.ndim != 1 or retained.ndim != 2 or retained.shape[1] != rejected.size:
+        raise ValueError("remove/keep dimensions differ")
+    if retained.shape[0] == 0:
+        return ()
+    center = np.mean(retained, axis=0)
+    anchor = rejected * slack + center * (1 - slack)
+    directions: tuple[BoolArray, ...]
+    if away_only:
+        directions = (rejected >= center,)
+    else:
+        from .corner import all_corner_directions
+
+        directions = all_corner_directions(rejected.size)
+    return tuple(CornerCut(anchor, direction) for direction in directions)
+
+
+def planar_trimming_candidates(
+    samples: object,
+    remove_index: int,
+    is_keep: object,
+    *,
+    reference_designs: str = "keep",
+    trimming_slack: float = 0.5,
+    consider_only_keep_in_slack: bool = True,
+    normalize_variables: bool = True,
+    tolerance: float | None = None,
+) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
+    """Return planar removal masks and definitions with every trimming option.
+
+    Parameters
+    ----------
+    samples : object
+        Sample-major values; the leading dimension indexes samples.
+    remove_index : int
+        Zero-based selector into the corresponding array or component sequence.
+    is_keep : object
+        Boolean mask with one entry per sample; true rows must be retained.
+    reference_designs : str
+        Design-variable values in the package's sample-major convention for reference designs.
+    trimming_slack : float
+        Fractional cut interpolation between rejected and retained evidence.
+    consider_only_keep_in_slack : bool
+        If true, only rows selected by ``is_keep`` limit plane displacement;
+        otherwise every row on the retained side may limit it.
+    normalize_variables : bool
+        If true, divide planar distances by the retained rows' per-variable
+        spans before constructing and positioning the cuts.
+    tolerance : float | None
+        Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+
+    Returns
+    -------
+    tuple[BoolArray, tuple[PlanarCut, ...]]
+        Per-row removal masks in cut order, and the corresponding planar cuts.
+    """
+
+    from .planar import PlanarCut
+
+    points = np.asarray(samples, dtype=float)
+    keep = np.asarray(is_keep, dtype=bool).reshape(-1)
+    if points.ndim != 2 or points.shape[0] == 0 or np.any(~np.isfinite(points)):
+        raise ValueError("samples must be a nonempty finite matrix")
+    if keep.shape != (points.shape[0],) or not np.any(keep):
+        raise ValueError("is_keep must select at least one sample")
+    if (
+        not isinstance(remove_index, int)
+        or isinstance(remove_index, bool)
+        or remove_index < 0
+        or remove_index >= points.shape[0]
+    ):
+        raise ValueError("remove_index is outside the sample rows")
+    if not 0 <= trimming_slack <= 1:
+        raise ValueError("trimming_slack must lie in [0, 1]")
+    if not isinstance(consider_only_keep_in_slack, bool) or not isinstance(
+        normalize_variables, bool
+    ):
+        raise TypeError("slack and normalization switches must be bool")
+
+    retained = points[keep]
+    scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
+    scale = np.where(scale != 0, scale, 1.0)
+    mode = reference_designs.casefold().replace("_", "-")
+    if mode == "all":
+        references = np.delete(points, remove_index, axis=0)
+    elif mode == "keep":
+        references = retained
+    elif mode in {"boundary", "boundary-center"}:
+        boundary = np.unique(
+            np.concatenate((np.argmin(retained, axis=0), np.argmax(retained, axis=0)))
+        )
+        references = retained[boundary]
+    elif mode == "center":
+        references = np.empty((0, points.shape[1]))
+    else:
+        raise ValueError(
+            "reference_designs must be all, keep, boundary, boundary-center, or center"
+        )
+    references = np.vstack((references, np.mean(retained, axis=0)))
+    remove = points[remove_index]
+    normals = (references - remove) / scale
+    largest = np.max(np.abs(normals), axis=1)
+    normals = normals[largest > 0]
+    largest = largest[largest > 0]
+    normals = normals / largest[:, None]
+    normals = normals / np.linalg.norm(normals, axis=1)[:, None]
+    if points.shape[1] == 1:
+        normals = np.unique(np.sign(normals), axis=0)
+    if normals.shape[0] == 0:
+        return np.empty((points.shape[0], 0), dtype=bool), ()
+
+    distance = (remove - points) / scale
+    dot_product = distance @ normals.T
+    if tolerance is None:
+        maximum = float(np.max(np.abs(distance))) if distance.size else 0.0
+        offset = 10 * abs(float(np.spacing(maximum)))
+    else:
+        offset = float(tolerance)
+        if not np.isfinite(offset):
+            raise ValueError("tolerance must be finite or None")
+    dot_product -= offset
+    anchors = np.broadcast_to(remove, (normals.shape[0], remove.size)).copy()
+    if trimming_slack < 1:
+        allowed = dot_product <= 0
+        if consider_only_keep_in_slack:
+            allowed &= keep[:, None]
+        allowed_distance = np.where(allowed, -dot_product, np.inf)
+        slack_per_plane = np.min(allowed_distance, axis=0)
+        slack_per_plane = np.where(np.isfinite(slack_per_plane), slack_per_plane, 0.0)
+        displacement = (1 - trimming_slack) * slack_per_plane
+        dot_product += displacement
+        anchors += normals * displacement[:, None] * scale
+    cuts = tuple(
+        PlanarCut(anchor, normal, scale) for anchor, normal in zip(anchors, normals, strict=True)
+    )
+    return np.asarray(dot_product > 0, dtype=bool), cuts
+
+
+def corner_removal_candidates(
+    samples: object,
+    remove_index: int,
+    is_keep: object,
+    *,
+    corners_to_test: str = "all",
+    trimming_slack: float = 0.5,
+    consider_only_keep_in_slack: bool = True,
+    normalize_variables: bool = True,
+    use_vectorized_operations: bool = True,
+    maximum_candidates: int | None = None,
+    maximum_work_bytes: int | None = 256 * 1024**2,
+) -> tuple[BoolArray, tuple[CornerCut, ...]]:
+    """Return corner-removal masks and anchors with every trimming option.
+
+    Parameters
+    ----------
+    samples : object
+        Sample-major values; the leading dimension indexes samples.
+    remove_index : int
+        Zero-based selector into the corresponding array or component sequence.
+    is_keep : object
+        Boolean mask with one entry per sample; true rows must be retained.
+    corners_to_test : str
+        Corner enumeration mode, such as testing all corners or a restricted subset.
+    trimming_slack : float
+        Fractional cut interpolation between rejected and retained evidence.
+    consider_only_keep_in_slack : bool
+        If true, only rows selected by ``is_keep`` limit corner displacement;
+        otherwise every row outside a proposed corner may limit it.
+    normalize_variables : bool
+        If true, divide corner distances by each variable's full sample span
+        when determining limiting dimensions and slack.
+    use_vectorized_operations : bool
+        Whether to classify all candidate corners in one vectorized operation.
+    maximum_candidates : int | None
+        Optional orthant enumeration cap; None permits any candidate count.
+    maximum_work_bytes : int | None
+        Estimated work-array cap in bytes; default 256 MiB, None removes it.
+
+    Returns
+    -------
+    tuple[BoolArray, tuple[CornerCut, ...]]
+        Per-corner removal mask and the corresponding corner cuts.
+    """
+
+    from .corner import CornerCut
+
+    points = np.asarray(samples, dtype=float)
+    keep = np.asarray(is_keep, dtype=bool).reshape(-1)
+    if points.ndim != 2 or points.shape[0] == 0 or np.any(~np.isfinite(points)):
+        raise ValueError("samples must be a nonempty finite matrix")
+    if keep.shape != (points.shape[0],) or not np.any(keep):
+        raise ValueError("is_keep must select at least one sample")
+    if (
+        not isinstance(remove_index, int)
+        or isinstance(remove_index, bool)
+        or remove_index < 0
+        or remove_index >= points.shape[0]
+    ):
+        raise ValueError("remove_index is outside the sample rows")
+    if not 0 <= trimming_slack <= 1:
+        raise ValueError("trimming_slack must lie in [0, 1]")
+    if not all(
+        isinstance(value, bool)
+        for value in (
+            consider_only_keep_in_slack,
+            normalize_variables,
+            use_vectorized_operations,
+        )
+    ):
+        raise TypeError("corner trimming switches must be bool")
+
+    for name, value in (
+        ("maximum_candidates", maximum_candidates),
+        ("maximum_work_bytes", maximum_work_bytes),
+    ):
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value < 1
+        ):
+            raise ValueError(f"{name} must be a positive integer or None")
+    remove = points[remove_index]
+    mode = corners_to_test.casefold().replace("_", "-")
+    if mode == "all":
+        from .corner import all_corner_directions
+
+        candidate_count = 2 ** points.shape[1]
+        if maximum_candidates is not None and candidate_count > maximum_candidates:
+            raise ValueError("corner proposals exceed maximum_candidates")
+        work_bytes = candidate_count * points.shape[0] * max(points.shape[1], 2) * 8
+        if maximum_work_bytes is not None and work_bytes > maximum_work_bytes:
+            raise ValueError("corner proposals exceed maximum_work_bytes")
+        directions = np.asarray(all_corner_directions(points.shape[1]), dtype=bool)
+    elif mode == "away":
+        directions = (remove >= np.mean(points[keep], axis=0))[None, :]
+    else:
+        raise ValueError("corners_to_test must be all or away")
+    sign = np.where(directions, -1.0, 1.0)
+    lower = np.min(points, axis=0)
+    upper = np.max(points, axis=0)
+    scale = upper - lower if normalize_variables else np.ones(points.shape[1])
+    scale = np.where(scale != 0, scale, 1.0)
+    anchors = np.broadcast_to(remove, directions.shape).copy()
+
+    def distances(current_anchors: FloatArray) -> tuple[FloatArray, np.ndarray]:
+        """Return cut distances and their limiting dimensions.
+
+        Parameters
+        ----------
+        current_anchors : FloatArray
+            Row-aligned collection of current anchors.
+
+        Returns
+        -------
+        tuple[FloatArray, np.ndarray]
+            Per-sample/cut distances and limiting-dimension indices.
+        """
+        if not use_vectorized_operations:
+            distances_by_cut = []
+            dimensions_by_cut = []
+            for anchor, cut_sign in zip(current_anchors, sign, strict=True):
+                per_cut = (points - anchor) * cut_sign / scale
+                distances_by_cut.append(np.max(per_cut, axis=1))
+                dimensions_by_cut.append(np.argmax(per_cut, axis=1))
+            return np.column_stack(distances_by_cut), np.column_stack(dimensions_by_cut)
+        per_dimension = (
+            (points[:, None, :] - current_anchors[None, :, :])
+            * sign[None, :, :]
+            / scale[None, None, :]
+        )
+        return np.max(per_dimension, axis=2), np.argmax(per_dimension, axis=2)
+
+    maximum_distance, limiting_dimension = distances(anchors)
+    if trimming_slack < 1:
+        slack_to_bound = (upper - remove) * (sign > 0) + (remove - lower) * (sign < 0)
+        allowed_sample = maximum_distance >= 0
+        if consider_only_keep_in_slack:
+            allowed_sample &= keep[:, None]
+        allowed_slack = np.empty(directions.shape, dtype=float)
+        for candidate in range(directions.shape[0]):
+            for dimension in range(points.shape[1]):
+                relevant = allowed_sample[:, candidate] & (
+                    limiting_dimension[:, candidate] == dimension
+                )
+                available = (
+                    float(np.min(maximum_distance[relevant, candidate])) * scale[dimension]
+                    if np.any(relevant)
+                    else np.inf
+                )
+                allowed_slack[candidate, dimension] = min(
+                    available,
+                    slack_to_bound[candidate, dimension],
+                )
+        allowed_slack = np.where(np.isfinite(allowed_slack), allowed_slack, 0.0)
+        anchors = remove + (1 - trimming_slack) * allowed_slack * sign
+        maximum_distance, _ = distances(anchors)
+    cuts = tuple(
+        CornerCut(anchor, direction) for anchor, direction in zip(anchors, directions, strict=True)
+    )
+    return np.asarray(maximum_distance < 0, dtype=bool), cuts

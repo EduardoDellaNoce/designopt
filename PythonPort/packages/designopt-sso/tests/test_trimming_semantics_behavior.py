@@ -170,7 +170,7 @@ class ComponentLeannessGuaranteeTests(unittest.TestCase):
         return inside
 
     def test_no_safe_cut_applies_no_trimming(self) -> None:
-        """Leave every component untouched when each cut would lose a kept sample."""
+        """Retain all observed designs and ingest evidence when no kept-safe cut exists."""
 
         # The rejected sample sits between the two kept samples, so every
         # half-space that removes it also removes one of them.
@@ -183,11 +183,22 @@ class ComponentLeannessGuaranteeTests(unittest.TestCase):
             self.layout,
             (self.region,),
         )
-        self.assertIs(trimmed[0], self.region)
-        self.assertEqual(trimmed[0].cuts, ())  # type: ignore[attr-defined]
         np.testing.assert_array_equal(
             self._inside(trimmed, self.layout, points),
             np.array([True, True, True]),
+        )
+        refreshed = trimmed[0]
+        np.testing.assert_allclose(refreshed.bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
+        self.assertIsNotNone(refreshed.definition)
+        assert refreshed.definition is not None
+        self.assertLessEqual(
+            {(0.2,), (0.5,), (0.8,)},
+            {tuple(row) for row in refreshed.definition.samples},
+        )
+        self.assertIsNone(self.region.definition)
+        np.testing.assert_array_equal(
+            self.region.classify([[0.0], [0.5], [1.0]]).is_inside,
+            [True, True, True],
         )
 
     def test_kept_samples_survive_while_removable_samples_are_trimmed(self) -> None:
@@ -226,8 +237,8 @@ class ComponentLeannessGuaranteeTests(unittest.TestCase):
         self.assertTrue(np.all(inside[is_keep]))
         np.testing.assert_array_equal(inside, np.array([True, True, True, False]))
 
-    def test_empty_order_returns_the_original_regions(self) -> None:
-        """Return the incoming regions when nothing is scheduled for removal."""
+    def test_empty_order_retains_observed_geometry_and_ingests_evidence(self) -> None:
+        """Refresh evidence without removing observed rows or mutating the source region."""
 
         points = np.array([[0.2], [0.8]])
         trimmed = component_trimming_leanness(
@@ -237,7 +248,23 @@ class ComponentLeannessGuaranteeTests(unittest.TestCase):
             self.layout,
             (self.region,),
         )
-        self.assertIs(trimmed[0], self.region)
+        np.testing.assert_array_equal(
+            self._inside(trimmed, self.layout, points),
+            [True, True],
+        )
+        refreshed = trimmed[0]
+        np.testing.assert_allclose(refreshed.bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
+        self.assertIsNotNone(refreshed.definition)
+        assert refreshed.definition is not None
+        self.assertLessEqual(
+            {(0.2,), (0.8,)},
+            {tuple(row) for row in refreshed.definition.samples},
+        )
+        self.assertIsNone(self.region.definition)
+        np.testing.assert_array_equal(
+            self.region.classify([[0.0], [0.5], [1.0]]).is_inside,
+            [True, True, True],
+        )
 
 
 if __name__ == "__main__":

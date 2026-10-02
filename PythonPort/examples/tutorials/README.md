@@ -185,6 +185,8 @@ and component decomposition.
 - How `ComponentSsoOptions` and `optimize_components` decompose a design
   space into independent component regions
 - How a `ComponentLayout` assigns variables to components
+- How `candidate_factories` chooses each component's geometry and binds its
+  immutable `trimming_options`
 
 **Key concepts:**
 - Components group related design variables into independently optimized

@@ -24,6 +24,7 @@ from designopt.sso import (
     LeannessPolicy,
     PlanarCut,
     PlanarRegion,
+    PlanarTrimmingOptions,
     RegionDefinition,
     RequirementSpace,
     SamplingResult,
@@ -41,7 +42,6 @@ from designopt.sso import (
 )
 from designopt.sso.component import (
     ComponentTrimResult,
-    planar_trimming_candidates,
     sample_component_shapes,
 )
 from designopt.sso.regions.geometry import _geometry_is_subset, geometry_change, geometry_key
@@ -78,21 +78,21 @@ def test_undefined_membership_respects_outer_bounds(
         None,
         BoundingBoxRegion,
         ConvexHullRegion,
-        lambda domain, seed: CornerRemovalRegion(domain, sampling_bounds=seed),
+        CornerRemovalRegion,
     ],
 )
 @pytest.mark.parametrize("seed", [Box([0.4, 0.4], [0.6, 0.6]), [0.5, 0.5]])
 def test_all_good_component_seeds_expand_and_clip(
     constructor: Callable[..., object] | None, seed: object
 ) -> None:
-    """Default and advertised constructor paths explore outside box/point seeds."""
+    """Default and advertised region factories explore outside box/point seeds."""
     result = optimize_components(
         _good,
         seed,
         Box([0, 0], [1, 1]),
         ComponentLayout(([0, 1],), 2),
         options=ComponentSsoOptions(
-            candidate_constructor=constructor,
+            candidate_factories=constructor,
             maximum_exploration_iterations=3,
             maximum_consolidation_iterations=0,
             number_samples=8,
@@ -303,6 +303,17 @@ def test_box_exact_measure_tie_uses_canonical_geometry() -> None:
 
 def test_bounded_trim_search_reports_incompleteness() -> None:
     """A pass cap is explicit and residual requested exclusions stay visible."""
+
+    class NoProposalRegion(PlanarRegion):
+        """Model a region whose excluded point has no admissible geometric update."""
+
+        def propose_trimming(
+            self, samples: object, remove_index: int, is_keep: object
+        ) -> tuple[np.ndarray, tuple[object, ...]]:
+            """Return no proposals while preserving one removal-mask row per sample."""
+            del remove_index, is_keep
+            return np.empty((len(np.asarray(samples)), 0), dtype=bool), ()
+
     box = trim_box(
         [[0.2], [0.5], [0.8]], [True, False, True], [[1, 1]], Box([0], [1]), maximum_passes=1
     )
@@ -311,10 +322,9 @@ def test_bounded_trim_search_reports_incompleteness() -> None:
         [[0.2], [0.8]],
         [True, False],
         [[1, 1]],
-        (PlanarRegion(Box([0], [1])),),
+        (NoProposalRegion(Box([0], [1])),),
         ComponentLayout(([0],), 1),
         maximum_passes=1,
-        trimming_method=lambda *args: (),
     )
     assert not component.search_complete and component.residual_exclusions == 1
 
@@ -520,31 +530,16 @@ def test_corner_canonical_faces_ignore_redundant_grid_partition() -> None:
 def test_unavailable_component_preserves_complete_product_viability(custom_cost: bool) -> None:
     """The literal three-component case keeps three viable product designs."""
     domain = Box([-3], [4])
+    trimming_options = PlanarTrimmingOptions(reference_designs="center", normalize_variables=False)
     regions = (
-        PlanarRegion(domain, sampling_bounds=Box([-1], [1])),
-        PlanarRegion(domain, sampling_bounds=domain),
-        PlanarRegion(domain, sampling_bounds=domain),
+        PlanarRegion(domain, sampling_bounds=Box([-1], [1]), trimming_options=trimming_options),
+        PlanarRegion(domain, sampling_bounds=domain, trimming_options=trimming_options),
+        PlanarRegion(domain, sampling_bounds=domain, trimming_options=trimming_options),
     )
     points = np.array(
         [[0, 0, 0], [0, -1, -1], [0, 3, -1], [0, 3, 3], [0, 3, 3], [2, -2, 3], [2, -2, 3]],
         dtype=float,
     )
-
-    def center_cuts(
-        region: object, remove: np.ndarray, keep: np.ndarray, slack: float
-    ) -> tuple[PlanarCut, ...]:
-        """Construct the controlled center-reference half-space proposals."""
-        if not len(keep):
-            return ()
-        _, cuts = planar_trimming_candidates(
-            np.vstack((remove, keep)),
-            0,
-            [False] + [True] * len(keep),
-            reference_designs="center",
-            normalize_variables=False,
-            trimming_slack=slack,
-        )
-        return cuts
 
     criteria = {}
     if custom_cost:
@@ -558,7 +553,6 @@ def test_unavailable_component_preserves_complete_product_viability(custom_cost:
         [0],
         regions,
         ComponentLayout(([0], [1], [2]), 3),
-        trimming_method=center_cuts,
         passes="single",
         **criteria,
     )

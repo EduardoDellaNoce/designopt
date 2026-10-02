@@ -29,7 +29,9 @@ from .base import (
     _shape_definition,
     _strict_logical,
     _validate_design_bounds,
+    _validate_initial_box,
 )
+from .trimming import CornerTrimmingOptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +258,8 @@ class CornerRemovalRegion:
         Finite scalar or row-aligned score used for ranking candidates.
     redundancy_check_count : int
         Nonnegative count controlling redundancy check count.
+    trimming_options : CornerTrimmingOptions
+        Immutable validated removal-proposal settings owned by this region.
     """
 
     bounds: Box
@@ -279,6 +283,7 @@ class CornerRemovalRegion:
     use_3d_operations: bool = False
     compute_variant_score: bool = False
     redundancy_check_count: int = 0
+    trimming_options: CornerTrimmingOptions = field(default_factory=CornerTrimmingOptions)
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     _estimate_cache: dict[tuple[int, int], MeasureEstimate] = field(
@@ -288,6 +293,8 @@ class CornerRemovalRegion:
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
+        if not isinstance(self.trimming_options, CornerTrimmingOptions):
+            raise TypeError("trimming_options must be CornerTrimmingOptions")
         if not np.isfinite(self.detach_tolerance) or self.detach_tolerance < 0:
             raise ValueError("detach_tolerance must be finite and nonnegative")
         if self.measure_samples is not None:
@@ -543,8 +550,8 @@ class CornerRemovalRegion:
         samples : object
             Sample-major values; the leading dimension indexes samples.
         is_inside : object | None
-            Compatibility argument ignored by corner-removal updates; all
-            supplied sample rows become inside evidence.
+            Corner geometry determines labels from cuts; supplied labels do
+            not replace geometric membership.
         trimming_information : Sequence[CornerCut] | None
             Structured trimming information consumed by ``update_candidate_space``.
 
@@ -643,6 +650,82 @@ class CornerRemovalRegion:
             include_anchors=self.include_anchors_in_shape_definition,
         )
         return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
+
+    def initialize_from_box(self, initial_box: Box) -> CornerRemovalRegion:
+        """Initialize a separate region from a bounded local proposal box.
+
+        Parameters
+        ----------
+        initial_box : Box
+            Initial local envelope contained within the outer design domain.
+
+        Returns
+        -------
+        CornerRemovalRegion
+            Region initialized from the envelope, retaining all object options.
+        """
+        _validate_initial_box(self.bounds, initial_box)
+        return replace(
+            self, cuts=(), definition=None, sampling_bounds=initial_box, redundancy_check_count=0
+        )
+
+    def propose_trimming(
+        self, samples: object, remove_index: int, is_keep: object
+    ) -> tuple[BoolArray, tuple[object, ...]]:
+        """Propose removals using this region's validated trimming options.
+
+        Parameters
+        ----------
+        samples : object
+            All sample rows currently inside this component, in local coordinates.
+        remove_index : int
+            Zero-based rejected-row index within samples.
+        is_keep : object
+            Binary mask identifying retained evidence in the supplied rows.
+
+        Returns
+        -------
+        tuple of numpy.ndarray and tuple
+            Removal-mask columns and corresponding geometry payloads.
+        """
+        from .trimming import corner_removal_candidates
+
+        return corner_removal_candidates(
+            samples,
+            remove_index,
+            is_keep,
+            corners_to_test=self.trimming_options.corners_to_test,
+            trimming_slack=self.trimming_options.trimming_slack,
+            consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
+            normalize_variables=self.trimming_options.normalize_variables,
+            use_vectorized_operations=self.trimming_options.use_vectorized_operations,
+            maximum_candidates=self.trimming_options.maximum_candidates,
+            maximum_work_bytes=self.trimming_options.maximum_work_bytes,
+        )
+
+    def apply_trimming(
+        self, samples: object, is_inside: object, information: Sequence[object]
+    ) -> CornerRemovalRegion:
+        """Apply selected object-owned proposals to a separate region.
+
+        Parameters
+        ----------
+        samples : object
+            Local component rows used to refresh definition evidence.
+        is_inside : object
+            Membership labels after the selected removals.
+        information : sequence of object
+            Payloads previously returned by this region's proposal operation.
+
+        Returns
+        -------
+        CornerRemovalRegion
+            Updated region retaining its validated object configuration.
+        """
+        if not all(isinstance(item, CornerCut) for item in information):
+            raise TypeError("information must contain CornerCut payloads")
+        cuts = tuple(item for item in information if isinstance(item, CornerCut))
+        return self.update_candidate_space(samples, is_inside, cuts)
 
     def expanded(self, growth_rate: float) -> CornerRemovalRegion:
         """Move corner anchors and definition evidence outward within bounds.

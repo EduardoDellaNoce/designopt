@@ -6,6 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from itertools import product
 
@@ -13,15 +14,19 @@ import numpy as np
 
 from designopt.core.geometry import ConvexPolytope, convex_hull
 
-from ..models import Box, FloatArray
+from ..models import BoolArray, Box, FloatArray
 from .base import (
     RegionClassification,
     RegionDefinition,
+    TrimmingGeometryUnavailableError,
     _definition_boxes,
+    _merge_labeled_evidence,
     _points,
     _strict_logical,
     _validate_design_bounds,
+    _validate_initial_box,
 )
+from .trimming import PlanarTrimmingOptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +58,8 @@ class ConvexHullRegion:
     normalize_growth_direction : bool
         If true, scale vertex-to-center directions by the design-domain widths
         before normalizing hull-growth directions.
+    trimming_options : PlanarTrimmingOptions
+        Immutable validated removal-proposal settings owned by this region.
     """
 
     bounds: Box
@@ -64,6 +71,7 @@ class ConvexHullRegion:
     normalize_variables: bool = False
     normalize_growth_direction: bool = False
     sampling_bounds: Box | None = None
+    trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
     _classification_hull: ConvexPolytope | None = field(
         init=False,
         default=None,
@@ -74,6 +82,8 @@ class ConvexHullRegion:
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
+        if not isinstance(self.trimming_options, PlanarTrimmingOptions):
+            raise TypeError("trimming_options must be PlanarTrimmingOptions")
         if self.sampling_bounds is not None and (
             self.sampling_bounds.dimension != self.bounds.dimension
             or np.any(self.sampling_bounds.lower < self.bounds.lower)
@@ -135,6 +145,7 @@ class ConvexHullRegion:
         is_inside: object,
         *,
         sampling_box_slack: float = 0.0,
+        trimming_options: PlanarTrimmingOptions | None = None,
         normalize_variables: bool = False,
         normalize_growth_direction: bool = False,
     ) -> ConvexHullRegion:
@@ -156,6 +167,9 @@ class ConvexHullRegion:
         normalize_growth_direction : bool
             If true, scale vertex-to-center directions by the design-domain
             widths before normalizing hull-growth directions.
+
+        trimming_options : PlanarTrimmingOptions | None
+            Owned proposal settings; None selects the default immutable record.
 
         Returns
         -------
@@ -190,6 +204,9 @@ class ConvexHullRegion:
             sampling_box_slack,
             normalize_variables,
             normalize_growth_direction,
+            trimming_options=PlanarTrimmingOptions()
+            if trimming_options is None
+            else trimming_options,
         )
 
     @property
@@ -270,6 +287,7 @@ class ConvexHullRegion:
             points,
             labels,
             sampling_box_slack=self.sampling_box_slack,
+            trimming_options=self.trimming_options,
             normalize_variables=self.normalize_variables,
             normalize_growth_direction=self.normalize_growth_direction,
         )
@@ -303,7 +321,11 @@ class ConvexHullRegion:
         is_inside: object | None = None,
         trimming_information: object | None = None,
     ) -> ConvexHullRegion:
-        """Incrementally refit prior and newly supplied labeled evidence.
+        """Merge labeled evidence, letting new labels override repeated rows.
+
+        When new evidence contains both inside and outside labels, its fitted
+        geometry restricts prior inside evidence before refitting the merged
+        definition. Object options remain attached to the new region.
 
         Parameters
         ----------
@@ -322,15 +344,7 @@ class ConvexHullRegion:
         """
 
         del trimming_information
-        points = _points(samples, self.bounds.dimension)
-        labels = (
-            np.ones(points.shape[0], dtype=bool)
-            if is_inside is None
-            else np.asarray(is_inside, dtype=bool)
-        )
-        if self.definition is not None:
-            points = np.vstack((self.definition.samples, points))
-            labels = np.r_[self.definition.is_inside, labels]
+        points, labels = _merge_labeled_evidence(self, samples, is_inside)
         return self.generated(points, labels)
 
     def classify(self, samples: object) -> RegionClassification:
@@ -354,6 +368,107 @@ class ConvexHullRegion:
         is_inside, score = self._classification_hull.classify(points)
         bounds_inside, bounds_score = self.bounds.classify(points)
         return RegionClassification(is_inside & bounds_inside, np.maximum(score, bounds_score))
+
+    def initialize_from_box(self, initial_box: Box) -> ConvexHullRegion:
+        """Initialize a separate region from a bounded local proposal box.
+
+        Parameters
+        ----------
+        initial_box : Box
+            Initial local envelope contained within the outer design domain.
+
+        Returns
+        -------
+        ConvexHullRegion
+            Region initialized from the envelope, retaining all object options.
+        """
+        _validate_initial_box(self.bounds, initial_box)
+        return replace(
+            self,
+            vertices=None,
+            equations=None,
+            volume=None,
+            definition=None,
+            sampling_bounds=initial_box,
+        )
+
+    def propose_trimming(
+        self, samples: object, remove_index: int, is_keep: object
+    ) -> tuple[BoolArray, tuple[object, ...]]:
+        """Propose removals using this region's validated trimming options.
+
+        Parameters
+        ----------
+        samples : object
+            All sample rows currently inside this component, in local coordinates.
+        remove_index : int
+            Zero-based rejected-row index within samples.
+        is_keep : object
+            Binary mask identifying retained evidence in the supplied rows.
+
+        Returns
+        -------
+        tuple of numpy.ndarray and tuple
+            Removal-mask columns and corresponding geometry payloads.
+        """
+        from .trimming import planar_trimming_candidates
+
+        return planar_trimming_candidates(
+            samples,
+            remove_index,
+            is_keep,
+            reference_designs=self.trimming_options.reference_designs,
+            trimming_slack=self.trimming_options.trimming_slack,
+            consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
+            normalize_variables=self.trimming_options.normalize_variables,
+            tolerance=self.trimming_options.tolerance,
+        )
+
+    def apply_trimming(
+        self, samples: object, is_inside: object, information: Sequence[object]
+    ) -> ConvexHullRegion:
+        """Apply selected object-owned proposals to a separate region.
+
+        Parameters
+        ----------
+        samples : object
+            Local component rows used to refresh definition evidence.
+        is_inside : object
+            Membership labels after the selected removals.
+        information : sequence of object
+            Payloads previously returned by this region's proposal operation.
+
+        Returns
+        -------
+        ConvexHullRegion
+            Updated region retaining its validated object configuration.
+        """
+        points = _points(samples, self.bounds.dimension)
+        labels = np.asarray(is_inside, dtype=bool)
+        if labels.shape != (points.shape[0],):
+            raise ValueError("is_inside must have one entry per sample")
+        fit_scale = (
+            self.bounds.lengths if self.normalize_variables else np.ones(self.bounds.dimension)
+        )
+        selected = points[labels]
+        needs_fresh_fit = self.definition is None or (np.any(labels) and np.any(~labels))
+        if needs_fresh_fit and (
+            selected.shape[0] <= self.bounds.dimension
+            or np.linalg.matrix_rank((selected - selected[0]) / fit_scale) < self.bounds.dimension
+        ):
+            raise TrimmingGeometryUnavailableError(
+                "hull trimming needs full-dimensional inside evidence"
+            )
+        points, labels = _merge_labeled_evidence(self, points, labels)
+        selected = points[labels]
+        if (
+            selected.shape[0] <= self.bounds.dimension
+            or np.linalg.matrix_rank((selected - selected[0]) / fit_scale) < self.bounds.dimension
+        ):
+            raise TrimmingGeometryUnavailableError(
+                "hull trimming needs full-dimensional inside evidence"
+            )
+        return self.generated(points, labels)
 
     def expanded(self, growth_rate: float) -> ConvexHullRegion:
         """Move hull vertices outward, clip to bounds, and refit the hull.
@@ -418,6 +533,7 @@ class ConvexHullRegion:
             expanded,
             np.ones(expanded.shape[0], dtype=bool),
             sampling_box_slack=self.sampling_box_slack,
+            trimming_options=self.trimming_options,
             normalize_variables=self.normalize_variables,
             normalize_growth_direction=self.normalize_growth_direction,
         )

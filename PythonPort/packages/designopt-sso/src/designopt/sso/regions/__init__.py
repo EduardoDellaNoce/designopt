@@ -24,6 +24,7 @@ from .base import (
     RegionClassification,
     RegionDefinition,
     SamplingMethod,
+    TrimmableCandidateRegion,
 )
 from .bounding_box import BoundingBoxRegion
 from .convex_hull import ConvexHullRegion
@@ -45,6 +46,7 @@ from .sampling import (
     sample_individual_feasible,
     sample_set_hit_and_run,
 )
+from .trimming import CornerTrimmingOptions, PlanarTrimmingOptions
 
 __all__ = [
     "MEASURE_ESTIMATION_SEED",
@@ -55,13 +57,16 @@ __all__ = [
     "ConvexHullRegion",
     "CornerCut",
     "CornerRemovalRegion",
+    "CornerTrimmingOptions",
     "MeasureEstimate",
     "PlanarCut",
     "PlanarRegion",
+    "PlanarTrimmingOptions",
     "RegionClassification",
     "RegionDefinition",
     "SamplingMethod",
     "SamplingResult",
+    "TrimmableCandidateRegion",
     "all_corner_directions",
     "prune_corner_cuts",
     "prune_planar_cuts",

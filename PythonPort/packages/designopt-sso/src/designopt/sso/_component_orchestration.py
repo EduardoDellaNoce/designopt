@@ -19,7 +19,6 @@ from ._component_regions import (
     _combined_sampling_box,
     _component_measures,
     _initial_component_regions,
-    candidate_cut_method,
     sample_component_shapes,
 )
 from ._component_trimming import (
@@ -146,14 +145,10 @@ def _trim_with_options(
         order,
         regions,
         layout,
-        slack=options.trimming_slack,
         cut_cost=options.cut_cost or preserve_viable_cut_cost,
         component_choice=options.component_choice or balanced_component_choice,
-        trimming_method=options.trimming_method or candidate_cut_method,
         optimal_choice=options.optimal_choice,
         passes=options.trimming_passes,
-        prune_redundant=options.prune_redundant_cuts,
-        detailed_redundancy=options.detailed_planar_redundancy,
         **({"maximum_passes": options.maximum_trimming_passes} if options.trimmer is None else {}),
     )
     if not isinstance(result, ComponentTrimResult) or len(result.regions) != len(regions):
@@ -714,10 +709,6 @@ def optimize_components(
                         lean_order,
                         component_layout,
                         after_regions,
-                        trimming_method=config.trimming_method or candidate_cut_method,
-                        slack=config.trimming_slack,
-                        prune_redundant=config.prune_redundant_cuts,
-                        detailed_redundancy=config.detailed_planar_redundancy,
                     )
                     leanness_time = perf_counter() - start
                     start = perf_counter()
@@ -848,10 +839,6 @@ def optimize_components(
             lean_order,
             component_layout,
             regions,
-            trimming_method=config.trimming_method or candidate_cut_method,
-            slack=config.trimming_slack,
-            prune_redundant=config.prune_redundant_cuts,
-            detailed_redundancy=config.detailed_planar_redundancy,
         )
     final_values: list[float | None] = []
     for final_region in regions:

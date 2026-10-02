@@ -9,7 +9,7 @@ from __future__ import annotations
 import csv
 import tempfile
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -176,29 +176,35 @@ class TrimmingTests(unittest.TestCase):
     def test_component_trim_preserves_region_when_no_cut_is_proposed(self) -> None:
         """Multiple trimming passes leave a region unchanged without a proposal."""
 
-        def no_cuts(
-            region: object,
-            remove: np.ndarray,
-            keep: np.ndarray,
-            slack: float,
-        ) -> Sequence[object]:
-            """Return no proposals so only invariant classifications are counted."""
+        class NoProposalRegion(PlanarRegion):
+            """Keep geometry unchanged when the requested exclusion has no proposal."""
 
-            del region, remove, keep, slack
-            return ()
+            def propose_trimming(
+                self,
+                samples: object,
+                remove_index: int,
+                is_keep: object,
+            ) -> tuple[np.ndarray, tuple[object, ...]]:
+                """Return an empty candidate-removal matrix for the given rows."""
 
-        region = PlanarRegion(Box(np.zeros(1), np.ones(1)))
+                del remove_index, is_keep
+                return np.empty((len(np.asarray(samples)), 0), dtype=bool), ()
+
+        region = NoProposalRegion(Box(np.zeros(1), np.ones(1)))
         result = trim_components(
             np.array([[0.1], [0.4], [0.8]]),
             np.array([True, False, False]),
             np.array([[2, 1], [1, 2]]),
             (region,),
             ComponentLayout((np.array([0]),), 1),
-            trimming_method=no_cuts,  # type: ignore[arg-type]
             passes=TrimmingPasses.FULL,
         )
 
-        self.assertIs(result.regions[0], region)
+        np.testing.assert_array_equal(
+            result.regions[0].classify([[0.1], [0.4], [0.8]]).is_inside,
+            [True, True, True],
+        )
+        self.assertEqual(result.residual_exclusions, 2)
 
 
 class RegionTests(unittest.TestCase):

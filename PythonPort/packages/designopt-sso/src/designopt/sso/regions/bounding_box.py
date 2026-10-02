@@ -6,21 +6,26 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from designopt.core.geometry import grow_box
 
-from ..models import Box, FloatArray
+from ..models import BoolArray, Box, FloatArray
 from .base import (
     RegionClassification,
     RegionDefinition,
+    TrimmingGeometryUnavailableError,
     _bounding_box_shape_definition,
     _definition_boxes,
+    _merge_labeled_evidence,
     _points,
     _validate_design_bounds,
+    _validate_initial_box,
 )
+from .trimming import PlanarTrimmingOptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,16 +47,21 @@ class BoundingBoxRegion:
         Retained region evidence; ``None`` means not yet generated.
     sampling_box_slack : float
         Fraction used to relax the tight evidence box toward outer bounds.
+    trimming_options : PlanarTrimmingOptions
+        Immutable validated removal-proposal settings owned by this region.
     """
 
     bounds: Box
     box: Box | None = None
     definition: RegionDefinition | None = None
     sampling_box_slack: float = 0.0
+    trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
+        if not isinstance(self.trimming_options, PlanarTrimmingOptions):
+            raise TypeError("trimming_options must be PlanarTrimmingOptions")
         if not 0 <= self.sampling_box_slack <= 1:
             raise ValueError("sampling_box_slack must lie in [0, 1]")
         if self.box is not None and self.box.dimension != self.bounds.dimension:
@@ -126,6 +136,7 @@ class BoundingBoxRegion:
         is_inside: object,
         *,
         sampling_box_slack: float = 0.0,
+        trimming_options: PlanarTrimmingOptions | None = None,
     ) -> BoundingBoxRegion:
         """Fit the tight bounding box of labeled inside samples.
 
@@ -142,6 +153,9 @@ class BoundingBoxRegion:
             Boolean membership label for each sample row.
         sampling_box_slack : float
             Fraction used to relax the tight evidence box toward outer bounds.
+
+        trimming_options : PlanarTrimmingOptions | None
+            Owned proposal settings; None selects the default immutable record.
 
         Returns
         -------
@@ -165,6 +179,7 @@ class BoundingBoxRegion:
             box,
             RegionDefinition(points, labels, shape),
             sampling_box_slack,
+            PlanarTrimmingOptions() if trimming_options is None else trimming_options,
         )
 
     def generated(
@@ -199,6 +214,7 @@ class BoundingBoxRegion:
             points,
             labels,
             sampling_box_slack=self.sampling_box_slack,
+            trimming_options=self.trimming_options,
         )
 
     def generate_candidate_space(
@@ -230,7 +246,11 @@ class BoundingBoxRegion:
         is_inside: object | None = None,
         trimming_information: object | None = None,
     ) -> BoundingBoxRegion:
-        """Incrementally fit prior and newly supplied evidence.
+        """Merge labeled evidence, letting new labels override repeated rows.
+
+        When new evidence contains both inside and outside labels, its fitted
+        geometry restricts prior inside evidence before refitting the merged
+        definition. Object options remain attached to the new region.
 
         Parameters
         ----------
@@ -249,15 +269,7 @@ class BoundingBoxRegion:
         """
 
         del trimming_information
-        points = _points(samples, self.bounds.dimension)
-        labels = (
-            np.ones(points.shape[0], dtype=bool)
-            if is_inside is None
-            else np.asarray(is_inside, dtype=bool)
-        )
-        if self.definition is not None:
-            points = np.vstack((self.definition.samples, points))
-            labels = np.r_[self.definition.is_inside, labels]
+        points, labels = _merge_labeled_evidence(self, samples, is_inside)
         return self.generated(points, labels)
 
     def classify(self, samples: object) -> RegionClassification:
@@ -279,6 +291,83 @@ class BoundingBoxRegion:
         inside, score = self.box.classify(points)
         return RegionClassification(inside, score)
 
+    def initialize_from_box(self, initial_box: Box) -> BoundingBoxRegion:
+        """Initialize a separate region from a bounded local proposal box.
+
+        Parameters
+        ----------
+        initial_box : Box
+            Initial local envelope contained within the outer design domain.
+
+        Returns
+        -------
+        BoundingBoxRegion
+            Region initialized from the envelope, retaining all object options.
+        """
+        _validate_initial_box(self.bounds, initial_box)
+        return self.generated(initial_box.as_array())
+
+    def propose_trimming(
+        self, samples: object, remove_index: int, is_keep: object
+    ) -> tuple[BoolArray, tuple[object, ...]]:
+        """Propose removals using this region's validated trimming options.
+
+        Parameters
+        ----------
+        samples : object
+            All sample rows currently inside this component, in local coordinates.
+        remove_index : int
+            Zero-based rejected-row index within samples.
+        is_keep : object
+            Binary mask identifying retained evidence in the supplied rows.
+
+        Returns
+        -------
+        tuple of numpy.ndarray and tuple
+            Removal-mask columns and corresponding geometry payloads.
+        """
+        from .trimming import planar_trimming_candidates
+
+        return planar_trimming_candidates(
+            samples,
+            remove_index,
+            is_keep,
+            reference_designs=self.trimming_options.reference_designs,
+            trimming_slack=self.trimming_options.trimming_slack,
+            consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
+            normalize_variables=self.trimming_options.normalize_variables,
+            tolerance=self.trimming_options.tolerance,
+        )
+
+    def apply_trimming(
+        self, samples: object, is_inside: object, information: Sequence[object]
+    ) -> BoundingBoxRegion:
+        """Apply selected object-owned proposals to a separate region.
+
+        Parameters
+        ----------
+        samples : object
+            Local component rows used to refresh definition evidence.
+        is_inside : object
+            Membership labels after the selected removals.
+        information : sequence of object
+            Payloads previously returned by this region's proposal operation.
+
+        Returns
+        -------
+        BoundingBoxRegion
+            Updated region retaining its validated object configuration.
+        """
+        seed = (
+            self.generated(self.box.as_array())
+            if self.box is not None and self.definition is None
+            else self
+        )
+        points, labels = _merge_labeled_evidence(seed, samples, is_inside)
+        if not np.any(labels):
+            raise TrimmingGeometryUnavailableError("box trimming needs inside sample evidence")
+        return self.generated(points, labels)
+
     def expanded(self, growth_rate: float) -> BoundingBoxRegion:
         """Grow the fitted box by a fraction of full design-domain widths.
 
@@ -296,4 +385,11 @@ class BoundingBoxRegion:
             if not np.isfinite(growth_rate) or growth_rate < 0:
                 raise ValueError("growth_rate must be nonnegative and finite")
             return self
-        return replace(self, box=grow_box(self.box, self.bounds, growth_rate))
+        grown_box = grow_box(self.box, self.bounds, growth_rate)
+        if growth_rate == 0:
+            return self
+        if self.definition is None:
+            return self.generated(grown_box.as_array())
+        evidence = np.vstack((self.definition.samples, grown_box.as_array()))
+        labels = np.r_[grown_box.classify(self.definition.samples)[0], [True, True]]
+        return self.generated(evidence, labels)

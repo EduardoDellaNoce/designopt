@@ -40,7 +40,6 @@ from .box import (
 )
 from .component import (
     balanced_component_choice,
-    candidate_cut_method,
     choose_component_trim_result,
     optimize_components,
     postprocess_components,
@@ -61,7 +60,7 @@ from .models import (
     TrimmingOrderMode,
     TrimmingPasses,
 )
-from .regions import ComponentLayout, PlanarRegion, sample_individual_feasible
+from .regions import ComponentLayout, sample_individual_feasible
 
 
 @dataclass(frozen=True, slots=True)
@@ -515,11 +514,10 @@ _OPTION_NAME_ALIASES = {
     "trimming_operation_function": "trimmer",
     "measure_function": "measure",
     "candidate_space_sampling_function": "candidate_sampler",
-    "trimming_method_function": "trimming_method",
     "trimming_cost_function": "cut_cost",
     "trimming_component_choice_function": "component_choice",
     "trimming_optimal_choice_function": "optimal_choice",
-    "candidate_space_constructor": "candidate_constructor",
+    "candidate_space_factories": "candidate_factories",
     "shape_type": "shape_type",
     "shape_type_exploration": "shape_type_exploration",
     "shape_type_consolidation": "shape_type_consolidation",
@@ -532,26 +530,10 @@ _CONFIGURED_FUNCTION_OPTIONS = {
     "trimming_operation_options": "trimmer",
     "measure_options": "measure",
     "candidate_space_sampling_options": "candidate_sampler",
-    "trimming_method_options": "trimming_method",
     "trimming_cost_options": "cut_cost",
     "trimming_component_choice_options": "component_choice",
     "trimming_optimal_choice_options": "optimal_choice",
-    "candidate_space_options": "candidate_constructor",
 }
-
-
-def _planar_region_constructor(
-    bounds: Box,
-    initial_bounds: Box,
-    **options: object,
-) -> PlanarRegion:
-    """Construct the default planar region with bound table option payloads."""
-
-    return PlanarRegion(
-        bounds,
-        sampling_bounds=initial_bounds,
-        **cast(dict[str, Any], options),
-    )
 
 
 _DEFAULT_BOX_CALLBACKS: Mapping[str, object] = {
@@ -568,33 +550,27 @@ _DEFAULT_COMPONENT_CALLBACKS: Mapping[str, object] = {
     "trimming_orderer": trimming_order,
     "trimmer": trim_components,
     "candidate_sampler": sample_individual_feasible,
-    "trimming_method": candidate_cut_method,
     "cut_cost": preserve_viable_cut_cost,
     "component_choice": balanced_component_choice,
     "optimal_choice": choose_component_trim_result,
-    "candidate_constructor": _planar_region_constructor,
 }
 
 _NESTED_CALLBACK_DEFAULTS: Mapping[str, object] = {
     "sampler": sample_box,
     "measure": box_measure_volume,
-    "trimming_method": candidate_cut_method,
     "cut_cost": preserve_viable_cut_cost,
     "component_choice": balanced_component_choice,
     "optimal_choice": choose_component_trim_result,
     "candidate_sampler": sample_individual_feasible,
-    "candidate_constructor": _planar_region_constructor,
 }
 
 _NESTED_CALLBACK_OPTIONS = {
     "sampling_method_options": "sampler",
     "measure_options": "measure",
-    "trimming_method_options": "trimming_method",
     "trimming_cost_options": "cut_cost",
     "trimming_component_choice_options": "component_choice",
     "trimming_optimal_choice_options": "optimal_choice",
     "candidate_space_sampling_options": "candidate_sampler",
-    "candidate_space_options": "candidate_constructor",
 }
 
 _CALLBACK_OPTION_ALIASES = {
@@ -771,6 +747,9 @@ def sso_stochastic_options(
     Python field names and public CamelCase names are both accepted.
     Callback ``...Options`` payloads are bound into closures, keeping the
     resulting algorithm API idiomatic and avoiding ignored option cells.
+    ``CandidateSpaceFactories`` accepts a domain-to-region factory or a tuple
+    of component factories. Bind geometric configuration on those factories;
+    each returned candidate owns its initialization and trimming methods.
 
     Parameters
     ----------

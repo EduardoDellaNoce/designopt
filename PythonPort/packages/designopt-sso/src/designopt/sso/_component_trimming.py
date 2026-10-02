@@ -8,27 +8,19 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, cast
 
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
 
-from ._component_regions import (
-    _append_cut,
-    _append_cuts,
-    _numeric_region_measure,
-    candidate_cut_method,
-)
+from ._component_regions import _numeric_region_measure, _require_trimming_capabilities
 from .models import BoolArray, FloatArray, TrimmingPasses
 from .regions import (
     CandidateRegion,
     ComponentLayout,
-    CornerCut,
-    PlanarCut,
-    RegionDefinition,
 )
-from .regions.base import _trim_inputs
+from .regions.base import TrimmableCandidateRegion, TrimmingGeometryUnavailableError, _trim_inputs
 from .regions.geometry import geometry_key
 
 type SelectionCriterion = str | Callable[..., object]
@@ -48,7 +40,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
         Candidate regions in component order.
     component_measure : FloatArray
         Region measure for each component, in layout order.
-    cuts : tuple[PlanarCut | CornerCut | None, ...]
+    cuts : tuple[object | None, ...]
         Selected or accumulated planar/corner cuts in component order.
     diagnostics : tuple[CutDiagnostics, ...]
         Per-cut or per-search diagnostics retained in execution order.
@@ -62,7 +54,7 @@ class ComponentTrimResult(ImmutableArrayRecord):
 
     regions: tuple[CandidateRegion, ...]
     component_measure: FloatArray
-    cuts: tuple[PlanarCut | CornerCut | None, ...]
+    cuts: tuple[object | None, ...]
     diagnostics: tuple[CutDiagnostics, ...] = ()
     passes_completed: int | None = None
     search_complete: bool | None = None
@@ -80,7 +72,7 @@ class CutDiagnostics:
     ----------
     component_index : int
         Zero-based index of the component region to which ``cut`` applies.
-    cut : PlanarCut | CornerCut
+    cut : object
         Planar or corner cut being evaluated.
     viable_inside : int
         Number of viable samples retained by the full proposed product.
@@ -100,7 +92,7 @@ class CutDiagnostics:
     """
 
     component_index: int
-    cut: PlanarCut | CornerCut
+    cut: object
     viable_inside: int
     excluded_inside: int
     excluded_removed: int
@@ -125,20 +117,6 @@ class ComponentChoiceStrategy(Protocol):
 
     def __call__(self, diagnostic: CutDiagnostics) -> tuple[float, ...]:
         """Return a larger-is-better ranking for a component-level cut proposal."""
-        ...
-
-
-class TrimmingMethodStrategy(Protocol):
-    """Generate candidate cuts for one rejected component point."""
-
-    def __call__(
-        self,
-        region: CandidateRegion,
-        remove: FloatArray,
-        keep: FloatArray,
-        slack: float,
-    ) -> Sequence[PlanarCut | CornerCut]:
-        """Generate type-compatible cuts that remove one rejected component point."""
         ...
 
 
@@ -763,6 +741,76 @@ def component_trimming_optimal_choice(
     return _candidate_selection(len(candidates), ineligible, selection_criteria, cost)
 
 
+def _region_removal_proposals(
+    region: CandidateRegion,
+    points: FloatArray,
+    inside_component: BoolArray,
+    keep: BoolArray,
+    remove_index: int,
+) -> tuple[BoolArray, tuple[object, ...]]:
+    """Propose with all currently inside rows and expand local masks to full rows."""
+    local_rows = np.flatnonzero(inside_component)
+    local_keep = keep[local_rows]
+    if not np.any(local_keep):
+        return np.empty((points.shape[0], 0), dtype=bool), ()
+    position = np.flatnonzero(local_rows == remove_index)
+    if position.size == 0:
+        return np.empty((points.shape[0], 0), dtype=bool), ()
+    candidate = cast(TrimmableCandidateRegion, region)
+    masks, information = candidate.propose_trimming(
+        points[local_rows], int(position[0]), local_keep
+    )
+    removal = np.asarray(masks)
+    payloads = tuple(information)
+    if removal.dtype.kind != "b" or removal.shape != (local_rows.size, len(payloads)):
+        raise ValueError(
+            "propose_trimming must return a Boolean removal mask with one column per payload"
+        )
+    active = np.flatnonzero(removal[int(position[0])])
+    expanded = np.zeros((points.shape[0], active.size), dtype=bool)
+    expanded[local_rows] = removal[:, active]
+    return expanded, tuple(payloads[index] for index in active)
+
+
+def _apply_region_trimming(
+    region: CandidateRegion,
+    points: FloatArray,
+    labels: BoolArray,
+    information: Sequence[object],
+) -> CandidateRegion | None:
+    """Apply an owned proposal, returning unavailable for unrepresentable geometry."""
+    try:
+        return cast(TrimmableCandidateRegion, region).apply_trimming(points, labels, information)
+    except TrimmingGeometryUnavailableError:
+        return None
+
+
+def _refresh_region_evidence(
+    regions: Sequence[CandidateRegion],
+    local_points: Sequence[FloatArray],
+    initial_inside: BoolArray,
+) -> tuple[CandidateRegion, ...]:
+    """Ingest evidence before ranking while preserving initial observed memberships.
+
+    An empty-payload update is accepted only when its geometry is representable,
+    its outer domain is unchanged, and it preserves every supplied row's initial
+    membership. Subsequent proposals and rankings use these refreshed objects.
+    """
+    refreshed_regions = list(regions)
+    for component, (region, local) in enumerate(zip(regions, local_points, strict=True)):
+        if not local.shape[0]:
+            continue
+        expected = initial_inside[:, component]
+        refreshed = _apply_region_trimming(region, local, expected, ())
+        if refreshed is None:
+            continue
+        if not np.array_equal(refreshed.bounds.as_array(), region.bounds.as_array()):
+            raise ValueError("apply_trimming must preserve candidate-region bounds")
+        if np.array_equal(refreshed.classify(local).is_inside, expected):
+            refreshed_regions[component] = refreshed
+    return tuple(refreshed_regions)
+
+
 def _component_trim_pass(
     points: FloatArray,
     viable: BoolArray,
@@ -772,12 +820,8 @@ def _component_trim_pass(
     anchor: int | None,
     initial_component_inside: BoolArray,
     *,
-    slack: float,
     cut_cost: CutCostStrategy,
     component_choice: ComponentChoiceStrategy,
-    trimming_method: TrimmingMethodStrategy,
-    prune_redundant: bool,
-    detailed_redundancy: bool,
 ) -> tuple[ComponentTrimResult, tuple[int, int, float], BoolArray]:
     """Run one greedy order/anchor pass and return its ranking and mask."""
     current = list(regions)
@@ -785,35 +829,38 @@ def _component_trim_pass(
     exclude[column] = True
     inside_component = initial_component_inside.copy()
     combined_inside = np.all(inside_component, axis=1)
-    selected_cuts: list[PlanarCut | CornerCut | None] = [None] * len(regions)
+    selected_cuts: list[object | None] = [None] * len(regions)
     selected_diagnostics: list[CutDiagnostics] = []
     for remove_index in column:
         if not combined_inside[remove_index]:
             continue
         component_proposals: list[
-            tuple[CandidateRegion, int, PlanarCut | CornerCut, CutDiagnostics, BoolArray]
+            tuple[CandidateRegion, int, object, CutDiagnostics, BoolArray]
         ] = []
         for component, (region, indices) in enumerate(zip(current, layout.indices, strict=True)):
             local = points[:, indices]
-            keep = local[combined_inside & viable]
-            cuts = trimming_method(region, local[remove_index], keep, slack)
-            definition = RegionDefinition(local, viable)
+            removal_masks, payloads = _region_removal_proposals(
+                region,
+                local,
+                inside_component[:, component],
+                combined_inside & viable,
+                int(remove_index),
+            )
             proposal_best: tuple[float, ...] | None = None
             proposal_region: CandidateRegion | None = None
-            proposal_cut: PlanarCut | CornerCut | None = None
+            proposal_cut: object | None = None
             proposal_diagnostic: CutDiagnostics | None = None
             proposal_inside: BoolArray | None = None
-            for cut in cuts:
-                proposal = _append_cut(
-                    region,
-                    cut,
-                    definition,
-                    prune_redundant=prune_redundant,
-                    detailed_redundancy=detailed_redundancy,
-                )
+            for candidate_index, cut in enumerate(payloads):
+                labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
+                proposal = _apply_region_trimming(region, local, labels, (cut,))
                 if proposal is None:
                     continue
-                component_inside = proposal.classify(local).is_inside
+                component_inside = (
+                    inside_component[:, component] & proposal.classify(local).is_inside
+                )
+                if component_inside[remove_index]:
+                    continue
                 if anchor is not None and not component_inside[anchor]:
                     continue
                 inside = combined_inside & component_inside
@@ -862,7 +909,6 @@ def _component_trim_pass(
                     proposal_inside = component_inside
             if (
                 proposal_region is not None
-                and proposal_cut is not None
                 and proposal_diagnostic is not None
                 and proposal_inside is not None
             ):
@@ -928,14 +974,10 @@ def trim_components(
     regions: Sequence[CandidateRegion],
     layout: ComponentLayout,
     *,
-    slack: float = 0.5,
     cut_cost: CutCostStrategy = preserve_viable_cut_cost,
     component_choice: ComponentChoiceStrategy = balanced_component_choice,
-    trimming_method: TrimmingMethodStrategy = candidate_cut_method,
     optimal_choice: OptimalComponentChoiceStrategy | None = None,
     passes: TrimmingPasses = TrimmingPasses.REDUCED,
-    prune_redundant: bool = True,
-    detailed_redundancy: bool = True,
     maximum_passes: int | None = None,
 ) -> ComponentTrimResult:
     """Greedily trim a Cartesian product of component regions.
@@ -952,17 +994,11 @@ def trim_components(
         Current regions ordered like ``layout.indices``.
     layout : ComponentLayout
         Disjoint full-design variable mapping.
-    slack : float, default=0.5
-        Cut displacement between rejected and retained evidence.
-    cut_cost, component_choice, trimming_method, optimal_choice : callable
-        Injectable policies for cut generation and lexicographic selection.
+    cut_cost, component_choice, optimal_choice : callable
+        Injectable lexicographic selection policies. Each region proposes and
+        applies its own trimming geometry using its stored configuration.
     passes : TrimmingPasses, default=TrimmingPasses.REDUCED
         Single, reduced-anchor, or full-anchor pass policy.
-    prune_redundant : bool, default=True
-        Whether region updates remove cuts made redundant by other cuts.
-    detailed_redundancy : bool, default=True
-        Whether cadence-triggered pruning may run the detailed redundancy
-        check for planar cuts.
     maximum_passes : int, optional
         Positive cap on evaluated order/anchor passes. A partial search keeps
         its best candidate and reports ``search_complete=False``.
@@ -986,18 +1022,15 @@ def trim_components(
         passes = TrimmingPasses(passes.casefold().replace("-", "_"))
     if len(regions) != len(layout.indices):
         raise ValueError("regions and layout must have equal component counts")
+    for region in regions:
+        _require_trimming_capabilities(region)
     best_regions = tuple(regions)
     best_score = (-1, -1, -np.inf)
-    best_cuts: tuple[PlanarCut | CornerCut | None, ...] = tuple(None for _ in regions)
+    best_cuts: tuple[object | None, ...] = tuple(None for _ in regions)
     best_diagnostics: tuple[CutDiagnostics, ...] = ()
     best_result: ComponentTrimResult | None = None
     pass_count = 0
     search_complete = True
-    if removal.size == 0:
-        measures = np.asarray(
-            [_numeric_region_measure(region) for region in best_regions], dtype=float
-        )
-        return ComponentTrimResult(best_regions, measures, best_cuts, best_diagnostics, 0, True, 0)
     local_points = [points[:, indices] for indices in layout.indices]
     initial_component_inside = (
         np.column_stack(
@@ -1009,6 +1042,13 @@ def trim_components(
         if regions
         else np.empty((points.shape[0], 0), dtype=np.bool_)
     )
+    regions = _refresh_region_evidence(regions, local_points, initial_component_inside)
+    best_regions = tuple(regions)
+    if removal.size == 0:
+        measures = np.asarray(
+            [_numeric_region_measure(region) for region in best_regions], dtype=float
+        )
+        return ComponentTrimResult(best_regions, measures, best_cuts, best_diagnostics, 0, True, 0)
     initial_inside = np.all(initial_component_inside, axis=1)
     anchors = np.flatnonzero(viable & initial_inside)
     processed_anchors = np.zeros(anchors.size, dtype=bool)
@@ -1029,12 +1069,8 @@ def trim_components(
                 layout,
                 anchor,
                 initial_component_inside,
-                slack=slack,
                 cut_cost=cut_cost,
                 component_choice=component_choice,
-                trimming_method=trimming_method,
-                prune_redundant=prune_redundant,
-                detailed_redundancy=detailed_redundancy,
             )
             if ranking > anchor_best_score:
                 anchor_best_score = ranking
@@ -1132,11 +1168,6 @@ def component_trimming_leanness(
     order: object,
     component_indices: ComponentLayout | Sequence[object],
     regions: Sequence[CandidateRegion],
-    *,
-    trimming_method: TrimmingMethodStrategy = candidate_cut_method,
-    slack: float = 0.5,
-    prune_redundant: bool = True,
-    detailed_redundancy: bool = True,
 ) -> tuple[CandidateRegion, ...]:
     """Remove unsupported component geometry while preserving kept samples.
 
@@ -1164,15 +1195,6 @@ def component_trimming_leanness(
         Zero-based selector into the corresponding array or component sequence.
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
-    trimming_method : TrimmingMethodStrategy
-        Strategy identifier selecting the trimming method behavior.
-    slack : float
-        Interpolation fraction between rejected and retained boundary evidence.
-    prune_redundant : bool
-        Whether region updates remove cuts made redundant by other cuts.
-    detailed_redundancy : bool
-        Whether cadence-triggered pruning may run the detailed redundancy check
-        for planar cuts.
 
     Returns
     -------
@@ -1191,10 +1213,6 @@ def component_trimming_leanness(
         order,
         component_indices,
         regions,
-        trimming_method=trimming_method,
-        slack=slack,
-        prune_redundant=prune_redundant,
-        detailed_redundancy=detailed_redundancy,
         collect_diagnostics=False,
     )[0]
 
@@ -1206,10 +1224,6 @@ def _component_leanness_pass(
     component_indices: ComponentLayout | Sequence[object],
     regions: Sequence[CandidateRegion],
     *,
-    trimming_method: TrimmingMethodStrategy = candidate_cut_method,
-    slack: float = 0.5,
-    prune_redundant: bool = True,
-    detailed_redundancy: bool = True,
     collect_diagnostics: bool = True,
 ) -> tuple[tuple[CandidateRegion, ...], tuple[CutDiagnostics, ...]]:
     """Run leanness trimming and report the regions plus per-cut diagnostics.
@@ -1238,17 +1252,18 @@ def _component_leanness_pass(
     current = list(regions)
     if len(current) != len(layout.indices):
         raise ValueError("regions and layout must have equal component counts")
-    if removal.size == 0:
-        return tuple(current), ()
-    diagnostics: list[CutDiagnostics] = []
+    for region in current:
+        _require_trimming_capabilities(region)
     locals_ = [points[:, indices] for indices in layout.indices]
     inside_component = np.column_stack(
         [region.classify(local).is_inside for region, local in zip(current, locals_, strict=True)]
     )
+    current = list(_refresh_region_evidence(current, locals_, inside_component))
+    if removal.size == 0:
+        return tuple(current), ()
+    diagnostics: list[CutDiagnostics] = []
     inside_all = np.all(inside_component, axis=1)
     inside_all_keep = inside_all & keep
-    definitions = [RegionDefinition(local, keep) for local in locals_]
-    keep_points = [local[inside_all_keep] for local in locals_]
     for remove_index in removal:
         if not inside_all[remove_index]:
             continue
@@ -1256,41 +1271,48 @@ def _component_leanness_pass(
             if not inside_component[remove_index, component]:
                 continue
             region = current[component]
-            cuts = trimming_method(region, local[remove_index], keep_points[component], slack)
-            proposals: list[tuple[PlanarCut | CornerCut, CandidateRegion, BoolArray]] = []
-            for cut in cuts:
-                proposal = _append_cut(
-                    region,
-                    cut,
-                    definitions[component],
-                    prune_redundant=prune_redundant,
-                    detailed_redundancy=detailed_redundancy,
-                )
+            removal_masks, payloads = _region_removal_proposals(
+                region, local, inside_component[:, component], inside_all_keep, int(remove_index)
+            )
+            proposals: list[tuple[object, CandidateRegion, BoolArray]] = []
+            for candidate_index, cut in enumerate(payloads):
+                labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
+                proposal = _apply_region_trimming(region, local, labels, (cut,))
                 if proposal is None:
                     continue
-                removed = inside_component[:, component] & ~proposal.classify(local).is_inside
+                actual_inside = proposal.classify(local).is_inside
+                if actual_inside[remove_index]:
+                    continue
+                removed = inside_component[:, component] & ~actual_inside
                 proposals.append((cut, proposal, removed))
             if not proposals:
                 continue
             candidate_matrix = np.column_stack([removed for _, _, removed in proposals])
             perform_removal, trim_removal = _select_leanness_removal(
-                candidate_matrix,
-                inside_all_keep,
+                candidate_matrix, inside_all_keep
             )
             if not np.any(trim_removal):
                 continue
             performed = [
                 proposal for proposal, flag in zip(proposals, perform_removal, strict=True) if flag
             ]
-            updated = _append_cuts(
-                region,
-                [cut for cut, _, _ in performed],
-                definitions[component],
-                prune_redundant=prune_redundant,
-                detailed_redundancy=detailed_redundancy,
+            labels = inside_component[:, component] & ~trim_removal
+            updated = _apply_region_trimming(
+                region, local, labels, tuple(cut for cut, _, _ in performed)
             )
-            if updated is None:
-                continue
+            combined_membership = None if updated is None else updated.classify(local).is_inside
+            if (
+                updated is None
+                or combined_membership is None
+                or np.any(inside_all_keep & ~combined_membership)
+                or combined_membership[remove_index]
+            ):
+                # Individually safe opaque payloads need not be safe when combined.
+                # A deterministic safe trial still makes progress without losing kept evidence.
+                performed = performed[:1]
+                updated = performed[0][1]
+            assert updated is not None
+            actual_inside = updated.classify(local).is_inside
             component_inside = inside_component[:, component]
             if collect_diagnostics:
                 diagnostics.extend(
@@ -1306,14 +1328,14 @@ def _component_leanness_pass(
                     for performed_cut, performed_region, performed_removed in performed
                 )
             current[component] = updated
-            inside_component[trim_removal, component] = False
-            inside_all[trim_removal] = False
+            inside_component[:, component] &= actual_inside
+            inside_all = np.all(inside_component, axis=1)
     return tuple(current), tuple(diagnostics)
 
 
 def _leanness_diagnostics(
     component: int,
-    cut: PlanarCut | CornerCut,
+    cut: object,
     proposal: CandidateRegion,
     inside: BoolArray,
     keep: BoolArray,

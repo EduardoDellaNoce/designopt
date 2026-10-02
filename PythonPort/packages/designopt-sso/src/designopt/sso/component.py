@@ -9,14 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from ._component_orchestration import optimize_components, postprocess_components
-from ._component_regions import (
-    candidate_cut_method,
-    corner_cut_candidates,
-    corner_removal_candidates,
-    planar_cut_candidates,
-    planar_trimming_candidates,
-    sample_component_shapes,
-)
+from ._component_regions import sample_component_shapes
 from ._component_trimming import (
     ComponentChoiceStrategy,
     ComponentTrimResult,
@@ -24,7 +17,6 @@ from ._component_trimming import (
     CutDiagnostics,
     OptimalComponentChoiceStrategy,
     SelectionCriterion,
-    TrimmingMethodStrategy,
     balanced_component_choice,
     choose_component_trim_result,
     component_trimming_component_choice,
@@ -34,6 +26,12 @@ from ._component_trimming import (
     preserve_viable_cut_cost,
     trim_components,
 )
+from .regions.trimming import (
+    corner_cut_candidates,
+    corner_removal_candidates,
+    planar_cut_candidates,
+    planar_trimming_candidates,
+)
 
 __all__ = [
     "ComponentChoiceStrategy",
@@ -42,9 +40,7 @@ __all__ = [
     "CutDiagnostics",
     "OptimalComponentChoiceStrategy",
     "SelectionCriterion",
-    "TrimmingMethodStrategy",
     "balanced_component_choice",
-    "candidate_cut_method",
     "choose_component_trim_result",
     "component_trimming_component_choice",
     "component_trimming_cost",
@@ -67,19 +63,13 @@ for _public_object in (
     CutCostStrategy,
     CutDiagnostics,
     OptimalComponentChoiceStrategy,
-    TrimmingMethodStrategy,
     balanced_component_choice,
-    candidate_cut_method,
     choose_component_trim_result,
     component_trimming_component_choice,
     component_trimming_cost,
     component_trimming_leanness,
     component_trimming_optimal_choice,
-    corner_cut_candidates,
-    corner_removal_candidates,
     optimize_components,
-    planar_cut_candidates,
-    planar_trimming_candidates,
     postprocess_components,
     preserve_viable_cut_cost,
     sample_component_shapes,

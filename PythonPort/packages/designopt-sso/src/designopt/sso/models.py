@@ -36,14 +36,12 @@ if TYPE_CHECKING:
         CutCostStrategy,
         CutDiagnostics,
         OptimalComponentChoiceStrategy,
-        TrimmingMethodStrategy,
     )
     from .regions import (
-        BoundingBoxRegion,
         CandidateRegion,
         ComponentLayout,
-        ConvexHullRegion,
         SamplingResult,
+        TrimmableCandidateRegion,
     )
 
 type Schedule = int | tuple[int, ...]
@@ -168,11 +166,11 @@ class ComponentShapeStrategy(Protocol):
         ...
 
 
-class CandidateRegionConstructor(Protocol):
-    """Construct one component region from global and initial local bounds."""
+class CandidateRegionFactory(Protocol):
+    """Construct one configured component region from its local design domain."""
 
-    def __call__(self, bounds: Box, initial_bounds: Box) -> CandidateRegion:
-        """Construct a component region within its global and initial local bounds."""
+    def __call__(self, bounds: Box) -> TrimmableCandidateRegion:
+        """Construct a configured region before its initial box is applied."""
         ...
 
 
@@ -1066,8 +1064,6 @@ class ComponentSsoOptions(CommonSsoOptions):
         Whether component candidate regions are retained before trimming.
     save_candidate_regions_after_trim : bool
         Whether component candidate regions are retained after trimming.
-    trimming_slack : float
-        Fractional cut interpolation between rejected and retained evidence.
     trimming_passes : TrimmingPasses
         Single, reduced-anchor, or full-anchor search policy.
     candidate_sampler : ComponentSamplingStrategy | None
@@ -1076,14 +1072,12 @@ class ComponentSsoOptions(CommonSsoOptions):
         Optional sampler for padding designs inside component proposal boxes.
     shape_sampler : ComponentShapeStrategy | None
         Optional strategy for generating component boundary-shape samples.
-    candidate_constructor : callable or supported region class, optional
-        Factory receiving ``(outer_bounds, initial_bounds)``; the bounding-box
-        and convex-hull classes are supported directly. ``None`` selects planar.
+    candidate_factories : callable or tuple of callable, optional
+        One shared factory or one per component. A factory receives local outer
+        bounds and returns a configured region whose initialize_from_box method
+        applies the numeric seed. None uses PlanarRegion with default settings.
     trimmer : ComponentTrimmingStrategy | None
         Callable used by ``ComponentSsoOptions`` for trimmer operations.
-    trimming_method : TrimmingMethodStrategy | None
-        Cut generator receiving ``(region, remove, keep, slack)`` and returning
-        type-compatible planar/corner cuts, with larger-is-better costs separate.
     optimal_choice : OptimalComponentChoiceStrategy | None
         Optional strategy for choosing among eligible trimming candidates.
     cut_cost : CutCostStrategy | None
@@ -1091,12 +1085,6 @@ class ComponentSsoOptions(CommonSsoOptions):
     component_choice : ComponentChoiceStrategy | None
         Optional callable that ranks the best cut proposed for each component;
         ``None`` selects balanced component choice.
-    prune_redundant_cuts : bool
-        If true, discard a proposed planar or corner cut when it does not
-        further restrict its component region.
-    detailed_planar_redundancy : bool
-        If true, use the detailed planar-region redundancy test when pruning
-        proposed cuts; false uses the inexpensive classification check only.
     """
 
     minimum_padding: Schedule | None = None
@@ -1116,21 +1104,15 @@ class ComponentSsoOptions(CommonSsoOptions):
     save_sampling_box_after_trim: bool = False
     save_candidate_regions_before_trim: bool = False
     save_candidate_regions_after_trim: bool = False
-    trimming_slack: float = 0.5
     trimming_passes: TrimmingPasses = TrimmingPasses.REDUCED
     candidate_sampler: ComponentSamplingStrategy | None = None
     padding_sampler: Callable[[Box, int, np.random.Generator], FloatArray] | None = None
     shape_sampler: ComponentShapeStrategy | None = None
-    candidate_constructor: (
-        CandidateRegionConstructor | type[BoundingBoxRegion] | type[ConvexHullRegion] | None
-    ) = None
+    candidate_factories: CandidateRegionFactory | tuple[CandidateRegionFactory, ...] | None = None
     trimmer: ComponentTrimmingStrategy | None = None
-    trimming_method: TrimmingMethodStrategy | None = None
     optimal_choice: OptimalComponentChoiceStrategy | None = None
     cut_cost: CutCostStrategy | None = None
     component_choice: ComponentChoiceStrategy | None = None
-    prune_redundant_cuts: bool = True
-    detailed_planar_redundancy: bool = True
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -1154,8 +1136,6 @@ class ComponentSsoOptions(CommonSsoOptions):
             or self.maximum_shape_samples < 0
         ):
             raise ValueError("maximum_shape_samples must be nonnegative or None")
-        if not 0 <= self.trimming_slack <= 1:
-            raise ValueError("trimming_slack must lie in [0, 1]")
         for name in (
             "use_padding",
             "use_shape_samples_exploration",
@@ -1168,11 +1148,16 @@ class ComponentSsoOptions(CommonSsoOptions):
             "save_sampling_box_after_trim",
             "save_candidate_regions_before_trim",
             "save_candidate_regions_after_trim",
-            "prune_redundant_cuts",
-            "detailed_planar_redundancy",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
+        factories = self.candidate_factories
+        if factories is not None and not callable(factories):
+            if not isinstance(factories, (tuple, list)) or not all(
+                callable(item) for item in factories
+            ):
+                raise TypeError("candidate_factories must be a factory or sequence of factories")
+            object.__setattr__(self, "candidate_factories", tuple(factories))
         shape_override = (
             None if self.shape_type is None else _coerce_enum(self.shape_type, ShapeType)
         )

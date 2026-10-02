@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -307,10 +308,11 @@ class BatchCompatibilityTests(unittest.TestCase):
                 "TrimmingCostOptions": {
                     "SelectionCriteria": ["NumberExclude", "NumberInsideViable"]
                 },
-                "CandidateSpaceOptions": {
-                    "MeasureSamples": 32,
-                    "NormalizeGrowthDirection": False,
-                },
+                "CandidateSpaceFactories": partial(
+                    PlanarRegion,
+                    measure_samples=32,
+                    normalize_growth_direction=False,
+                ),
             },
         )
         assert isinstance(component_options, ComponentSsoOptions)
@@ -330,13 +332,73 @@ class BatchCompatibilityTests(unittest.TestCase):
             )
         )
         self.assertEqual(ranking, (3.0, 2.0))
-        assert component_options.candidate_constructor is not None
-        region = component_options.candidate_constructor(
-            Box(np.zeros(1), np.ones(1)),
-            Box(np.array([0.25]), np.array([0.75])),
+        assert callable(component_options.candidate_factories)
+        region = component_options.candidate_factories(
+            Box(np.zeros(1), np.ones(1))
+        ).initialize_from_box(Box(np.array([0.25]), np.array([0.75])))
+        np.testing.assert_array_equal(
+            region.classify([[0.1], [0.5], [0.9]]).is_inside, [False, True, False]
         )
-        self.assertEqual(region.measure_samples, 32)
-        self.assertFalse(region.normalize_growth_direction)
+
+    def test_component_factory_sequence_initializes_each_local_region(self) -> None:
+        """Named factories produce independently configured component geometry."""
+
+        class LowerSeedRegion(PlanarRegion):
+            """Choose a controlled lower-half seed during object initialization."""
+
+            def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
+                """Initialize the retained domain with the fixed local seed."""
+
+                del initial_box
+                return super().initialize_from_box(Box([0.1], [0.3]))
+
+        class UpperSeedRegion(PlanarRegion):
+            """Choose a controlled upper-half seed during object initialization."""
+
+            def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
+                """Initialize the retained domain with the fixed local seed."""
+
+                del initial_box
+                return super().initialize_from_box(Box([0.7], [0.9]))
+
+        options = sso_stochastic_options(
+            "component",
+            {
+                "CandidateSpaceFactories": (LowerSeedRegion, UpperSeedRegion),
+                "MaxIterExploration": 0,
+                "MaxIterConsolidation": 0,
+            },
+        )
+        assert isinstance(options, ComponentSsoOptions)
+        result = optimize_components(
+            lambda samples: DesignEvaluation(
+                -np.ones((len(samples), 1)), np.empty((len(samples), 0))
+            ),
+            [0.2, 0.8],
+            Box([0, 0], [1, 1]),
+            ComponentLayout(([0], [1]), 2),
+            options=options,
+        )
+        query = [[0.25], [0.5], [0.75]]
+        np.testing.assert_array_equal(
+            result.candidate_regions[0].classify(query).is_inside, [True, False, False]
+        )
+        np.testing.assert_array_equal(
+            result.candidate_regions[1].classify(query).is_inside, [False, False, True]
+        )
+
+    def test_component_facade_rejects_removed_global_geometry_options(self) -> None:
+        """Geometric configuration must be provided by candidate objects."""
+
+        for option in (
+            "CandidateSpaceConstructor",
+            "CandidateSpaceOptions",
+            "TrimmingMethodFunction",
+            "TrimmingMethodOptions",
+            "TrimmingSlack",
+        ):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, option):
+                sso_stochastic_options("component", {option: 0.5})
 
     def test_batch_metric_plots_cover_comparisons_and_sensitivities(self) -> None:
         """Both batch plotters expose every comparison plot family."""

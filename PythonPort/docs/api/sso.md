@@ -36,7 +36,6 @@ product family; not re-exported from the `designopt.sso` package root.
         - ComponentChoiceStrategy
         - CutCostStrategy
         - OptimalComponentChoiceStrategy
-        - TrimmingMethodStrategy
         - choose_component_trim_result
         - corner_cut_candidates
 
@@ -47,7 +46,7 @@ product family; not re-exported from the `designopt.sso` package root.
       members:
         - BoxIterationRecord
         - BoxTrimmingStrategy
-        - CandidateRegionConstructor
+        - CandidateRegionFactory
         - ComponentIterationRecord
         - ComponentSamplingStrategy
         - ComponentShapeStrategy

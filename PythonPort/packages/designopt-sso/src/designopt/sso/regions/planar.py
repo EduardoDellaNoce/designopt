@@ -33,7 +33,9 @@ from .base import (
     _shape_definition,
     _strict_logical,
     _validate_design_bounds,
+    _validate_initial_box,
 )
+from .trimming import PlanarTrimmingOptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +69,7 @@ class PlanarCut(ImmutableArrayRecord):
             raise ValueError("planar cut arrays must be equal one-dimensional vectors")
         if not np.any(normal != 0.0):
             raise ValueError("inward_normal must be nonzero")
-        safe = np.where(np.abs(normalization) > np.finfo(float).eps, normalization, 1.0)
+        safe = np.where(normalization != 0, normalization, 1.0)
         object.__setattr__(self, "anchor", anchor)
         object.__setattr__(self, "inward_normal", normal)
         object.__setattr__(self, "normalization", safe)
@@ -281,6 +283,8 @@ class PlanarRegion:
         Nonnegative count controlling redundancy batch size.
     redundancy_check_count : int
         Nonnegative count controlling redundancy check count.
+    trimming_options : PlanarTrimmingOptions
+        Immutable validated removal-proposal settings owned by this region.
     """
 
     bounds: Box
@@ -303,6 +307,7 @@ class PlanarRegion:
     compute_variant_score: bool = False
     redundancy_batch_size: int = 64
     redundancy_check_count: int = 0
+    trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     _estimate_cache: dict[tuple[int, int], MeasureEstimate] = field(
@@ -313,6 +318,8 @@ class PlanarRegion:
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
+        if not isinstance(self.trimming_options, PlanarTrimmingOptions):
+            raise TypeError("trimming_options must be PlanarTrimmingOptions")
         if self.tolerance is not None and (not np.isfinite(self.tolerance) or self.tolerance < 0):
             raise ValueError("tolerance must be finite and nonnegative or None")
         if self.measure_samples is not None:
@@ -595,8 +602,8 @@ class PlanarRegion:
         samples : object
             Sample-major values; the leading dimension indexes samples.
         is_inside : object | None
-            Compatibility argument ignored by planar updates; all supplied
-            sample rows become inside evidence.
+            Planar geometry determines labels from cuts; supplied labels do
+            not replace geometric membership.
         trimming_information : Sequence[PlanarCut] | None
             Structured trimming information consumed by ``update_candidate_space``.
 
@@ -694,6 +701,80 @@ class PlanarRegion:
         labels = provisional.classify(evidence, include_bounding_box=False).is_inside
         shape = _shape_definition(evidence, labels, [cut.anchor for cut in combined])
         return replace(provisional, definition=RegionDefinition(evidence, labels, shape))
+
+    def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
+        """Initialize a separate region from a bounded local proposal box.
+
+        Parameters
+        ----------
+        initial_box : Box
+            Initial local envelope contained within the outer design domain.
+
+        Returns
+        -------
+        PlanarRegion
+            Region initialized from the envelope, retaining all object options.
+        """
+        _validate_initial_box(self.bounds, initial_box)
+        return replace(
+            self, cuts=(), definition=None, sampling_bounds=initial_box, redundancy_check_count=0
+        )
+
+    def propose_trimming(
+        self, samples: object, remove_index: int, is_keep: object
+    ) -> tuple[BoolArray, tuple[object, ...]]:
+        """Propose removals using this region's validated trimming options.
+
+        Parameters
+        ----------
+        samples : object
+            All sample rows currently inside this component, in local coordinates.
+        remove_index : int
+            Zero-based rejected-row index within samples.
+        is_keep : object
+            Binary mask identifying retained evidence in the supplied rows.
+
+        Returns
+        -------
+        tuple of numpy.ndarray and tuple
+            Removal-mask columns and corresponding geometry payloads.
+        """
+        from .trimming import planar_trimming_candidates
+
+        return planar_trimming_candidates(
+            samples,
+            remove_index,
+            is_keep,
+            reference_designs=self.trimming_options.reference_designs,
+            trimming_slack=self.trimming_options.trimming_slack,
+            consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
+            normalize_variables=self.trimming_options.normalize_variables,
+            tolerance=self.trimming_options.tolerance,
+        )
+
+    def apply_trimming(
+        self, samples: object, is_inside: object, information: Sequence[object]
+    ) -> PlanarRegion:
+        """Apply selected object-owned proposals to a separate region.
+
+        Parameters
+        ----------
+        samples : object
+            Local component rows used to refresh definition evidence.
+        is_inside : object
+            Membership labels after the selected removals.
+        information : sequence of object
+            Payloads previously returned by this region's proposal operation.
+
+        Returns
+        -------
+        PlanarRegion
+            Updated region retaining its validated object configuration.
+        """
+        if not all(isinstance(item, PlanarCut) for item in information):
+            raise TypeError("information must contain PlanarCut payloads")
+        cuts = tuple(item for item in information if isinstance(item, PlanarCut))
+        return self.update_candidate_space(samples, is_inside, cuts)
 
     def expanded(self, growth_rate: float) -> PlanarRegion:
         """Move cuts and evidence outward within the immutable design bounds.

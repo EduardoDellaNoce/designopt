@@ -29,7 +29,6 @@ from designopt.sso import (
     RegionDefinition,
     SamplingResult,
     ShapeType,
-    candidate_cut_method,
     component_trimming_component_choice,
     component_trimming_cost,
     component_trimming_optimal_choice,
@@ -313,44 +312,42 @@ class ComponentBehaviorTests(unittest.TestCase):
         self.assertEqual([call[0].shape[0] for call in trimmer.calls], [2, 4])
         self.assertEqual([item.number_evaluated_samples for item in result.iterations], [2, 2])
 
-    def test_trimming_method_and_optimal_pass_callbacks_are_used(self) -> None:
-        """Delegate cut generation and pass replacement to configured strategies."""
+    def test_region_owned_proposals_and_optimal_pass_selection_are_used(self) -> None:
+        """A custom region's proposed half-space determines the retained geometry."""
 
-        method_calls: list[int] = []
-        optimal_calls: list[int] = []
+        class FixedCutRegion(PlanarRegion):
+            """Propose the literal upper half-space boundary at 0.7."""
 
-        def method(
-            region: object,
-            remove: np.ndarray,
-            keep: np.ndarray,
-            slack: float,
-        ) -> Sequence[object]:
-            """Record and delegate candidate cut generation."""
+            def propose_trimming(
+                self, samples: object, remove_index: int, is_keep: object
+            ) -> tuple[np.ndarray, tuple[PlanarCut, ...]]:
+                """Return the selected cut's removal mask for every controlled row."""
 
-            method_calls.append(keep.shape[0])
-            return candidate_cut_method(region, remove, keep, slack)  # type: ignore[arg-type]
+                del remove_index, is_keep
+                points = np.asarray(samples)
+                cut = PlanarCut(np.array([0.7]), np.array([-1.0]), np.ones(1))
+                return (points[:, 0] > 0.7)[:, None], (cut,)
 
         def optimal(incumbent: object, candidate: ComponentTrimResult) -> bool:
             """Prefer every newly completed pass."""
 
-            del incumbent
-            optimal_calls.append(candidate.component_measure.size)
+            del incumbent, candidate
             return True
 
-        region = PlanarRegion(Box(np.zeros(1), np.ones(1)))
+        region = FixedCutRegion(Box(np.zeros(1), np.ones(1)))
         result = trim_components(
             np.array([[0.1], [0.3], [0.9]]),
             np.array([True, True, False]),
             np.array([[2, 2]]),
             (region,),
             ComponentLayout((np.array([0]),), 1),
-            trimming_method=method,  # type: ignore[arg-type]
             optimal_choice=optimal,  # type: ignore[arg-type]
         )
-        self.assertTrue(method_calls)
-        self.assertTrue(all(value == 1 for value in optimal_calls))
         self.assertTrue(result.regions[0].classify([[0.1], [0.3]]).is_inside.all())
-        self.assertEqual(len(result.regions), 1)
+        np.testing.assert_array_equal(
+            result.regions[0].classify([[0.6], [0.8]], include_bounding_box=False).is_inside,
+            [True, False],
+        )
 
     def test_padding_is_bounded_supplemented_and_passed_to_trimming(self) -> None:
         """Apply maximum truncation before minimum padding supplementation."""
@@ -674,15 +671,17 @@ class ComponentBehaviorTests(unittest.TestCase):
         self.assertTrue(all(value == 5 for value in boundary_calls))
         self.assertTrue(base_calls)
 
-    def test_minimum_purity_rolls_back_and_constructor_is_injected(self) -> None:
-        """Discard low-purity growth and build every initial component via its callback."""
+    def test_minimum_purity_rolls_back_and_factory_is_injected(self) -> None:
+        """Discard low-purity growth and retain the factory's configured seed geometry."""
 
-        def constructor(bounds: Box, initial_bounds: Box) -> PlanarRegion:
-            """Give each component an explicit proposal envelope for rollback."""
+        class EnvelopeRegion(PlanarRegion):
+            """Initialize a seed with an explicit envelope for the rollback fixture."""
 
-            np.testing.assert_allclose(bounds.as_array(), [[0.0], [1.0]], atol=1e-12)
-            np.testing.assert_allclose(initial_bounds.as_array(), [[0.5], [0.5]], atol=1e-12)
-            return PlanarRegion(bounds, sampling_bounds=Box([0.4], [0.6]))
+            def initialize_from_box(self, initial_box: Box) -> PlanarRegion:
+                """Use a fixed feasible seed envelope around the input point."""
+
+                del initial_box
+                return super().initialize_from_box(Box([0.4], [0.6]))
 
         def low_purity_sampler(
             regions: Sequence[object],
@@ -708,7 +707,7 @@ class ComponentBehaviorTests(unittest.TestCase):
                 maximum_consolidation_iterations=0,
                 number_samples=10,
                 minimum_purity_reset=0.2,
-                candidate_constructor=constructor,
+                candidate_factories=EnvelopeRegion,
                 candidate_sampler=low_purity_sampler,
                 trimmer=trimmer,
                 use_shape_samples_exploration=False,

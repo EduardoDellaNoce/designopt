@@ -36,6 +36,10 @@ leaves any caller-supplied generator untouched.
 """
 
 
+class TrimmingGeometryUnavailableError(ValueError):
+    """A proposal leaves insufficient evidence to represent its region geometry."""
+
+
 def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
     """Coerce finite sample-major points with a required column count."""
     if np.iscomplexobj(np.asarray(value)):
@@ -115,6 +119,45 @@ def _validate_design_bounds(bounds: Box) -> None:
 
     if bounds.dimension == 0 or np.any(bounds.lengths <= 0):
         raise ValueError("candidate-region bounds must have positive width")
+
+
+def _validate_initial_box(bounds: Box, initial_box: Box) -> None:
+    """Require an initial proposal envelope contained by the region domain."""
+    if not isinstance(initial_box, Box) or initial_box.dimension != bounds.dimension:
+        raise ValueError("initial_box and candidate-region dimensions differ")
+    if np.any(initial_box.lower < bounds.lower) or np.any(initial_box.upper > bounds.upper):
+        raise ValueError("initial_box must lie inside candidate-region bounds")
+
+
+def _merge_labeled_evidence(
+    region: CandidateRegion, samples: object, is_inside: object | None
+) -> tuple[FloatArray, BoolArray]:
+    """Merge evidence, restricting prior inside rows by the new labeled fit.
+
+    New labels override old labels at duplicate coordinates. When new evidence
+    includes both inside and outside rows, the geometry fitted to its inside
+    rows restricts which previously inside rows may remain inside.
+    """
+    points = _points(samples, region.bounds.dimension)
+    labels = (
+        np.ones(points.shape[0], dtype=bool)
+        if is_inside is None
+        else np.asarray(is_inside, dtype=bool)
+    )
+    if labels.shape != (points.shape[0],):
+        raise ValueError("is_inside must have one entry per sample")
+    if region.definition is not None:
+        prior_labels = region.definition.is_inside.copy()
+        if np.any(labels) and np.any(~labels):
+            fresh = region.generated(points, labels)  # type: ignore[attr-defined]
+            prior_labels &= fresh.classify(region.definition.samples).is_inside
+        points = np.vstack((region.definition.samples, points))
+        labels = np.r_[prior_labels, labels]
+    if points.shape[0]:
+        _, last = np.unique(points[::-1], axis=0, return_index=True)
+        indices = points.shape[0] - 1 - last
+        points, labels = points[indices], labels[indices]
+    return points, labels
 
 
 def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, Box]:
@@ -371,6 +414,32 @@ class CandidateRegion(Protocol):
         Self
             New immutable region expanded within its design bounds.
         """
+        ...
+
+
+@runtime_checkable
+class TrimmableCandidateRegion(CandidateRegion, Protocol):
+    """Candidate geometry with object-owned initialization and trimming.
+
+    Payloads are opaque to the component coordinator. Proposal masks have one
+    row per supplied sample and one column per payload. Each lifecycle method
+    returns a separate immutable region while retaining object configuration.
+    """
+
+    def initialize_from_box(self, initial_box: Box) -> Self:
+        """Return a region initialized from a local box inside its design bounds."""
+        ...
+
+    def propose_trimming(
+        self, samples: object, remove_index: int, is_keep: object
+    ) -> tuple[BoolArray, Sequence[object]]:
+        """Return removal masks and owned payloads for one rejected sample row."""
+        ...
+
+    def apply_trimming(
+        self, samples: object, is_inside: object, information: Sequence[object]
+    ) -> Self:
+        """Return an updated region using labels and selected owned payloads."""
         ...
 
 

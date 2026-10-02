@@ -55,11 +55,10 @@ growth rate, and cumulative evaluations/time per iteration).
 
 `optimize_components(evaluator, initial_design, design_space, component_layout, options=ComponentSsoOptions())`
 finds one independently shaped candidate region per component instead of a
-single box. Region shapes come from `sample_component_shapes`,
-`corner_removal_candidates`, and `planar_cut_candidates`/
-`planar_trimming_candidates`; `ComponentSsoOptions` exposes injectable
-`trimmer`, `trimming_method`, `optimal_choice`, and `cut_cost` strategies,
-following the `TrimmingMethodStrategy`, `OptimalComponentChoiceStrategy`, and
+single box. Each candidate region owns its geometric trimming proposals,
+updates, initialization, and immutable trimming options. `ComponentSsoOptions`
+exposes injectable `trimmer`, `optimal_choice`, and `cut_cost` strategies,
+following the `ComponentTrimmingStrategy`, `OptimalComponentChoiceStrategy`, and
 `CutCostStrategy` protocols. `balanced_component_choice` and
 `preserve_viable_cut_cost` are the built-in strategies; `trim_components`
 composes them into one trimming pass. `postprocess_components` mirrors
@@ -70,8 +69,15 @@ local coordinates into the full design. For a three-variable design with the
 first two variables in one component and the last in another:
 
 ```python
+from functools import partial
+
 from designopt.sso import ComponentSsoOptions, optimize_components
-from designopt.sso.regions import ComponentLayout
+from designopt.sso.regions import (
+    ComponentLayout,
+    CornerRemovalRegion,
+    PlanarRegion,
+    PlanarTrimmingOptions,
+)
 
 layout = ComponentLayout(([0, 1], [2]), dimension=3)
 result = optimize_components(
@@ -79,13 +85,23 @@ result = optimize_components(
     initial_design,
     design_space,
     layout,
-    options=ComponentSsoOptions(),
+    options=ComponentSsoOptions(
+        candidate_factories=(
+            partial(PlanarRegion, trimming_options=PlanarTrimmingOptions(trimming_slack=0.25)),
+            CornerRemovalRegion,
+        ),
+    ),
 )
 ```
 
 Indices are zero based, disjoint, and complete for optimization. The initial
 design may be a full-design point or
-box, or one candidate region per component.
+box, or one candidate region per component. `candidate_factories` accepts one
+factory for every component or a tuple containing one factory per component.
+Each factory receives that component's full domain `Box`; the returned region
+then initializes its geometry through `initialize_from_box(initial_box)`.
+Omitting factories uses `PlanarRegion`. Supplied prebuilt candidate regions
+retain their own shape and configuration.
 
 ## Candidate-region geometry
 
@@ -93,16 +109,43 @@ box, or one candidate region per component.
 component optimization: `BoundingBoxRegion`, `ConvexHullRegion`,
 `CornerRemovalRegion`, and `PlanarRegion`. The minimal `CandidateRegion`
 protocol exposes design and sampling bounds, measure, retained `definition`
-evidence, membership classification, and expansion. Representation-specific
-generation and update methods remain concrete APIs. `AnalyticalRegion`
-implements queries for tests and demonstrations but explicitly rejects update
-and expansion, so it is not suitable for component SSO.
+evidence, membership classification, and expansion. Component SSO additionally
+requires `initialize_from_box(initial_box)`,
+`propose_trimming(local_samples, remove_index, is_keep)`, and
+`apply_trimming(samples, is_inside, information)` through the
+`TrimmableCandidateRegion` protocol. Proposals return a Boolean removal matrix
+with one row per supplied sample and one column per option; `True` marks a row
+removed by that option. Each column has one region-specific payload. The
+orchestrator ranks proposals and passes the resulting inside-membership mask
+and a sequence of selected payloads back to the same region. A custom region
+implements these methods to choose its own geometry.
+
+`PlanarTrimmingOptions` configures reference designs, geometric slack,
+normalization, keep-only slack protection, and tolerance. `CornerTrimmingOptions`
+configures corners to test, geometric slack, normalization, keep-only protection,
+and the vectorized backend. Supply these records through each region's
+`trimming_options`. `BoundingBoxRegion` and `ConvexHullRegion` use planar
+trimming options for proposals and apply the resulting membership to their own
+representations. Redundancy and growth settings also remain on their owning
+regions. `AnalyticalRegion` implements queries for demonstrations, rejects
+update and expansion, and does not implement the trimming lifecycle. Component
+SSO rejects it as an unsupported optimization candidate before evaluation.
+
+Corner enumeration also has native work-budget options: `maximum_candidates`
+can cap the proposed orthants, and `maximum_work_bytes` defaults to 256 MiB.
+The work preflight applies to both scalar and vectorized distance evaluation.
+Use `corners_to_test="away"` when a single orthant proposal is appropriate.
+
 `sample_all_feasible`, `sample_individual_feasible`, and
 `sample_set_hit_and_run` generate points inside a region;
 `prune_corner_cuts` and `prune_planar_cuts` remove redundant cut candidates.
 Generating a concrete region replaces its definition; updating it adds new
 evidence while retaining the existing definition. Full component products are
 classified and trimmed using the complete design's labels.
+Before ranking proposals, component trimming refreshes evidence from all local
+sample rows when doing so preserves their observed memberships and the declared
+domain. An empty removal order can therefore return a new evidence snapshot;
+the supplied immutable regions remain unchanged.
 
 Iteration limits, evaluator-row limits, per-operation sample limits, and
 retained-history controls are separate budgets. Evaluator-row accounting
@@ -116,8 +159,12 @@ with its termination reason. See the [execution contracts](contracts.md).
 accepts either CamelCase name-value pairs (including nested `*Options` payload
 mappings that configure callback closures such as the trimming orderer) or
 Python keyword arguments, and returns a validated `BoxSsoOptions` or
-`ComponentSsoOptions`. This is the primary name-value entry point;
-native code should prefer constructing the typed dataclasses directly.
+`ComponentSsoOptions`. `CandidateSpaceFactories` maps to `candidate_factories`;
+configure geometry in the returned objects, for example with `functools.partial`
+and `PlanarTrimmingOptions`. Cross-component ranking, ordering, pass selection,
+sampling, and leanness options remain on the optimizer. This is the primary
+name-value entry point; native code should prefer constructing the typed
+dataclasses directly.
 
 ## Batch analysis and product families
 
@@ -196,7 +243,7 @@ the candidates by maximin or correlation quality.
 
 Every strategy protocol (`BoxTrimmingStrategy`, `ComponentTrimmingStrategy`,
 `ComponentSamplingStrategy`, `ComponentShapeStrategy`, `GrowthAdaptationStrategy`,
-`TrimmingOrderStrategy`, `CandidateRegionConstructor`) accepts a plain
-callable matching its signature, so custom trimming, sampling, or growth
-policies do not require subclassing. `functools.partial` is the preferred way
-to bind extra configuration onto a strategy callable.
+`TrimmingOrderStrategy`, `CandidateRegionFactory`) accepts a plain callable
+matching its signature. `functools.partial` binds extra configuration onto a
+strategy callable or candidate-region factory. Custom geometric proposal and
+application behavior belongs to a candidate region's capability methods.

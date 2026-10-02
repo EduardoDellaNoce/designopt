@@ -158,6 +158,18 @@ def geometry_key(region: CandidateRegion, *, maximum_cells: int = 100_000) -> tu
     from .corner import CornerRemovalRegion
 
     maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
+    custom_key = getattr(region, "geometry_key", None)
+    if callable(custom_key):
+        values = np.asarray(custom_key(), dtype=float)
+        if (
+            values.ndim != 1
+            or values.size < 2 * region.bounds.dimension
+            or np.any(~np.isfinite(values))
+        ):
+            raise ValueError(
+                "geometry_key must return finite endpoints and canonical geometry values"
+            )
+        return tuple(float(value) for value in values)
     geometry = (
         _corner_faces(region, maximum_cells)
         if isinstance(region, CornerRemovalRegion)
@@ -223,6 +235,12 @@ def geometry_change(
     maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
     if not np.array_equal(prior.bounds.as_array(), current.bounds.as_array()):
         raise ValueError("geometry domains must match")
+    custom_change = getattr(prior, "geometry_change", None)
+    if callable(custom_change):
+        value = np.asarray(custom_change(current))
+        if value.ndim != 0 or np.iscomplexobj(value) or not np.isfinite(value) or value < 0:
+            raise ValueError("geometry_change must return a finite nonnegative real scalar")
+        return float(value)
     if isinstance(prior, BoundingBoxRegion) and isinstance(current, BoundingBoxRegion):
         return float(
             np.max(
@@ -261,6 +279,12 @@ def _geometry_is_subset(
     maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
     if not np.array_equal(proposed.bounds.as_array(), container.bounds.as_array()):
         return False
+    custom_subset = getattr(proposed, "is_geometry_subset_of", None)
+    if callable(custom_subset):
+        value = custom_subset(container)
+        if not isinstance(value, (bool, np.bool_)):
+            raise TypeError("is_geometry_subset_of must return bool")
+        return bool(value)
     if isinstance(proposed, CornerRemovalRegion) and isinstance(container, CornerRemovalRegion):
         domain = proposed.bounds
         axes = []
