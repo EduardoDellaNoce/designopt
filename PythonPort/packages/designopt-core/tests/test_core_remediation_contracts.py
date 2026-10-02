@@ -332,6 +332,11 @@ def test_integer_constant_filter_preserves_the_signal() -> None:
         [200, 200, 200],
         atol=1e-12,
     )
+    assert_allclose(
+        low_pass_filter_first_order(np.array([0, 5, 5]), [0, 0.1, 0.2], 0.2),
+        [0, 1, 2.6],
+        atol=1e-12,
+    )
 
 
 @pytest.mark.parametrize("metric", ["seuclidean", "mahalanobis"])

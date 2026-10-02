@@ -56,19 +56,28 @@ def test_each_public_core_facade_imports_first(module_name: str) -> None:
         ("designopt.core.geometry", "designopt.core.regions"),
     ),
 )
-def test_geometry_and_regions_preserve_identity_in_either_import_order(
+def test_geometry_and_regions_behave_consistently_in_either_import_order(
     first: str,
     second: str,
 ) -> None:
-    """Lazy façade exports retain their defining-module identity in either order."""
+    """Both import orders expose interoperable grid data and region operations."""
 
     _run_fresh(
-        "import importlib; "
+        "import importlib; import numpy as np; "
         f"importlib.import_module({first!r}); "
         f"importlib.import_module({second!r}); "
         "geometry = importlib.import_module('designopt.core.geometry'); "
         "regions = importlib.import_module('designopt.core.regions'); "
         "assert geometry.DesignSpaceGridData is regions.DesignSpaceGridData; "
-        "assert geometry.boundary_samples is regions.boundary_samples; "
-        "assert geometry.region_limit_line_search is regions.region_limit_line_search"
+        "box = geometry.Box([0.0], [1.0]); "
+        "points = [[0.0], [0.5], [1.0]]; labels = [True, False, False]; "
+        "criterion = lambda rows: rows[:, 0] <= 0.6; "
+        "\nfor facade in (geometry, regions):\n"
+        "    np.testing.assert_array_equal("
+        "facade.boundary_samples(points, labels), [True, True, False])\n"
+        "    inside, outside = facade.region_limit_line_search("
+        "criterion, [[0.2]], [[1.0]], box, max_iterations=30, tolerance=1e-9)\n"
+        "    assert outside is not None\n"
+        "    assert inside[0] <= 0.4 <= outside[0]\n"
+        "    assert outside[0] - inside[0] <= 1e-8\n"
     )

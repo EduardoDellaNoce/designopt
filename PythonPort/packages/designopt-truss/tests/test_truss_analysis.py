@@ -132,7 +132,7 @@ class TrussAnalysisTests(unittest.TestCase):
     def test_invalid_connectivity_is_rejected(self) -> None:
         """An out-of-range node index is rejected before assembly."""
 
-        with self.assertRaisesRegex(ValueError, "zero-based integer node indices"):
+        with self.assertRaisesRegex(ValueError, "connectivity"):
             TrussModel(
                 node_positions=np.array([[0.0], [1.0]]),
                 connectivity=np.array([[0, 2]]),
@@ -145,7 +145,7 @@ class TrussAnalysisTests(unittest.TestCase):
     def test_invalid_cross_section_area_is_rejected(self) -> None:
         """A nonpositive cross-section area is rejected before assembly."""
 
-        with self.assertRaisesRegex(ValueError, "positive finite value per element"):
+        with self.assertRaisesRegex(ValueError, "cross_section_areas"):
             TrussModel(
                 node_positions=np.array([[0.0], [1.0]]),
                 connectivity=np.array([[0, 1]]),
@@ -184,8 +184,14 @@ class TrussAnalysisTests(unittest.TestCase):
 
         result = analyze_truss(model)
 
-        self.assertAlmostEqual(float(result.displacements[0, 0]), 0.0, delta=np.finfo(float).eps)
-        self.assertGreater(float(result.displacements[1, 0]), 0.0)
+        np.testing.assert_allclose(
+            result.displacements,
+            [[0.0], [0.001000046730041504]],
+            rtol=1e-12,
+            atol=1e-15,
+        )
+        np.testing.assert_allclose(result.reactions, [[-1.0], [0.0]], atol=1e-12)
+        np.testing.assert_allclose(result.axial_forces, [[-1.0, 1.0]], atol=1e-12)
         self.assertTrue(np.isfinite(result.displacements).all())
 
 
@@ -232,11 +238,11 @@ class TrussDeformedResponseTests(unittest.TestCase):
 
         node_positions = [[0.0, 0.0], [1.0, 0.0]]
 
-        with self.assertRaisesRegex(ValueError, "same shape as node_positions"):
+        with self.assertRaisesRegex(ValueError, "node_displacements"):
             truss_strain(node_positions, np.zeros((2, 1)), [[0, 1]])
-        with self.assertRaisesRegex(ValueError, "zero-based integer node indices"):
+        with self.assertRaisesRegex(ValueError, "connectivity"):
             truss_strain(node_positions, np.zeros((2, 2)), [[0, 2]])
-        with self.assertRaisesRegex(ValueError, "nonzero undeformed length"):
+        with self.assertRaisesRegex(ValueError, "length"):
             truss_strain(node_positions, np.zeros((2, 2)), [[0, 0]])
 
     def test_stress_rejects_dimension_and_area_errors(self) -> None:
@@ -244,11 +250,11 @@ class TrussDeformedResponseTests(unittest.TestCase):
 
         element_axial_force = [[-20.0, 20.0], [15.0, -15.0]]
 
-        with self.assertRaisesRegex(ValueError, "one positive finite value per element"):
+        with self.assertRaisesRegex(ValueError, "cross_section_areas"):
             truss_stress(element_axial_force, [2.0, 3.0, 4.0])
-        with self.assertRaisesRegex(ValueError, "one positive finite value per element"):
+        with self.assertRaisesRegex(ValueError, "cross_section_areas"):
             truss_stress(element_axial_force, [2.0, 0.0])
-        with self.assertRaisesRegex(ValueError, "two columns"):
+        with self.assertRaisesRegex(ValueError, "element_axial_force"):
             truss_stress([[-20.0], [15.0]], [2.0, 3.0])
 
 

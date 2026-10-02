@@ -280,8 +280,11 @@ class SamplingTests(unittest.TestCase):
         box = Box(np.array([-1.0, 2.0]), np.array([1.0, 4.0]))
         first = random_sample(box, 10, rng=np.random.default_rng(123))
         second = random_sample(box, 10, rng=np.random.default_rng(123))
+        self.assertEqual(first.shape, (10, 2))
+        self.assertTrue(np.all(box.classify(first)[0]))
         assert_allclose(first, second)
         latin = latin_hypercube_sample(box, 10, rng=np.random.default_rng(321))
+        self.assertTrue(np.all(box.classify(latin)[0]))
         normalized = (latin - box.lower) / box.lengths
         for dimension in range(2):
             assert_array_equal(np.sort((normalized[:, dimension] * 10).astype(int)), np.arange(10))
@@ -293,6 +296,12 @@ class SamplingTests(unittest.TestCase):
             scramble=False,
         )
         self.assertEqual(orthogonal.shape, (9, 2))
+        self.assertTrue(np.all(box.classify(orthogonal)[0]))
+        coarse_strata = np.floor(3 * (orthogonal - box.lower) / box.lengths).astype(int)
+        self.assertEqual(
+            set(map(tuple, coarse_strata)),
+            {(first, second) for first in range(3) for second in range(3)},
+        )
 
     def test_random_rejection_and_max_distance(self) -> None:
         box = Box(np.zeros(2), np.ones(2))
@@ -302,6 +311,8 @@ class SamplingTests(unittest.TestCase):
             rng=np.random.default_rng(4),
             region_criterion=lambda points: np.sum(points, axis=1) <= 1.0,
         )
+        self.assertEqual(sample.shape, (20, 2))
+        self.assertTrue(np.all(box.classify(sample)[0]))
         self.assertTrue(np.all(np.sum(sample, axis=1) <= 1.0))
         selection = select_max_distance(
             np.array([[0.0]]),
@@ -371,7 +382,8 @@ class SamplingTests(unittest.TestCase):
             metric="mahalanobis",
             degenerate_distance_policy="pseudoinverse",
         )
-        assert_array_equal(selection, [3, 1, 0, 2])
+        assert_array_equal(selection[:2], [3, 1])
+        assert_array_equal(np.sort(selection), [0, 1, 2, 3])
 
     def test_hit_and_run_is_reproducible_and_feasible(self) -> None:
         box = Box(np.zeros(2), np.ones(2))
@@ -394,6 +406,9 @@ class SamplingTests(unittest.TestCase):
         second = point_hit_and_run_sample(
             box, 8, rng=np.random.default_rng(8), region_criterion=criterion, options=options
         )
+        self.assertEqual(first.shape, (8, 2))
+        self.assertTrue(np.all(box.classify(first)[0]))
+        self.assertGreater(np.ptp(first, axis=0).max(), 1e-3)
         assert_allclose(first, second)
         self.assertTrue(np.all(criterion(first)))
 

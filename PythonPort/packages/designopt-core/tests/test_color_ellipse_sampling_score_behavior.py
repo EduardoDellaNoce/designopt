@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from matplotlib.figure import Figure
 from numpy.testing import assert_allclose, assert_array_equal
+from scipy.stats import qmc
 
 from designopt.core import deficit_to_label_score
 from designopt.core.geometry import Box
@@ -179,6 +180,21 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_and_rotation_aliases() -> N
     for vector_value, alias_value in zip(vector_axes.values, alias_axes.values, strict=True):
         assert_allclose(vector_value, alias_value, atol=1e-15)
 
+    rotated_axes = _SurfaceAxes()
+    plot_ellipsoid_3d(
+        rotated_axes,  # type: ignore[arg-type]
+        np.zeros(3),
+        [2.0, 3.0, 4.0],
+        rotation_angle=[0.0, 0.0, np.arctan2(0.8, 0.6)],
+        number_points=7,
+    )
+    assert rotated_axes.values is not None
+    x, y, z = rotated_axes.values
+    # This 3-4-5 planar rotation has the independent inverse axes below.
+    radius_squared = ((0.6 * x + 0.8 * y) / 2) ** 2 + ((-0.8 * x + 0.6 * y) / 3) ** 2
+    radius_squared += (z / 4) ** 2
+    assert_allclose(radius_squared, 1.0, rtol=1e-12, atol=1e-12)
+
 
 def test_random_backend_dtype_matches_like_semantics_and_advances_generator() -> None:
     """Single-precision controls quantization, aliases, and generator advancement."""
@@ -192,7 +208,9 @@ def test_random_backend_dtype_matches_like_semantics_and_advances_generator() ->
         backend_options=RandomBackendOptions(dtype=np.float32),
     )
     assert actual.dtype == np.float64
-    assert_allclose(actual, actual.astype(np.float32).astype(np.float64), atol=0.0)
+    assert actual.shape == (8, 2)
+    assert np.all(box.classify(actual)[0])
+    assert_array_equal(actual, actual.astype(np.float32).astype(np.float64))
     subsequent = random_sample(
         box,
         8,
@@ -242,8 +260,55 @@ def test_latin_hypercube_backend_options_accept_typed_controls_and_name_aliases(
         )
 
 
-def test_latin_hypercube_iterations_rank_independent_maximin_designs() -> None:
+def test_latin_hypercube_iterations_rank_independent_maximin_designs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The ``Iterations`` option selects the best design without losing strata."""
+
+    clustered = np.array([[0.125, 0.125], [0.375, 0.375], [0.625, 0.625], [0.875, 0.875]])
+    separated = np.array([[0.125, 0.375], [0.375, 0.875], [0.625, 0.125], [0.875, 0.625]])
+    candidates = iter(())
+
+    class ControlledLatinHypercube:
+        """External sampler fixture providing two literal valid Latin designs."""
+
+        def __init__(self, **_: object) -> None:
+            """Accept external sampler configuration without observing its RNG."""
+
+        def random(self, n: int) -> np.ndarray:
+            """Return supplied designs, then keep supplying the better candidate."""
+            if n != 4:
+                raise ValueError("controlled Latin fixture requires four samples")
+            return next(candidates, separated).copy()
+
+    controlled_box = Box(np.zeros(2), np.ones(2))
+    # The public API has no sampler option. Limit this external collaborator
+    # substitution to the literal ranking oracle and restore it before native QA.
+    with monkeypatch.context() as fixture_patch:
+        fixture_patch.setattr(qmc, "LatinHypercube", ControlledLatinHypercube)
+        candidates = iter((clustered, separated))
+        single_fixture = latin_hypercube_sample(
+            controlled_box,
+            4,
+            rng=np.random.default_rng(0),
+            backend_options={"Criterion": "maximin", "Iterations": 1},
+        )
+        candidates = iter((clustered, separated))
+        repeated_fixture = latin_hypercube_sample(
+            controlled_box,
+            4,
+            rng=np.random.default_rng(0),
+            backend_options={"Criterion": "maximin", "Iterations": 8},
+        )
+    assert_allclose(
+        sorted(map(tuple, single_fixture)), sorted(map(tuple, clustered)), rtol=1e-12, atol=1e-12
+    )
+    assert_allclose(
+        sorted(map(tuple, repeated_fixture)), sorted(map(tuple, separated)), rtol=1e-12, atol=1e-12
+    )
+    distances = np.linalg.norm(repeated_fixture[:, None, :] - repeated_fixture[None, :, :], axis=2)
+    np.fill_diagonal(distances, np.inf)
+    assert_allclose(np.min(distances), np.sqrt(5) / 4, rtol=1e-12, atol=1e-12)
 
     box = Box(np.zeros(3), np.ones(3))
     single = latin_hypercube_sample(

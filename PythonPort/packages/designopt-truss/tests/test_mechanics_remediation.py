@@ -436,12 +436,15 @@ def test_endpoint_markers_follow_element_colors(
             [[0, 1], [1, 2]],
             truss_options={"colors": ["red", "blue"], "markevery": selection},
         )
-        markers = next(artist for artist in axes.collections if isinstance(artist, PathCollection))
+        markers = [artist for artist in axes.collections if isinstance(artist, PathCollection)]
+        assert markers
         expected = [[1.0, 0.0, 0.0, 1.0]] * 2 + [[0.0, 0.0, 1.0, 1.0]] * 2
         if selection is not None:
             expected = [[0.0, 0.0, 1.0, 1.0]] * 2
         figure.canvas.draw()
-        actual_rgb = sorted(map(tuple, markers.get_facecolors()[:, :3]))
+        actual_rgb = sorted(
+            tuple(color[:3]) for artist in markers for color in artist.get_facecolors()
+        )
         expected_rgb = sorted(tuple(color[:3]) for color in expected)
         assert_allclose(actual_rgb, expected_rgb, atol=1e-12)
     finally:

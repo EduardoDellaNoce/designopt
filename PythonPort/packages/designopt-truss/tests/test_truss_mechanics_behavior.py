@@ -58,7 +58,7 @@ class TrussTests(unittest.TestCase):
             node_forces=np.zeros((2, 2)),
             prescribed_displacements=np.array([[0.0, 0.0], [np.nan, np.nan]]),
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "singular"):
             analyze_truss(model)
 
     def test_fractional_and_nonfinite_connectivity_are_rejected(self) -> None:

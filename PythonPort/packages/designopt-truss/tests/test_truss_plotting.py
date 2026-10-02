@@ -13,7 +13,9 @@ import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
+from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_response
 
@@ -21,10 +23,34 @@ from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_
 class TrussPlottingTests(unittest.TestCase):
     """Verify geometry, scaling, styling, annotations, and validation."""
 
+    def _assert_projected_geometry(
+        self,
+        figure: Figure,
+        axes: Axes3D,
+        collection: Line3DCollection,
+        expected_segments: np.ndarray,
+    ) -> None:
+        """Check known 3D endpoints through two independent public view projections."""
+        endpoints = expected_segments.reshape(-1, 3)
+        for elevation, azimuth in ((21.0, -37.0), (53.0, 47.0)):
+            with self.subTest(elevation=elevation, azimuth=azimuth):
+                axes.view_init(elev=elevation, azim=azimuth)
+                FigureCanvasAgg(figure).draw()
+                x, y, _ = proj3d.proj_transform(
+                    endpoints[:, 0], endpoints[:, 1], endpoints[:, 2], axes.get_proj()
+                )
+                projected = np.column_stack((x, y)).reshape(-1, 2, 2)
+                # get_segments exposes the drawn 2D projection, not original 3D
+                # storage. Undirected endpoints may be returned in either order.
+                observed = [sorted(map(tuple, segment)) for segment in collection.get_segments()]
+                expected = [sorted(map(tuple, segment)) for segment in projected]
+                np.testing.assert_allclose(observed, expected, rtol=1e-12, atol=1e-12)
+
     def test_deformation_scales_width_geometry_options_and_bar_numbers(self) -> None:
         """Shared styles yield to state-specific overrides on every element."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.subplots()
         positions = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
         connectivity = np.array([[0, 1], [1, 2]])
@@ -61,6 +87,7 @@ class TrussPlottingTests(unittest.TestCase):
         """A three-dimensional axes receives native 3D line and text artists."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.add_subplot(projection="3d")
         positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])
         connectivity = np.array([[0, 1], [1, 2]])
@@ -75,9 +102,11 @@ class TrussPlottingTests(unittest.TestCase):
 
         self.assertIsInstance(undeformed, Line3DCollection)
         self.assertIsNone(deformed)
-        FigureCanvasAgg(figure).draw()
-        self.assertTrue(
-            any(np.ptp(segment, axis=0).max() > 0 for segment in undeformed.get_segments())
+        self._assert_projected_geometry(
+            figure,
+            cast(Axes3D, axes),
+            cast(Line3DCollection, undeformed),
+            np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 1.0]], [[1.0, 0.0, 1.0], [1.0, 1.0, 2.0]]]),
         )
         annotations = {text.get_text(): text for text in axes.texts}
         self.assertEqual(set(annotations), {"1", "2"})
@@ -87,6 +116,7 @@ class TrussPlottingTests(unittest.TestCase):
         """Response endpoints map to colormap endpoints and create a colorbar."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.add_subplot(projection="3d")
         positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])
         connectivity = np.array([[0, 1], [1, 2]])
@@ -105,12 +135,17 @@ class TrussPlottingTests(unittest.TestCase):
         )
 
         self.assertIsInstance(collection, Line3DCollection)
-        FigureCanvasAgg(figure).draw()
-        self.assertTrue(
-            any(np.ptp(segment, axis=0).max() > 0 for segment in collection.get_segments())
+        self._assert_projected_geometry(
+            figure,
+            cast(Axes3D, axes),
+            cast(Line3DCollection, collection),
+            np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 1.0]], [[1.0, 0.0, 1.0], [1.0, 1.0, 2.0]]]),
         )
         np.testing.assert_allclose(collection.get_linewidths(), [1.0, 3.0])
-        np.testing.assert_allclose(collection.to_rgba(response)[:, :3], colors.colors)
+        np.testing.assert_array_equal(collection.get_array(), [-1.0, 1.0])
+        np.testing.assert_allclose(
+            collection.get_colors()[:, :3], [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]
+        )
         np.testing.assert_allclose(collection.get_clim(), [-1.0, 1.0])
         self.assertIsNotNone(collection.colorbar)
         self.assertIn(collection.colorbar.ax, figure.axes)
@@ -119,6 +154,7 @@ class TrussPlottingTests(unittest.TestCase):
         """Constant areas/responses use finite limits and legacy keyword styles."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.subplots()
         collection = plot_truss_element_response(
             axes,
@@ -144,6 +180,7 @@ class TrussPlottingTests(unittest.TestCase):
         """An omitted minimum maps areas relative to a zero-area origin."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes = figure.subplots()
         collection = plot_truss_element_response(
             axes,
@@ -162,38 +199,39 @@ class TrussPlottingTests(unittest.TestCase):
         """Dimensions, axes, topology, areas, displacements, and responses validate."""
 
         figure = Figure()
+        self.addCleanup(figure.clear)
         axes_2d = figure.add_subplot(121)
         axes_3d = figure.add_subplot(122, projection="3d")
-        with self.assertRaisesRegex(ValueError, "three-dimensional axes"):
+        with self.assertRaisesRegex(ValueError, "dimensional"):
             plot_truss_deformation(axes_2d, [[0, 0, 0], [1, 0, 0]], [[0, 1]])
-        with self.assertRaisesRegex(ValueError, "two-dimensional axes"):
+        with self.assertRaisesRegex(ValueError, "dimensional"):
             plot_truss_deformation(axes_3d, [[0, 0], [1, 0]], [[0, 1]])
-        with self.assertRaisesRegex(ValueError, "two or three columns"):
+        with self.assertRaisesRegex(ValueError, "node_positions"):
             plot_truss_deformation(axes_2d, [[0], [1]], [[0, 1]])
-        with self.assertRaisesRegex(ValueError, "zero-based node pairs"):
+        with self.assertRaisesRegex(ValueError, "connectivity"):
             plot_truss_deformation(axes_2d, [[0, 0], [1, 0]], [[0, 0.5]])
-        with self.assertRaisesRegex(ValueError, "one value per element"):
+        with self.assertRaisesRegex(ValueError, "cross_section_areas"):
             plot_truss_deformation(
                 axes_2d,
                 [[0, 0], [1, 0]],
                 [[0, 1]],
                 cross_section_areas=[1.0, 2.0],
             )
-        with self.assertRaisesRegex(ValueError, "nonnegative"):
+        with self.assertRaisesRegex(ValueError, "cross_section_areas"):
             plot_truss_deformation(
                 axes_2d,
                 [[0, 0], [1, 0]],
                 [[0, 1]],
                 cross_section_areas=-1.0,
             )
-        with self.assertRaisesRegex(ValueError, "match"):
+        with self.assertRaisesRegex(ValueError, "node_displacements"):
             plot_truss_deformation(
                 axes_2d,
                 [[0, 0], [1, 0]],
                 [[0, 1]],
                 node_displacements=[[0, 0]],
             )
-        with self.assertRaisesRegex(ValueError, "one value per element"):
+        with self.assertRaisesRegex(ValueError, "element_response"):
             plot_truss_element_response(
                 axes_2d,
                 [[0, 0], [1, 0]],

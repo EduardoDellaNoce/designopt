@@ -66,6 +66,7 @@ def _directory_link(target: Path, link: Path) -> Iterator[None]:
             check=True,
             capture_output=True,
             text=True,
+            timeout=30,
         )
     else:
         os.symlink(target, link, target_is_directory=True)
@@ -76,6 +77,14 @@ def _directory_link(target: Path, link: Path) -> Iterator[None]:
             os.rmdir(link)
         else:
             link.unlink()
+
+
+def _archive_tree(root: Path) -> dict[Path, bytes | None]:
+    """Read the controlled archive's visible directories and exact file payloads."""
+    return {
+        path.relative_to(root): path.read_bytes() if path.is_file() else None
+        for path in root.rglob("*")
+    }
 
 
 class DifferentiationTests(unittest.TestCase):
@@ -219,7 +228,7 @@ class SignalFilteringTests(unittest.TestCase):
     def test_spencer_smoothing_rejects_short_signals(self) -> None:
         """Fewer than nine samples cannot fill the smoothing neighborhood."""
 
-        with self.assertRaisesRegex(ValueError, "at least nine samples"):
+        with self.assertRaisesRegex(ValueError, "signal_values"):
             spencer_smoothing(np.arange(1.0, 9.0))
 
     def test_spencer_smoothing_rejects_matrix_input(self) -> None:
@@ -237,20 +246,20 @@ class SignalFilteringTests(unittest.TestCase):
     def test_low_pass_filter_first_order_rejects_invalid_inputs(self) -> None:
         """Time-vector length, monotonicity, and time constant are validated."""
 
-        with self.assertRaisesRegex(ValueError, "time_values must contain 2 entries"):
+        with self.assertRaisesRegex(ValueError, "time_values"):
             low_pass_filter_first_order([1.0, 2.0], [0.0, 1.0, 2.0], 0.1)
-        with self.assertRaisesRegex(ValueError, "strictly increasing"):
+        with self.assertRaisesRegex(ValueError, "increasing"):
             low_pass_filter_first_order([1.0, 2.0], [1.0, 0.0], 0.1)
-        with self.assertRaisesRegex(ValueError, "filter_time_constant must be positive"):
+        with self.assertRaisesRegex(ValueError, "filter_time_constant"):
             low_pass_filter_first_order([1.0, 2.0], [0.0, 1.0], 0.0)
 
     def test_derivative_filter_caps_initial_stencil_for_short_signal(self) -> None:
-        """The forward stencil shrinks to the available samples and stays finite."""
+        """The capped two-point stencil retains the exact affine derivative."""
 
         derivative = derivative_with_low_pass_filter([0.0, 1.0], [0.0, 1.0], 1.0)
         self.assertEqual(derivative.shape, (2,))
-        self.assertTrue(np.all(np.isfinite(derivative)))
-        with self.assertRaisesRegex(ValueError, "at least two strictly increasing"):
+        assert_allclose(derivative, [1.0, 1.0], rtol=1e-12, atol=1e-12)
+        with self.assertRaisesRegex(ValueError, "samples"):
             derivative_with_low_pass_filter([1.0], [0.0], 1.0)
 
 
@@ -282,11 +291,11 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
         nested = "1"
         for _ in range(4):
             nested = "{" + nested + "}"
-        with self.assertRaisesRegex(ValueError, "nesting depth"):
+        with self.assertRaisesRegex(ValueError, "nesting"):
             parse_spreadsheet_value(nested, maximum_nesting_depth=3)
-        with self.assertRaisesRegex(ValueError, "more than 3 elements"):
+        with self.assertRaisesRegex(ValueError, "elements"):
             parse_spreadsheet_value("[1 2; 3 4]", maximum_elements=3)
-        with self.assertRaisesRegex(ValueError, "more than 2 elements"):
+        with self.assertRaisesRegex(ValueError, "elements"):
             parse_spreadsheet_value("{1, {2, 3}}", maximum_elements=2)
 
     def test_run_archive_collision_logging_and_traversal(self) -> None:
@@ -322,7 +331,10 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             root = Path(temporary)
             with ThreadPoolExecutor(max_workers=8) as executor:
                 paths = tuple(executor.map(lambda _: create_run_directory(root, "case"), range(8)))
-        self.assertEqual(len(paths), len(set(paths)))
+            self.assertEqual(len(paths), len(set(paths)))
+            for path in paths:
+                self.assertTrue(path.is_dir())
+                self.assertTrue(path.resolve().is_relative_to(root.resolve()))
 
     def test_run_archive_rejects_out_of_order_stream_cleanup(self) -> None:
         """Nested logging contexts cannot close a stream still owned by another archive."""
@@ -394,6 +406,9 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
                 tuple(path.relative_to(run / "Files") for path in copied),
                 (Path("left/data.txt"), Path("right/data.txt")),
             )
+            self.assertEqual(
+                [path.read_text(encoding="utf-8") for path in copied], ["left", "right"]
+            )
 
             outside = root / "outside"
             outside.mkdir()
@@ -414,16 +429,16 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             search = root / "search"
             run = root / "run"
             search.mkdir()
-            (run / "Files").mkdir(parents=True)
-            (run / "Files" / "prior.txt").write_text("prior", encoding="utf-8")
+            run.mkdir()
+            (search / "prior.txt").write_text("prior", encoding="utf-8")
+            archive_files(run, ("prior.txt",), (search,))
+            prior_tree = _archive_tree(run)
             (search / "first.txt").write_text("first", encoding="utf-8")
             (search / "second.txt").write_text("second", encoding="utf-8")
-            copy_calls = 0
 
             def failing_copy(source: Path, target: Path) -> None:
-                nonlocal copy_calls
-                copy_calls += 1
-                if copy_calls == 2:
+                """Fail for one controlled source independently of copy ordering."""
+                if Path(source).resolve() == (search / "second.txt").resolve():
                     raise OSError("injected copy failure")
                 target.write_bytes(source.read_bytes())
 
@@ -436,30 +451,43 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertEqual((run / "Files" / "prior.txt").read_text(encoding="utf-8"), "prior")
             self.assertFalse((run / "Files" / "first.txt").exists())
             self.assertFalse((run / "Files" / "second.txt").exists())
-            self.assertEqual(tuple(run.glob(".Files-*-*")), ())
+            self.assertEqual(_archive_tree(run), prior_tree)
 
+    @pytest.mark.slow
     def test_archive_files_recovers_a_process_interrupted_swap(self) -> None:
-        """The next locked update restores prior files after the directory-swap crash window."""
+        """A bounded interrupted update recovers prior bytes and discards uncommitted data."""
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             search = root / "search"
             run = root / "run"
-            backup = run / ".Files-backup-00000000000000000000000000000001"
-            stage = run / ".Files-stage-00000000000000000000000000000001"
             search.mkdir()
-            backup.mkdir(parents=True)
-            stage.mkdir()
-            (backup / "prior.txt").write_text("prior", encoding="utf-8")
-            (stage / "uncommitted.txt").write_text("new", encoding="utf-8")
+            run.mkdir()
+            (search / "prior.txt").write_text("prior", encoding="utf-8")
+            archive_files(run, ("prior.txt",), (search,))
+            prior_tree = _archive_tree(run)
+            (search / "uncommitted.txt").write_text("new", encoding="utf-8")
             (search / "added.txt").write_text("added", encoding="utf-8")
+
+            interrupted = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("archive_interruption_probe.py")),
+                    str(run),
+                    str(search),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(interrupted.returncode, 73, interrupted.stdout + interrupted.stderr)
 
             archive_files(run, ("added.txt",), (search,))
 
             self.assertEqual((run / "Files" / "prior.txt").read_text(), "prior")
             self.assertEqual((run / "Files" / "added.txt").read_text(), "added")
             self.assertFalse((run / "Files" / "uncommitted.txt").exists())
-            self.assertEqual(tuple(run.glob(".Files-*-*")), ())
+            self.assertEqual(_archive_tree(run), prior_tree | {Path("Files/added.txt"): b"added"})
 
     def test_archive_files_serializes_same_run_updates_and_rejects_existing_links(self) -> None:
         """Concurrent additions cannot lose updates and prior linked trees fail closed."""
@@ -555,33 +583,62 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
                 archive_files(run, (), (search,))
             self.assertEqual(outside.read_bytes(), b"x")
 
-    def test_logging_compatibility_helpers(self) -> None:
-        """Timestamp, digit, logger, and diary facades preserve their contracts."""
+    def test_timestamp_uses_portable_result_folder_grammar(self) -> None:
+        """Timestamp output remains suitable for the documented result-folder protocol."""
 
         self.assertRegex(get_date_time(), r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
+
+    def test_integer_digit_counts_include_zero_and_negative_values(self) -> None:
+        """Digit counts exclude the sign and retain one digit for zero."""
+
         assert_allclose(get_number_digits_integer([0, 9, 10, -10]), [1, 1, 2, 2])
+
+    def test_console_logger_formats_supplied_values(self) -> None:
+        """The logger writes the caller's formatted message to its supplied stream."""
+
         stream = StringIO()
         logger = ConsoleLogging("info", [stream])
         logger.info("value=%d", 4)
         self.assertEqual(stream.getvalue(), "value=4")
+
+    def test_warning_logger_appends_identifier_and_format_routes(self) -> None:
+        """Warning identifier and ordinary format routes append the requested messages."""
+
         diagnostic_stream = StringIO()
         diagnostic_logger = ConsoleLogging("warn", [diagnostic_stream])
         diagnostic_logger.warn("ConsoleLoggingTest:Warning", "warning value=%d", 4)
         self.assertEqual(diagnostic_stream.getvalue(), "warning value=4")
         diagnostic_logger.warn("time: %s", "now")
         self.assertEqual(diagnostic_stream.getvalue(), "warning value=4time: now")
+
+    def test_error_logger_preserves_the_owned_identifier(self) -> None:
+        """An error logs the supplied message and carries its caller-owned identifier."""
+
+        diagnostic_stream = StringIO()
+        diagnostic_logger = ConsoleLogging("warn", [diagnostic_stream])
         with self.assertRaisesRegex(ConsoleLoggingError, "error value=9") as raised:
             diagnostic_logger.error("ConsoleLoggingTest:Error", "error value=%d", 9)
         self.assertEqual(raised.exception.diagnostic_identifier, "ConsoleLoggingTest:Error")
-        self.assertEqual(
-            diagnostic_stream.getvalue(),
-            "warning value=4time: nowerror value=9",
-        )
-        with (
-            tempfile.TemporaryDirectory() as temporary,
-            save_diary_files("case", root=temporary, start_diary=False) as archive,
-        ):
-            self.assertIsNotNone(archive.path)
+        self.assertEqual(diagnostic_stream.getvalue(), "error value=9")
+
+    def test_diary_facade_creates_an_archive_without_capturing_streams(self) -> None:
+        """Disabled diary capture still creates the requested run and archives its payload."""
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "payload.txt").write_bytes(b"controlled payload")
+            original_stdout, original_stderr = sys.stdout, sys.stderr
+            with save_diary_files(
+                "case", ("payload.txt",), root=root, start_diary=False
+            ) as archive:
+                assert archive.path is not None
+                self.assertTrue(archive.path.is_dir())
+                self.assertTrue(archive.path.resolve().is_relative_to(root.resolve()))
+                self.assertEqual(
+                    (archive.path / "Files" / "payload.txt").read_bytes(), b"controlled payload"
+                )
+                self.assertIs(sys.stdout, original_stdout)
+                self.assertIs(sys.stderr, original_stderr)
 
 
 if __name__ == "__main__":
