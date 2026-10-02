@@ -300,6 +300,19 @@ def test_box_exact_measure_tie_uses_canonical_geometry() -> None:
     )
     np.testing.assert_allclose(result.candidate_box.as_array(), [[0], [0.35]], atol=1e-12)
 
+    # Both excluded rows precede the same kept anchors in opposite orders.
+    tied = [[0.5], [0.6], [0.2], [0.1], [0.9]]
+    for order in ([[0, 1], [1, 0]], [[1, 0], [0, 1]]):
+        counterpart = trim_box(
+            tied,
+            [False, False, True, True, True],
+            order,
+            Box([0], [1]),
+            measure=lambda box, fraction: 1.0,
+            passes="single",
+        )
+        np.testing.assert_allclose(counterpart.candidate_box.as_array(), [[0], [0.35]], atol=1e-12)
+
 
 def test_bounded_trim_search_reports_incompleteness() -> None:
     """A pass cap is explicit and residual requested exclusions stay visible."""
@@ -335,13 +348,17 @@ def test_shape_work_is_preflighted_and_inside_outside_groups_stay_separate() -> 
         PlanarRegion(
             Box([0], [1]),
             definition=RegionDefinition(
-                np.array([[0.1], [0.5], [0.9]]), np.array([True, True, False]), np.ones(3, bool)
+                np.array([[0.1], [0.5], [0.8], [0.9]]),
+                np.array([True, True, False, False]),
+                np.ones(4, bool),
             ),
         ),
         PlanarRegion(
             Box([0], [1]),
             definition=RegionDefinition(
-                np.array([[0.1], [0.5], [0.9]]), np.array([True, False, False]), np.ones(3, bool)
+                np.array([[0.1], [0.3], [0.5], [0.9]]),
+                np.array([True, True, False, False]),
+                np.ones(4, bool),
             ),
         ),
     )
@@ -364,13 +381,25 @@ def test_shape_work_is_preflighted_and_inside_outside_groups_stay_separate() -> 
         maximum_shape_samples=4,
     )
     assert shapes.shape == (4, 2)
-    assert {0.1, 0.5}.issubset(set(shapes[:2, 0]))
-    assert {0.5, 0.9}.issubset(set(shapes[2:, 1]))
+    assert {0.1, 0.5}.issubset(set(shapes[:, 0]))
+    assert {0.5, 0.9}.issubset(set(shapes[:, 1]))
+    for row in shapes:
+        first_inside = row[0] in {0.1, 0.5}
+        second_inside = row[1] in {0.1, 0.3}
+        assert first_inside == second_inside
 
 
 @pytest.mark.parametrize("component", [False, True])
 def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) -> None:
     """Explicit iteration limits cannot override total or additional phase caps."""
+    evaluated_rows = 0
+
+    def counting(points: np.ndarray) -> DesignEvaluation:
+        """Count actual model rows independently of optimizer diagnostics."""
+        nonlocal evaluated_rows
+        evaluated_rows += len(points)
+        return _good(points)
+
     kwargs = dict(
         number_samples=3,
         maximum_exploration_iterations=4,
@@ -383,7 +412,7 @@ def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) ->
     )
     if component:
         result = optimize_components(
-            _good,
+            counting,
             Box([0], [1]),
             Box([0], [1]),
             ComponentLayout(([0],), 1),
@@ -392,7 +421,10 @@ def test_total_and_phase_budgets_count_actual_evaluated_rows(component: bool) ->
             ),
         )
     else:
-        result = optimize_box(_good, Box([0], [1]), Box([0], [1]), options=BoxSsoOptions(**kwargs))
+        result = optimize_box(
+            counting, Box([0], [1]), Box([0], [1]), options=BoxSsoOptions(**kwargs)
+        )
+    assert evaluated_rows == 9
     assert sum(item.number_evaluated_samples for item in result.iterations) == 9
     assert (
         sum(
@@ -569,6 +601,7 @@ def test_unavailable_component_preserves_complete_product_viability(custom_cost:
 def test_useful_shape_rows_are_intermediate_anchors_only(policy: LeannessPolicy) -> None:
     """A useful artificial .7 shape row cannot protect final leanness geometry."""
     points = np.array([[0.2], [0.8]])
+    observed_anchors: list[np.ndarray] = []
 
     def evaluator(values: np.ndarray) -> DesignEvaluation:
         """Only .2 is useful among the actual evaluated rows."""
@@ -585,6 +618,7 @@ def test_useful_shape_rows_are_intermediate_anchors_only(policy: LeannessPolicy)
         """Observe the artificial row as a viable construction anchor."""
         assert viable[np.isclose(samples[:, 0], 0.7)].all()
         assert np.any(np.isclose(samples[:, 0], 0.7))
+        observed_anchors.append(samples[viable].copy())
         return ComponentTrimResult(regions, np.array([1.0]), (None,))
 
     result = optimize_components(
@@ -609,6 +643,8 @@ def test_useful_shape_rows_are_intermediate_anchors_only(policy: LeannessPolicy)
     np.testing.assert_array_equal(
         result.candidate_regions[0].classify([[0.2], [0.7]]).is_inside, [True, False]
     )
+    assert observed_anchors
+    assert any(np.any(np.isclose(anchors[:, 0], 0.7)) for anchors in observed_anchors)
     assert result.final_measure == pytest.approx(0.5, abs=1e-10)
     assert postprocess_components(result).final_measure == pytest.approx(0.5, abs=1e-10)
     if policy is LeannessPolicy.END_ONLY:
@@ -697,6 +733,7 @@ def test_both_optimizer_callbacks_receive_joint_anchors_and_distinct_exclusions(
 ) -> None:
     """All requirement spaces preserve the distinct joint and acceptance roles."""
     points = np.array([[0.1], [0.3], [0.6], [0.9]])
+    observed: list[tuple[np.ndarray, set[int]]] = []
 
     def evaluator(values: np.ndarray) -> DesignEvaluation:
         """Produce the four literal performance/physical combinations."""
@@ -713,6 +750,7 @@ def test_both_optimizer_callbacks_receive_joint_anchors_and_distinct_exclusions(
         """Observe joint anchors and rejected indices at the extension boundary."""
         np.testing.assert_array_equal(viable, expected)
         assert set(order.ravel()) == excluded
+        observed.append((viable.copy(), set(order.ravel())))
         if component:
             return ComponentTrimResult(tuple(candidate), np.array([1.0]), (None,))
         return candidate, 1.0
@@ -749,6 +787,10 @@ def test_both_optimizer_callbacks_receive_joint_anchors_and_distinct_exclusions(
             options=BoxSsoOptions(**common, sampler=_fixed_sampler(points)),
         )
     assert result.iterations[0].number_acceptable_and_useful_designs == sum(expected)
+    assert observed
+    for anchors, removed in observed:
+        np.testing.assert_array_equal(anchors, expected)
+        assert removed == excluded
 
 
 def test_score_ties_are_stable_in_both_explicit_orders() -> None:

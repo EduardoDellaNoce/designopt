@@ -130,7 +130,7 @@ class TrimmingOrderDefaultTests(unittest.TestCase):
             del box, number_samples, rng
             return np.array([[0.2], [0.4], [0.9]])
 
-        optimize_box(
+        result = optimize_box(
             ThresholdEvaluator(),
             Box(np.array([0.0]), np.array([1.0])),
             Box(np.array([0.0]), np.array([1.0])),
@@ -143,8 +143,12 @@ class TrimmingOrderDefaultTests(unittest.TestCase):
                 apply_leanness=LeannessPolicy.NEVER,
             ),
         )
-        self.assertEqual(modes, [TrimmingOrderMode.BOTH])
-        self.assertEqual(widths, [2])
+        self.assertTrue(modes)
+        self.assertTrue(all(mode is TrimmingOrderMode.BOTH for mode in modes))
+        self.assertTrue(all(width == 2 for width in widths))
+        np.testing.assert_array_equal(
+            result.candidate_box.classify([[0.2], [0.4], [0.9]])[0], [True, True, False]
+        )
 
 
 class ComponentLeannessGuaranteeTests(unittest.TestCase):

@@ -149,6 +149,23 @@ def _full_component_metrics() -> ComponentRunMetrics:
     )
 
 
+def _assert_series(
+    figures: tuple[Figure, ...], expected: list[float], *, linewidth: float | None = None
+) -> None:
+    """Require a literal metric series among publicly exposed plotted lines."""
+    matches = [
+        line
+        for figure in figures
+        for axis in figure.axes
+        for line in axis.lines
+        if np.shape(line.get_ydata()) == np.shape(expected)
+        and np.allclose(line.get_ydata(), expected, atol=1e-12)
+    ]
+    assert matches
+    if linewidth is not None:
+        assert all(line.get_linewidth() == linewidth for line in matches)
+
+
 class BoxMetricFigureSetTest(unittest.TestCase):
     """``plot_box_metrics`` draws each metric view in a separate figure."""
 
@@ -166,6 +183,9 @@ class BoxMetricFigureSetTest(unittest.TestCase):
 
         figures = plot_box_metrics(_box_metrics())
         self.assertTrue(figures)
+        _assert_series(figures, [1.2, 1.7])
+        _assert_series(figures, [1.0, 1.6])
+        _assert_series(figures, [0.5, 0.8])
         for figure in figures:
             self.assertIsInstance(figure, Figure)
             self.assertTrue(any(axis.lines for axis in figure.axes))
@@ -203,6 +223,8 @@ class BoxMetricFigureSetTest(unittest.TestCase):
     def test_close_after_saving_closes_every_figure(self) -> None:
         """Saved figures are closed when ``close_after_saving`` is true."""
 
+        caller, axis = plt.subplots()
+        axis.plot([0, 1], [2, 3])
         with tempfile.TemporaryDirectory() as folder:
             figures = plot_box_metrics(
                 _box_metrics(),
@@ -210,21 +232,33 @@ class BoxMetricFigureSetTest(unittest.TestCase):
                 close_after_saving=True,
                 save_options={"dpi": 50},
             )
+            self.assertTrue(any(path.stat().st_size > 0 for path in Path(folder).glob("*.png")))
+        self.assertTrue(figures)
         self.assertTrue(all(not plt.fignum_exists(figure.number) for figure in figures))
+        self.assertTrue(plt.fignum_exists(caller.number))
+        np.testing.assert_allclose(axis.lines[0].get_ydata(), [2, 3], atol=1e-12)
 
     def test_figure_formatter_is_applied_to_every_figure(self) -> None:
         """The formatter hook sees each figure exactly once before saving."""
 
-        seen: list[Figure] = []
-        figures = plot_box_metrics(_box_metrics(), figure_formatter=seen.append)
-        self.assertEqual({id(item) for item in seen}, {id(item) for item in figures})
+        def formatter(figure: Figure) -> None:
+            """Apply an observable style to each figure at the hook boundary."""
+            figure.set_facecolor("#13579b")
+
+        figures = plot_box_metrics(_box_metrics(), figure_formatter=formatter)
+        self.assertTrue(figures)
+        for figure in figures:
+            np.testing.assert_allclose(
+                figure.get_facecolor(), [19 / 255, 87 / 255, 155 / 255, 1], atol=1e-12
+            )
 
     def test_line_options_reach_the_plotted_series(self) -> None:
         """``line_options`` still styles every plotted metric series."""
 
         figures = plot_box_metrics(_box_metrics(), line_options={"linewidth": 3.0})
-        lines = figures[0].axes[0].get_lines()
-        self.assertTrue(any(line.get_linewidth() == 3.0 for line in lines))
+        _assert_series(figures, [1.2, 1.7], linewidth=3.0)
+        _assert_series(figures, [1.0, 1.6], linewidth=3.0)
+        _assert_series(figures, [0.5, 0.8], linewidth=3.0)
 
     def test_total_measure_view_plots_before_and_after_trimming(self) -> None:
         """The measure view carries the before-trim and after-trim series plus the phase marker."""
@@ -267,6 +301,8 @@ class ComponentMetricFigureSetTest(unittest.TestCase):
 
         figures = plot_component_metrics(_component_metrics())
         self.assertTrue(figures)
+        _assert_series(figures, [0.6, 0.8])
+        _assert_series(figures, [0.2, 2 / 7])
         for figure in figures:
             self.assertTrue(any(axis.lines for axis in figure.axes))
 
@@ -290,13 +326,19 @@ class ComponentMetricFigureSetTest(unittest.TestCase):
     def test_close_after_saving_closes_every_figure(self) -> None:
         """Saved figures are closed when ``close_after_saving`` is true."""
 
+        caller, axis = plt.subplots()
+        axis.plot([0, 1], [2, 3])
         with tempfile.TemporaryDirectory() as folder:
             figures = plot_component_metrics(
                 _component_metrics(),
                 save_folder=folder,
                 close_after_saving=True,
             )
+            self.assertTrue(any(path.stat().st_size > 0 for path in Path(folder).glob("*.png")))
+        self.assertTrue(figures)
         self.assertTrue(all(not plt.fignum_exists(figure.number) for figure in figures))
+        self.assertTrue(plt.fignum_exists(caller.number))
+        np.testing.assert_allclose(axis.lines[0].get_ydata(), [2, 3], atol=1e-12)
 
 
 if __name__ == "__main__":

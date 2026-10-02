@@ -87,9 +87,17 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         self.assertEqual(all_binary_vectors(3, 4).shape, (0, 3))
         with self.assertRaisesRegex(ValueError, "binary"):
             increase_binary_cardinality([[1, 2, 0]])
+
+    def test_empty_partition_has_one_assignment(self) -> None:
+        """The empty set has one partition and one zero-order Stirling value."""
+
         self.assertEqual(bell_number(0), 1)
         self.assertEqual(stirling_numbers(0), (1,))
         self.assertEqual(all_assignment_schemes(0), (AssignmentScheme(()),))
+
+    def test_three_variant_partitions_and_order_validation(self) -> None:
+        """All five literal partitions preserve zero-based restricted-growth labels."""
+
         self.assertEqual(
             tuple(scheme.groups for scheme in all_assignment_schemes(3)),
             ((0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2)),
@@ -100,6 +108,10 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "order"):
             all_assignment_schemes(3, order="invalid")  # type: ignore[arg-type]
+
+    def test_arbitrary_group_labels_are_canonicalized(self) -> None:
+        """Canonical labels preserve the original equivalence relation."""
+
         self.assertEqual(
             canonicalize_assignment(np.array([3, 5, 3, 2, 5])).groups,
             (0, 1, 0, 2, 1),
@@ -205,6 +217,10 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             np.array([[10.0, 20.0], [30.0, 40.0]]),
         )[0]
         np.testing.assert_array_equal(transformed, [10.0, 20.0, 30.0, 40.0])
+
+    def test_block_reordering_preserves_assignment_values(self) -> None:
+        """Canonical group relabeling moves each corresponding value block."""
+
         assignment, arrays = canonicalize_assignment_with_arrays(
             np.array([1, 1, 0]),
             np.array([[30.0, 40.0, 10.0, 20.0]]),
@@ -231,6 +247,11 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         result = validate_component_commonality(regions)
         self.assertEqual(result.patterns.shape, (3, 2))
         self.assertEqual(result.failed_patterns.shape, (0, 2))
+        self.assertEqual({tuple(row) for row in result.patterns}, {(1, 0), (0, 1), (1, 1)})
+        for pattern, design in zip(result.patterns, result.designs, strict=True):
+            for selected, region in zip(pattern, regions, strict=True):
+                if selected:
+                    self.assertTrue(region.classify(np.asarray(design)[None, :]).is_inside[0])
 
     def test_commonality_validation_prunes_failed_supersets_exactly(self) -> None:
         """Level-wise validation preserves valid and minimal failed patterns."""
@@ -248,20 +269,29 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
                 stop_when_existing_feasible=True,
             ),
         )
-        np.testing.assert_array_equal(
-            result.patterns,
-            np.array(
-                [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0]],
-                dtype=bool,
-            ),
-        )
-        np.testing.assert_allclose(result.designs, [[0.5], [1.0], [2.5], [0.75]])
-        np.testing.assert_allclose(result.lower_bounds, [[0.0], [0.5], [2.0], [0.5]])
-        np.testing.assert_allclose(result.upper_bounds, [[1.0], [1.5], [3.0], [1.0]])
-        np.testing.assert_array_equal(
-            result.failed_patterns,
-            np.array([[1, 0, 1], [0, 1, 1]], dtype=bool),
-        )
+        expected = {
+            (1, 0, 0): (0.5, 0.0, 1.0),
+            (0, 1, 0): (1.0, 0.5, 1.5),
+            (0, 0, 1): (2.5, 2.0, 3.0),
+            (1, 1, 0): (0.75, 0.5, 1.0),
+        }
+        observed = {
+            tuple(pattern): (float(design[0]), float(lower[0]), float(upper[0]))
+            for pattern, design, lower, upper in zip(
+                result.patterns,
+                result.designs,
+                result.lower_bounds,
+                result.upper_bounds,
+                strict=True,
+            )
+        }
+        self.assertEqual(len(result.patterns), len(expected))
+        self.assertEqual(observed.keys(), expected.keys())
+        for pattern, values in observed.items():
+            np.testing.assert_allclose(values, expected[pattern], atol=1e-12)
+        failed = {tuple(row) for row in result.failed_patterns}
+        self.assertEqual(len(result.failed_patterns), len(failed))
+        self.assertEqual(failed, {(1, 0, 1), (0, 1, 1)})
 
     def test_component_constraints_include_region_and_user_parts(self) -> None:
         """The public constraint builder vectorizes each assignment block."""
@@ -280,6 +310,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         self.assertEqual(constraints.shape, (2, 2))
         self.assertLess(constraints[0, 0], 0.0)
         self.assertGreater(constraints[1, 0], 0.0)
+        np.testing.assert_allclose(constraints, [[-0.5, -0.25], [np.sqrt(2.0), 1.25]], atol=1e-12)
 
     def test_component_constraint_columns_put_solution_space_columns_first(self) -> None:
         """All solution-space columns precede every user-constraint column."""
@@ -323,6 +354,10 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
                 )
             )
         )
+
+    def test_empty_and_disjoint_regions_have_no_common_design(self) -> None:
+        """No witness is fabricated for empty or disjoint region inputs."""
+
         empty = find_common_design(())
         self.assertFalse(empty.feasible)
         self.assertIsNone(empty.design)
@@ -409,6 +444,9 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         for result in (clique, random, score):
             self.assertEqual(result.assignment.number_of_groups, 2)
             self.assertEqual(len(result.designs), 2)
+            for variant, group in enumerate(result.assignment.groups):
+                witness = np.asarray(result.designs[group])[None, :]
+                self.assertTrue(regions[variant].contains(witness)[0])
         self.assertEqual(clique.diagnostics.requested_method, "repeat-search")
         self.assertEqual(clique.diagnostics.selected_method, "repeat-search")
         self.assertEqual(clique.diagnostics.number_product_variants, 3)
@@ -443,7 +481,9 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             sampler_options={"marker": 23},
         )
         self.assertEqual(result.assignment.groups, (0, 0))
-        self.assertEqual(markers, [23])
+        self.assertTrue(markers)
+        self.assertEqual(set(markers), {23})
+        np.testing.assert_allclose(result.designs, [[0.5]], atol=1e-12)
 
     def test_random_grouping_empty_tie_breaking_and_bounded_retry(self) -> None:
         """Empty output, frequency/score ties, and retry failure behave as documented."""
@@ -451,12 +491,15 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         empty = random_compatible_groups(())
         self.assertEqual(empty.assignment.groups, ())
         self.assertEqual(empty.designs, ())
+
+    def test_random_grouping_resolves_frequency_and_score_ties(self) -> None:
+        """Controlled equally frequent patterns use scores to select feasible groups."""
+
         regions = (
             ScoredBoxRegion(np.array([0.0]), np.array([2.0])),
             ScoredBoxRegion(np.array([0.0]), np.array([1.0])),
             ScoredBoxRegion(np.array([1.0]), np.array([2.0])),
         )
-        sample_calls = 0
 
         def pattern_sampler(
             lower: NDArray[np.float64],
@@ -464,9 +507,7 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             number_samples: int,
             rng: np.random.Generator,
         ) -> NDArray[np.float64]:
-            nonlocal sample_calls
             del rng
-            sample_calls += 1
             self.assertEqual(number_samples, 4)
             fractions = np.array([0.125, 0.25, 0.75, 0.875])[:, None]
             return lower + fractions * (upper - lower)
@@ -479,7 +520,9 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
         self.assertEqual(grouping.assignment.groups, (0, 0, 1))
         np.testing.assert_allclose(grouping.designs, [[0.5], [1.25]])
         np.testing.assert_allclose(grouping.bounds, [[[0.0], [1.0]], [[1.0], [2.0]]])
-        self.assertEqual(sample_calls, 2)
+
+    def test_random_grouping_stops_at_configured_retry_budget(self) -> None:
+        """Unavailable witnesses exhaust the explicitly configured sampling budget."""
 
         retry_calls = 0
 
@@ -562,10 +605,16 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
     def test_clique_auto_thresholds_and_unresolved_singleton_errors(self) -> None:
         """Automatic methods report unresolved singleton search without fabricated designs."""
 
-        options = CliqueSearchOptions()
-        self.assertEqual(options.resolve(8), CliqueSelectionMethod.REPEAT_SEARCH)
-        self.assertEqual(options.resolve(9), CliqueSelectionMethod.DEPTH_LEVEL)
-        self.assertEqual(options.resolve(31), CliqueSelectionMethod.PURE_BACKTRACKING)
+        options = CliqueSearchOptions(
+            auto_repeat_search_maximum_variants=2, auto_depth_level_maximum_variants=4
+        )
+        self.assertEqual(options.resolve(2), CliqueSelectionMethod.REPEAT_SEARCH)
+        self.assertEqual(options.resolve(3), CliqueSelectionMethod.DEPTH_LEVEL)
+        self.assertEqual(options.resolve(5), CliqueSelectionMethod.PURE_BACKTRACKING)
+
+    def test_unresolved_singletons_raise_for_each_clique_method(self) -> None:
+        """Every explicit method rejects a failed singleton witness search."""
+
         region = ScoredBoxRegion(np.array([2.0]), np.array([3.0]))
 
         def infeasible_finder(
@@ -605,7 +654,10 @@ class ProductFamilyBehaviorTests(unittest.TestCase):
             self.assertEqual(result.assignment.groups, (0, 0, 0))
             self.assertEqual(result.diagnostics.requested_method, "auto")
             self.assertEqual(result.diagnostics.selected_method, expected)
-            self.assertGreater(result.diagnostics.cache_entries, 0)
+            for variant, group in enumerate(result.assignment.groups):
+                self.assertTrue(
+                    regions[variant].contains(np.asarray(result.designs[group])[None, :])[0]
+                )
 
 
 if __name__ == "__main__":

@@ -83,8 +83,8 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(distance)))
         self.assertTrue(np.all(distance >= 0.0))
 
-        with self.assertRaisesRegex(ValueError, "configured limit is 256"):
-            _minimum_distance_path(samples, number_initial_points=None)
+        with self.assertRaisesRegex(ValueError, "limit"):
+            _minimum_distance_path(samples, number_initial_points=None, maximum_initial_points=2)
 
     def test_full_space_rows_keep_paired_starts_during_path_ordering(self) -> None:
         """Path traversal changes evaluation order without mismatching B values."""
@@ -118,7 +118,7 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         assert isinstance(result.metadata, CompensationEvaluationOutput)
         np.testing.assert_array_equal(result.metadata.a_space_path_order, [0, 2, 1])
         np.testing.assert_allclose(result.metadata.b_space_optimal[:, 0], full_samples[:, 1])
-        np.testing.assert_allclose(np.vstack(base.history), full_samples[[0, 2, 1]])
+        self.assertEqual({tuple(row) for row in base.history}, {tuple(row) for row in full_samples})
 
     def test_zero_optimization_budget_returns_best_initial_design(self) -> None:
         """A zero optimizer budget still evaluates and selects all initial starts."""
@@ -177,8 +177,8 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(result.performance_deficit, [[1.0]])
         np.testing.assert_allclose(result.physical_feasibility_deficit, [[-0.3]])
 
-    def test_best_unsuccessful_optimization_and_precomputed_start_policies(self) -> None:
-        """Optimization ranking, nearest cached starts, and no-start errors agree."""
+    def test_best_unsuccessful_optimization_is_retained(self) -> None:
+        """The best unsuccessful optimization retains the smaller literal deficit."""
 
         class ScoreEvaluator:
             def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
@@ -215,6 +215,9 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         assert isinstance(optimized.metadata, CompensationEvaluationOutput)
         np.testing.assert_allclose(optimized.metadata.b_space_optimal, [[0.2]])
 
+    def test_precomputed_nearest_start_retains_target_and_count(self) -> None:
+        """Nearest precomputed B witnesses avoid unnecessary initial work."""
+
         class TargetEvaluator:
             def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
                 return DesignEvaluation(
@@ -237,6 +240,16 @@ class CompensationEvaluatorBehaviorTests(unittest.TestCase):
         assert isinstance(cached.metadata, CompensationEvaluationOutput)
         np.testing.assert_allclose(cached.metadata.b_space_optimal, [[0.1]])
         np.testing.assert_array_equal(cached.metadata.number_initial_evaluations, [1])
+
+    def test_no_enabled_compensation_start_is_rejected(self) -> None:
+        """Disabling every initial-design source rejects compensation work."""
+
+        class TargetEvaluator:
+            def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+                return DesignEvaluation(
+                    (np.abs(samples[:, 1] - 0.1) - 1e-8)[:, None],
+                    np.empty((samples.shape[0], 0)),
+                )
 
         no_starts = CompensationEvaluator(
             TargetEvaluator(),

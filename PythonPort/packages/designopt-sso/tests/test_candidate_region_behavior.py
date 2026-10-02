@@ -179,7 +179,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         region = region.expanded(0.1)
         np.testing.assert_allclose(region.cuts[0].anchor, [0.4])
         np.testing.assert_allclose(region.sampling_box.as_array(), [[-2.0], [0.4]])
-        self.assertEqual(region.measure, 2.4)
+        self.assertAlmostEqual(region.measure, 2.4, delta=1e-12)
         region = region.updated(
             (upper,),
             RegionDefinition(samples, np.ones(5, dtype=bool)),
@@ -190,7 +190,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             [False, True, False],
         )
         np.testing.assert_allclose(region.sampling_box.as_array(), [[0.0], [0.4]])
-        self.assertEqual(region.measure, 0.4)
+        self.assertAlmostEqual(region.measure, 0.4, delta=1e-12)
         assert region.definition is not None
         self.assertEqual(region.definition.is_shape.shape, region.definition.is_inside.shape)
 
@@ -288,6 +288,8 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             loop.classify(query).is_inside,
             vector.classify(query).is_inside,
         )
+        np.testing.assert_array_equal(loop.classify(query).is_inside, [False, True, True])
+        np.testing.assert_array_equal(vector.classify(query).is_inside, [False, True, True])
         variant = CornerRemovalRegion(bounds, compute_variant_score=True).generated(samples, cuts)
         result = variant.classify([[0.1, 0.1]], include_bounding_box=False)
         self.assertFalse(result.is_inside[0])
@@ -336,6 +338,7 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
         state_after = np.random.get_state()
         self.assertEqual(state_before[0], state_after[0])
         np.testing.assert_array_equal(state_before[1], state_after[1])
+        self.assertEqual(state_before[2:], state_after[2:])
 
     def test_analytical_region_supports_queries_but_rejects_mutation(self) -> None:
         """Expose the minimal protocol while keeping test-only limits explicit."""
@@ -352,7 +355,18 @@ class CandidateRegionGeometryBehaviorTests(unittest.TestCase):
             definition=definition,
         )
         self.assertIsInstance(region, CandidateRegion)
-        self.assertIs(region.definition, definition)
+        assert region.definition is not None
+        np.testing.assert_array_equal(region.definition.samples, [[0.25], [0.75]])
+        np.testing.assert_array_equal(region.definition.is_inside, [True, False])
+        np.testing.assert_array_equal(region.definition.is_shape, [True, True])
+        for values in (
+            region.definition.samples,
+            region.definition.is_inside,
+            region.definition.is_shape,
+        ):
+            self.assertFalse(values.flags.writeable)
+            with self.assertRaises(ValueError):
+                values.flat[0] = 0
         np.testing.assert_array_equal(
             region.classify([[0.25], [0.75], [1.25]]).is_inside,
             [True, False, False],

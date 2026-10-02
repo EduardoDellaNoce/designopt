@@ -6,8 +6,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import csv
+import re
 import tempfile
 import unittest
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -58,16 +61,25 @@ class BatchEvaluator:
 class BatchCompatibilityTests(unittest.TestCase):
     """Verify rich table parsing and CamelCase-named SSO orchestration."""
 
+    def setUp(self) -> None:
+        """Register cleanup of figures created by this test."""
+        existing = set(plt.get_fignums())
+        self.addCleanup(lambda: [plt.close(number) for number in set(plt.get_fignums()) - existing])
+
     def test_csv_parser_uses_safe_spreadsheet_literals(self) -> None:
         """Arrays, cells, booleans, and text are parsed without evaluation."""
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "batch.csv"
-            path.write_text(
-                'ID,ReferenceID,Vector,Choice,Enabled\ncase,base,"[1 2;3 4]",alpha,true\n',
-                encoding="utf-8",
-            )
+            marker = Path(directory) / "executed.txt"
+            expression = f"__import__('pathlib').Path({str(marker)!r}).write_text('executed')"
+            with path.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["ID", "ReferenceID", "Vector", "Choice", "Enabled", "Expression"])
+                writer.writerow(["case", "base", "[1 2;3 4]", "alpha", "true", expression])
             (case,) = read_batch_cases(path)
+            self.assertFalse(marker.exists())
+            self.assertEqual(case.options["Expression"], expression)
         self.assertEqual(case.id, "case")
         self.assertEqual(case.reference_id, "base")
         np.testing.assert_array_equal(case.options["Vector"], [[1, 2], [3, 4]])
@@ -101,6 +113,18 @@ class BatchCompatibilityTests(unittest.TestCase):
         self.assertEqual(len(result.solution_spaces), 1)
         self.assertEqual(len(result.metrics), 1)
         self.assertEqual(len(result.optimization_results), 1)
+        optimized = result.optimization_results[0]
+        np.testing.assert_allclose(
+            result.solution_spaces[0].as_array(), optimized.candidate_box.as_array(), atol=1e-12
+        )
+        np.testing.assert_array_equal(result.metrics[0].cumulative_evaluations, [10, 20])
+        self.assertEqual(
+            tuple(record.phase for record in optimized.iterations),
+            (OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION),
+        )
+        self.assertTrue(np.all(result.solution_spaces[0].lower >= -1))
+        self.assertTrue(np.all(result.solution_spaces[0].upper <= 1))
+        self.assertAlmostEqual(result.metrics[0].measure_after_trim[-1], optimized.final_measure)
 
     def test_unknown_sso_options_fail_instead_of_becoming_noops(self) -> None:
         """A misspelled or unsupported option raises a focused error."""
@@ -266,9 +290,10 @@ class BatchCompatibilityTests(unittest.TestCase):
                 rng=np.random.default_rng(8),
             )
         messages = "\n".join(captured.output)
-        self.assertIn("counts: samples=4", messages)
-        self.assertIn("physically_feasible=4", messages)
-        self.assertIn("acceptable=4", messages)
+        counts = dict(
+            re.findall(r"\b(samples|physically_feasible|acceptable)\s*=\s*(\d+)", messages)
+        )
+        self.assertEqual(counts, {"samples": "4", "physically_feasible": "4", "acceptable": "4"})
 
     def test_option_facade_applies_payloads_to_default_callbacks(self) -> None:
         """Options without an explicit function configure the built-in callback."""
@@ -400,8 +425,9 @@ class BatchCompatibilityTests(unittest.TestCase):
             with self.subTest(option=option), self.assertRaisesRegex(ValueError, option):
                 sso_stochastic_options("component", {option: 0.5})
 
-    def test_batch_metric_plots_cover_comparisons_and_sensitivities(self) -> None:
-        """Both batch plotters expose every comparison plot family."""
+    @staticmethod
+    def _metric_fixture() -> tuple[tuple[BatchCase, ...], BoxRunMetrics, ComponentRunMetrics]:
+        """Provide unequal controlled batch histories for coordinate assertions."""
 
         phase = (OptimizationPhase.EXPLORATION, OptimizationPhase.CONSOLIDATION)
         integer = np.array([4, 5], dtype=int)
@@ -439,51 +465,54 @@ class BatchCompatibilityTests(unittest.TestCase):
             BatchCase("variant", "base", {"growth": 0.2}),
         )
 
-        box_figures = plot_batch_box_metrics(cases, (box, box))
-        box_axes = {
-            (axis.get_xlabel(), axis.get_ylabel()) for figure in box_figures for axis in figure.axes
-        }
-        self.assertLessEqual(
-            {("purity", "measure"), ("total function evaluations", "measure")},
-            box_axes,
-        )
-        for figure in box_figures:
-            plt.close(figure)
+        return cases, box, component
 
-        component_figures = plot_batch_component_metrics(
-            cases,
-            (component, component),
-            box_result=box,
+    def _assert_plot_series(self, figures: object, x: object, y: object) -> None:
+        """Require a public line containing the independently expected coordinates."""
+        expected_x, expected_y = np.asarray(x), np.asarray(y)
+        self.assertTrue(
+            any(
+                np.asarray(line.get_xdata()).shape == expected_x.shape
+                and np.asarray(line.get_ydata()).shape == expected_y.shape
+                and np.allclose(line.get_xdata(), expected_x, atol=1e-12)
+                and np.allclose(line.get_ydata(), expected_y, atol=1e-12)
+                for figure in figures
+                for axes in figure.axes
+                for line in axes.lines
+            )
         )
-        component_axes = {
-            (axis.get_xlabel(), axis.get_ylabel())
-            for figure in component_figures
-            for axis in figure.axes
-        }
-        self.assertLessEqual(
-            {
-                ("purity", "normalized measure"),
-                ("total function evaluations", "normalized measure"),
-            },
-            component_axes,
-        )
-        for figure in component_figures:
-            plt.close(figure)
 
-        comparison = plot_sso_comparison_box_component_metrics((box,), (component,))
-        comparison_axes = {
-            (axis.get_xlabel(), axis.get_ylabel()) for figure in comparison for axis in figure.axes
-        }
-        self.assertLessEqual(
-            {
-                ("iteration", "measure"),
-                ("iteration", "normalized measure"),
-                ("purity", "normalized measure"),
-            },
-            comparison_axes,
-        )
-        for figure in comparison:
-            plt.close(figure)
+    def test_batch_metric_plots_cover_comparisons_and_sensitivities(self) -> None:
+        """Box comparison and growth sensitivity plots consume unequal metric values."""
+        cases, box, _ = self._metric_fixture()
+        variant = replace(box, measure_before_trim=np.array([2.0, 3.0]))
+        figures = plot_batch_box_metrics(cases, (box, variant))
+        self._assert_plot_series(figures, [4, 9], [1.0, 1.5])
+        self._assert_plot_series(figures, [4, 9], [2.0, 3.0])
+        self._assert_plot_series(figures, [0.1, 0.2], [1.5, 3.0])
+        self._assert_plot_series(figures, [0.5, 0.8], [1.0, 1.5])
+        self._assert_plot_series(figures, [0.5, 0.8], [2.0, 3.0])
+
+    def test_component_batch_comparison_and_sensitivity_values(self) -> None:
+        """Component plots normalize both unequal runs against the sampled box."""
+        cases, box, component = self._metric_fixture()
+        variant = replace(component, measure_before_trim=np.array([2.4, 3.4]))
+        figures = plot_batch_component_metrics(cases, (component, variant), box_result=box)
+        self._assert_plot_series(figures, [4, 9], [0.8, 17 / 15])
+        self._assert_plot_series(figures, [0.1, 0.2], [17 / 15, 34 / 15])
+        self._assert_plot_series(figures, [0.5, 0.8], [0.8, 17 / 15])
+        self._assert_plot_series(figures, [0.5, 0.8], [1.6, 34 / 15])
+
+    def test_box_component_comparison_retains_each_history(self) -> None:
+        """Cross-family comparison retains raw and box-normalized measures."""
+        _, box, component = self._metric_fixture()
+        figures = plot_sso_comparison_box_component_metrics((box,), (component,))
+        self._assert_plot_series(figures, [1, 2], [1.0, 1.5])
+        self._assert_plot_series(figures, [1, 2], [1.2, 1.7])
+        self._assert_plot_series(figures, [1, 2], [0.45, 0.7])
+        self._assert_plot_series(figures, [1, 2], [0.5, 0.8])
+        self._assert_plot_series(figures, [0.5, 0.8], [0.45, 0.7])
+        self._assert_plot_series(figures, [0.5, 0.8], [0.5, 0.8])
 
     def test_growth_adapters_and_component_evolution_are_public(self) -> None:
         """Common growth formulas and retained component states are visualizable."""
@@ -497,6 +526,10 @@ class BatchCompatibilityTests(unittest.TestCase):
             growth_rate_adaptation_volume_conservative(0.6, 0.8, 2, 0.0),
             np.sqrt(0.2 / 0.4),
         )
+
+    def test_component_evolution_preserves_evaluated_points(self) -> None:
+        """Retained component samples appear at their evaluated coordinates."""
+
         result = optimize_components(
             BatchEvaluator(),
             np.zeros(2),
@@ -520,17 +553,41 @@ class BatchCompatibilityTests(unittest.TestCase):
             iteration_indices=(0,),
         )
         self.assertEqual(len(figures), 1)
+        expected = result.iterations[0].evaluated_samples[:, 0]
+        observed = np.concatenate(
+            [
+                np.asarray(artist.get_offsets())[:, 0]
+                for axes in figures[0].axes
+                for artist in axes.collections
+                if hasattr(artist, "get_offsets") and artist.get_offsets().size
+            ]
+        )
+        np.testing.assert_allclose(np.sort(observed), np.sort(expected), atol=1e-12)
         plt.close(figures[0])
+
+    def test_selective_projection_preserves_controlled_points(self) -> None:
+        """Selective projections render independently controlled two-dimensional points."""
 
         projection_figure, projections = plot_selective_projection(
             BatchEvaluator(),
             Box(-np.full(2, 0.25), np.full(2, 0.25)),
             Box(-np.ones(2), np.ones(2)),
             desired_pairs=((0, 1),),
-            number_samples=20,
+            number_samples=2,
+            sampling_method=lambda box, count, **options: np.array([[-0.2, -0.2], [0.2, 0.2]]),
             rng=np.random.default_rng(6),
         )
         self.assertEqual(len(projections), 1)
+        np.testing.assert_allclose(projections[0].samples, [[-0.2, -0.2], [0.2, 0.2]], atol=1e-12)
+        offsets = np.concatenate(
+            [
+                np.asarray(artist.get_offsets())
+                for axes in projection_figure.axes
+                for artist in axes.collections
+                if hasattr(artist, "get_offsets") and artist.get_offsets().size
+            ]
+        )
+        self.assertEqual({tuple(row) for row in offsets}, {(-0.2, -0.2), (0.2, 0.2)})
         plt.close(projection_figure)
 
     def test_component_save_all_and_common_sampler_are_consumed(self) -> None:

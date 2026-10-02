@@ -76,7 +76,7 @@ def test_compensation_verifies_stale_solver_evidence_and_counts_every_row() -> N
     np.testing.assert_allclose(result.metadata.b_space_optimal, [[0.2]], atol=1e-12)
     np.testing.assert_allclose(result.metadata.performance_score_optimal, [1.04], atol=1e-12)
     np.testing.assert_array_equal(result.metadata.number_of_evaluations, [len(observed)])
-    np.testing.assert_allclose(np.vstack(observed), [[0.4, 0.2], [0.4, 0.9]], atol=1e-12)
+    assert {tuple(row) for row in observed} == {(0.4, 0.2), (0.4, 0.9)}
     assert evaluator.precomputed_optimal_sample is None
 
 
@@ -151,6 +151,7 @@ def test_additional_start_flag_is_independent_and_accepted_initials_cache_with_b
     result = evaluator.evaluate(np.array([[0.1], [0.3], [0.5]]))
     np.testing.assert_array_equal(result.metadata.number_of_evaluations, [1, 1, 1])
     assert evaluator.precomputed_optimal_sample.shape[0] <= 2
+    assert evaluator.precomputed_optimal_sample.shape[0] > 0
     assert np.all(evaluator.precomputed_optimal_sample[:, 1] == 0.2)
     assert set(evaluator.precomputed_optimal_sample[:, 0]).issubset({0.1, 0.3, 0.5})
 

@@ -276,6 +276,8 @@ class LeanBoxDefaultCandidateTest(unittest.TestCase):
         actual = make_box_lean(samples, is_keep, order)
         np.testing.assert_allclose(actual.lower, expected.lower)
         np.testing.assert_allclose(actual.upper, expected.upper)
+        # Removing the low-y row also excludes (0,0), so x retains its lower zero.
+        np.testing.assert_allclose(actual.as_array(), [[0.0, 0.125], [0.9, 0.9]], atol=1e-12)
         self.assertTrue(np.all(actual.lower <= samples[is_keep].min(axis=0)))
         self.assertTrue(np.all(actual.upper >= samples[is_keep].max(axis=0)))
 

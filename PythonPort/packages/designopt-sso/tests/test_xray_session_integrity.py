@@ -88,19 +88,28 @@ def test_same_domain_snapshot_can_commit_complete_evidence() -> None:
 
 def test_raw_measures_deficits_and_serializable_record_survive_export(tmp_path: Path) -> None:
     """Archive and CSV retain raw measures, normalized deficits and unavailable provenance."""
-    session = XRaySession(_domain())
+    domain = _domain()
+    domain.configure(
+        sampling_method=lambda box, count, rng, **options: np.tile([0.25, 0.75], (count, 1))
+    )
+    session = XRaySession(domain)
     session.evaluate_projections()
     csv_path = session.export_results_table(tmp_path / "results.csv")
     with csv_path.open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
+    assert len(rows) == 2
     for row in rows:
-        assert float(row["measure_q"]) == pytest.approx(float(row["x0"]))
-        assert np.isfinite(float(row["deficit_q"]))
+        assert float(row["measure_q"]) == pytest.approx(0.25)
+        assert float(row["x0"]) == pytest.approx(0.25)
+        assert float(row["deficit_q"]) == pytest.approx(-0.5)
     with np.load(session.export_npz(tmp_path / "data.npz"), allow_pickle=False) as archive:
         np.testing.assert_allclose(
             archive["projection_0_performance_measure"],
             archive["projection_0_samples"][:, :1],
             atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            archive["projection_0_performance_deficit"], [[-0.5], [-0.5]], atol=1e-12
         )
         record = json.loads(str(archive["session_record_json"]))
     assert record["projection_status"] == "current"

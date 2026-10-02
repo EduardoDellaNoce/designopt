@@ -76,6 +76,11 @@ def test_custom_criterion_keeps_its_distinct_adapter_signature(component_choice:
     ) -> np.ndarray:
         """Prefer the eligible proposal removing the largest first-coordinate value."""
         assert membership.ndim == 1 and joint.ndim == 1
+        np.testing.assert_array_equal(keep, [True, False, False])
+        np.testing.assert_array_equal(exclude, [False, True, True])
+        np.testing.assert_array_equal(membership, [True, True, False])
+        np.testing.assert_array_equal(joint, [True, False, False])
+        np.testing.assert_array_equal(proposals, [[False, False], [True, False], [False, True]])
         return -np.sum(samples[:, :1] * proposals, axis=0)
 
     def component_cost(
@@ -89,6 +94,11 @@ def test_custom_criterion_keeps_its_distinct_adapter_signature(component_choice:
         """Use per-component membership and the selected variable mappings."""
         assert membership.shape == proposals.shape
         assert len(indices) == proposals.shape[1]
+        assert tuple(tuple(selector) for selector in indices) == ((1,), (0, 1))
+        np.testing.assert_array_equal(keep, [True, False, False])
+        np.testing.assert_array_equal(exclude, [False, True, True])
+        np.testing.assert_array_equal(membership, [[True, True], [True, False], [False, True]])
+        np.testing.assert_array_equal(proposals, [[False, False], [True, False], [False, True]])
         return -np.sum(samples[:, :1] * proposals, axis=0)
 
     if component_choice:
@@ -97,7 +107,7 @@ def test_custom_criterion_keeps_its_distinct_adapter_signature(component_choice:
             ([0], [1], [0, 1]),
             viable,
             ~viable,
-            np.ones((3, 3), dtype=bool),
+            np.array([[True, True, True], [True, True, False], [False, False, True]]),
             removal,
             [True, False, False],
             selection_criteria=(component_cost,),
@@ -107,8 +117,8 @@ def test_custom_criterion_keeps_its_distinct_adapter_signature(component_choice:
             points,
             viable,
             ~viable,
-            np.ones(3, dtype=bool),
-            np.ones(3, dtype=bool),
+            [True, True, False],
+            [True, False, False],
             removal,
             [True, False, False],
             selection_criteria=(local_cost,),

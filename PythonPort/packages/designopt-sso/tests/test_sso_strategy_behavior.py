@@ -155,6 +155,9 @@ class SsoOptionBehaviorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ComponentSsoOptions(minimum_padding=(1, True))
 
+    def test_option_spellings_normalize_to_behavioral_enums(self) -> None:
+        """Public option spellings resolve to the requested leanness and shape policies."""
+
         compatible = BoxSsoOptions(
             apply_leanness="end-only",  # type: ignore[arg-type]
             trimming_order="score-low-to-high",  # type: ignore[arg-type]
@@ -220,6 +223,9 @@ class BoxBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(len(result.iterations), 1)
         self.assertLess(result.candidate_box.upper[0], 1.0)
+        np.testing.assert_array_equal(
+            result.candidate_box.classify([[0.2], [0.8]])[0], [True, False]
+        )
 
     def test_sampling_order_and_trimming_callbacks_are_used(self) -> None:
         """Route the box iteration through each configured strategy callback."""
@@ -255,8 +261,14 @@ class BoxBehaviorTests(unittest.TestCase):
         ) -> tuple[Box, float]:
             """Preserve the candidate box after recording invocation."""
 
-            del samples, is_viable, order, kwargs
-            return Box([0.0], [0.4]), 0.4
+            del candidate_box, kwargs
+            points = np.asarray(samples)
+            viable = np.asarray(is_viable, dtype=bool)
+            np.testing.assert_allclose(points, [[0.2], [0.8]], atol=1e-12)
+            np.testing.assert_array_equal(viable, [True, False])
+            np.testing.assert_array_equal(order, [[1]])
+            upper = 2 * float(points[viable, 0].max())
+            return Box([0.0], [upper]), upper
 
         result = optimize_box(
             CountingThresholdEvaluator(),
@@ -309,45 +321,56 @@ class ComponentBehaviorTests(unittest.TestCase):
             options=options,
         )
         self.assertEqual(evaluator.batch_sizes, [2, 2])
-        self.assertEqual([call[0].shape[0] for call in trimmer.calls], [2, 4])
+        self.assertTrue(trimmer.calls)
+        self.assertTrue(any(points.shape[0] == 4 for points, _ in trimmer.calls))
+        for points, viable in trimmer.calls:
+            self.assertEqual({tuple(row) for row in points}, {(0.2, 0.2), (0.8, 0.8)})
+            np.testing.assert_array_equal(viable, points[:, 0] == 0.2)
         self.assertEqual([item.number_evaluated_samples for item in result.iterations], [2, 2])
 
     def test_region_owned_proposals_and_optimal_pass_selection_are_used(self) -> None:
-        """A custom region's proposed half-space determines the retained geometry."""
+        """A configured selector distinguishes two valid complete pass geometries."""
 
         class FixedCutRegion(PlanarRegion):
-            """Propose the literal upper half-space boundary at 0.7."""
+            """Return one of two known boundaries according to the rejected row."""
 
             def propose_trimming(
                 self, samples: object, remove_index: int, is_keep: object
             ) -> tuple[np.ndarray, tuple[PlanarCut, ...]]:
-                """Return the selected cut's removal mask for every controlled row."""
-
-                del remove_index, is_keep
+                """Keep literal anchors and exclude both requested outer rows."""
+                del is_keep
+                boundary = 0.6 if remove_index == 2 else 0.7
                 points = np.asarray(samples)
-                cut = PlanarCut(np.array([0.7]), np.array([-1.0]), np.ones(1))
-                return (points[:, 0] > 0.7)[:, None], (cut,)
+                cut = PlanarCut([boundary], [-1.0], [1.0])
+                return (points[:, 0] > boundary)[:, None], (cut,)
 
-        def optimal(incumbent: object, candidate: ComponentTrimResult) -> bool:
-            """Prefer every newly completed pass."""
+        for retain_large in (False, True):
 
-            del incumbent, candidate
-            return True
+            def optimal(
+                incumbent: ComponentTrimResult | None,
+                candidate: ComponentTrimResult,
+                *,
+                prefer_large: bool = retain_large,
+            ) -> bool:
+                """Select the requested side of the literal 0.65 witness."""
+                contains = bool(candidate.regions[0].classify([[0.65]]).is_inside[0])
+                return incumbent is None or contains == prefer_large
 
-        region = FixedCutRegion(Box(np.zeros(1), np.ones(1)))
-        result = trim_components(
-            np.array([[0.1], [0.3], [0.9]]),
-            np.array([True, True, False]),
-            np.array([[2, 2]]),
-            (region,),
-            ComponentLayout((np.array([0]),), 1),
-            optimal_choice=optimal,  # type: ignore[arg-type]
-        )
-        self.assertTrue(result.regions[0].classify([[0.1], [0.3]]).is_inside.all())
-        np.testing.assert_array_equal(
-            result.regions[0].classify([[0.6], [0.8]], include_bounding_box=False).is_inside,
-            [True, False],
-        )
+            result = trim_components(
+                [[0.1], [0.3], [0.8], [0.9]],
+                [True, True, False, False],
+                [[2, 3], [3, 2]],
+                (FixedCutRegion(Box([0], [1])),),
+                ComponentLayout(([0],), 1),
+                optimal_choice=optimal,
+                passes="single",
+            )
+            np.testing.assert_array_equal(
+                result.regions[0]
+                .classify([[0.1], [0.3], [0.65], [0.8]], include_bounding_box=False)
+                .is_inside,
+                [True, True, retain_large, False],
+            )
 
     def test_padding_is_bounded_supplemented_and_passed_to_trimming(self) -> None:
         """Apply maximum truncation before minimum padding supplementation."""
@@ -417,8 +440,12 @@ class ComponentBehaviorTests(unittest.TestCase):
             self.layout,
             options=options,
         )
+        self.assertTrue(adaptation_calls)
         self.assertTrue(all(0 <= value <= 1 for value in adaptation_calls))
         self.assertAlmostEqual(result.iterations[1].growth_rate, 0.05)
+
+    def test_component_exploration_converges_at_configured_tolerance(self) -> None:
+        """Controlled geometry and purity terminate exploration before its iteration cap."""
 
         early = ComponentSsoOptions(
             maximum_exploration_iterations=3,
@@ -498,8 +525,15 @@ class ComponentBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(result.iterations[0].number_shape_samples_used, 1)
         self.assertTrue(any(call[0].shape[0] == 3 for call in trimmer.calls))
-        self.assertTrue(trimmer.calls[-1][1][0])
-        self.assertFalse(trimmer.calls[-1][1][1])
+        for points, viable in trimmer.calls:
+            for point, is_viable in zip(points, viable, strict=True):
+                if point[0] == 0.2:
+                    self.assertTrue(is_viable)
+                elif point[0] == 0.8:
+                    self.assertFalse(is_viable)
+        self.assertTrue(
+            any(np.any(np.all(points == [0.4, 0.4], axis=1)) for points, _ in trimmer.calls)
+        )
         # Final leanness always runs component_trimming_leanness rather than the
         # configured trimming operation.  The
         # evaluated useful sample is protected, while shape samples only
@@ -576,7 +610,8 @@ class ComponentBehaviorTests(unittest.TestCase):
             """Sample uniformly while recording the requested count."""
 
             base_calls.append(count)
-            return rng.uniform(box.lower, box.upper, (count, box.dimension))
+            del rng
+            return np.broadcast_to(box.lower + 0.75 * box.lengths, (count, box.dimension)).copy()
 
         all_result = sample_all_feasible(
             (region,),
@@ -666,7 +701,12 @@ class ComponentBehaviorTests(unittest.TestCase):
         self.assertEqual(individual_result.samples.shape, (4, 1))
         self.assertEqual(hit_result.samples.shape, (4, 1))
         self.assertEqual(configured_hit_result.samples.shape, (3, 1))
-        self.assertEqual(selection_calls, [8])
+        np.testing.assert_allclose(all_result.samples, 0.75, atol=1e-12)
+        np.testing.assert_allclose(individual_result.samples, 0.75, atol=1e-12)
+        for output in (hit_result, configured_hit_result):
+            self.assertTrue(region.classify(output.samples).is_inside.all())
+        self.assertTrue(selection_calls)
+        self.assertEqual(set(selection_calls), {8})
         self.assertTrue(boundary_calls)
         self.assertTrue(all(value == 5 for value in boundary_calls))
         self.assertTrue(base_calls)
@@ -735,7 +775,9 @@ class CandidatePlotBehaviorTests(unittest.TestCase):
     def test_candidate_plots_support_step_size_and_fixed_variables(self) -> None:
         """Render 3-D region slices with step-size and fixed-variable options."""
 
-        region = PlanarRegion(Box(np.zeros(3), np.ones(3)))
+        region = PlanarRegion(
+            Box(np.zeros(3), np.ones(3)), cuts=(PlanarCut([0.1, 0, 0], [1, 0, -1], [1, 1, 1]),)
+        )
         _, axes_1d = plt.subplots()
         one = plot_candidate_space_1d(
             axes_1d,
@@ -754,8 +796,31 @@ class CandidatePlotBehaviorTests(unittest.TestCase):
         axes_3d = figure.add_subplot(projection="3d")
         three = plot_candidate_space_3d(axes_3d, region, step_size=0.5)
         self.assertEqual(len(one), 1)
+        np.testing.assert_allclose(one[0].get_xdata(), [0.75, 1.0], atol=1e-12)
+        finer = plot_candidate_space_1d(
+            axes_1d, region, step_size=0.1, fixed_variables=[np.nan, 0.5, 0.5]
+        )
+        np.testing.assert_allclose(finer[0].get_xdata(), [0.6, 1.0], atol=1e-12)
         self.assertIsNotNone(two)
+        paths = two.get_paths()
+        self.assertTrue(paths)
+        contour = np.concatenate([path.vertices for path in paths])
+        np.testing.assert_allclose(contour[:, 0], 0.625, atol=1e-12)
+        np.testing.assert_allclose([contour[:, 1].min(), contour[:, 1].max()], [0, 1], atol=1e-12)
         self.assertGreater(len(three), 0)
+        figure.canvas.draw()
+        projected = np.concatenate(
+            [path.vertices for artist in three for path in artist.get_paths()]
+        )
+        from mpl_toolkits.mplot3d import proj3d
+
+        corners = np.array([[x, y, z] for x in (0.5, 1.0) for y in (0.0, 1.0) for z in (0.0, 0.5)])
+        x, y, _ = proj3d.proj_transform(*corners.T, axes_3d.get_proj())
+        expected = np.column_stack((x, y))
+        np.testing.assert_allclose(projected.min(axis=0), expected.min(axis=0), atol=1e-10)
+        np.testing.assert_allclose(projected.max(axis=0), expected.max(axis=0), atol=1e-10)
+        for point in expected:
+            self.assertTrue(np.any(np.all(np.isclose(projected, point, atol=1e-10), axis=1)))
 
 
 class LowLevelTrimmingOptionTests(unittest.TestCase):
@@ -779,6 +844,19 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             )
             self.assertEqual(removal.shape, (5, len(cuts)))
             self.assertGreater(len(cuts), 0)
+            # With zero tolerance, all-row slack keeps the rejected boundary row.
+            np.testing.assert_array_equal(removal[0], False)
+            keep_only, _ = planar_trimming_candidates(
+                points,
+                0,
+                keep,
+                reference_designs=reference,
+                trimming_slack=0.25,
+                consider_only_keep_in_slack=True,
+                normalize_variables=False,
+                tolerance=0.0,
+            )
+            self.assertTrue(np.any(keep_only[0]))
 
         all_removal, all_cuts = corner_removal_candidates(
             points,
@@ -800,6 +878,32 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
         self.assertEqual(len(all_cuts), 4)
         self.assertEqual(away_removal.shape, (5, 1))
         self.assertEqual(len(away_cuts), 1)
+        self.assertTrue(np.any(all_removal[1]))
+        self.assertFalse(away_removal[1, 0])
+        keep_only_corner, _ = corner_removal_candidates(
+            points, 1, keep, corners_to_test="away", consider_only_keep_in_slack=True
+        )
+        self.assertTrue(keep_only_corner[1, 0])
+        vectorized, _ = corner_removal_candidates(
+            points, 1, keep, corners_to_test="all", use_vectorized_operations=True
+        )
+        self.assertEqual(
+            {tuple(column) for column in all_removal.T}, {tuple(column) for column in vectorized.T}
+        )
+        for slack, expected in ((0.0, [False, False]), (0.5, [False, True])):
+            _, candidates = planar_trimming_candidates(
+                [[0.0], [1.0]],
+                0,
+                [False, True],
+                reference_designs="keep",
+                trimming_slack=slack,
+                normalize_variables=False,
+                tolerance=0.0,
+            )
+            probe = PlanarRegion(Box([0], [1]), cuts=candidates)
+            np.testing.assert_array_equal(
+                probe.classify([[0.0], [0.75]], include_bounding_box=False).is_inside, expected
+            )
 
     def test_cost_component_and_complete_pass_criteria_break_ties(self) -> None:
         """All three criteria-driven selectors return zero-based candidate indices."""
@@ -832,6 +936,14 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             ),
             1,
         )
+
+    def test_component_choice_prefers_preserved_viable_rows(self) -> None:
+        """Component selection favors retaining viable rows before exclusion count."""
+
+        points = np.array([[0.0], [1.0], [2.0], [3.0]])
+        viable = np.array([True, True, False, False])
+        excluded = ~viable
+        removal = np.array([[False, False], [False, True], [True, True], [False, True]])
         inside_components = np.ones((4, 2), dtype=bool)
         self.assertEqual(
             component_trimming_component_choice(
@@ -844,6 +956,14 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             ),
             0,
         )
+
+    def test_complete_pass_choice_prefers_preserved_viable_rows(self) -> None:
+        """Complete pass selection ranks retained viable evidence."""
+
+        points = np.array([[0.0], [1.0], [2.0], [3.0]])
+        viable = np.array([True, True, False, False])
+        excluded = ~viable
+        inside = np.ones(4, dtype=bool)
         complete_passes = (
             np.column_stack((inside, np.array([True, True, False, True]))),
             np.column_stack((inside, np.array([True, False, False, False]))),
@@ -902,7 +1022,11 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
             distance_to_plane_tolerance=0.0,
         )
         self.assertFalse(outside_domain.is_inside[0])
-        self.assertEqual(planar.expanded(0.05).growth_direction_type, "away-from-center")
+        grown_planar = planar.expanded(0.05)
+        self.assertEqual(grown_planar.growth_direction_type, "away-from-center")
+        probe = [[0.18, 0.2], [0.1, 0.1], [0.8, 0.8]]
+        np.testing.assert_array_equal(planar.classify(probe).is_inside, [False, False, True])
+        np.testing.assert_array_equal(grown_planar.classify(probe).is_inside, [True, False, True])
 
         for growth_type in (
             "proportional",
@@ -933,7 +1057,12 @@ class LowLevelTrimmingOptionTests(unittest.TestCase):
                 compute_variant_score=True,
             )
             self.assertEqual(corner.active_design.shape[0], 4)
-            self.assertEqual(corner.expanded(0.01).growth_direction_type, growth_type)
+            grown_corner = corner.expanded(0.01)
+            self.assertEqual(grown_corner.growth_direction_type, growth_type)
+            probe = [[0.801, 0.801], [0.9, 0.9], [0.2, 0.2]]
+            np.testing.assert_array_equal(corner.classify(probe).is_inside, [False, False, True])
+            expected = [False, False, True] if growth_type == "isotropic" else [True, False, True]
+            np.testing.assert_array_equal(grown_corner.classify(probe).is_inside, expected)
 
 
 if __name__ == "__main__":

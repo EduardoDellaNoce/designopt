@@ -20,6 +20,7 @@ from designopt.sso import (
     ComponentSsoOptions,
     DesignEvaluation,
     OptimizationPhase,
+    SamplingResult,
     optimize_components,
     plot_batch_box_metrics,
     plot_component_evolution,
@@ -194,9 +195,28 @@ def test_component_evolution_exports_into_new_nested_directory(tmp_path: Path) -
             save_is_acceptable=True,
             save_candidate_regions_before_trim=True,
             save_candidate_regions_after_trim=True,
+            candidate_sampler=lambda regions, layout, count, rng: SamplingResult(
+                np.array([[0.4], [0.6]]), np.empty((0, 1)), count, 1
+            ),
         ),
         rng=np.random.default_rng(1),
     )
     folder = tmp_path / "evolution"
-    plot_component_evolution(result, save_folder=folder, close_after_saving=True)
+    caller, caller_axes = plt.subplots()
+    caller_axes.plot([0, 1], [2, 3])
+    figures = plot_component_evolution(result, save_folder=folder, close_after_saving=True)
+    assert figures
+    assert all(not plt.fignum_exists(figure.number) for figure in figures)
+    assert plt.fignum_exists(caller.number)
+    np.testing.assert_allclose(caller_axes.lines[0].get_ydata(), [2, 3], atol=1e-12)
+    coordinates = np.concatenate(
+        [
+            np.asarray(artist.get_offsets())[:, 0]
+            for figure in figures
+            for axes in figure.axes
+            for artist in axes.collections
+            if hasattr(artist, "get_offsets") and artist.get_offsets().size
+        ]
+    )
+    np.testing.assert_allclose(np.sort(coordinates), [0.4, 0.6], atol=1e-12)
     assert any(path.stat().st_size > 0 for path in folder.rglob("*.png"))

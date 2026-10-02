@@ -195,8 +195,13 @@ def test_box_rejects_expanding_trim_result() -> None:
 
 def test_box_reports_evaluation_budget_termination() -> None:
     """Stopping before a requested batch exposes the exhausted budget."""
+
+    def forbidden(samples: np.ndarray) -> DesignEvaluation:
+        """Fail if the unfunded batch reaches the evaluator."""
+        raise AssertionError("unfunded evaluation")
+
     result = optimize_box(
-        _Deficits(),
+        forbidden,
         Box([0], [1]),
         Box([0], [1]),
         options=BoxSsoOptions(
@@ -205,6 +210,7 @@ def test_box_reports_evaluation_budget_termination() -> None:
     )
     assert result.termination_reason is SsoTerminationReason.EVALUATION_LIMIT
     assert result.final_measure == pytest.approx(1.0)
+    assert not result.iterations
 
 
 def test_mutable_sample_schedule_is_snapshotted() -> None:

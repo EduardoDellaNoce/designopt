@@ -68,6 +68,9 @@ def test_interval_group_bounds_remain_with_their_variants() -> None:
     """Every assigned common interval restricts its original interval."""
     intervals = np.array([[0.0, 2.0], [1.0, 3.0]])
     grouped = group_intervals(intervals)
+    assert len(grouped.assignment.groups) == 2
+    assert grouped.assignment.groups[0] != grouped.assignment.groups[1]
+    np.testing.assert_allclose(grouped.bounds, [[0.0, 2.0], [1.0, 3.0]], atol=1e-12)
     for variant, group in enumerate(grouped.assignment.groups):
         assert grouped.bounds[0, group] >= intervals[0, variant]
         assert grouped.bounds[1, group] <= intervals[1, variant]
@@ -150,7 +153,11 @@ def test_sampler_rejects_outside_proposals_for_uninitialized_regions(
 def test_hit_and_run_accepts_coordinate_directions() -> None:
     """A zero direction component leaves that coordinate unchanged."""
     bounds = Box([0.0, 0.0], [1.0, 1.0])
-    region = BoundingBoxRegion.fit(bounds, [[0.2, 0.2], [0.8, 0.8]], [True, True])
+    region = BoundingBoxRegion(
+        bounds,
+        Box([0.2, 0.2], [0.8, 0.8]),
+        RegionDefinition([[0.2, 0.5], [0.8, 0.5]], [True, True]),
+    )
     result = sample_set_hit_and_run(
         [region],
         ComponentLayout((np.array([0, 1]),), 2),
@@ -159,6 +166,8 @@ def test_hit_and_run_accepts_coordinate_directions() -> None:
         direction_sampler=lambda box, n, rng: np.tile([1.0, 0.0], (n, 1)),
         number_candidate_samples=2,
     )
+    assert result.samples.shape == (2, 2)
+    np.testing.assert_allclose(result.samples[:, 1], [0.5, 0.5], rtol=0, atol=1e-12)
     assert np.all(region.classify(result.samples).is_inside)
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import csv
 import tempfile
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -23,6 +23,7 @@ from designopt.sso import (
     BoundingBoxRegion,
     Box,
     BoxSsoOptions,
+    CandidateRegion,
     CompensationEvaluationOutput,
     CompensationEvaluator,
     CompensationOptimizationStep,
@@ -41,6 +42,7 @@ from designopt.sso import (
     PlanarRegion,
     QuantityOfInterest,
     RequirementSpace,
+    SamplingResult,
     TrimmingOrderMode,
     TrimmingPasses,
     XRayDomain,
@@ -95,14 +97,16 @@ class SolutionSpaceModelTests(unittest.TestCase):
 
     def test_requirement_space_labels(self) -> None:
         evaluation = DesignEvaluation(
-            np.array([[-1.0], [1.0], [-1.0]]),
-            np.array([[-1.0], [-1.0], [1.0]]),
+            np.array([[-1.0], [1.0], [-1.0], [1.0]]),
+            np.array([[-1.0], [-1.0], [1.0], [1.0]]),
         )
         omega2 = label_evaluation(evaluation, RequirementSpace.OMEGA_2)
-        np.testing.assert_array_equal(omega2.is_acceptable, [True, False, True])
-        np.testing.assert_array_equal(omega2.is_useful, [True, True, False])
+        np.testing.assert_array_equal(omega2.is_acceptable, [True, False, True, False])
+        np.testing.assert_array_equal(omega2.is_useful, [True, True, False, False])
         omega3 = label_evaluation(evaluation, RequirementSpace.OMEGA_3)
-        np.testing.assert_array_equal(omega3.is_acceptable, [True, False, True])
+        np.testing.assert_array_equal(omega3.is_acceptable, [True, False, True, True])
+        np.testing.assert_array_equal(omega3.is_useful, [True, True, False, False])
+        np.testing.assert_array_equal(omega3.is_physically_feasible, [True, True, False, False])
 
     def test_measure_deficit_and_score(self) -> None:
         deficit, _ = measure_to_deficit([[0.0], [2.0]], -1, 1)
@@ -172,6 +176,13 @@ class TrimmingTests(unittest.TestCase):
         self.assertEqual(result.diagnostics[0].component_index, 1)
         self.assertIsNone(result.cuts[0])
         self.assertIsNotNone(result.cuts[1])
+        np.testing.assert_array_equal(
+            result.regions[0].classify(samples[:, [0]]).is_inside, [True, True, True]
+        )
+        np.testing.assert_array_equal(
+            result.regions[1].classify(samples[:, [1]]).is_inside, [True, True, False]
+        )
+        self.assertEqual(result.residual_exclusions, 0)
 
     def test_component_trim_preserves_region_when_no_cut_is_proposed(self) -> None:
         """Multiple trimming passes leave a region unchanged without a proposal."""
@@ -274,6 +285,7 @@ class RegionTests(unittest.TestCase):
         self.assertTrue(np.all(regions[0].classify(result.samples).is_inside))
         individual = sample_individual_feasible(regions, layout, 20, np.random.default_rng(2))
         self.assertEqual(individual.samples.shape, (20, 2))
+        self.assertTrue(np.all(regions[0].classify(individual.samples).is_inside))
         hit_and_run = sample_set_hit_and_run(regions, layout, 15, np.random.default_rng(4))
         self.assertEqual(hit_and_run.samples.shape, (15, 2))
         self.assertTrue(np.all(regions[0].classify(hit_and_run.samples).is_inside))
@@ -287,6 +299,8 @@ class WorkflowTests(unittest.TestCase):
             maximum_consolidation_iterations=1,
             number_samples=200,
             save_samples=True,
+            save_evaluation=True,
+            save_labels=True,
             save_spaces=True,
             apply_leanness=LeannessPolicy.NEVER,
         )
@@ -307,21 +321,71 @@ class WorkflowTests(unittest.TestCase):
         np.testing.assert_allclose(first.candidate_box.as_array(), second.candidate_box.as_array())
         self.assertEqual(len(first.iterations), 3)
         self.assertIsNotNone(first.iterations[0].evaluated_samples)
+        self.assertTrue(np.all(domain.classify(first.candidate_box.as_array())[0]))
+        for record in first.iterations:
+            assert record.evaluated_samples is not None
+            self.assertGreater(record.evaluated_samples.shape[0], 0)
+            self.assertEqual(
+                record.evaluated_samples.shape,
+                (record.number_evaluated_samples, domain.dimension),
+            )
+            assert record.evaluation is not None and record.labels is not None
+            assert record.box_after_trim is not None
+            # This circle relation is the injected evaluator's analytic contract,
+            # independent of the optimizer's geometry and evidence bookkeeping.
+            expected_deficit = np.sum(record.evaluated_samples**2, axis=1) - 0.5
+            np.testing.assert_allclose(
+                record.evaluation.performance_deficit[:, 0],
+                expected_deficit,
+                rtol=0,
+                atol=1e-12,
+            )
+            np.testing.assert_array_equal(record.labels.is_good_performance, expected_deficit <= 0)
+            kept_inside, _ = record.box_after_trim.classify(
+                record.evaluated_samples[expected_deficit <= 0]
+            )
+            self.assertTrue(np.all(kept_inside))
         metrics = postprocess_box(first)
         self.assertEqual(metrics.evaluations.shape, (3,))
 
     def test_component_optimizer_runs(self) -> None:
-        domain = Box(np.full(2, -1.0), np.ones(2))
+        """The component workflow retains viable rows and excludes a separable reject."""
+
+        domain = Box(np.zeros(2), np.ones(2))
         layout = ComponentLayout((np.array([0]), np.array([1])), 2)
+
+        def threshold(samples: np.ndarray) -> DesignEvaluation:
+            """Make the first coordinate's upper half unacceptable."""
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+        def candidate_samples(
+            regions: Sequence[CandidateRegion],
+            layout: ComponentLayout,
+            count: int,
+            rng: np.random.Generator,
+        ) -> SamplingResult:
+            """Return three known fractional x positions inside the current box."""
+            del layout, count, rng
+            interval = regions[0].sampling_box
+            x_values = interval.lower[0] + np.array([0.2, 0.4, 0.9]) * interval.lengths[0]
+            points = np.column_stack((x_values, np.full(3, 0.3)))
+            return SamplingResult(points, np.empty((0, 2)), 3, 1)
+
         options = ComponentSsoOptions(
             maximum_exploration_iterations=1,
             maximum_consolidation_iterations=1,
-            number_samples=80,
-            maximum_padding=100,
+            number_samples=3,
+            use_padding=False,
+            use_shape_samples_exploration=False,
+            use_shape_samples_consolidation=False,
+            candidate_sampler=candidate_samples,
+            save_samples=True,
+            save_evaluation=True,
+            apply_leanness=LeannessPolicy.NEVER,
         )
         result = optimize_components(
-            CircleEvaluator(),
-            np.zeros(2),
+            threshold,
+            domain,
             domain,
             layout,
             options=options,
@@ -329,6 +393,21 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(len(result.candidate_regions), 2)
         self.assertEqual(len(result.iterations), 2)
+        probes = np.array([[0.2, 0.3], [0.4, 0.3], [0.9, 0.3]])
+        membership = np.ones(3, dtype=bool)
+        for region, indices in zip(result.candidate_regions, layout.indices, strict=True):
+            membership &= region.classify(probes[:, indices]).is_inside
+            self.assertTrue(np.all(domain.lower[indices] <= region.sampling_box.lower))
+            self.assertTrue(np.all(region.sampling_box.upper <= domain.upper[indices]))
+        np.testing.assert_array_equal(membership, [True, True, False])
+        first_record = result.iterations[0]
+        assert first_record.evaluation is not None
+        np.testing.assert_allclose(
+            first_record.evaluation.performance_deficit[:, 0],
+            [-0.3, -0.1, 0.4],
+            rtol=0,
+            atol=1e-12,
+        )
 
     def test_multifidelity_substitution(self) -> None:
         low = CircleEvaluator()
@@ -486,12 +565,21 @@ class WorkflowTests(unittest.TestCase):
         )
         result = evaluator.evaluate(np.array([[0.0], [0.5]]))
         self.assertEqual(result.performance_deficit.shape, (2, 1))
+        np.testing.assert_allclose(
+            result.performance_deficit[:, 0], [-1e-8, 0.5 - 1e-8], rtol=0, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            result.physical_feasibility_deficit[:, 0], [0.0, 0.0], rtol=0, atol=1e-12
+        )
         self.assertEqual(len(calls), 2)
         self.assertIsInstance(result.metadata, CompensationEvaluationOutput)
         assert isinstance(result.metadata, CompensationEvaluationOutput)
         self.assertEqual(result.metadata.samples[0].optimizer_outputs, ("ok",))
         np.testing.assert_array_equal(result.metadata.a_space_path_order, [0, 1])
         self.assertEqual(result.metadata.b_space_optimal.shape, (2, 1))
+        np.testing.assert_allclose(
+            result.metadata.b_space_optimal, [[1.0], [1.0]], rtol=0, atol=1e-12
+        )
         self.assertEqual(result.metadata.performance_score_optimal.shape, (2,))
         self.assertEqual(result.metadata.number_initial_evaluations.shape, (2,))
         self.assertEqual(len(result.metadata.base_evaluator_output_optimal), 2)
@@ -619,7 +707,16 @@ class WorkflowTests(unittest.TestCase):
             distance_options={"p": 2.0},
         )
         np.testing.assert_array_equal(one_order, [0, 3, 2, 1, 4])
-        np.testing.assert_array_equal(all_order, [1, 2, 3, 4, 0])
+        self.assertEqual(set(all_order), {0, 1, 2, 3, 4})
+        self.assertEqual(len(all_order), 5)
+        self.assertAlmostEqual(float(np.max(all_distance)), np.sqrt(37.0), delta=1e-12)
+        self.assertAlmostEqual(float(all_distance[0]), 0.0, delta=1e-12)
+        np.testing.assert_allclose(
+            all_distance[1:],
+            np.linalg.norm(np.diff(samples[all_order], axis=0), axis=1),
+            rtol=0,
+            atol=1e-12,
+        )
         self.assertLess(np.max(all_distance), np.max(one_distance))
 
 
@@ -659,9 +756,23 @@ class UtilityTests(unittest.TestCase):
         projections = session.evaluate_projections(number_samples=20, rng=np.random.default_rng(1))
         self.assertEqual(projections[0].samples.shape, (20, 2))
         figure, axes = plt.subplots()
-        artist = plot_box(axes, domain.solution_box)
-        self.assertIsNotNone(artist)
-        plt.close(figure)
+        self.addCleanup(plt.close, figure)
+        artists = plot_box(axes, domain.solution_box)
+        self.assertTrue(artists)
+        vertices = np.vstack(
+            [
+                axes.transData.inverted().transform(
+                    artist.get_transform().transform(artist.get_path().vertices)
+                )
+                for artist in artists
+            ]
+        )
+        self.assertTrue(np.all(vertices >= [-0.2 - 1e-12, -0.2 - 1e-12]))
+        self.assertTrue(np.all(vertices <= [0.2 + 1e-12, 0.2 + 1e-12]))
+        for corner in ([-0.2, -0.2], [-0.2, 0.2], [0.2, -0.2], [0.2, 0.2]):
+            self.assertTrue(
+                np.any(np.all(np.isclose(vertices, corner, rtol=0, atol=1e-12), axis=1))
+            )
 
     def _xray_session(self) -> XRaySession:
         domain = XRayDomain(
@@ -677,7 +788,7 @@ class UtilityTests(unittest.TestCase):
 
     def test_export_npz_contains_requirement_violated_and_evaluation_data(self) -> None:
         session = self._xray_session()
-        session.evaluate_projections(number_samples=25, rng=np.random.default_rng(2))
+        projections = session.evaluate_projections(number_samples=25, rng=np.random.default_rng(2))
         with tempfile.TemporaryDirectory() as directory:
             path = session.export_npz(Path(directory) / "data.npz")
             with np.load(path) as archive:
@@ -691,6 +802,19 @@ class UtilityTests(unittest.TestCase):
                 )
                 self.assertEqual(archive["projection_0_requirement_violated"].shape, (25,))
                 self.assertEqual(archive["projection_0_performance_deficit"].shape, (25, 1))
+                np.testing.assert_array_equal(
+                    archive["projection_0_requirement_violated"],
+                    projections[0].requirement_violated,
+                )
+                np.testing.assert_allclose(
+                    archive["projection_0_performance_deficit"],
+                    session.evaluation_data[0].performance_deficit,
+                    rtol=0,
+                    atol=1e-12,
+                )
+                np.testing.assert_allclose(
+                    archive["projection_0_samples"], projections[0].samples, rtol=0, atol=1e-12
+                )
 
     def test_export_npz_contains_optimization_data_after_optimize(self) -> None:
         session = self._xray_session()
@@ -700,14 +824,32 @@ class UtilityTests(unittest.TestCase):
             number_samples=40,
             apply_leanness=LeannessPolicy.NEVER,
         )
-        session.optimize(options=options, rng=np.random.default_rng(4))
+        optimization = session.optimize(options=options, rng=np.random.default_rng(4))
         with tempfile.TemporaryDirectory() as directory:
             path = session.export_npz(Path(directory) / "data.npz")
             with np.load(path) as archive:
                 self.assertIn("optimization_candidate_box", archive.files)
-                self.assertGreater(int(archive["optimization_number_iterations"]), 0)
+                self.assertEqual(
+                    int(archive["optimization_number_iterations"]), len(optimization.iterations)
+                )
                 self.assertIn("optimization_phase", archive.files)
                 self.assertIn("optimization_purity", archive.files)
+                np.testing.assert_allclose(
+                    archive["optimization_candidate_box"],
+                    optimization.candidate_box.as_array(),
+                    rtol=0,
+                    atol=1e-12,
+                )
+                np.testing.assert_array_equal(
+                    archive["optimization_phase"],
+                    [str(item.phase) for item in optimization.iterations],
+                )
+                np.testing.assert_allclose(
+                    archive["optimization_purity"],
+                    [item.purity for item in optimization.iterations],
+                    rtol=0,
+                    atol=1e-12,
+                )
 
     def test_export_results_table_writes_csv_with_classification(self) -> None:
         session = self._xray_session()
@@ -747,13 +889,19 @@ class UtilityTests(unittest.TestCase):
             self.assertEqual(tuple(Path(directory).glob(".*.tmp")), ())
 
     def test_xray_resource_limits_reject_work_before_allocation(self) -> None:
+        """Oversized plans fail before submitting any rows to the evaluator."""
+
+        def reject_submission(samples: np.ndarray) -> DesignEvaluation:
+            """Fail loudly if rejected projection work reaches the collaborator."""
+            self.fail("preflight submitted evaluator rows")
+
         limits = XRayResourceLimits(
             maximum_samples_per_plot=10,
             maximum_total_projection_samples=12,
         )
-        with self.assertRaisesRegex(ValueError, "configured limit is 10"):
+        with self.assertRaisesRegex(ValueError, "number_samples_per_plot"):
             XRayDomain(
-                CircleEvaluator(),
+                reject_submission,
                 (
                     DesignVariable("x", -1, 1, -0.2, 0.2),
                     DesignVariable("y", -1, 1, -0.2, 0.2),
@@ -764,7 +912,7 @@ class UtilityTests(unittest.TestCase):
             )
 
         domain = XRayDomain(
-            CircleEvaluator(),
+            reject_submission,
             (
                 DesignVariable("x", -1, 1, -0.2, 0.2),
                 DesignVariable("y", -1, 1, -0.2, 0.2),
@@ -775,7 +923,7 @@ class UtilityTests(unittest.TestCase):
             resource_limits=limits,
         )
         self.assertEqual(domain.validate_projection_workload(), 12)
-        with self.assertRaisesRegex(ValueError, "total projection samples"):
+        with self.assertRaisesRegex(ValueError, "projection samples"):
             XRaySession(domain).evaluate_projections(number_samples=5)
 
     def test_xray_work_plan_covers_evaluations_figures_memory_and_exports(self) -> None:
@@ -798,13 +946,23 @@ class UtilityTests(unittest.TestCase):
         self.assertEqual(plan.samples, 8)
         self.assertEqual(plan.evaluations, 8)
         self.assertEqual(plan.figures, 2)
-        self.assertGreater(plan.memory_bytes, 0)
+        # Eight retained rows contain three float64 coordinates and one deficit.
+        minimum_numeric_bytes = 8 * (3 + 1) * np.dtype(np.float64).itemsize
+        self.assertGreaterEqual(plan.memory_bytes, minimum_numeric_bytes)
         self.assertEqual(plan.export_rows, 8)
-        self.assertGreater(plan.export_bytes, 0)
+        self.assertGreaterEqual(plan.export_bytes, minimum_numeric_bytes)
         self.assertEqual(dict(plan.as_mapping())["sample_count"], 8)
         session = XRaySession(domain)
         session.evaluate_projections(rng=np.random.default_rng(44))
         self.assertEqual(session.last_work_plan, plan)
+        domain.resource_limits = XRayResourceLimits(
+            maximum_memory_estimate_bytes=minimum_numeric_bytes - 1
+        )
+        with self.assertRaisesRegex(ValueError, "allocation"):
+            domain.plan_workload()
+        domain.resource_limits = XRayResourceLimits(maximum_output_bytes=minimum_numeric_bytes - 1)
+        with self.assertRaisesRegex(ValueError, "export"):
+            domain.plan_workload()
 
     def test_xray_optimization_plan_preflights_schedule_and_memory(self) -> None:
         """Optimizer work is rejected before evaluator submission when it exceeds policy."""

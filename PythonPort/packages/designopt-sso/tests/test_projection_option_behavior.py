@@ -11,6 +11,7 @@ from collections.abc import Iterator
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.colors import to_rgba
 
 from designopt.core import MappingResult
 from designopt.sso.evaluation import DesignEvaluation
@@ -94,7 +95,11 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
         Box(np.full(2, -0.25), np.full(2, 0.25)),
         Box(-np.ones(2), np.ones(2)),
         desired_pairs=((0, 1),),
-        number_samples=20,
+        number_samples=3,
+        sampling_method=lambda box, count, **options: np.array(
+            [[0.5, -0.5], [-0.5, 0.5], [-0.5, -0.5]]
+        ),
+        physical_feasibility_active=np.array([False]),
         rng=np.random.default_rng(3),
     )
     figure, axes = plt.subplots()
@@ -112,6 +117,16 @@ def test_projection_plot_exposes_requirement_colors_intervals_and_navigation() -
     assert axes.get_xlabel() == "first"
     assert axes.get_ylabel() == "second"
     assert not axes.get_navigate()
+    assert axes.xaxis.label.get_fontsize() == 9
+    assert axes.yaxis.label.get_fontsize() == 9
+    point_colors = {}
+    for collection in axes.collections:
+        if hasattr(collection, "get_offsets") and len(collection.get_facecolors()):
+            colors = collection.get_facecolors()
+            for index, point in enumerate(collection.get_offsets()):
+                point_colors[tuple(point)] = colors[0 if len(colors) == 1 else index]
+    np.testing.assert_allclose(point_colors[(0.5, -0.5)], to_rgba("red"), atol=1e-12)
+    np.testing.assert_allclose(point_colors[(-0.5, 0.5)], to_rgba("blue"), atol=1e-12)
     attached = (*axes.lines, *axes.patches, *axes.collections)
     assert all(artist in attached for artist in artists)
     assert any(artist.get_alpha() == 0.4 for artist in attached)
@@ -174,6 +189,9 @@ def test_selective_projection_defaults_to_generic_labels_when_unset() -> None:
     assert len(projections) == 1
     (subplot,) = figure.axes
     assert subplot.has_data()
+    assert "0" in subplot.get_xlabel()
+    assert "1" in subplot.get_ylabel()
+    assert subplot.get_xlabel() != subplot.get_ylabel()
     plt.close(figure)
 
 
@@ -196,17 +214,23 @@ def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
         solution,
         design,
         desired_pairs=((0, 1),),
-        number_samples=4,
-        sampling_method=lambda box, count, **options: np.zeros((count, box.dimension)),
-        performance_measure_lower_limit=-1.0,
-        performance_measure_upper_limit=1.0,
-        physical_feasibility_lower_limit=-1.0,
+        number_samples=2,
+        sampling_method=lambda box, count, **options: np.array([[0.25, 0.0], [0.75, 0.0]]),
+        performance_measure_lower_limit=-np.inf,
+        performance_measure_upper_limit=0.5,
+        physical_feasibility_lower_limit=0.0,
         physical_feasibility_upper_limit=1.0,
     )
-    np.testing.assert_array_equal(projection.is_good, True)
+    np.testing.assert_array_equal(projection.is_good, [True, False])
     np.testing.assert_array_equal(projection.is_feasible, True)
-    np.testing.assert_array_equal(projection.performance_measure, 0.0)
-    np.testing.assert_array_equal(projection.physical_feasibility_measure, 0.0)
+    np.testing.assert_allclose(projection.performance_measure, [[0.25], [0.75]], atol=1e-12)
+    np.testing.assert_allclose(
+        projection.physical_feasibility_measure, [[0.25], [0.75]], atol=1e-12
+    )
+    np.testing.assert_allclose(projection.performance_deficit, [[-0.5], [0.5]], atol=1e-12)
+    np.testing.assert_allclose(
+        projection.physical_feasibility_deficit, [[-0.25], [-0.25]], atol=1e-12
+    )
     assert projection.performance_deficit is not None
     assert projection.physical_feasibility_deficit is not None
     assert projection.performance_active is not None

@@ -94,6 +94,13 @@ def test_planar_settings_survive_initialization_generation_update_and_growth(
     for snapshot in (initialized, generated, updated, grown):
         assert snapshot.trimming_options.reference_designs == "center"
         assert snapshot.trimming_options.trimming_slack == pytest.approx(0.25)
+        removal, payloads = snapshot.propose_trimming(
+            [[0.2, 0.2], [0.2, 0.8], [0.8, 0.5]], 2, [True, True, False]
+        )
+        np.testing.assert_array_equal(removal, [[False], [False], [True]])
+        assert len(payloads) == 1
+        # The kept center is (0.2,0.5); slack 0.25 retains x<=0.35.
+        np.testing.assert_allclose(payloads[0].anchor, [0.35, 0.5], rtol=0, atol=1e-12)
     assert region.definition is None
     np.testing.assert_allclose(initialized.sampling_box.as_array(), [[0.1, 0.1], [0.9, 0.9]])
 
@@ -285,6 +292,11 @@ def test_untouched_refresh_keeps_an_underfit_hull_and_updates_its_box_peer() -> 
         ComponentLayout(([0], [1, 2]), 3),
     )
     assert result.regions[0].definition is not None
+    np.testing.assert_allclose(result.regions[0].sampling_box.as_array(), [[0.0], [1.0]])
+    for point in ([0.25], [0.75]):
+        matching = np.all(result.regions[0].definition.samples == point, axis=1)
+        assert np.any(matching)
+        assert np.all(result.regions[0].definition.is_inside[matching])
     assert result.regions[1].definition is None
     assert result.regions[1].measure is None
     np.testing.assert_array_equal(

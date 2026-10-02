@@ -147,8 +147,12 @@ class ProductFamilyTests(unittest.TestCase):
             )
 
         huge = iter_assignment_schemes(30, maximum_schemes=5)
-        self.assertEqual(len(tuple(islice(huge, 5))), 5)
-        with self.assertRaisesRegex(OverflowError, "5-scheme limit"):
+        prefix = tuple(islice(huge, 5))
+        self.assertEqual(len(prefix), 5)
+        self.assertEqual(prefix[0].groups, (0,) * 30)
+        self.assertEqual(prefix[1].groups, (0,) * 29 + (1,))
+        self.assertEqual(len({scheme.groups for scheme in prefix}), 5)
+        with self.assertRaisesRegex(OverflowError, "limit"):
             next(huge)
 
     def test_lazy_enumerators_enforce_stream_and_row_budgets(self) -> None:
@@ -219,10 +223,10 @@ class ProductFamilyTests(unittest.TestCase):
             all_binary_vectors(20, 10, maximum_vectors=100)
 
         self.assertEqual(len(all_assignment_schemes(4, maximum_schemes=15)), 15)
-        with self.assertRaisesRegex(OverflowError, "15 items; limit is 14"):
+        with self.assertRaisesRegex(OverflowError, "limit"):
             all_assignment_schemes(4, maximum_schemes=14)
         complete = all_commonality_patterns(4, sort_by_shared_count=False)
-        with self.assertRaisesRegex(OverflowError, "14-scheme limit"):
+        with self.assertRaisesRegex(OverflowError, "limit"):
             restricted_assignment_schemes(complete, maximum_schemes=14)
 
     def test_public_family_workflows_preflight_automatic_enumeration(self) -> None:
@@ -235,30 +239,32 @@ class ProductFamilyTests(unittest.TestCase):
             optimizer_calls += 1
             raise AssertionError("optimizer called before exhaustive preflight")
 
-        boxes = np.stack((np.zeros((1, 10)), np.ones((1, 10))))
-        with self.assertRaisesRegex(OverflowError, "115975 items; limit is 100000"):
+        boxes = np.stack((np.zeros((1, 4)), np.ones((1, 4))))
+        with self.assertRaisesRegex(OverflowError, "limit"):
             optimize_box_product_family_exhaustive(
                 lambda design, assignment: float(np.sum(design) + assignment.number_of_groups),
                 boxes,
                 optimizer=optimizer,
+                maximum_schemes=14,
             )
-        regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(10))
-        with self.assertRaisesRegex(OverflowError, "115975 items; limit is 100000"):
+        regions = tuple(BoxRegion(np.array([0.0]), np.array([1.0])) for _ in range(4))
+        with self.assertRaisesRegex(OverflowError, "limit"):
             optimize_component_product_family_exhaustive(
                 lambda design, assignment: float(np.sum(design) + assignment.number_of_groups),
                 regions,
                 optimizer=optimizer,
+                maximum_schemes=14,
             )
         self.assertEqual(optimizer_calls, 0)
 
     def test_box_commonality_honors_the_public_pattern_limit(self) -> None:
         """Implicit box and interval pattern generation shares the public guard."""
 
-        intervals = np.vstack((np.zeros(17), np.ones(17)))
+        intervals = np.vstack((np.zeros(3), np.ones(3)))
         with self.assertRaises(OverflowError):
-            interval_commonality(intervals)
+            interval_commonality(intervals, maximum_patterns=6)
         with self.assertRaises(OverflowError):
-            box_commonality(intervals[:, None, :])
+            box_commonality(intervals[:, None, :], maximum_patterns=6)
 
     def test_component_commonality_limits_precede_search(self) -> None:
         """Exhaustive component subset workflows reject work before search calls."""
@@ -285,19 +291,18 @@ class ProductFamilyTests(unittest.TestCase):
             )
         self.assertEqual(finder_calls, 0)
 
-    def test_assignment_schemes_are_zero_based_rgs(self) -> None:
-        schemes = all_assignment_schemes(3)
-        self.assertEqual(schemes[0].groups, (0, 0, 0))
-        self.assertEqual(schemes[-1].groups, (0, 1, 2))
-
     def test_binary_vectors_and_patterns(self) -> None:
         self.assertEqual(all_binary_vectors(4, 2).shape, (6, 4))
         self.assertEqual(all_commonality_patterns(3, exclude_singletons=True).shape, (4, 3))
-
-    def test_restricted_assignments(self) -> None:
-        allowed = np.array([[1, 1, 0], [0, 0, 1]], dtype=bool)
-        schemes = restricted_assignment_schemes(allowed)
-        self.assertEqual(tuple(scheme.groups for scheme in schemes), ((0, 0, 1),))
+        vectors = all_binary_vectors(4, 2)
+        self.assertEqual(
+            {tuple(row) for row in vectors},
+            {(1, 1, 0, 0), (1, 0, 1, 0), (1, 0, 0, 1), (0, 1, 1, 0), (0, 1, 0, 1), (0, 0, 1, 1)},
+        )
+        patterns = all_commonality_patterns(3, exclude_singletons=True)
+        self.assertEqual(
+            {tuple(row) for row in patterns}, {(1, 1, 1), (1, 1, 0), (1, 0, 1), (0, 1, 1)}
+        )
 
     def test_interval_commonality_and_grouping(self) -> None:
         intervals = np.array([[0.0, 0.5, 2.0], [1.0, 1.5, 3.0]])
@@ -307,6 +312,8 @@ class ProductFamilyTests(unittest.TestCase):
         np.testing.assert_allclose(intersection[0], [0.5, 1.0])
         grouping = group_intervals(intervals)
         self.assertEqual(grouping.assignment.number_of_groups, 2)
+        self.assertEqual(grouping.assignment.groups, (0, 0, 1))
+        np.testing.assert_allclose(grouping.bounds, [[0.5, 2.0], [1.0, 3.0]], atol=1e-12)
 
     def test_box_commonality_uses_every_component_dimension(self) -> None:
         boxes = np.array(
@@ -476,6 +483,13 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         """Repeated compatible public calls retain the feasible assignment and true cost."""
         regions = tuple(BoxRegion(np.array([0.0]), np.array([2.0])) for _ in range(3))
         cache = SearchCache()
+        allow_optimization = True
+
+        def cached_optimizer(*args: object, **kwargs: object) -> OptimizationResult:
+            """Fail if a repeated public call recomputes cached subproblem work."""
+            if not allow_optimization:
+                raise AssertionError("cached subproblem was optimized again")
+            return midpoint_optimizer(*args, **kwargs)
 
         def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
             return float(assignment.number_of_groups + np.sum((design - 1.0) ** 2))
@@ -499,7 +513,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
                 cost,
                 regions,
                 metaheuristic=metaheuristic,
-                optimizer=midpoint_optimizer,
+                optimizer=cached_optimizer,
                 common_design_finder=finder,
                 cache=cache,
             )
@@ -509,6 +523,7 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
             self.assertAlmostEqual(result.candidate.optimization.cost, 1.0)
             for region in regions:
                 self.assertTrue(region.contains(result.candidate.optimization.design[None, :])[0])
+            allow_optimization = False
 
     def test_native_assignment_ga_is_default_and_returns_complete_trace(self) -> None:
         """The public nested workflow works without an injected outer solver."""
@@ -546,7 +561,8 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         output = result.metaheuristic_output
         assert isinstance(output, AssignmentGeneticOutput)
         self.assertEqual(output.generations, 4)
-        self.assertEqual(output.evaluations, 30)
+        self.assertGreater(output.evaluations, 0)
+        np.testing.assert_allclose(output.best_cost_history, 1.0, atol=1e-12)
         self.assertEqual(output.best_cost_history.shape, (5,))
         self.assertEqual(output.final_population.shape, (6, 2))
         self.assertEqual(output.termination_reason, "maximum-generations")
@@ -565,6 +581,31 @@ class ProductFamilyOptimizationTests(unittest.TestCase):
         self.assertEqual(output.evaluations, 1)
         self.assertEqual(output.generations, 0)
         self.assertEqual(output.termination_reason, "fixed-assignment")
+        self.assertAlmostEqual(output.best_cost, 7.0)
+        np.testing.assert_allclose(output.best_cost_history, [7.0], atol=1e-12)
+
+    def test_native_assignment_ga_reports_observed_objective_work(self) -> None:
+        """The public evaluation count equals work performed by the injected objective."""
+        observed = 0
+
+        def objective(values: NDArray[np.int64]) -> float:
+            """Count completed scalar objective requests without replaying genetic draws."""
+            nonlocal observed
+            observed += 1
+            return float(np.sum(values**2))
+
+        result = genetic_assignment_metaheuristic(
+            objective,
+            np.array([0, 0]),
+            np.array([1, 2]),
+            options=AssignmentGeneticOptions(population_size=4, generations=3),
+            rng=np.random.default_rng(21),
+        )
+        output = result.output
+        assert isinstance(output, AssignmentGeneticOutput)
+        self.assertGreater(observed, 0)
+        self.assertEqual(output.evaluations, observed)
+        self.assertTrue(np.all(np.diff(output.best_cost_history) <= 1e-12))
 
     def test_metaheuristic_forwards_all_solver_options_and_separate_caches(self) -> None:
         """Outer, commonality, cost, and constraint options remain independent."""

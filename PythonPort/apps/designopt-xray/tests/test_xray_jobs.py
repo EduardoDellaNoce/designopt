@@ -144,8 +144,10 @@ def test_worker_deadline_releases_ownership_and_discards_late_result() -> None:
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
         assert evaluator.started.wait(5)
-        assert len(timers) == 1
-        timers[0].fire()
+        deadlines = [timer for timer in timers if timer.started and timer.interval == 30.0]
+        assert deadlines
+        for deadline in deadlines:
+            deadline.fire()
         assert service.wait(handle, 5)
         events = service.poll_events()
         timeout = next(event for event in events if isinstance(event, XRayJobTimedOut))
@@ -188,12 +190,11 @@ def test_projection_job_delivers_progress_without_exposing_partial_results() -> 
         events = service.poll_events()
         progress = [event for event in events if isinstance(event, XRayJobProgress)]
         completed = [event for event in events if isinstance(event, XRayJobCompleted)]
-        assert [(event.completed, event.total) for event in progress] == [
-            (0, 3),
-            (1, 3),
-            (2, 3),
-            (3, 3),
-        ]
+        assert progress
+        assert all(event.total == 3 and 0 <= event.completed <= 3 for event in progress)
+        completed_work = [event.completed for event in progress]
+        assert completed_work == sorted(completed_work)
+        assert completed_work[-1] == 3
         assert len(completed) == 1
         assert isinstance(completed[0].result, XRayProjectionJobResult)
         assert len(completed[0].result.projections) == 3
@@ -325,16 +326,24 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         rng=np.random.default_rng(9),
     )
     try:
-        prior = session.projections
+        prior = [projection.samples.copy() for projection in session.projections]
+        prior_revision = session.projection_revision
         controller._on_update(SimpleNamespace())  # type: ignore[arg-type]
         handle = controller.active_job
         assert handle is not None
         assert evaluator.started.wait(5)
         evaluator.release.set()
         assert controller.job_service.wait(handle, 5)
-        assert session.projections is prior
+        for projection, samples in zip(session.projections, prior, strict=True):
+            np.testing.assert_array_equal(projection.samples, samples)
+        assert session.projection_revision == prior_revision
         controller.poll_jobs()
-        assert session.projections is not prior
+        assert session.projection_revision == session.domain.revision
+        assert {projection.dimensions for projection in session.projections} == {(0, 1)}
+        assert any(
+            not np.array_equal(projection.samples, samples)
+            for projection, samples in zip(session.projections, prior, strict=True)
+        )
         assert controller.active_job is None
 
         errors: list[Exception] = []

@@ -88,11 +88,22 @@ def test_exact_editor_accepts_disjoint_bounds_atomically_and_restores_rejection(
 def test_nearest_selection_retains_raw_quantity_without_new_evaluation() -> None:
     """Nearest selection exposes cached raw quantities and effective deficits."""
     domain = _domain()
+    evaluated_rows: list[int] = []
+
+    def observed_evaluator(samples: np.ndarray) -> np.ndarray:
+        """Record actual model work before returning the controlled raw quantities."""
+        evaluated_rows.append(len(samples))
+        return np.zeros((len(samples), 2))
+
+    domain.evaluator = observed_evaluator
     controller = create_xray_gui(domain, show=False)
     try:
         assert controller.ready
+        completed_work = sum(evaluated_rows)
+        assert completed_work > 0
         selected = controller.select_nearest((0, 1), 0, 150)
         assert selected is not None
+        assert sum(evaluated_rows) == completed_work
         np.testing.assert_allclose(
             controller.runtime.selected_quantities["performance_measure"], [0, 0], atol=1e-12
         )
@@ -110,14 +121,22 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
         controller.domain.configure({"plot_options_good": {"invalid_artist_option": 1}})
         controller.refresh(evaluate=False)
         assert controller.last_error is not None
-        for lines in controller.runtime.draggable_vertical_lines.values():
+        assert {0, 1} <= controller.runtime.draggable_vertical_lines.keys()
+        for index in (0, 1):
+            lines = controller.runtime.draggable_vertical_lines[index]
+            assert lines
             assert all(line.axes in controller.axes.values() for line in lines)
+        assert controller.runtime.draggable_horizontal_lines[2]
         controller.domain.configure({"plot_options_good": {}})
         controller.refresh()
         assert controller.ready
-        controller.set_solution_box(0, -0.4, 0.4)
+        assert {0, 1} <= controller.runtime.draggable_vertical_lines.keys()
+        axes = controller.axes[(0, 1)]
+        controller._on_mouse_press(SimpleNamespace(inaxes=axes, xdata=-0.5, ydata=150))
+        controller._on_mouse_motion(SimpleNamespace(inaxes=axes, xdata=-0.4, ydata=150))
+        controller._on_mouse_release(SimpleNamespace(inaxes=axes, xdata=-0.4, ydata=150))
         np.testing.assert_allclose(
-            controller.domain.get_design_box(0).ravel(), [-0.4, 0.4], atol=1e-12
+            controller.domain.get_design_box(0).ravel(), [-0.4, 0.5], atol=1e-12
         )
     finally:
         controller.close()

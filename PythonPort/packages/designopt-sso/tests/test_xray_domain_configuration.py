@@ -103,7 +103,7 @@ def test_quantity_activation_and_colors_support_indexed_updates_atomically() -> 
 
 
 def test_workbook_style_records_normalize_names_and_metadata() -> None:
-    """Workbook column spellings become usable typed domain records with default display names."""
+    """Workbook variable records preserve caller names, units and box bounds."""
     domain = XRayDomain()
     domain.set_design_variables(
         [
@@ -127,6 +127,19 @@ def test_workbook_style_records_normalize_names_and_metadata() -> None:
             },
         ]
     )
+
+    assert domain.get_design_variable_names() == ("span", "width")
+
+    assert domain.get_design_variable_display_names() == ("span", "Width")
+
+    assert domain.get_design_variable_units() == ("m", "cm")
+
+    np.testing.assert_allclose(domain.get_design_box(), [[0, 1], [7, 4]])
+
+
+def test_workbook_quantity_records_preserve_display_and_violation_metadata() -> None:
+    """Quantity aliases preserve caller metadata and default display names."""
+    domain = XRayDomain()
     domain.set_quantities_of_interest(
         [
             {
@@ -140,6 +153,19 @@ def test_workbook_style_records_normalize_names_and_metadata() -> None:
             {"name": "mass", "active": False},
         ]
     )
+
+    assert domain.get_quantities_of_interest_names() == ("stress", "mass")
+
+    assert domain.get_quantities_of_interest_display_names() == ("Stress", "mass")
+
+    assert domain.get_quantities_of_interest_units() == ("Pa", "")
+
+    assert domain.get_quantities_of_interest_violated_text([0]) == ("overload",)
+
+
+def test_workbook_parameter_records_preserve_metadata_and_updates() -> None:
+    """Parameter aliases preserve units and descriptions during indexed updates."""
+    domain = XRayDomain()
     domain.set_system_parameters(
         [
             {
@@ -152,21 +178,21 @@ def test_workbook_style_records_normalize_names_and_metadata() -> None:
             {"name": "factor", "value": 2},
         ]
     )
-    assert domain.get_design_variable_names() == ("span", "width")
-    assert domain.get_design_variable_display_names() == ("span", "Width")
-    assert domain.get_design_variable_units() == ("m", "cm")
-    np.testing.assert_allclose(domain.get_design_box(), [[0, 1], [7, 4]])
-    assert domain.get_quantities_of_interest_names() == ("stress", "mass")
-    assert domain.get_quantities_of_interest_display_names() == ("Stress", "mass")
-    assert domain.get_quantities_of_interest_units() == ("Pa", "")
-    assert domain.get_quantities_of_interest_violated_text([0]) == ("overload",)
+
     assert domain.get_design_parameters_names() == ("gravity", "factor")
+
     assert domain.get_design_parameters_display_names() == ("Gravity", "factor")
+
     assert domain.get_design_parameters_unit() == ("m/s2", "")
+
     assert domain.get_design_parameters_comment([1, 0]) == ("", "acceleration")
+
     domain.update_design_parameters([3, 10], [1, 0])
+
     np.testing.assert_allclose(domain.get_design_parameters([1, 0]), [3, 10])
+
     domain.update_design_parameters(None)
+
     assert domain.is_design_parameters_empty()
 
 
@@ -256,6 +282,11 @@ def test_configuration_normalizes_legacy_options_and_keyword_overrides() -> None
     assert domain.sampling_options["sample_offset"] == 3
     assert domain.optimization_options["custom"] == 4
     assert domain.marker_colors_criterion == "worst"
+
+
+def test_empty_sample_count_restores_default_workload() -> None:
+    """Clearing the configured plot count restores the documented default."""
+    domain = _domain()
     domain.update_points_per_figure(7)
     assert domain.plan_workload().sample_count == 7
     domain.configure(NumberOfSamplesPerPlot="")

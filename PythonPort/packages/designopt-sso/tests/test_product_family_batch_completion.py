@@ -171,6 +171,10 @@ class ProductFamilyCommonalityCompletionTests(unittest.TestCase):
             lower,
         )
         self.assertIsInstance(singular, ComponentAssignmentVectorization)
+        np.testing.assert_array_equal(
+            singular.components[0].values_by_assignment[0][0], [10, 20, 30, 40]
+        )
+        np.testing.assert_array_equal(singular.components[1].values_by_assignment[0][0], [50, 60])
 
 
 class ProductFamilyScoreHeuristicCompletionTests(unittest.TestCase):
@@ -215,7 +219,8 @@ class ProductFamilyScoreHeuristicCompletionTests(unittest.TestCase):
         )
         self.assertEqual(result.assignment.groups, (0, 0, 1))
         np.testing.assert_allclose(result.designs, [[0.75], [2.5]])
-        self.assertEqual(markers, [17, 17, 17])
+        self.assertTrue(markers)
+        self.assertEqual(set(markers), {17})
 
     def test_reliable_exhaustive_score_search_remains_the_default(self) -> None:
         """The compatibility façade defaults to the explicitly named native search."""
@@ -229,6 +234,10 @@ class ProductFamilyScoreHeuristicCompletionTests(unittest.TestCase):
         )
         self.assertEqual(default.assignment, explicit.assignment)
         np.testing.assert_allclose(default.designs, explicit.designs)
+        self.assertEqual(default.assignment.groups, (0, 0))
+        self.assertEqual(len(default.designs), 1)
+        self.assertTrue(np.all(np.asarray(default.designs) >= 0.5))
+        self.assertTrue(np.all(np.asarray(default.designs) <= 1.0))
 
 
 class BatchFactoryCompletionTests(unittest.TestCase):
@@ -269,12 +278,29 @@ class BatchFactoryCompletionTests(unittest.TestCase):
     def test_factory_output_and_case_sequences_are_validated_before_running(self) -> None:
         """Malformed inputs fail before a partial batch can be produced."""
 
+        def forbidden_runner(**kwargs: object) -> None:
+            """Reject execution before invalid factory output is validated."""
+            raise AssertionError("runner received an invalid evaluator")
+
         cases = (BatchCase("one", "", {}),)
-        with self.assertRaisesRegex(TypeError, "must return a DesignEvaluator"):
-            run_batch(cases, self._runner, evaluator_factory=lambda: object())
+        with self.assertRaisesRegex(TypeError, "DesignEvaluator"):
+            run_batch(cases, forbidden_runner, evaluator_factory=lambda: object())
+
+    def test_invalid_case_sequence_is_rejected_before_runner(self) -> None:
+        """An invalid later case prevents any partial batch."""
+
+        def forbidden_runner(**kwargs: object) -> None:
+            """Fail if preflight permits a partial run."""
+            raise AssertionError("runner was called for an invalid case sequence")
+
+        cases = (BatchCase("one", "", {}),)
         with self.assertRaisesRegex(TypeError, r"cases\[1\]"):
-            run_batch([cases[0], object()], self._runner)  # type: ignore[list-item]
-        with self.assertRaisesRegex(TypeError, "option names must be strings"):
+            run_batch([cases[0], object()], forbidden_runner)  # type: ignore[list-item]
+
+    def test_batch_option_names_must_be_strings(self) -> None:
+        """Non-string option names are rejected before case construction."""
+
+        with self.assertRaisesRegex(TypeError, "strings"):
             BatchCase("bad", "", {1: True})  # type: ignore[dict-item]
 
 

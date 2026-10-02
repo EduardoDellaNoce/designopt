@@ -101,6 +101,7 @@ class RestrictedAssignmentSearchTest(unittest.TestCase):
             restricted_assignment_schemes(redundant),
             restricted_assignment_schemes(normalized),
         )
+        self.assertEqual(restricted_assignment_schemes(normalized), (AssignmentScheme((0, 0, 1)),))
         self.assertEqual(restricted_assignment_schemes(np.zeros((2, 3), dtype=np.bool_)), ())
         self.assertEqual(restricted_assignment_schemes(np.array([[1, 1, 0]], dtype=np.bool_)), ())
         self.assertEqual(

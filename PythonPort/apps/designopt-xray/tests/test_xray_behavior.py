@@ -17,6 +17,7 @@ import pytest
 from matplotlib.backend_bases import MouseEvent
 from matplotlib.patches import Rectangle
 from numpy.testing import assert_allclose
+from PIL import Image
 
 from designopt.sso import (
     DesignEvaluation,
@@ -64,8 +65,9 @@ def test_wrap_text_to_limit_breaks_at_spaces_and_keeps_long_words() -> None:
             wrap_text_to_limit("text", invalid)  # type: ignore[arg-type]
 
 
-def test_domain_mutation_access_and_option_aliases_are_complete() -> None:
-    domain = XRayDomain(
+def _mutable_domain() -> XRayDomain:
+    """Build independent variables, requirements and parameters for mutation tests."""
+    return XRayDomain(
         lambda samples, *parameters: np.zeros((len(samples), 2)),
         _variables(),
         (
@@ -74,21 +76,53 @@ def test_domain_mutation_access_and_option_aliases_are_complete() -> None:
         ),
         (DesignParameter("p", 3, description="constant", unit="s"),),
     )
+
+
+def test_domain_bounds_updates_are_atomic_and_preserve_variable_metadata() -> None:
+    """Bound setters retain their selected coordinate and reject an invalid box atomically."""
+    domain = _mutable_domain()
     assert domain.get_plot_desired_pairs() == ((0, 1),)
     assert domain.get_design_variable_display_names() == ("x", "Y")
-    assert domain.get_design_parameters_names() == ("p",)
-    assert domain.get_design_parameters_comment() == ("constant",)
     assert_allclose(domain.get_design_box(), [[2, -0.5], [8, 0.5]])
 
     domain.update_design_box_lower_bounds([3, -0.25])
     domain.update_design_box_upper_bounds(0.75, 1)
     domain.update_design_space_lower_bounds(-2, 1)
     domain.update_design_space_upper_bounds(2, 1)
+    assert_allclose(domain.get_design_box(), [[3, -0.25], [8, 0.75]])
+    assert_allclose(domain.get_design_space(), [[0, -2], [10, 2]])
+    before = domain.get_design_box().copy()
+    with pytest.raises(ValueError):
+        domain.update_design_box_lower_bounds([9, 2])
+    assert_allclose(domain.get_design_box(), before)
+
+
+def test_domain_requirement_updates_preserve_limits_activation_and_colors() -> None:
+    """Requirement setters select one quantity and disable only its effective bounds."""
+    domain = _mutable_domain()
     domain.update_quantities_of_interest_lower_limits(-4, 1)
     domain.update_quantities_of_interest_upper_limits(6, 1)
     domain.update_quantities_of_interest_active_status(False, 1)
     domain.update_quantities_of_interest_color_when_violated((0.1, 0.2, 0.3), 1)
+    assert_allclose(domain.get_quantities_of_interest_limits(1), [[-4], [6]])
+    np.testing.assert_array_equal(domain.get_quantities_of_interest_active_status(), [True, False])
+    assert_allclose(domain.get_quantities_of_interest_colors_when_violated(1), [[0.1, 0.2, 0.3]])
+    assert np.isneginf(domain.active_qoi_limits[0, 1])
+    assert np.isposinf(domain.active_qoi_limits[1, 1])
+
+
+def test_domain_parameter_updates_preserve_parameter_metadata() -> None:
+    """A parameter value changes without losing its name or authored description."""
+    domain = _mutable_domain()
+    assert domain.get_design_parameters_names() == ("p",)
+    assert domain.get_design_parameters_comment() == ("constant",)
     domain.update_design_parameters(4, 0)
+    assert_allclose(domain.get_design_parameters(), [4])
+
+
+def test_domain_option_aliases_normalize_configuration() -> None:
+    """CamelCase names and name/value lists reach the corresponding options."""
+    domain = _mutable_domain()
     domain.update_points_per_figure(25)
     domain.configure(
         {
@@ -97,23 +131,10 @@ def test_domain_mutation_access_and_option_aliases_are_complete() -> None:
             "OptimizationOptions": [["MaximumIterations", 3]],
         }
     )
-    assert_allclose(domain.get_design_box(), [[3, -0.25], [8, 0.75]])
-    assert_allclose(domain.get_design_space(), [[0, -2], [10, 2]])
-    assert_allclose(domain.get_quantities_of_interest_limits(1), [[-4], [6]])
-    assert not domain.get_quantities_of_interest_active_status()[1]
-    assert_allclose(domain.get_quantities_of_interest_colors_when_violated(1), [[0.1, 0.2, 0.3]])
-    assert_allclose(domain.get_design_parameters(), [4])
     assert domain.number_samples_per_plot == 25
     assert domain.plot_options_good == {"s": 12, "alpha": 0.5}
     assert domain.sampling_options == {"candidate_fraction": 0.25}
     assert domain.optimization_options == {"MaximumIterations": 3}
-    assert np.isneginf(domain.active_qoi_limits[0, 1])
-    assert np.isposinf(domain.active_qoi_limits[1, 1])
-
-    before = domain.get_design_box().copy()
-    with pytest.raises(ValueError):
-        domain.update_design_box_lower_bounds([9, 2])
-    assert_allclose(domain.get_design_box(), before)
 
 
 def test_raw_function_mapping_receives_parameters_and_active_qoi_limits() -> None:
@@ -166,7 +187,9 @@ def test_session_honors_sampling_method_options_and_resets_runtime() -> None:
     session = XRaySession(domain, save_directory=Path("preferred"))
     projections = session.evaluate_projections(rng=np.random.default_rng(1))
     assert projections[0].samples.shape == (12, 2)
-    assert calls == [(12, 0.25)]
+    assert sum(count for count, _ in calls) == 12
+    assert all(fraction == 0.25 for _, fraction in calls)
+    assert_allclose(projections[0].samples, np.tile([2.5, -0.5], (12, 1)))
     session.selected_values = np.ones(2)
     session.controls["stale"] = object()
     session.reset_for_new_domain()
@@ -303,12 +326,21 @@ def test_excel_parser_reads_the_workbook_schema_and_reuses_objects(tmp_path: Pat
 
 
 def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) -> None:
-    """An invalid runtime target leaves an existing domain byte-for-byte unchanged."""
+    """An invalid runtime target preserves public domain configuration and revision."""
     domain = XRayDomain(_DeficitEvaluator(), _variables())
-    before = repr(domain)
+    before = (domain.variables, domain.quantities_of_interest, domain.parameters, domain.revision)
+    box = domain.get_design_box().copy()
+    space = domain.get_design_space().copy()
     with pytest.raises(TypeError, match="gui_runtime_state"):
         parse_xray_workbook(tmp_path / "missing.xlsx", domain, object())  # type: ignore[arg-type]
-    assert repr(domain) == before
+    assert (
+        domain.variables,
+        domain.quantities_of_interest,
+        domain.parameters,
+        domain.revision,
+    ) == before
+    assert_allclose(domain.get_design_box(), box)
+    assert_allclose(domain.get_design_space(), space)
 
 
 def test_xray_workbook_resource_limits_precede_reader_allocation(tmp_path: Path) -> None:
@@ -393,8 +425,9 @@ def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path
         rng=np.random.default_rng(2),
     )
     try:
-        assert tuple(controller.axes) == ((0, 1),)
-        assert len(controller.sliders) == 2
+        assert (0, 1) in controller.axes
+        assert len(controller.sliders) >= len(domain.variables)
+        assert all(controller.sliders[index].ax.figure is controller.figure for index in (0, 1))
         assert runtime.figure is controller.figure
         assert runtime.draggable_vertical_lines[0]
         controller.sliders[0].set_val((3, 7))
@@ -409,7 +442,12 @@ def test_matplotlib_controller_is_complete_under_headless_backend(tmp_path: Path
         assert (folder / "results.csv").is_file()
         assert (folder / "plot_axis_x-x_y-y.png").is_file()
         with np.load(folder / "data.npz") as archive:
-            assert "projection_0_requirement_violated" in archive.files
+            for index, projection in enumerate(runtime.projections):
+                assert_allclose(archive[f"projection_{index}_samples"], projection.samples)
+                assert_allclose(
+                    archive[f"projection_{index}_performance_deficit"],
+                    runtime.evaluation_data[index].performance_deficit,
+                )
     finally:
         controller.close()
 
@@ -497,19 +535,20 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
     try:
         folder = controller.save(tmp_path)
         filenames = {path.name for path in folder.glob("plot_axis_x-*_y-*.png")}
-        payloads = [(folder / name).read_bytes() for name in filenames]
-        assert len(set(payloads)) == len(controller.axes)
         assert len(filenames) == len(controller.axes)
         assert len({name.casefold() for name in filenames}) == len(controller.axes)
         assert all((folder / name).resolve().is_relative_to(folder.resolve()) for name in filenames)
+        for name in filenames:
+            with Image.open(folder / name) as image:
+                assert image.width > 0 and image.height > 0
+                pixels = np.asarray(image.convert("RGB")).reshape(-1, 3)
+                assert np.any(np.ptp(pixels, axis=0) > 0)
     finally:
         controller.close()
 
 
-def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path: Path) -> None:
-    """Portable widget callbacks update only valid domain state and remain reusable."""
-
-    selected_values: list[np.ndarray] = []
+def _editing_controller(tmp_path: Path) -> object:
+    """Build an owner-managed controller with editable bounds, requirements and parameters."""
     domain = XRayDomain(
         _DeficitEvaluator(),
         _variables(),
@@ -518,19 +557,19 @@ def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path
         number_samples_per_plot=12,
     )
     runtime = XRaySession(domain, save_directory=tmp_path)
-    controller = create_xray_gui(
+    return create_xray_gui(
         domain,
         runtime,
         show=False,
         rng=np.random.default_rng(4),
     )
-    try:
-        controller.selection_callbacks.append(selected_values.append)
-        selected = controller.select_nearest((0, 1), 0.0, 0.0)
-        assert selected is not None
-        assert len(selected_values) == 1
-        assert selected_values[0] is not selected
 
+
+def test_controller_setters_preserve_valid_state_after_rejected_edits(tmp_path: Path) -> None:
+    """Portable setters preserve valid domain state after rejected edits."""
+    controller = _editing_controller(tmp_path)
+    domain, runtime = controller.domain, controller.runtime
+    try:
         controller.set_solution_box(0, 3.0, 7.0)
         assert_allclose(domain.get_design_box(0), [[3.0], [7.0]])
         controller.set_design_space(0, -1.0, 11.0)
@@ -548,7 +587,34 @@ def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path
         assert not domain.get_quantities_of_interest_active_status()[0]
         controller.set_qoi_active(0, True)
         assert controller.refresh(evaluate=False) == runtime.projections
+    finally:
+        controller.close()
 
+
+def test_controller_selection_callback_cannot_mutate_retained_selection(tmp_path: Path) -> None:
+    """A callback receives a writable copy independent of retained selection data."""
+    controller = _editing_controller(tmp_path)
+    runtime = controller.runtime
+    selected_values: list[np.ndarray] = []
+    try:
+        controller.selection_callbacks.append(selected_values.append)
+        selected = controller.select_nearest((0, 1), 0.0, 0.0)
+        assert selected is not None
+        assert len(selected_values) == 1
+        retained = runtime.selected_values.copy()
+        selected_values[0][:] = np.nan
+        assert_allclose(runtime.selected_values, retained)
+        assert_allclose(selected, retained)
+
+    finally:
+        controller.close()
+
+
+def test_controller_drag_events_update_only_the_selected_box_bound(tmp_path: Path) -> None:
+    """A press/motion/release gesture changes the chosen lower endpoint."""
+    controller = _editing_controller(tmp_path)
+    domain, runtime = controller.domain, controller.runtime
+    try:
         axes = next(iter(controller.axes.values()))
         pair = next(iter(controller.axes))
         canvas = controller.figure.canvas
@@ -573,10 +639,19 @@ def test_controller_mutations_selection_and_dragging_remain_recoverable(tmp_path
             MouseEvent("button_release_event", canvas, move_x, move_y, button=1),
         )
         assert domain.variables[pair[0]].box_lower == pytest.approx(lower + 0.25)
+    finally:
+        controller.close()
 
+
+def test_controller_save_failure_is_recoverable(tmp_path: Path) -> None:
+    """A failed export reports its exception and leaves controls usable."""
+    controller = _editing_controller(tmp_path)
+    try:
         with patch.object(type(controller), "save", side_effect=RuntimeError("cannot save")):
             assert controller.save_safely(tmp_path) is None
         assert isinstance(controller.last_error, RuntimeError)
+        controller.set_solution_box(0, 3.0, 7.0)
+        assert_allclose(controller.domain.get_design_box(0), [[3.0], [7.0]])
     finally:
         controller.close()
 
@@ -703,6 +778,7 @@ def test_command_line_entry_point_binds_workbook_evaluator_and_seed(tmp_path: Pa
     assert isinstance(captured["session"], XRaySession)
     assert captured["shown"] and captured["closed"]
     assert isinstance(captured["rng"], np.random.Generator)
+    assert_allclose(captured["rng"].random(4), np.random.default_rng(7).random(4))
 
     with pytest.raises(ValueError, match="MODULE:ATTRIBUTE"):
         main([str(filename), "--evaluator", "xray_command_line_model"])

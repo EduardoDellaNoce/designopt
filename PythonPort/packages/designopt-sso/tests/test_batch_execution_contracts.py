@@ -12,6 +12,7 @@ from typing import Any
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 
 from designopt.sso import (
@@ -181,7 +182,9 @@ def evolution_result() -> ComponentOptimizationResult:
 def test_evolution_consumes_independent_acceptable_mask() -> None:
     """Retained samples and their independent mask display both literal coordinates."""
     result = evolution_result()
-    figures = plot_component_evolution(result)
+    figures = plot_component_evolution(
+        result, acceptable_points_color="#13579b", unacceptable_points_color="#eca864"
+    )
     offsets = [
         np.asarray(artist.get_offsets())
         for figure in figures
@@ -191,6 +194,16 @@ def test_evolution_consumes_independent_acceptable_mask() -> None:
     ]
     coordinates = np.concatenate([values[:, 0] for values in offsets if values.size])
     np.testing.assert_allclose(np.sort(coordinates), [0.2, 0.8], atol=1e-12)
+    classified: dict[float, np.ndarray] = {}
+    for figure in figures:
+        for axes in figure.axes:
+            for artist in axes.collections:
+                if hasattr(artist, "get_offsets") and artist.get_offsets().size:
+                    colors = artist.get_facecolors()
+                    for index, point in enumerate(artist.get_offsets()):
+                        classified[float(point[0])] = colors[0 if len(colors) == 1 else index]
+    np.testing.assert_allclose(classified[0.2], to_rgba("#13579b"), atol=1e-12)
+    np.testing.assert_allclose(classified[0.8], to_rgba("#eca864"), atol=1e-12)
 
 
 def test_evolution_missing_evidence_fails_before_figures() -> None:
@@ -210,6 +223,13 @@ def test_evolution_partial_policy_reports_missing_evidence() -> None:
     with pytest.warns(UserWarning, match="missing retained evidence"):
         figures = plot_component_evolution(result, missing_evidence_policy="partial")
     assert any(axes.has_data() for figure in figures for axes in figure.axes)
+    intervals = [
+        line.get_xdata() for figure in figures for axes in figure.axes for line in axes.lines
+    ]
+    assert any(
+        np.shape(values) == (2,) and np.allclose(values, [0.2, 0.8], atol=1e-12)
+        for values in intervals
+    )
 
 
 def test_evolution_renderer_failure_closes_owned_figures_and_preserves_caller() -> None:

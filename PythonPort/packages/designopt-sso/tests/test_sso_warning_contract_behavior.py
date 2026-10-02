@@ -98,7 +98,7 @@ class BadSamplingWarningTests(unittest.TestCase):
         with self.assertLogs("designopt.sso.component", level="WARNING") as captured:
             result = optimize_components(
                 AllBadEvaluator(),
-                np.zeros(1),
+                Box([0.2], [0.8]),
                 domain,
                 ComponentLayout((np.array([0]),), 1),
                 options=options,
@@ -108,6 +108,13 @@ class BadSamplingWarningTests(unittest.TestCase):
             any("unsuitable for trimming" in message for message in captured.output),
         )
         self.assertEqual(len(result.iterations), 1)
+        np.testing.assert_allclose(
+            result.candidate_regions[0].sampling_box.as_array(), [[0.2], [0.8]], atol=1e-12
+        )
+        np.testing.assert_array_equal(
+            result.candidate_regions[0].classify([[0.1], [0.5], [0.9]]).is_inside,
+            [False, True, False],
+        )
 
 
 if __name__ == "__main__":

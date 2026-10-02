@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 import numpy as np
 import pytest
 
-from designopt.core.arrays import FloatArray, IntArray
+from designopt.core.arrays import FloatArray
 from designopt.sso.family import (
     AssignmentMetaheuristicResult,
     AssignmentScheme,
@@ -22,7 +22,6 @@ from designopt.sso.family import (
     find_common_design,
     optimize_box_product_family_exhaustive,
     optimize_component_product_family_exhaustive,
-    optimize_component_product_family_metaheuristic,
     validate_component_commonality,
     worst_incompatible_score_groups,
 )
@@ -86,6 +85,7 @@ def test_public_cache_obeys_changed_constraint_policy(workflow: Callable) -> Non
     )
     result = workflow(regions, common_design_options=second, cache=cache)
     designs = np.asarray(result.designs)
+    assert designs.size > 0
     assert np.all(designs >= 0.9)
 
 
@@ -104,26 +104,6 @@ def test_typed_assignment_snapshot_survives_caller_mutation() -> None:
     np.testing.assert_array_equal(result.assignment_values, [0])
     with pytest.raises(ValueError):
         result.assignment_values[0] = 1
-
-
-def test_fractional_typed_outer_solver_proposal_is_rejected() -> None:
-    """The public nested optimizer rejects typed fractional outer proposals."""
-
-    def malformed(
-        objective: Callable[[IntArray], float], lower: IntArray, upper: IntArray
-    ) -> AssignmentMetaheuristicResult:
-        """Construct the malformed typed proposal at the extension boundary."""
-        return AssignmentMetaheuristicResult(np.array([0.9]))
-
-    regions = [AnalyticalRegion(Box([0], [1])), AnalyticalRegion(Box([0], [1]))]
-    with pytest.raises(ValueError, match="assignment_values"):
-        optimize_component_product_family_metaheuristic(
-            lambda x, assignment: float(x @ x),
-            regions,
-            metaheuristic=malformed,
-            optimizer=_return_initial,
-            common_design_options=CommonDesignOptions(score_optimizer=_return_initial),
-        )
 
 
 @pytest.mark.parametrize("proposal", [[2.0], [0.9]])
