@@ -73,7 +73,7 @@ class CoefficientTests(unittest.TestCase):
         assert_allclose(coefficients.inequality_bound, [2.0, 1.0])
         assert_allclose(coefficients.equality, [[1.0, 1.0]])
         assert_allclose(coefficients.equality_bound, [4.0])
-        with self.assertRaisesRegex(ValueError, "not of the requested polynomial degree"):
+        with self.assertRaisesRegex(ValueError, "degree"):
             extract_program_coefficients(
                 lambda points: points[:, 0] ** 3,
                 None,

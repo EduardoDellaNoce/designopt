@@ -14,20 +14,34 @@ import designopt.point.benchmarks as functions
 
 
 class BenchmarkFunctionTests(unittest.TestCase):
+    """Check benchmark minima and independent nonzero reference values."""
+
     def test_zero_minima(self) -> None:
-        for benchmark in (
-            functions.sphere,
-            functions.ackley,
-            functions.rastrigin,
-            functions.griewank,
-            functions.matyas,
-            functions.three_hump_camel,
-            functions.bohachevsky_1,
-            functions.bohachevsky_2,
-            functions.bohachevsky_3,
+        """Benchmarks distinguish their zero minimum from a nonzero design."""
+
+        for benchmark, expected in (
+            (functions.sphere, 1.0),
+            (functions.ackley, 2.6375310921080466),
+            (functions.rastrigin, 1.0),
+            (functions.griewank, 0.4599476941318603),
+            (functions.matyas, 0.26),
+            (functions.three_hump_camel, 1.1166666666666667),
+            (functions.bohachevsky_1, 1.6),
+            (functions.bohachevsky_2, 1.6),
+            (functions.bohachevsky_3, 1.6),
         ):
             with self.subTest(function=benchmark.__name__):
                 self.assertAlmostEqual(float(benchmark(np.zeros((1, 2)))[0]), 0.0, places=7)
+                np.testing.assert_allclose(benchmark([[1.0, 0.0]]), [expected], atol=1e-10)
+        for benchmark, expected in (
+            (functions.bohachevsky_1, 0.7590277777777777),
+            (functions.bohachevsky_2, 0.3590277777777778),
+            (functions.bohachevsky_3, 0.6590277777777778),
+        ):
+            with self.subTest(function=benchmark.__name__, fixture="coupled-cosines"):
+                np.testing.assert_allclose(
+                    benchmark([[1.0 / 6.0, 1.0 / 8.0]]), [expected], atol=1e-10
+                )
 
     def test_shifted_known_minima(self) -> None:
         self.assertAlmostEqual(float(functions.rosenbrock(np.ones((1, 4)))[0]), 0.0)
@@ -36,8 +50,12 @@ class BenchmarkFunctionTests(unittest.TestCase):
         self.assertAlmostEqual(float(functions.easom(np.array([[np.pi, np.pi]]))[0]), -1.0)
 
     def test_vectorized_shape(self) -> None:
-        points = np.zeros((5, 3))
-        self.assertEqual(functions.zakharov(points).shape, (5,))
+        """Zakharov evaluates distinct rows independently in a batch."""
+
+        points = np.array(
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, -1.0, 0.0]]
+        )
+        np.testing.assert_allclose(functions.zakharov(points), [0.0, 1.3125, 3.0, 8.3125, 2.3125])
 
     def test_multimodal_benchmarks_have_analytic_reference_values(self) -> None:
         """Compare the remaining analytical benchmarks with reference values."""

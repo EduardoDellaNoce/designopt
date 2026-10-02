@@ -13,6 +13,7 @@ import pytest
 from matplotlib.artist import Artist
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
+from point_plot_assertions import assert_xy_data
 
 from designopt.core.arrays import FloatArray
 from designopt.point.plotting import (
@@ -248,7 +249,11 @@ def test_animated_line_search_reveals_populated_markers() -> None:
     )
     result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
     controller = plot_point_line_search_progress(
-        result, animate=True, pause_between_frames=False, plot_objective_value_along_line=False
+        result,
+        animate=True,
+        pause_between_frames=False,
+        plot_objective_value_along_line=False,
+        style_options=ProgressStyleOptions(accepted_point={"gid": "accepted-trial"}),
     )
     assert isinstance(controller, AnimationController)
     controller.set_frame(controller.frame_count - 1)
@@ -260,6 +265,11 @@ def test_animated_line_search_reveals_populated_markers() -> None:
     ]
     assert populated
     assert all(artist.get_visible() for artist in populated)
+    trace = result.history[-1].line_search.iterations
+    accepted = trace[-1]
+    assert_xy_data(
+        controller.figure.axes, "accepted-trial", [[accepted.step_size, accepted.objective]]
+    )
 
 
 @pytest.mark.usefixtures("owned_figures")
@@ -279,8 +289,15 @@ def test_population_observed_limits_enclose_shifted_samples() -> None:
         ),
     )
     plotted = plot_population_progress(
-        result, show_contour=False, use_design_space_as_axis_limits=False
+        result,
+        show_contour=False,
+        use_design_space_as_axis_limits=False,
+        style_options=ProgressStyleOptions(
+            current_population={"gid": "current"}, next_population={"gid": "next"}
+        ),
     )
+    assert_xy_data(plotted.axes, "current", result.initial_population)
+    assert_xy_data(plotted.axes, "next", result.final_population)
     for axis in plotted.axes:
         for collection in axis.collections:
             offsets = collection.get_offsets()

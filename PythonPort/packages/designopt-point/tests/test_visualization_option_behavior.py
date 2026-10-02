@@ -7,14 +7,20 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.artist import Artist
+from matplotlib.collections import PolyCollection
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.testing import assert_allclose
+from point_plot_assertions import assert_projected_vector, assert_xy_data, contour_vertices
 
 from designopt.point.plotting import (
     AnimationController,
@@ -326,29 +332,84 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             contour_resolution=8,
             line_type="stairs",
             subplot_structure="vertical",
+            style_options=ProgressStyleOptions(
+                inequality_constraint={"gid": "inequality"}, equality_constraint={"gid": "equality"}
+            ),
         )
         self.assertGreater(called, 0)
         self.assertTrue(
             any(line.get_drawstyle() == "steps-post" for line in constrained.axes[0].lines)
         )
-        self.assertTrue(constrained.axes[-1].collections)
+        assert_allclose(contour_vertices(constrained.axes, "inequality")[:, 0], 0.25, atol=1e-12)
+        assert_allclose(contour_vertices(constrained.axes, "equality")[:, 1], -0.25, atol=1e-12)
+        self.assertFalse(any(isinstance(axis, Axes3D) for axis in constrained.axes))
+        positions = [axis.get_subplotspec() for axis in constrained.axes]
+        self.assertTrue(
+            all(
+                position.colspan.start == 0 and position.colspan.stop == 1 for position in positions
+            )
+        )
+        self.assertEqual(len({position.rowspan.start for position in positions}), len(positions))
 
+        surface_samples: list[np.ndarray] = []
+
+        def surface_objective(points: np.ndarray) -> np.ndarray:
+            """Retain supplied surface nodes and return their analytic heights."""
+            surface_samples.append(points.copy())
+            return np.sum(points**2, axis=1)
+
+        surface_result = replace(
+            result, problem=replace(result.problem, objective=surface_objective)
+        )
         surface = plot_point_optimization_results(
-            result,
+            surface_result,
             show_contour=False,
             show_surface=True,
             show_surface_scatter=True,
             show_constraints=False,
             contour_resolution=8,
+            style_options=ProgressStyleOptions(
+                surface={"gid": "surface"}, surface_scatter={"gid": "history"}
+            ),
         )
         surface_axes = [axis for axis in surface.axes if isinstance(axis, Axes3D)]
         self.assertTrue(surface_axes)
-        self.assertTrue(all(axis.collections for axis in surface_axes))
+        surface.figure.canvas.draw()
+        for axis in surface_axes:
+            meshes = [artist for artist in axis.collections if artist.get_gid() == "surface"]
+            self.assertTrue(meshes)
+            self.assertTrue(
+                all(isinstance(mesh, PolyCollection) and mesh.get_paths() for mesh in meshes)
+            )
+            nodes = np.vstack(surface_samples)
+            mesh_projection = np.column_stack(
+                proj3d.proj_transform(
+                    nodes[:, 0], nodes[:, 1], np.sum(nodes**2, axis=1), axis.get_proj()
+                )[:2]
+            )
+            rendered_vertices = np.vstack(
+                [path.vertices for mesh in meshes for path in mesh.get_paths()]
+            )
+            self.assertTrue(np.all(np.isfinite(rendered_vertices)))
+            for expected in mesh_projection:
+                self.assertTrue(
+                    np.any(np.all(np.isclose(rendered_vertices, expected, atol=1e-10), axis=1))
+                )
+            projected = np.column_stack(
+                proj3d.proj_transform(
+                    result.point_history[:, 0],
+                    result.point_history[:, 1],
+                    result.objective_history,
+                    axis.get_proj(),
+                )[:2]
+            )
+            # A 3-D scatter's public offsets are its rendered projection, possibly depth sorted.
+            assert_xy_data([axis], "history", projected)
 
     def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies(self) -> None:
         """Pairwise progress accepts native behavior and algorithm style controls."""
 
-        result = _population_result()
+        result = _gradient_result()
         plotted = plot_objective_value_progress_nd(
             result,
             show_contour=False,
@@ -356,8 +417,8 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             arrow_scale=0.05,
             line_type="stairs",
             style_options=ProgressStyleOptions(
-                path={"color": "magenta"},
-                direction_arrow={"color": "cyan"},
+                path={"color": "magenta", "gid": "trajectory"},
+                direction_arrow={"color": "cyan", "gid": "step"},
             ),
         )
         self.assertNotIsInstance(plotted, AnimationController)
@@ -369,12 +430,40 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             any(line.get_drawstyle() == "steps-post" for line in plotted.axes[-1].lines)
         )
 
+        assert_xy_data(plotted.axes, "trajectory", [[0.8, 0.8], [0.5, 0.5], [0.2, 0.2]])
+        arrows = [
+            patch for axis in plotted.axes for patch in axis.patches if patch.get_gid() == "step"
+        ]
+        self.assertTrue(arrows)
+        for arrow in arrows:
+            self.assertTrue(arrow.get_visible())
+            assert_allclose(arrow.get_facecolor(), to_rgba("cyan"), atol=1e-12)
+        larger = plot_objective_value_progress_nd(
+            result,
+            show_contour=False,
+            include_legend=False,
+            arrow_scale=0.1,
+            style_options=ProgressStyleOptions(direction_arrow={"gid": "step"}),
+        )
+        larger_arrows = [
+            patch for axis in larger.axes for patch in axis.patches if patch.get_gid() == "step"
+        ]
+        self.assertTrue(larger_arrows)
+        normal = np.array([1.0, -1.0]) / np.sqrt(2.0)
+        small_width = np.ptp(arrows[0].get_path().vertices @ normal)
+        large_width = np.ptp(larger_arrows[0].get_path().vertices @ normal)
+        self.assertGreater(small_width, 0.0)
+        self.assertAlmostEqual(large_width / small_width, 2.0, delta=1e-9)
+
         animated = plot_objective_value_progress_nd(
             result,
             show_contour=False,
             include_arrow=False,
             include_legend=False,
             animate=True,
+            style_options=ProgressStyleOptions(
+                path={"gid": "trajectory"}, direction_arrow={"gid": "step"}
+            ),
             animation_options=AnimationOptions(
                 slider=SliderOptions(initial_frame="first"), selected_frames=(0, 2)
             ),
@@ -382,19 +471,66 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         self.assertIsInstance(animated, AnimationController)
         assert isinstance(animated, AnimationController)
         self.assertEqual(animated.current_frame, 0)
+        assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8]])
+        self.assertFalse(
+            any(
+                patch.get_gid() == "step" for axis in animated.figure.axes for patch in axis.patches
+            )
+        )
         animated.set_frame(2)
+        assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8], [0.5, 0.5], [0.2, 0.2]])
+        self.assertFalse(
+            any(
+                patch.get_gid() == "step" for axis in animated.figure.axes for patch in axis.patches
+            )
+        )
         self.assertEqual(animated.current_frame, 2)
         animated.figure.canvas.draw()
 
     def test_gradient_progress_supports_spatial_vectors_and_slider_updates(self) -> None:
         """Three-dimensional arrows and path lines retain their third coordinate."""
 
-        result = _gradient_result(3)
+        template = _gradient_result(3)
+        initial = np.array([0.8, 0.6, -0.4])
+        first = np.array([0.5, 0.1, -0.2])
+        second = np.array([0.2, -0.1, 0.3])
+        history = (
+            replace(
+                template.history[0],
+                starting_point=initial,
+                point=first,
+                objective_value=0.30,
+                gradient=2.0 * initial,
+                search_direction=2.0 * (first - initial),
+            ),
+            replace(
+                template.history[1],
+                starting_point=first,
+                point=second,
+                objective_value=0.14,
+                gradient=2.0 * first,
+                search_direction=2.0 * (second - first),
+            ),
+        )
+        result = replace(
+            template,
+            problem=replace(template.problem, initial_design=initial),
+            initial_point=initial,
+            initial_objective_value=1.16,
+            point=second,
+            objective_value=0.14,
+            history=history,
+        )
         animated = plot_point_gradient_progress(
             result,
             arrow_scale=0.1,
             show_contour=False,
             animate=True,
+            style_options=ProgressStyleOptions(
+                path={"gid": "trajectory"},
+                gradient_arrow={"gid": "gradient"},
+                search_direction_arrow={"gid": "search"},
+            ),
             animation_options=AnimationOptions(slider=SliderOptions(initial_frame="first")),
         )
         self.assertIsInstance(animated, AnimationController)
@@ -403,24 +539,57 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         self.assertTrue(spatial_axes)
         animated.set_frame(1)
         self.assertEqual(animated.current_frame, 1)
+        expected = np.array([[0.8, 0.6, -0.4], [0.5, 0.1, -0.2], [0.2, -0.1, 0.3]])
+        paths = [
+            np.column_stack(line.get_data_3d())
+            for axis in spatial_axes
+            for line in axis.lines
+            if line.get_gid() == "trajectory"
+        ]
         self.assertTrue(
-            any(len(line.get_data_3d()[2]) == 2 for axis in spatial_axes for line in axis.lines)
+            any(
+                points.shape == expected.shape and np.allclose(points, expected, atol=1e-12)
+                for points in paths
+            )
         )
         animated.figure.canvas.draw()
+        vector_axes = [
+            axis
+            for axis in spatial_axes
+            if any(artist.get_gid() == "gradient" for artist in axis.collections)
+        ]
+        self.assertTrue(vector_axes)
+        for axis in vector_axes:
+            assert_projected_vector(axis, "gradient", [0.5, 0.1, -0.2], [0.1, 0.02, -0.04])
+            assert_projected_vector(axis, "search", [0.5, 0.1, -0.2], [-0.06, -0.04, 0.1])
 
     def test_constraint_progress_plots_boundaries_path_and_animation_state(self) -> None:
         """Constraint boundaries and method titles update with the selected frame."""
 
         result = _constrained_result()
+        styles = ProgressStyleOptions(
+            path={"gid": "trajectory"},
+            objective_line={"gid": "objective"},
+            violation_history={"gid": "violation"},
+            inequality_constraint={"gid": "inequality"},
+            equality_constraint={"gid": "equality"},
+        )
         static = plot_constraint_optimization_progress(
             result,
             optimization_method="Contract method",
             contour_resolution=8,
             show_contour=False,
+            style_options=styles,
         )
         self.assertNotIsInstance(static, AnimationController)
         assert not isinstance(static, AnimationController)
-        self.assertTrue(any(axis.collections for axis in static.axes))
+        assert_xy_data(static.axes, "trajectory", [[0.8, 0.8], [0.5, 0.4], [0.2, 0.2]])
+        assert_xy_data(static.axes, "objective", [[0.0, 1.28], [1.0, 0.41], [2.0, 0.08]])
+        assert_xy_data(static.axes, "violation", [[1.0, 0.25], [2.0, 0.0]])
+        inequality_vertices = contour_vertices(static.axes, "inequality")
+        equality_vertices = contour_vertices(static.axes, "equality")
+        assert_allclose(np.sum(inequality_vertices, axis=1), 0.75, atol=1e-12)
+        assert_allclose(equality_vertices[:, 0] - equality_vertices[:, 1], 0.0, atol=1e-12)
 
         animated = plot_constraint_optimization_progress(
             result,
@@ -428,11 +597,15 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             contour_resolution=8,
             show_contour=False,
             animate=True,
+            style_options=styles,
             animation_options=AnimationOptions(slider=SliderOptions(initial_frame="first")),
         )
         self.assertIsInstance(animated, AnimationController)
         assert isinstance(animated, AnimationController)
+        assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8]])
         animated.set_frame(2)
+        assert_xy_data(animated.figure.axes, "trajectory", [[0.8, 0.8], [0.5, 0.4], [0.2, 0.2]])
+        assert_xy_data(animated.figure.axes, "violation", [[1.0, 0.25], [2.0, 0.0]])
         self.assertEqual(animated.current_frame, 2)
         self.assertIn("<script", animated.animation.to_jshtml())
 
@@ -441,10 +614,14 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
 
         result = _gradient_result(unavailable_objective=True)
         basic = plot_line_search(result, 0)
-        plotted_values = [
-            np.asarray(line.get_ydata(), dtype=np.float64) for line in basic.axes[0].lines
-        ]
-        self.assertTrue(any(np.isnan(values).any() for values in plotted_values))
+        self.assertTrue(
+            any(
+                np.allclose(line.get_xdata(), [0.0, 0.5], atol=1e-12)
+                and np.allclose(line.get_ydata(), [1.28, np.nan], atol=1e-12, equal_nan=True)
+                for line in basic.axes[0].lines
+                if len(line.get_xdata()) == 2
+            )
+        )
 
         plotted = plot_point_line_search_progress(
             result,
@@ -453,13 +630,19 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             objective_value_along_line_discretization=8,
             pause_between_frames=False,
             style_options=ProgressStyleOptions(
-                line_search_curve={"color": "magenta"},
+                line_search_curve={"color": "magenta", "gid": "curve"},
                 accepted_point={"marker": "s"},
             ),
         )
         self.assertNotIsInstance(plotted, AnimationController)
         assert not isinstance(plotted, AnimationController)
-        self.assertTrue(any(line.get_color() == "magenta" for line in plotted.axes[0].lines))
+        curves = [line for line in plotted.axes[0].lines if line.get_gid() == "curve"]
+        self.assertTrue(curves)
+        alpha = np.linspace(0.0, 0.5, 8)
+        assert_xy_data(
+            plotted.axes, "curve", np.column_stack((alpha, 2.0 * (0.8 - 0.6 * alpha) ** 2))
+        )
+        self.assertTrue(all(line.get_color() == "magenta" for line in curves))
 
     def test_contour_reuses_axes_and_controls_colorbar_aspect_and_limits(self) -> None:
         """Contour display policies work on a caller-owned figure."""

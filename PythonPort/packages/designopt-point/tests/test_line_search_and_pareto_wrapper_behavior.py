@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
+from collections.abc import Callable
 
 import numpy as np
 from numpy.random import default_rng
@@ -38,20 +39,27 @@ class GoldenSectionBehaviorTests(unittest.TestCase):
         return GoldenSectionOptions(**values)  # type: ignore[arg-type]
 
     def test_finds_quadratic_minimum_and_retains_all_phases(self) -> None:
-        """Bracketing, sectioning, and interpolation recover a quadratic minimum."""
+        """Captured quadratic targets retain their analytic minima and admissible trace."""
 
-        result = golden_section_search(
-            lambda design: float((design[0] - 2.0) ** 2),
-            np.array([0.0]),
-            np.array([1.0]),
-            4.0,
-            options=self._options(),
-        )
+        def captured_quadratic(target: float) -> Callable[[np.ndarray], float]:
+            """Bind a target in a callable that the native search evaluates."""
 
-        self.assertAlmostEqual(result.step_size, 2.0, delta=1e-2)
-        self.assertLess((result.step_size - 2.0) ** 2, 1e-4)
-        self.assertTrue(result.iterations)
-        self.assertTrue(all(0.0 <= item.step_size <= 4.0 for item in result.iterations))
+            def objective(design: np.ndarray) -> float:
+                """Evaluate the quadratic with the captured target."""
+                return float((design[0] - target) ** 2)
+
+            return objective
+
+        for target in (2.0, 1.5):
+            with self.subTest(target=target):
+                objective = captured_quadratic(target)
+                result = golden_section_search(
+                    objective, np.array([0.0]), np.array([1.0]), 4.0, options=self._options()
+                )
+                self.assertAlmostEqual(result.step_size, target, delta=1e-2)
+                self.assertLess(objective(np.array([result.step_size])), 1e-4)
+                self.assertTrue(result.iterations)
+                self.assertTrue(all(0.0 <= item.step_size <= 4.0 for item in result.iterations))
 
     def test_respects_maximum_step(self) -> None:
         """A minimizer beyond the admissible line returns the maximum step."""
@@ -81,20 +89,6 @@ class GoldenSectionBehaviorTests(unittest.TestCase):
 
         self.assertAlmostEqual(result.step_size, 2.0, delta=1e-10)
 
-    def test_objective_closure_forwards_native_python_options(self) -> None:
-        """A closure supplies the objective options."""
-
-        target = 1.5
-        result = golden_section_search(
-            lambda design: float((design[0] - target) ** 2),
-            np.array([0.0]),
-            np.array([1.0]),
-            4.0,
-            options=self._options(),
-        )
-
-        self.assertAlmostEqual(result.step_size, target, delta=1e-2)
-
     def test_bracketing_controls_expansion_and_final_evaluation(self) -> None:
         """New controls affect trial steps and preserve unavailable final values."""
 
@@ -112,6 +106,13 @@ class GoldenSectionBehaviorTests(unittest.TestCase):
 
         self.assertAlmostEqual(result.step_size, 1.5, delta=1e-2)
         self.assertIsNone(result.iterations[-1].objective)
+        bracketing_steps = [
+            item.step_size
+            for item in result.iterations
+            if item.search_type.casefold() == "bracketing"
+        ]
+        self.assertTrue(any(np.isclose(value, 0.5) for value in bracketing_steps))
+        self.assertTrue(any(np.isclose(value, 1.5) for value in bracketing_steps))
 
     def test_rejects_invalid_algorithm_controls(self) -> None:
         """Iteration, bracketing, and sectioning controls have explicit domains."""

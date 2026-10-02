@@ -135,13 +135,25 @@ def test_unbounded_progress_arrows_have_finite_vertices() -> None:
     )
     result = replace(result, problem=unbounded)
     for animate in (False, True):
-        plotted = plot_objective_value_progress_2d(result, show_contour=False, animate=animate)
+        plotted = plot_objective_value_progress_2d(
+            result,
+            show_contour=False,
+            animate=animate,
+            style_options=ProgressStyleOptions(direction_arrow={"gid": "finite-step"}),
+        )
         if isinstance(plotted, AnimationController):
             plotted.set_frame(3)
         plotted.figure.canvas.draw()
-        for axis in plotted.figure.axes:
-            for patch in axis.patches:
-                assert np.all(np.isfinite(patch.get_path().vertices))
+        arrows = [
+            patch
+            for axis in plotted.figure.axes
+            for patch in axis.patches
+            if patch.get_gid() == "finite-step"
+        ]
+        assert arrows
+        assert any(patch.get_visible() for patch in arrows)
+        for patch in arrows:
+            assert np.all(np.isfinite(patch.get_path().vertices))
 
 
 def test_sparse_population_uses_explicit_pre_step_population() -> None:

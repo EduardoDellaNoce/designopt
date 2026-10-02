@@ -9,10 +9,17 @@ from collections.abc import Callable, Iterator
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.contour import QuadContourSet
+from point_plot_assertions import contour_vertices
 
 from designopt.point.least_squares import LeastSquaresProblem
 from designopt.point.methods.gauss_newton import gauss_newton
-from designopt.point.plotting import PlotResult, plot_point_optimization_results, plot_results
+from designopt.point.plotting import (
+    PlotResult,
+    ProgressStyleOptions,
+    plot_point_optimization_results,
+    plot_results,
+)
 from designopt.point.plotting.base import _design_limits, _objective_grid
 from designopt.point.problem import OptimizationProblem
 from designopt.point.results import (
@@ -196,8 +203,36 @@ def test_stationary_unbounded_history_has_drawable_contours(
 ) -> None:
     """A result without optimization steps still receives a nondegenerate finite view."""
     result = _recorded_result([[2.0, -1.0]], [-np.inf, -np.inf], [np.inf, np.inf])
-    plotted = plotter(result)
+    if plotter is plot_point_optimization_results:
+        plotted = plotter(
+            result,
+            show_surface=False,
+            contour_resolution=12,
+            contour_levels=(4.9, 5.1),
+            style_options=ProgressStyleOptions(contour={"gid": "stationary"}),
+        )
+    else:
+        plotted = plotter(result)
     plotted.figure.canvas.draw()
+    vertices = contour_vertices(plotted.axes)
+    assert np.all(np.isfinite(vertices))
+    contours = [
+        artist
+        for axis in plotted.axes
+        for artist in axis.collections
+        if isinstance(artist, QuadContourSet)
+    ]
+    if plotter is plot_point_optimization_results:
+        assert any(contour.colorbar is not None for contour in contours)
+    for contour in contours:
+        for level, path in zip(contour.levels, contour.get_paths(), strict=True):
+            if path.vertices.size:
+                # Quadratic interpolation on the stationary display grid errs by < 1e-3.
+                np.testing.assert_allclose(
+                    np.sum(path.vertices**2, axis=1), level, atol=1e-3, rtol=0.0
+                )
     for axis in plotted.axes:
+        assert np.ptp(axis.get_xlim()) > 0.0
+        assert np.ptp(axis.get_ylim()) > 0.0
         assert np.all(np.isfinite(axis.get_xlim()))
         assert np.all(np.isfinite(axis.get_ylim()))

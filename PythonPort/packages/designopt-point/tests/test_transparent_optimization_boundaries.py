@@ -7,11 +7,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
+from collections.abc import Callable
 
 import matplotlib.pyplot as plt
 import numpy as np
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
+from point_plot_assertions import assert_xy_data
 
 from designopt.point import (
     BacktrackingOptions,
@@ -26,6 +28,7 @@ from designopt.point import (
     OptimizationProblem,
     OptimizationStatus,
     ParticleSwarmOptions,
+    ProgressStyleOptions,
     SamplingOptions,
     SlpOptions,
     backtracking_search,
@@ -48,8 +51,8 @@ from designopt.point import (
 class SamplingAndBayesianBehaviorTests(unittest.TestCase):
     """Cover the sampling and Bayesian optimization contracts."""
 
-    def test_sampling_feasibility_fallback_threshold_and_validation(self) -> None:
-        """Sampling prefers feasibility, falls back cleanly, and validates budgets."""
+    def test_sampling_prefers_feasibility_and_stops_at_threshold(self) -> None:
+        """A feasible threshold candidate stops evaluation after the configured batch."""
 
         feasible_problem = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
@@ -70,6 +73,9 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         self.assertEqual(feasible.evaluated_points.shape, (2, 1))
         self.assertEqual(feasible.status, OptimizationStatus.OBJECTIVE_THRESHOLD)
 
+    def test_sampling_reports_infeasible_fallback_minimum(self) -> None:
+        """An impossible sample set returns its known raw minimum and honest status."""
+
         impossible = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
             np.array([2.0]),
@@ -85,6 +91,10 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         )
         assert_allclose(fallback.point, np.array([0.0]))
         self.assertEqual(fallback.status, OptimizationStatus.INFEASIBLE)
+
+    def test_sampling_budget_options_reject_invalid_domains(self) -> None:
+        """Nonpositive and fractional sampling budgets fail before optimization."""
+
         for invalid in (
             lambda: SamplingOptions(max_evaluations=0),
             lambda: SamplingOptions(max_evaluations=1.5),
@@ -111,8 +121,8 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         assert_allclose(result.point, [2.0])
         self.assertEqual(result.objective_value, 0.0)
 
-    def test_bayesian_zero_iterations_callbacks_updates_and_infeasible_fallback(self) -> None:
-        """Bayesian callbacks retain phases and constrained fallback semantics."""
+    def test_bayesian_callbacks_update_exploration_and_report_infeasibility(self) -> None:
+        """Controlled callbacks retain phases, exploration values and infeasible outcomes."""
 
         phases: list[str] = []
         updates: list[tuple[float, float, int]] = []
@@ -169,6 +179,9 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
         self.assertEqual(result.status, OptimizationStatus.INFEASIBLE)
         self.assertEqual(result.n_iterations, 2)
 
+    def test_bayesian_zero_iterations_keep_empty_history(self) -> None:
+        """A zero outer iteration budget retains no completed generation records."""
+
         no_iterations = bayesian_optimization(
             OptimizationProblem.from_bounds(
                 lambda points: points[:, 0] ** 2,
@@ -189,8 +202,8 @@ class SamplingAndBayesianBehaviorTests(unittest.TestCase):
 class LocalAndPopulationBehaviorTests(unittest.TestCase):
     """Exercise edge policies in local and population solvers."""
 
-    def test_evaluation_empty_batch_derivative_helpers_and_logger_reset(self) -> None:
-        """Portable evaluator and helper edge contracts remain explicit and side-effect free."""
+    def test_objective_evaluator_empty_batch_has_no_records(self) -> None:
+        """An empty requested batch returns no values or evaluation records."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: np.sum(points**2, axis=1),
@@ -201,11 +214,19 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         values, records = ObjectiveEvaluator(problem).evaluate(np.empty((0, 2)))
         self.assertEqual(values.shape, (0,))
         self.assertEqual(records, ())
+
+    def test_fletcher_reeves_handles_positive_and_zero_denominators(self) -> None:
+        """Analytic gradient norms and zero denominator retain their coefficient policy."""
+
         self.assertAlmostEqual(
             fletcher_reeves_coefficient(np.array([2.0, 0.0]), np.array([1.0, 0.0])),
             4.0,
         )
         self.assertEqual(fletcher_reeves_coefficient(np.ones(2), np.zeros(2)), 0.0)
+
+    def test_bfgs_rejects_negative_curvature_without_changing_hessian(self) -> None:
+        """A negative secant curvature leaves the supplied Hessian unchanged."""
+
         original = np.eye(2)
         unchanged, accepted = bfgs_hessian_update(
             original,
@@ -215,14 +236,22 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         self.assertFalse(accepted)
         assert_allclose(unchanged, original)
 
+    def test_objective_logger_reset_clears_retained_inputs(self) -> None:
+        """Reset releases recorded calls after a controlled nonempty batch."""
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: np.sum(points**2, axis=1), [0.0, 0.0], [-1.0, -1.0], [1.0, 1.0]
+        )
         logger = ObjectiveLogger(problem.objective)
         logger(np.array([[0.0, 0.0], [1.0, 1.0]]))
         self.assertEqual(logger.history.samples.shape, (2, 2))
         logger.reset()
         self.assertEqual(logger.history.inputs, ())
 
-    def test_modified_newton_fallback_normalization_bounds_and_shape_validation(self) -> None:
-        """Indefinite Hessians fall back safely and normalized steps stay bounded."""
+    def test_modified_newton_indefinite_hessian_falls_back_with_normalized_bounded_step(
+        self,
+    ) -> None:
+        """An injected indefinite Hessian produces a normalized bounded gradient fallback."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
@@ -242,6 +271,9 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         )
         self.assertTrue(bool(problem.bounds.contains(fallback.point)[0]))
 
+    def test_modified_newton_zero_gradient_direction_remains_finite(self) -> None:
+        """Normalizing a stationary gradient cannot produce invalid direction values."""
+
         stationary = modified_newton(
             OptimizationProblem.from_bounds(
                 lambda points: points[:, 0] ** 2,
@@ -252,6 +284,13 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
             options=ModifiedNewtonOptions(max_iterations=1, normalize_direction=True),
         )
         self.assertTrue(np.all(np.isfinite(stationary.history[0].search_direction)))
+
+    def test_modified_newton_rejects_wrong_hessian_width(self) -> None:
+        """An injected Hessian with the wrong problem dimension is rejected."""
+
+        problem = OptimizationProblem.from_bounds(
+            lambda points: points[:, 0] ** 2, [0.75], [0.0], [1.0]
+        )
         with self.assertRaisesRegex(ValueError, "hessian_function"):
             modified_newton(
                 problem,
@@ -259,15 +298,24 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
                 hessian_function=lambda _objective, _point: np.eye(2),
             )
 
-    def test_line_search_zero_length_non_descent_and_option_validation(self) -> None:
-        """Line searches preserve zero steps and reject invalid control domains."""
+    def test_golden_section_zero_length_returns_zero_step(self) -> None:
+        """A zero admissible line length retains the explicit zero-length outcome."""
 
         def objective(point: np.ndarray) -> float:
+            """Evaluate a controlled shifted quadratic."""
             return float((point[0] - 1.0) ** 2)
 
         zero = golden_section_search(objective, np.array([0.0]), np.array([1.0]), 0.0)
         self.assertEqual(zero.step_size, 0.0)
         self.assertEqual(zero.iterations[0].search_type, "zero_length")
+
+    def test_backtracking_rejects_a_non_descent_direction(self) -> None:
+        """An ascent direction returns zero accepted step without convergence."""
+
+        def objective(point: np.ndarray) -> float:
+            """Evaluate a controlled shifted quadratic."""
+            return float((point[0] - 1.0) ** 2)
+
         rejected = backtracking_search(
             objective,
             np.array([0.0]),
@@ -277,6 +325,10 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         )
         self.assertEqual(rejected.step_size, 0.0)
         self.assertFalse(rejected.converged)
+
+    def test_line_search_options_reject_invalid_domains(self) -> None:
+        """Invalid search budgets and contraction/decrease domains fail explicitly."""
+
         for invalid in (
             lambda: GoldenSectionOptions(max_iterations=0),
             lambda: GoldenSectionOptions(tolerance=0.0),
@@ -357,8 +409,15 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
     def test_genetic_algorithm_wrapper_integer_keyword_projects_every_population(self) -> None:
         """The wrapper's integer-variable option reaches the native GA problem model."""
 
+        observed = []
+
+        def objective(points: np.ndarray) -> np.ndarray:
+            """Retain every evaluated candidate before computing its analytic loss."""
+            observed.append(points.copy())
+            return (points[:, 0] - 2.0) ** 2 + points[:, 1] ** 2
+
         problem = OptimizationProblem.from_bounds(
-            lambda points: (points[:, 0] - 2.0) ** 2 + points[:, 1] ** 2,
+            objective,
             np.array([0.2, 0.1]),
             np.array([0.0, -1.0]),
             np.array([4.0, 1.0]),
@@ -376,6 +435,12 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         self.assertTrue(
             np.all(result.final_population[:, 0] == np.rint(result.final_population[:, 0]))
         )
+        self.assertTrue(observed)
+        populations = [*observed, result.initial_population, result.final_population]
+        for record in result.history:
+            populations.extend((record.population, record.offspring, record.mutated))
+        for population in populations:
+            self.assertTrue(np.all(population[:, 0] == np.rint(population[:, 0])))
 
 
 class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
@@ -390,33 +455,41 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
         )
 
     def test_custom_solver_auto_style_and_unconstrained_constraint_guard(self) -> None:
-        """Automatic dispatch forwards constraints and never silently drops them."""
-
-        observed: list[object] = []
+        """Automatic constrained dispatch forwards a numerical problem the solver can consume."""
         problem = OptimizationProblem.from_bounds(
-            lambda points: points[:, 0] ** 2,
-            np.array([0.5]),
-            np.array([0.0]),
-            np.array([1.0]),
+            lambda points: (points[:, 0] - 1.0) ** 2,
+            [0.5],
+            [0.0],
+            [1.0],
             constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.8),
         )
 
         def constrained_solver(
-            _objective: object,
-            _initial: object,
-            _lower: object,
-            _upper: object,
-            constraints: object,
+            objective: Callable[[np.ndarray], np.ndarray],
+            initial: np.ndarray,
+            lower: np.ndarray,
+            upper: np.ndarray,
+            constraints: NonlinearConstraints,
         ) -> object:
-            observed.append(constraints)
+            """Solve only the supplied callback, bounds, start and constraint model."""
+            assert_allclose(initial, [[0.5]], atol=1e-12)
+            assert_allclose(lower, [0.0], atol=1e-12)
+            assert_allclose(upper, [1.0], atol=1e-12)
+            assert_allclose(objective(np.array([[0.0], [1.0]])), [1.0, 0.0], atol=1e-12)
+            residuals = constraints.evaluate(np.array([[0.0], [1.0]]))
+            assert_allclose(residuals.inequality, [[-0.8], [0.2]], atol=1e-12)
+            forwarded = OptimizationProblem.from_bounds(
+                objective, initial, lower, upper, constraints=constraints
+            )
             return sampling_optimization(
-                problem,
-                options=SamplingOptions(points=np.array([[0.0], [1.0]])),
+                forwarded, options=SamplingOptions(points=np.array([[0.0], [1.0]]))
             )
 
         result = solve(problem, constrained_solver, call_style="auto")
-        self.assertIsNotNone(observed[0])
-        assert_allclose(result.point, np.array([0.0]))
+        assert_allclose(result.point, [0.0], atol=1e-12)
+        self.assertAlmostEqual(result.objective_value, 1.0)
+        self.assertTrue(result.success)
+        assert_allclose(result.evaluated_constraints.inequality, [[-0.8], [0.2]], atol=1e-12)
         with self.assertRaisesRegex(ValueError, "cannot discard"):
             solve(problem, constrained_solver, call_style="unconstrained")
 
@@ -464,10 +537,23 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
             result,
             show_contour=False,
             include_legend=False,
+            variable_names=("length", "width", "height"),
+            style_options=ProgressStyleOptions(
+                path={"gid": "trajectory"}, objective_line={"gid": "objective"}
+            ),
         )
-        self.assertEqual(len(plotted.axes), 4)
-        for axis in plotted.axes[:-1]:
-            self.assertGreaterEqual(len(axis.collections), 2)
+        names = ("length", "width", "height")
+        for first, second in ((0, 1), (0, 2), (1, 2)):
+            axes = [
+                axis
+                for axis in plotted.axes
+                if (axis.get_xlabel(), axis.get_ylabel()) == (names[first], names[second])
+            ]
+            self.assertTrue(axes)
+            assert_xy_data(axes, "trajectory", result.point_history[:, [first, second]])
+        assert_xy_data(
+            plotted.axes, "objective", np.column_stack(([0, 1], result.objective_history))
+        )
         two_dimensional = OptimizationProblem.from_bounds(
             lambda points: np.sum(points**2, axis=1),
             np.array([0.5, -0.5]),
@@ -482,8 +568,17 @@ class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
                 generator=default_rng(52),
             ),
         )
-        two_plot = plot_objective_value_progress_2d(two_result, show_contour=False)
-        self.assertEqual(len(two_plot.axes), 2)
+        two_plot = plot_objective_value_progress_2d(
+            two_result,
+            show_contour=False,
+            style_options=ProgressStyleOptions(
+                path={"gid": "trajectory"}, objective_line={"gid": "objective"}
+            ),
+        )
+        assert_xy_data(two_plot.axes, "trajectory", two_result.point_history)
+        assert_xy_data(
+            two_plot.axes, "objective", np.column_stack(([0, 1], two_result.objective_history))
+        )
 
 
 if __name__ == "__main__":

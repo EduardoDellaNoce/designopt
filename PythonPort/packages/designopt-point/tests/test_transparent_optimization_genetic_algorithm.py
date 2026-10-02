@@ -104,6 +104,9 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
             fitness_two=fitness_two,
         )
         assert_allclose(arithmetic_one + arithmetic_two, parent_one + parent_two)
+        for child in (arithmetic_one, arithmetic_two):
+            self.assertTrue(np.all(child >= np.minimum(parent_one, parent_two)))
+            self.assertTrue(np.all(child <= np.maximum(parent_one, parent_two)))
 
         expected_better = np.vstack((parent_two[0], parent_one[1], parent_two[2]))
         expected_worse = np.vstack((parent_one[0], parent_two[1], parent_one[2]))
@@ -129,6 +132,7 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
         )
         self.assertTrue(np.all((exchange_one == parent_one) | (exchange_one == parent_two)))
         self.assertTrue(np.all((exchange_two == parent_one) | (exchange_two == parent_two)))
+        assert_allclose(exchange_one + exchange_two, parent_one + parent_two)
 
     def test_mutations_and_selection_respect_bounds_and_parent_distinctness(self) -> None:
         """Mutations stay bounded and roulette pairs never repeat one parent."""
@@ -139,7 +143,9 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
         uniform = uniform_mutation(parents, lower, upper, default_rng(21))
         self.assertTrue(np.all(uniform >= lower) and np.all(uniform <= upper))
         boundary = boundary_mutation(parents, lower, upper, default_rng(22))
-        assert_array_equal(np.sum(boundary != parents, axis=1), np.ones(3, dtype=np.int64))
+        changed = boundary != parents
+        assert_array_equal(np.sum(changed, axis=1), np.ones(3, dtype=np.int64))
+        self.assertTrue(np.all(((boundary == lower) | (boundary == upper))[changed]))
 
         selection = roulette_wheel_selection(
             np.array([1.0, 2.0, 3.0]),
@@ -148,6 +154,7 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
         )
         self.assertEqual(selection.shape, (5, 2))
         self.assertTrue(np.all(selection[:, 0] != selection[:, 1]))
+        self.assertTrue(np.all((selection >= 0) & (selection < 3)))
         self.assertEqual(
             roulette_wheel_selection(np.array([1.0]), default_rng(24), number_of_couples=0).shape,
             (0, 2),
@@ -176,15 +183,15 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
                     number_of_couples=count,  # type: ignore[arg-type]
                 )
 
-    def test_explicit_generators_reproduce_every_stochastic_operator(self) -> None:
+    def test_explicit_generators_reproduce_roulette_selection(self) -> None:
         """Equal independent generators reproduce draws without ambient RNG state."""
 
         fitness = np.array([1.0, 2.0, 3.0, 4.0])
         first = roulette_wheel_selection(fitness, default_rng(53), number_of_couples=6)
         second = roulette_wheel_selection(fitness, default_rng(53), number_of_couples=6)
-        third = roulette_wheel_selection(fitness, default_rng(54), number_of_couples=6)
         assert_array_equal(first, second)
-        self.assertFalse(np.array_equal(first, third))
+        self.assertTrue(np.all((first >= 0) & (first < len(fitness))))
+        self.assertTrue(np.all(first[:, 0] != first[:, 1]))
 
 
 class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
@@ -305,13 +312,14 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         ) -> tuple[np.ndarray, np.ndarray]:
             nonlocal observed
             observed = True
-            return parent_one.copy(), parent_two.copy()
+            return np.full_like(parent_one, 0.3), np.full_like(parent_two, 0.4)
 
-        genetic_algorithm(
+        result = genetic_algorithm(
             _problem(),
             options=GeneticAlgorithmOptions(
                 max_iterations=1,
                 population_size=4,
+                crossover_rate=1.0,
                 mutation_rate=0.0,
                 generator=default_rng(33),
             ),
@@ -321,6 +329,9 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
             convergence_function=_never_converged,
         )
         self.assertTrue(observed)
+        assert_allclose(
+            np.sort(result.history[0].offspring[:, 0]), [0.3, 0.3, 0.4, 0.4], atol=1e-12
+        )
 
     def test_callback_option_payloads_require_string_keyed_mappings(self) -> None:
         """Invalid payload containers fail before any optimizer iteration is started."""

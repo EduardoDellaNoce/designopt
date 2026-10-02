@@ -12,10 +12,12 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from designopt.point import (
+    BacktrackingOptions,
     Bounds,
     ConstraintValues,
     EvaluationOptions,
     GaussianProcess,
+    GaussianProcessPrediction,
     NonlinearConstraints,
     ObjectiveEvaluator,
     OptimizationProblem,
@@ -181,26 +183,53 @@ class NumericalBuildingBlockTests(unittest.TestCase):
             np.array([1.0]),
             4.0,
             gradient=np.array([-4.0]),
+            options=BacktrackingOptions(sufficient_decrease_fraction=0.3),
         )
         self.assertAlmostEqual(golden.step_size, 2.0, places=4)
-        self.assertGreater(len(golden.iterations), 2)
+        self.assertTrue(golden.converged)
+        self.assertLess(objective(np.array([golden.step_size])), 1e-8)
+        for search in (golden, backtracking):
+            self.assertTrue(search.iterations)
+            for record in search.iterations:
+                assert_allclose(record.point, [record.step_size], atol=1e-12)
+                self.assertIsNotNone(record.objective)
+                self.assertAlmostEqual(record.objective, objective(record.point), places=10)
         self.assertGreater(backtracking.step_size, 0.0)
         self.assertTrue(backtracking.converged)
+        self.assertLessEqual(
+            objective(np.array([backtracking.step_size])),
+            4.0 - 0.3 * backtracking.step_size * 4.0 + 1e-12,
+        )
 
     def test_compact_gaussian_process_and_acquisitions(self) -> None:
-        """The built-in GP interpolates training data and acquisitions are finite."""
+        """The GP interpolates data and acquisitions match known Gaussian moments."""
 
         points = np.array([[-1.0], [0.0], [1.0]])
         values = points[:, 0] ** 2
         model = GaussianProcess(points, values, length_scale=0.5, noise=1e-10)
         prediction = model.predict(points)
         assert_allclose(prediction.mean, values, atol=1e-7)
-        expected = expected_improvement(np.array([[0.5]]), model, current_best=0.0)
-        probability = probability_of_improvement(np.array([[0.5]]), model, current_best=0.0)
-        self.assertEqual(expected.shape, (1,))
-        self.assertEqual(probability.shape, (1,))
-        self.assertGreaterEqual(float(expected[0]), 0.0)
-        self.assertTrue(0.0 <= float(probability[0]) <= 1.0)
+
+        class ControlledPrediction:
+            """Provide query-controlled means and standard deviations to acquisitions."""
+
+            def predict(self, points: np.ndarray) -> GaussianProcessPrediction:
+                """Use each query row as a supplied mean and standard deviation."""
+                return GaussianProcessPrediction(points[:, 0], points[:, 1])
+
+        queries = np.array([[-1.0, 1.0], [-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
+        controlled = ControlledPrediction()
+        # For a unit Gaussian with improvement one: EI = Phi(1) + phi(1).
+        assert_allclose(
+            expected_improvement(queries, controlled, current_best=0.0),
+            [1.0833154705876864, 1.0, 0.0, 0.0],
+            atol=1e-12,
+        )
+        assert_allclose(
+            probability_of_improvement(queries, controlled, current_best=0.0),
+            [0.8413447460685429, 1.0, 0.0, 0.0],
+            atol=1e-12,
+        )
 
     def test_gaussian_process_hyperparameter_fit_improves_likelihood(self) -> None:
         """Log-space fitting keeps parameters positive and improves a poor fixed model."""

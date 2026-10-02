@@ -124,17 +124,19 @@ def test_simplex_removes_dependent_equalities_without_losing_primal_feasibility(
     ],
 )
 @pytest.mark.parametrize("tolerance,residual,expected", [(1e-10, 5e-7, False), (1e-3, 5e-5, True)])
+@pytest.mark.parametrize("channel", ["inequality", "equality"])
 def test_legacy_final_feasibility_uses_both_configured_channels(
     solver: Callable[..., OptimizationResult],
     controls: type[LocalOptions | PopulationOptions | SamplingOptions],
     tolerance: float,
     residual: float,
     expected: bool,
+    channel: str,
 ) -> None:
     """Strict and relaxed residual tolerances determine final feasibility separately."""
     constraints = NonlinearConstraints(
-        inequality=lambda x: np.full(len(x), residual),
-        equality=lambda x: np.full(len(x), residual),
+        inequality=lambda x: np.full(len(x), residual if channel == "inequality" else -1.0),
+        equality=lambda x: np.full(len(x), residual if channel == "equality" else 0.0),
         tolerance=tolerance,
     )
     problem = OptimizationProblem(
@@ -214,7 +216,7 @@ def test_population_sampler_fills_only_missing_rows_and_preserves_seeds(
     seed_count: int,
 ) -> None:
     """Custom generated rows supplement empty, partial, and complete starts."""
-    initial = np.zeros((seed_count, 1))
+    initial = np.array([[0.0], [0.25], [0.5], [0.75]])[:seed_count].copy()
     problem = OptimizationProblem(lambda x: x[:, 0] ** 2, initial, Bounds([0.0], [4.0]))
     requested = []
 
@@ -234,6 +236,12 @@ def test_population_sampler_fills_only_missing_rows_and_preserves_seeds(
     assert requested == ([] if seed_count == 4 else [4 - seed_count])
     assert result.objective_value == pytest.approx(0.0 if seed_count else 9.0, abs=1e-9)
     assert np.all(problem.bounds.contains(result.initial_population))
+    np.testing.assert_allclose(
+        np.sort(result.initial_population[:, 0]),
+        np.sort(np.concatenate((initial[:, 0], np.full(4 - seed_count, 3.0)))),
+        atol=1e-12,
+        rtol=0.0,
+    )
     assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert not result.converged
 
@@ -508,6 +516,8 @@ def test_bfgs_relative_curvature_accepts_small_positive_changes(
     assert applied
     assert np.all(np.isfinite(matrix))
     assert matrix[0, 0] > 0.0
+    expected = 2e-8 if update is bfgs_hessian_update else 5e7
+    np.testing.assert_allclose(matrix, [[expected]], rtol=1e-8, atol=0.0)
 
 
 def test_callable_programs_support_absent_constraints_and_reject_nonmatching_models() -> None:
@@ -562,13 +572,14 @@ def test_default_mma_handles_multiple_inequalities_and_equalities() -> None:
         Bounds([0.0, 0.0], [1.0, 1.0]),
         NonlinearConstraints(
             inequality=lambda x: np.column_stack((x[:, 0] - 0.8, x[:, 1] - 0.9)),
-            equality=lambda x: np.sum(x, axis=1) - 1.0,
+            equality=lambda x: np.sum(x, axis=1) - 0.8,
         ),
     )
     result = method_of_moving_asymptotes(problem, options=MmaOptions(max_iterations=100))
     assert result.feasible
-    assert result.objective_value < 1e-5
-    np.testing.assert_allclose(result.point, [0.3, 0.7], atol=3e-3)
+    assert result.objective_value == pytest.approx(0.02, abs=1e-5)
+    np.testing.assert_allclose(result.point, [0.2, 0.6], atol=3e-3)
+    assert np.sum(result.point) == pytest.approx(0.8, abs=1e-6)
 
 
 def test_sqp_backtracking_restores_a_linear_equality_with_default_subsolver() -> None:
@@ -729,22 +740,51 @@ def test_pattern_and_sampling_history_caps_preserve_completed_iterations() -> No
 
 def test_pareto_history_cap_preserves_a_useful_feasible_archive() -> None:
     """Archive usefulness and completed work are independent of retained generations."""
+    front_tolerance = 1e-6
     problem = OptimizationProblem(
         lambda x: np.column_stack((x[:, 0] ** 2, (1.0 - x[:, 0]) ** 2)),
-        [[0.5]],
+        # Adjacent values can share a rounded second objective while their first
+        # objectives differ. Such sub-tolerance improvements are valid archive rows.
+        [[0.5], [0.1], [0.10000000000000002]],
         Bounds([0.0], [1.0]),
     )
     result = pareto_search(
         problem,
         options=ParetoSearchOptions(
-            population_size=4, max_iterations=3, max_stall_iterations=20, history_limit=1
+            population_size=4,
+            max_iterations=3,
+            max_stall_iterations=20,
+            history_limit=1,
+            front_tolerance=front_tolerance,
+            generator=np.random.default_rng(31),
         ),
     )
     assert result.success and result.feasible
     assert result.n_iterations == 3
     assert len(result.history) <= 1
     assert result.history[-1].iteration == result.n_iterations
+    assert result.pareto_designs.shape[0] > 0
     assert np.all(result.pareto_designs >= 0.0) and np.all(result.pareto_designs <= 1.0)
+    coordinates = result.pareto_designs[:, 0]
+    assert result.pareto_objectives.shape == (coordinates.size, 2)
+    # On [0, 1], sqrt(f1)=x and sqrt(f2)=1-x independently identify the
+    # analytic Pareto front: improving either objective worsens the other.
+    # The unit-scale subtraction, square and inverse square incur only a few
+    # rounding units; 1e-12 allows these while remaining far below the search margin.
+    np.testing.assert_allclose(
+        np.sqrt(result.pareto_objectives),
+        np.column_stack((coordinates, 1.0 - coordinates)),
+        rtol=0.0,
+        atol=1e-12,
+    )
+    ordered_objectives = result.pareto_objectives[np.argsort(coordinates)]
+    changes = np.diff(ordered_objectives, axis=0)
+    assert np.all(changes[:, 0] >= -front_tolerance)
+    assert np.all(changes[:, 1] <= front_tolerance)
+    assert np.any(np.isclose(coordinates, 0.5, rtol=0.0, atol=1e-12))
+    np.testing.assert_allclose(
+        result.history[-1].pareto_designs, result.pareto_designs, rtol=0.0, atol=1e-12
+    )
     np.testing.assert_allclose(
         result.history[-1].pareto_objectives, result.pareto_objectives, atol=1e-9
     )

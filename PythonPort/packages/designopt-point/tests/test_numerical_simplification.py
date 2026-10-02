@@ -37,6 +37,9 @@ def test_default_mapped_score_preserves_weights_and_infinite_margins() -> None:
     deficits = np.array([[3.0, 4.0], [-4.0, -9.0], [-np.inf, -9.0]])
     scores = _deficit_score(deficits, np.ones((1, 1, 2)))
     np.testing.assert_allclose(scores, [5.0, -6.0, -9.0], atol=1e-12)
+    weighted_deficits = np.array([[3.0, 8.0], [-1.0, -8.0], [-np.inf, -9.0]])
+    weighted_scores = _deficit_score(weighted_deficits, np.array([[[2.0, 1.0]]]))
+    np.testing.assert_allclose(weighted_scores, [10.0, -2.0, -9.0], atol=1e-12)
 
 
 def test_default_mapped_score_keeps_empty_requirement_rejection() -> None:

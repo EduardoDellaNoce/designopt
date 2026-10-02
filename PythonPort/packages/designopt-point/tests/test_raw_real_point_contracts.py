@@ -307,12 +307,20 @@ def test_scipy_derivatives_reject_complex(complex_value: np.ndarray, boundary: s
         scipy_minimize(problem, method="trust-constr", **kwargs)
 
 
-def test_line_search_and_quasi_newton_inputs_reject_complex(complex_value: np.ndarray) -> None:
-    """Scalar trial objectives and Hessian-update data validate before accumulation."""
+def test_line_search_objective_rejects_complex(complex_value: np.ndarray) -> None:
+    """Trial objective values reject complex representations before accumulation."""
     with pytest.raises(ValueError, match="objective"):
         backtracking_search(lambda point: complex_value, [0.0], [1.0], 1.0, gradient=[-1.0])
+
+
+def test_quasi_newton_hessian_rejects_complex(complex_value: np.ndarray) -> None:
+    """BFGS validates its supplied Hessian before a real update."""
     with pytest.raises(ValueError, match="hessian"):
         bfgs_hessian_update(complex_value.reshape(1, 1), [1.0], [1.0])
+
+
+def test_absolute_move_limits_reject_complex(complex_value: np.ndarray) -> None:
+    """Move-limit data cannot discard a complex component during conversion."""
     with pytest.raises(ValueError, match="move_limit"):
         absolute_move_limits([0.0], complex_value, [-3.0], [3.0])
 
@@ -372,30 +380,46 @@ def test_scalar_helper_preserves_real_sentinels_and_rejects_complex(
         _as_real_scalar(complex_value, name="control")
 
 
-def test_real_object_arrays_keep_analytic_values_and_existing_sentinel_policies() -> None:
-    """Real object inputs, infinite bounds, missing targets and barriers retain their meaning."""
-    least_squares = LeastSquaresProblem(
+def test_real_object_least_squares_attains_the_analytic_minimum() -> None:
+    """Real object residuals and Jacobians retain the least-squares solution."""
+    problem = LeastSquaresProblem(
         lambda points: np.array(points - 2.0, dtype=object),
         np.array([0.0], dtype=object),
         jacobian=lambda point: np.array([[1.0]], dtype=object),
     )
-    result = gauss_newton(least_squares)
+    result = gauss_newton(problem)
     assert result.success
     np.testing.assert_allclose(result.point, [2.0], atol=1e-9, rtol=0.0)
     assert result.objective_value == pytest.approx(0.0, abs=1e-16)
+
+
+def test_real_numerical_derivatives_keep_analytic_values() -> None:
+    """Finite differences preserve first and second derivatives of a quadratic."""
     np.testing.assert_allclose(
         finite_difference_gradient(lambda point: point[0] ** 2, [2.0]), [4.0], atol=1e-7, rtol=0.0
     )
     np.testing.assert_allclose(
         finite_difference_hessian(lambda point: point[0] ** 2, [2.0]), [[2.0]], atol=1e-4, rtol=0.0
     )
+
+
+def test_real_bounds_and_scalarization_keep_sentinel_policies() -> None:
+    """Infinite bounds and inactive target channels keep their defined meaning."""
     assert Bounds([-np.inf], [np.inf]).contains([[1e100]])[0]
     options = ScalarizationOptions(
         nominal=[np.nan, np.nan], lower=[-np.inf, np.nan], upper=[np.inf, np.nan]
     )
     values = scalarize_linear(np.array([[2.0, 3.0]], dtype=object), options)
     np.testing.assert_allclose(values, [3.0], atol=1e-12, rtol=0.0)
+
+
+def test_real_object_barrier_keeps_boundary_infinity() -> None:
+    """A real object zero residual remains the logarithmic barrier boundary."""
     assert np.isposinf(logarithmic_barrier(np.array([[0.0]], dtype=object))[0])
+
+
+def test_real_object_constraint_callback_keeps_absent_equality_channel() -> None:
+    """Real object residuals normalize without inventing equality requirements."""
     inequality, equality, single = evaluate_optimization_constraint(
         lambda points: np.array([[-1.0]], dtype=object), [[0.0]]
     )

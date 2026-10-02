@@ -25,6 +25,7 @@ class BenchmarkRegistryStructureTests(unittest.TestCase):
     """The registry holds well-formed benchmark definitions."""
 
     def test_every_entry_is_well_formed(self) -> None:
+        self.assertTrue(BENCHMARK_REGISTRY)
         for name, entry in BENCHMARK_REGISTRY.items():
             with self.subTest(benchmark=name):
                 self.assertIsInstance(entry, BenchmarkDefinition)
@@ -170,10 +171,12 @@ class ElectrostaticActuatorModelTests(unittest.TestCase):
 
     def test_fourth_column_overrides_vacuum_permittivity(self) -> None:
         design_default = np.array([[3.0, 1000.0, 1.0]])
-        design_custom = np.array([[3.0, 1000.0, 1.0, 8.8541878128]])  # pF/m == vacuum
+        # Four times vacuum permittivity halves the analytic pull-in voltage.
+        design_custom = np.array([[3.0, 1000.0, 1.0, 35.4167512512]])
         result_default = electrostatic_parallel_plate_micro_actuator_model(design_default)
         result_custom = electrostatic_parallel_plate_micro_actuator_model(design_custom)
-        np.testing.assert_allclose(result_default, result_custom, rtol=1e-9)
+        np.testing.assert_allclose(result_default, [[1.0, 30.05873007793934]], rtol=1e-9)
+        np.testing.assert_allclose(result_custom, [[1.0, 15.02936503896967]], rtol=1e-9)
 
     def test_higher_permittivity_lowers_pull_in_voltage(self) -> None:
         design_vacuum = np.array([[3.0, 1000.0, 1.0]])

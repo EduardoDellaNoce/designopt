@@ -37,14 +37,20 @@ from designopt.point.results import OptimizationResult, OptimizationStatus
 
 
 def test_near_equal_pareto_vectors_have_an_acyclic_front() -> None:
-    """A tolerance cycle still gives a finite public search result."""
+    """Near-equal tradeoffs retain a nonempty aligned Pareto archive."""
     values = 1e-6 * np.array([[0, 0, 0], [-2, 1, 1], [-1, -1, 2]])
-    assert np.any(nondominated_mask(values))
+    np.testing.assert_array_equal(nondominated_mask(values, tolerance=1e-6), [True, True, True])
     problem = OptimizationProblem(lambda points: points, values, Bounds([-1e-5] * 3, [1e-5] * 3))
     result = pareto_search(
-        problem, options=ParetoSearchOptions(population_size=3, max_iterations=1)
+        problem,
+        options=ParetoSearchOptions(
+            population_size=3, max_iterations=1, generator=np.random.default_rng(42)
+        ),
     )
+    assert result.pareto_designs.shape[0] > 0
     assert np.all(np.isfinite(result.pareto_designs))
+    assert np.all(problem.bounds.contains(result.pareto_designs))
+    np.testing.assert_allclose(result.pareto_objectives, result.pareto_designs, atol=1e-12)
     np.testing.assert_array_equal(nondominated_mask([[0.0, 0.0], [1.0, 1.0]]), [True, False])
 
 
@@ -234,6 +240,24 @@ def test_program_coefficients_are_independent_of_caller_mutation() -> None:
     np.testing.assert_allclose(result.point, [0.0], atol=1e-9)
     with pytest.raises(ValueError):
         program.linear[0] = 3.0
+
+    # This optimum depends on both retained constraint coefficients.
+    matrix = np.array([[1.0]])
+    rhs = np.array([0.5])
+    constrained = LinearProgram(
+        [-1.0], 0.0, Bounds([0.0], [1.0]), inequality_matrix=matrix, inequality_rhs=rhs
+    )
+    matrix[0, 0] = 2.0
+    rhs[0] = 0.25
+    result = solve_linear_program(constrained)
+    assert result.success
+    np.testing.assert_allclose(result.point, [0.5], atol=1e-9)
+    np.testing.assert_allclose(constrained.inequality_matrix, [[1.0]], atol=1e-12)
+    np.testing.assert_allclose(constrained.inequality_rhs, [0.5], atol=1e-12)
+    with pytest.raises(ValueError):
+        constrained.inequality_matrix[0, 0] = 3.0
+    with pytest.raises(ValueError):
+        constrained.inequality_rhs[0] = 3.0
 
 
 def test_history_decimation_keeps_results_and_callback_observations() -> None:

@@ -16,6 +16,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.quiver import Quiver
+from PIL import Image
+from point_plot_assertions import assert_xy_data
 
 from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
 from designopt.point.methods.differential_evolution import (
@@ -181,7 +183,21 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         segments = next(
             artist for artist in plotted.axes[0].collections if isinstance(artist, LineCollection)
         ).get_segments()
-        self.assertEqual(len(segments), np.asarray(record.donor_indices).shape[0])
+        self.assertTrue(segments)
+        for donor_indices in np.asarray(record.donor_indices):
+            selected = current[donor_indices]
+            # Polygon rotation and traversal direction do not alter its membership.
+            self.assertTrue(
+                any(
+                    np.asarray(segment).shape == (len(selected) + 1, 2)
+                    and np.allclose(segment[0], segment[-1], atol=1e-12)
+                    and all(
+                        any(np.allclose(vertex, point, atol=1e-12) for vertex in segment[:-1])
+                        for point in selected
+                    )
+                    for segment in segments
+                )
+            )
 
     def test_recombination_mask_disambiguates_coincidental_donor_equality(self) -> None:
         """The renderer trusts the recorded mask, not trial/donor equality.
@@ -288,7 +304,13 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
 
         result = _differential_evolution_result(3)
         controller = plot_population_progress(
-            result, stage="auto", show_contour=False, animate=True, include_legend=False
+            result,
+            stage="auto",
+            show_contour=False,
+            animate=True,
+            include_legend=False,
+            variable_names=("length", "width", "height"),
+            style_options=_styles(),
         )
         assert isinstance(controller, AnimationController)
         self.assertEqual(controller.frame_count, len(result.history))
@@ -296,6 +318,22 @@ class DifferentialEvolutionStageTest(unittest.TestCase):
         self.assertGreater(len(artists), 0)
         self.assertTrue(all(axis.collections for axis in controller.figure.axes if axis.axison))
         self.assertEqual(controller.current_frame, 0)
+        names = ("length", "width", "height")
+        rows = []
+        for first, second in ((0, 1), (0, 2), (1, 2)):
+            pair_axes = [
+                axis
+                for axis in controller.figure.axes
+                if (axis.get_xlabel(), axis.get_ylabel()) == (names[first], names[second])
+            ]
+            self.assertTrue(pair_axes)
+            assert_xy_data(
+                pair_axes, "donor_vector", result.history[0].donor_vectors[:, [first, second]]
+            )
+            positions = [axis.get_subplotspec().rowspan.start for axis in pair_axes]
+            self.assertTrue(all(row == positions[0] for row in positions))
+            rows.append(positions[0])
+        self.assertEqual(len(set(rows)), len(rows))
         controller.figure.canvas.draw()
 
 
@@ -555,7 +593,7 @@ class PopulationStageDispatchTest(unittest.TestCase):
         """The stage renderer reuses the shared save and close policy."""
 
         with TemporaryDirectory() as folder:
-            plot_differential_evolution_progress(
+            plotted = plot_differential_evolution_progress(
                 _differential_evolution_result(),
                 show_contour=False,
                 plot_options=PlotOptions(save_path=folder, close_after_saving=True),
@@ -564,6 +602,11 @@ class PopulationStageDispatchTest(unittest.TestCase):
                 [path.name for path in Path(folder).glob("*.png")],
                 ["differential_evolution_progress.png"],
             )
+            self.assertFalse(plt.fignum_exists(plotted.figure.number))
+            with Image.open(Path(folder, "differential_evolution_progress.png")) as image:
+                image.load()
+                self.assertGreater(image.width, 1)
+                self.assertGreater(image.height, 1)
 
 
 class BayesianProgressTest(unittest.TestCase):
@@ -602,6 +645,21 @@ class BayesianProgressTest(unittest.TestCase):
         self.assertTrue(all(item.surrogate is not None for item in result.history))
         grid = np.linspace(-1.0, 1.0, 5).reshape(-1, 1)
         self.assertEqual(result.history[0].surrogate.predict(grid).mean.size, 5)
+        initial_count = len(result.evaluated_points) - sum(
+            len(item.evaluated_points) for item in result.history
+        )
+        cumulative = initial_count
+        for record in result.history:
+            cumulative += len(record.evaluated_points)
+            surrogate = record.surrogate
+            np.testing.assert_allclose(
+                surrogate.training_points, result.evaluated_points[:cumulative]
+            )
+            np.testing.assert_allclose(
+                surrogate.training_values, result.evaluated_objectives[:cumulative]
+            )
+            predicted = surrogate.predict(record.evaluated_points).mean
+            np.testing.assert_allclose(predicted, record.evaluated_objectives, atol=1e-5, rtol=1e-5)
 
     def test_acquisition_uses_an_independent_nonnegative_scale(self) -> None:
         """Every iteration displays acquisition separately from objective values."""
@@ -665,6 +723,13 @@ class BayesianProgressTest(unittest.TestCase):
                 ["InitialData.png", "Iteration-1.png", "Iteration-2.png"],
             )
             self.assertEqual(len(plots), 3)
+            for plotted in plots:
+                self.assertFalse(plt.fignum_exists(plotted.figure.number))
+            for filename in ("InitialData.png", "Iteration-1.png", "Iteration-2.png"):
+                with Image.open(Path(folder, filename)) as image:
+                    image.load()
+                    self.assertGreater(image.width, 1)
+                    self.assertGreater(image.height, 1)
 
     def test_invalid_requests_and_the_snapshot_save_hook(self) -> None:
         """Dimension, grid-size, and save-option validation stay explicit."""

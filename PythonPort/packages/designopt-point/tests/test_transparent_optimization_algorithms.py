@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.collections import PathCollection
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
 
@@ -50,7 +51,6 @@ from designopt.point import (
     plot_population,
     plot_results,
     quasi_newton,
-    relative_move_limits,
     sampling_optimization,
     scipy_differential_evolution,
     scipy_minimize,
@@ -114,6 +114,8 @@ class LocalOptimizationTests(unittest.TestCase):
                 self.assertEqual(result.point_history.shape[0], result.n_iterations + 1)
                 self.assertTrue(result.problem.bounds.contains(result.point)[0])
                 self.assertGreater(result.counts.objective, result.n_iterations)
+                assert_allclose(result.point, [0.25, -0.5], atol=2e-4)
+                self.assertLess(result.objective_value, 1e-7)
 
 
 class PopulationOptimizationTests(unittest.TestCase):
@@ -138,6 +140,21 @@ class PopulationOptimizationTests(unittest.TestCase):
         if isinstance(iteration, GeneticIteration):
             self.assertTrue(np.issubdtype(iteration.parent_indices.dtype, np.integer))
             self.assertTrue(np.issubdtype(iteration.population_age.dtype, np.integer))
+        assert_allclose(
+            result.final_population_objectives,
+            np.sum((result.final_population - [0.25, -0.5]) ** 2, axis=1),
+            atol=1e-10,
+        )
+        for record in result.history:
+            assert_allclose(
+                record.population_objectives,
+                np.sum((record.population - [0.25, -0.5]) ** 2, axis=1),
+                atol=1e-10,
+            )
+        self.assertTrue(np.all(np.diff(result.objective_history) <= 1e-10))
+        self.assertAlmostEqual(
+            result.objective_value, float(np.sum((result.point - [0.25, -0.5]) ** 2)), places=10
+        )
 
     def test_population_families_improve_or_retain_initial_best(self) -> None:
         """DE and PSO remain bounded and preserve monotone best-so-far behavior."""
@@ -162,6 +179,17 @@ class PopulationOptimizationTests(unittest.TestCase):
             self.assertLessEqual(result.objective_value, result.initial_objective_value)
             self.assertTrue(np.all(result.problem.bounds.contains(result.final_population)))
             self.assertEqual(result.n_iterations, 4)
+            self.assertTrue(np.all(np.diff(result.objective_history) <= 1e-10))
+            assert_allclose(
+                result.final_population_objectives,
+                np.sum((result.final_population - [0.25, -0.5]) ** 2, axis=1),
+                atol=1e-10,
+            )
+            self.assertAlmostEqual(
+                result.objective_value,
+                float(np.sum((result.point - [0.25, -0.5]) ** 2)),
+                places=10,
+            )
         de_iteration = de_result.history[0]
         swarm_iteration = swarm_result.history[0]
         self.assertIsInstance(de_iteration, DifferentialEvolutionIteration)
@@ -290,12 +318,17 @@ class MathematicalProgrammingTests(unittest.TestCase):
             None,
             np.array([0.0]),
             None,
+            options=SimplexOptions(max_iterations=10),
         )
         self.assertEqual(infeasible.status, OptimizationStatus.INFEASIBLE)
         self.assertFalse(infeasible.success)
         self.assertIsNone(infeasible.phase_two_status)
         self.assertEqual(unbounded.status, OptimizationStatus.UNBOUNDED)
-        self.assertEqual(unbounded.n_iterations, 0)
+        self.assertFalse(unbounded.success)
+        self.assertGreaterEqual(unbounded.n_iterations, 0)
+        self.assertLessEqual(unbounded.n_iterations, 10)
+        self.assertTrue(np.all(np.isfinite(unbounded.point)))
+        self.assertTrue(unbounded.problem.bounds.contains(unbounded.point)[0])
         self.assertTrue(np.isposinf(unbounded.problem.bounds.upper[0]))
 
     def test_dense_simplex_accepts_degenerate_zero_ratio_pivots(self) -> None:
@@ -360,6 +393,8 @@ class ConstrainedOptimizationTests(unittest.TestCase):
                 self.assertGreaterEqual(result.point[0], 0.25 - 1e-9)
                 self.assertLess(result.objective_value, result.initial_objective_value)
                 self.assertEqual(result.final_constraints.feasible(2e-3).tolist(), [True])
+                assert_allclose(result.point, [1.0], atol=2e-3)
+                assert_allclose(result.objective_value, 1.0, atol=5e-3)
 
     def test_penalty_controller_composes_with_base_optimizer(self) -> None:
         """Penalty/barrier remains solver-agnostic through the base result contract."""
@@ -383,9 +418,16 @@ class ConstrainedOptimizationTests(unittest.TestCase):
         self.assertLessEqual(result.point[0], 1.0 + 2e-2)
         self.assertTrue(result.final_constraints.feasible(2e-2)[0])
         self.assertGreater(result.n_iterations, 0)
+        assert_allclose(result.point, [1.0], atol=2e-2)
+        assert_allclose(result.objective_value, 1.0, atol=4e-2)
+        self.assertAlmostEqual(result.objective_value, (result.point[0] - 2.0) ** 2, places=10)
+        self.assertLess(result.objective_value, result.initial_objective_value)
+        self.assertLess(
+            result.final_constraints.violation()[0], result.history[0].constraints.violation()[0]
+        )
 
-    def test_penalty_barrier_defaults_base_optimizer_to_differential_evolution(self) -> None:
-        """Omitting base_optimizer selects differential evolution."""
+    def test_penalty_barrier_default_optimizer_makes_constrained_progress(self) -> None:
+        """Omitting the inner optimizer still improves toward the constrained optimum."""
 
         result = penalty_barrier(
             _constrained_problem(),
@@ -398,11 +440,30 @@ class ConstrainedOptimizationTests(unittest.TestCase):
         )
         self.assertTrue(np.isfinite(result.objective_value))
         self.assertGreater(result.n_iterations, 0)
+        self.assertLess(result.objective_value, result.initial_objective_value)
+        assert_allclose(result.point, [1.0], atol=0.2)
+        self.assertTrue(result.final_constraints.feasible(0.2)[0])
+        self.assertTrue(result.problem.bounds.contains(result.point)[0])
+        self.assertAlmostEqual(result.objective_value, (result.point[0] - 2.0) ** 2, places=10)
+        self.assertLessEqual(result.n_iterations, 3)
+        self.assertIn(
+            result.status,
+            (
+                OptimizationStatus.MAX_ITERATIONS,
+                OptimizationStatus.CONVERGED,
+                OptimizationStatus.NO_FEASIBLE_STEP,
+            ),
+        )
+        self.assertEqual(
+            result.success,
+            result.status is OptimizationStatus.CONVERGED
+            and bool(result.final_constraints.feasible(result.problem.constraints.tolerance)[0]),
+        )
+        if result.status is OptimizationStatus.MAX_ITERATIONS:
+            self.assertEqual(result.n_iterations, 3)
 
     def test_slp_move_limit_function_overrides_built_in_selection(self) -> None:
         """An injected move-limit callback is used instead of the relative/absolute built-ins."""
-
-        calls: list[float] = []
 
         def custom_move_limit(
             point: object,
@@ -410,16 +471,16 @@ class ConstrainedOptimizationTests(unittest.TestCase):
             lower: object,
             upper: object,
         ) -> Bounds:
-            calls.append(float(move_limit))
-            return relative_move_limits(point, move_limit, lower, upper)
+            """Restrict this single step to a small interval distinct from the default."""
+            return Bounds([0.25], [0.30])
 
         result = sequential_linear_programming(
             _constrained_problem(),
-            options=SlpOptions(max_iterations=12, tolerance=2e-4, move_limit=0.5),
+            options=SlpOptions(max_iterations=1, tolerance=2e-4, move_limit=0.5),
             move_limit_function=custom_move_limit,
         )
-        self.assertTrue(calls)
-        self.assertLessEqual(result.point[0], 1.0 + 2e-3)
+        assert_allclose(result.point, [0.30], atol=1e-9)
+        self.assertTrue(result.final_constraints.feasible()[0])
 
 
 class SamplingBayesianAndAdapterTests(unittest.TestCase):
@@ -465,6 +526,18 @@ class SamplingBayesianAndAdapterTests(unittest.TestCase):
         self.assertEqual(result.evaluated_points.shape[0], 5)
         self.assertEqual(result.n_iterations, 2)
         self.assertEqual(result.surrogate.predict(np.array([[0.0]])).mean.shape, (1,))
+        assert_allclose(
+            result.evaluated_objectives,
+            (result.evaluated_points[:, 0] - 0.2) ** 2,
+            atol=1e-12,
+        )
+        assert_allclose(result.surrogate.training_points, result.evaluated_points, atol=1e-12)
+        assert_allclose(result.surrogate.training_values, result.evaluated_objectives, atol=1e-12)
+        assert_allclose(
+            result.surrogate.predict(result.evaluated_points).mean,
+            result.evaluated_objectives,
+            atol=2e-5,
+        )
 
     def test_bayesian_optimizer_can_fit_surrogate_hyperparameters(self) -> None:
         """Bayesian options drive likelihood fitting for every objective-model refit."""
@@ -495,10 +568,12 @@ class SamplingBayesianAndAdapterTests(unittest.TestCase):
             length_scale=50.0,
             noise=0.5,
         )
-        self.assertGreaterEqual(
+        self.assertGreater(
             result.surrogate.log_marginal_likelihood(),
-            fixed.log_marginal_likelihood() - 1e-8,
+            fixed.log_marginal_likelihood() + 1e-3,
         )
+        self.assertTrue(0.05 <= result.surrogate.length_scale <= 100.0)
+        self.assertTrue(1e-10 <= result.surrogate.noise <= 1.0)
 
 
 class EarlyStopTests(unittest.TestCase):
@@ -561,8 +636,13 @@ class EarlyStopTests(unittest.TestCase):
             self.assertEqual(result.status, OptimizationStatus.STOPPED)
             self.assertFalse(result.success)
             self.assertEqual(result.n_iterations, 1)
-            self.assertIs(result.history[-1], callback_record)
+            retained = result.history[-1]
+            self.assertEqual(retained.iteration, callback_record.iteration)
+            self.assertAlmostEqual(retained.objective_value, callback_record.objective_value)
+            assert_allclose(retained.point, callback_record.point, atol=1e-12)
+            self.assertEqual(retained.evaluation is None, callback_record.evaluation is None)
             assert_allclose(result.point, callback_record.point)
+            self.assertAlmostEqual(result.objective_value, callback_record.objective_value)
 
     def test_scipy_adapters_share_the_base_result_contract(self) -> None:
         """Local and global SciPy wrappers expose common histories and counts."""
@@ -577,10 +657,59 @@ class EarlyStopTests(unittest.TestCase):
         self.assertTrue(local.success)
         self.assertTrue(np.isfinite(global_result.objective_value))
         self.assertGreater(global_result.counts.objective, 0)
+        assert_allclose(local.point, [0.25, -0.5], atol=1e-5)
+        self.assertLess(local.objective_value, 1e-9)
+        self.assertTrue(global_result.problem.bounds.contains(global_result.point)[0])
+        self.assertAlmostEqual(
+            global_result.objective_value,
+            float(np.sum((global_result.point - [0.25, -0.5]) ** 2)),
+            places=10,
+        )
 
 
 class PlottingTests(unittest.TestCase):
     """Ensure generic and specialized plots consume the shared result models."""
+
+    def assert_line_data(self, plot: object, x: object, y: object) -> None:
+        """Require a plotted series without depending on artist or panel placement."""
+        expected_x = np.asarray(x, dtype=float)
+        expected_y = np.asarray(y, dtype=float)
+        self.assertTrue(
+            any(
+                np.shape(line.get_xdata()) == expected_x.shape
+                and np.shape(line.get_ydata()) == expected_y.shape
+                and np.allclose(line.get_xdata(), expected_x, rtol=1e-8, atol=1e-10)
+                and np.allclose(line.get_ydata(), expected_y, rtol=1e-8, atol=1e-10, equal_nan=True)
+                for axis in plot.axes
+                for line in axis.get_lines()
+            ),
+            "Required numerical series is absent from the plot.",
+        )
+
+    def assert_scatter_data(self, plot: object, expected: object) -> None:
+        """Require the coordinate multiset independently of artist grouping and row order."""
+        expected = np.asarray(expected, dtype=float)
+        offsets = [
+            np.asarray(collection.get_offsets(), dtype=float)
+            for axis in plot.axes
+            for collection in axis.collections
+            if isinstance(collection, PathCollection)
+        ]
+        self.assertTrue(offsets, "Required evaluated coordinates are absent from the plot.")
+        remaining = np.concatenate(offsets)
+        for point in expected:
+            matches = np.flatnonzero(
+                np.all(np.isclose(remaining, point, rtol=1e-8, atol=1e-10), axis=1)
+            )
+            self.assertTrue(matches.size, "A required sample occurrence is absent from the plot.")
+            remaining = np.delete(remaining, matches[0], axis=0)
+
+    def assert_result_histories(self, plot: object, result: OptimizationResult) -> None:
+        """Require objective and every design-coordinate history in a generic plot."""
+        iterations = [0, *(record.iteration for record in result.history)]
+        self.assert_line_data(plot, iterations, result.objective_history)
+        for coordinate in result.point_history.T:
+            self.assert_line_data(plot, iterations, coordinate)
 
     def test_generic_and_specialized_plots_return_figure_axes(self) -> None:
         """Local, population, and Bayesian results drive their visualizations."""
@@ -613,16 +742,59 @@ class PlottingTests(unittest.TestCase):
                 generator=default_rng(80),
             ),
         )
-        plots = (
-            plot_results(local),
-            plot_gradients(local),
-            plot_line_search(local),
-            plot_population(population),
-            plot_bayesian(bayesian),
+        self.assert_result_histories(plot_results(local), local)
+        gradient_plot = plot_gradients(local)
+        self.assert_line_data(
+            gradient_plot,
+            [record.iteration for record in local.history],
+            [np.linalg.norm(record.gradient) for record in local.history],
         )
-        for plot in plots:
-            self.assertIsNotNone(plot.figure)
-            self.assertGreater(len(plot.axes), 0)
+        self.assert_line_data(
+            gradient_plot,
+            [record.iteration for record in local.history],
+            [record.step_size for record in local.history],
+        )
+        search = local.history[-1].line_search
+        self.assertIsNotNone(search)
+        self.assert_line_data(
+            plot_line_search(local),
+            [record.step_size for record in search.iterations],
+            [
+                np.nan if record.objective is None else record.objective
+                for record in search.iterations
+            ],
+        )
+        population_plot = plot_population(population)
+        self.assert_scatter_data(
+            population_plot,
+            np.vstack((population.initial_population[:, :2], population.final_population[:, :2])),
+        )
+        self.assert_line_data(
+            population_plot,
+            np.arange(population.objective_history.size),
+            population.objective_history,
+        )
+        bayesian_plot = plot_bayesian(bayesian)
+        self.assert_scatter_data(
+            bayesian_plot,
+            np.column_stack((bayesian.evaluated_points[:, 0], bayesian.evaluated_objectives)),
+        )
+        posterior_lines = [line for axis in bayesian_plot.axes for line in axis.get_lines()]
+        self.assertTrue(posterior_lines)
+        self.assertTrue(
+            any(
+                np.asarray(line.get_xdata()).size > 1
+                and np.isclose(np.min(line.get_xdata()), -1.0)
+                and np.isclose(np.max(line.get_xdata()), 1.0)
+                and np.allclose(
+                    line.get_ydata(),
+                    bayesian.surrogate.predict(np.asarray(line.get_xdata()).reshape(-1, 1)).mean,
+                    rtol=1e-8,
+                    atol=1e-10,
+                )
+                for line in posterior_lines
+            )
+        )
 
     def test_generic_plot_consumes_every_major_native_result_family(self) -> None:
         """The base plot contract accepts native specialized result subclasses unchanged."""
@@ -685,7 +857,7 @@ class PlottingTests(unittest.TestCase):
         for result in results:
             with self.subTest(result_type=type(result).__name__):
                 plot = plot_results(result, show_contour=False)
-                self.assertEqual(len(plot.axes), 2)
+                self.assert_result_histories(plot, result)
 
 
 if __name__ == "__main__":

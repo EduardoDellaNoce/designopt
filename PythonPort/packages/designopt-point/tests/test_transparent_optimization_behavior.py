@@ -7,13 +7,17 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.contour import QuadContourSet
 from numpy.random import default_rng
 from numpy.testing import assert_allclose
+from PIL import Image
+from point_plot_assertions import assert_xy_data, contour_vertices
 
 from designopt.point import (
     ActiveSetOptions,
@@ -32,6 +36,7 @@ from designopt.point import (
     ParticleSwarmOptions,
     PatternSearchOptions,
     PlotOptions,
+    ProgressStyleOptions,
     SamplingOptions,
     SequentialOptimizationResult,
     SlpOptions,
@@ -121,8 +126,15 @@ class ProblemAndDispatchTests(unittest.TestCase):
     def test_population_solver_projects_declared_integer_variables(self) -> None:
         """Initial, random, crossover, and mutation candidates stay integral."""
 
+        observed = []
+
+        def objective(points: np.ndarray) -> np.ndarray:
+            """Retain every evaluated candidate before computing its analytic loss."""
+            observed.append(points.copy())
+            return (points[:, 0] - 2.0) ** 2 + points[:, 1] ** 2
+
         problem = OptimizationProblem.from_bounds(
-            lambda points: (points[:, 0] - 2.0) ** 2 + points[:, 1] ** 2,
+            objective,
             np.array([0.2, 0.1]),
             np.array([0.0, -1.0]),
             np.array([4.0, 1.0]),
@@ -139,6 +151,12 @@ class ProblemAndDispatchTests(unittest.TestCase):
         self.assertTrue(
             np.all(result.final_population[:, 0] == np.rint(result.final_population[:, 0]))
         )
+        self.assertTrue(observed)
+        populations = [*observed, result.initial_population, result.final_population]
+        for record in result.history:
+            populations.extend((record.population, record.offspring, record.mutated))
+        for population in populations:
+            self.assertTrue(np.all(population[:, 0] == np.rint(population[:, 0])))
 
     def test_dispatch_rejects_integer_local_solvers_and_runs_sampling(self) -> None:
         """Unsupported mixed-integer flows fail clearly while supported ones run."""
@@ -162,7 +180,8 @@ class ProblemAndDispatchTests(unittest.TestCase):
     def test_population_sampler_and_convergence_callbacks_receive_payloads(self) -> None:
         """DE exposes deterministic sampling and convergence extension points."""
 
-        observed: list[object] = []
+        sample_payloads = []
+        convergence_payloads = []
 
         def sampler(
             problem: OptimizationProblem,
@@ -170,7 +189,7 @@ class ProblemAndDispatchTests(unittest.TestCase):
             _generator: object,
             payload: object,
         ) -> np.ndarray:
-            observed.append(payload)
+            sample_payloads.append(payload)
             values = np.linspace(problem.bounds.lower[0], problem.bounds.upper[0], size)
             return values.reshape(-1, 1)
 
@@ -180,7 +199,7 @@ class ProblemAndDispatchTests(unittest.TestCase):
             iteration: int,
             payload: object,
         ) -> bool:
-            observed.extend((iteration, payload))
+            convergence_payloads.append((iteration, payload))
             return True
 
         problem = OptimizationProblem.from_bounds(
@@ -202,7 +221,16 @@ class ProblemAndDispatchTests(unittest.TestCase):
             convergence_options={"limit": 1},
         )
         self.assertEqual(result.n_iterations, 1)
-        self.assertEqual(observed, [{"phase": "initial"}, 1, {"limit": 1}])
+        self.assertTrue(sample_payloads)
+        self.assertTrue(all(payload == {"phase": "initial"} for payload in sample_payloads))
+        self.assertTrue(convergence_payloads)
+        self.assertTrue(
+            all(
+                iteration == 1 and payload == {"limit": 1}
+                for iteration, payload in convergence_payloads
+            )
+        )
+        assert_allclose(np.sort(result.initial_population[:, 0]), [-1.0, 0.0, 0.5, 1.0], atol=1e-12)
 
 
 class LoggingAndWorkflowTests(unittest.TestCase):
@@ -238,18 +266,18 @@ class LoggingAndWorkflowTests(unittest.TestCase):
         )
         assert_allclose(values, np.array([92.0, 0.0]))
 
-    def test_quantities_of_interest_restores_fixed_variables_and_caches_mapping(self) -> None:
-        """Objective and constraints share one exact bottom-up response call."""
+    def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping(self) -> None:
+        """Reduced sample rows reconstruct fixed coordinates before model evaluation."""
 
         class Mapping:
             def __init__(self) -> None:
-                self.calls = 0
+                self.samples = []
 
             def response(
                 self, samples: np.ndarray
             ) -> tuple[np.ndarray, np.ndarray, dict[str, int]]:
-                self.calls += 1
-                return samples[:, [1]], np.empty((samples.shape[0], 0)), {"call": self.calls}
+                self.samples.append(samples.copy())
+                return samples[:, [1]], np.empty((samples.shape[0], 0)), None
 
         mapping = Mapping()
         result = optimize_quantities_of_interest(
@@ -263,15 +291,15 @@ class LoggingAndWorkflowTests(unittest.TestCase):
             options=SamplingOptions(points=np.array([[-1.0], [1.0]])),
         )
         assert_allclose(result.design, np.array([5.0, 1.0]))
-        self.assertEqual(mapping.calls, 1)
-        self.assertEqual(len(result.evaluations), 1)
+        assert_allclose(np.vstack(mapping.samples), [[5.0, -1.0], [5.0, 1.0]], atol=1e-12)
+        self.assertEqual(result.number_of_evaluations, 2)
 
     def test_performance_score_uses_physical_deficits_as_constraints(self) -> None:
         """The score workflow returns the best physically feasible sampled design."""
 
         class Evaluator:
             def evaluate(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
-                performance = (samples[:, [0]] - 0.5) ** 2 - 0.1
+                performance = -samples[:, [0]] - 1.0
                 physical = samples[:, [0]] - 0.75
                 return performance, physical, None
 
@@ -284,6 +312,13 @@ class LoggingAndWorkflowTests(unittest.TestCase):
             options=SamplingOptions(points=np.array([[0.0], [0.5], [1.0]])),
         )
         assert_allclose(result.design, np.array([0.5]))
+        self.assertAlmostEqual(result.objective, -1.5)
+        self.assertTrue(result.optimization.success)
+        assert_allclose(
+            result.optimization.evaluated_constraints.inequality,
+            [[-0.75], [-0.25], [0.25]],
+            atol=1e-12,
+        )
 
 
 class PatternAndParetoSearchTests(unittest.TestCase):
@@ -310,10 +345,13 @@ class PatternAndParetoSearchTests(unittest.TestCase):
         self.assertTrue(result.success)
         self.assertLess(abs(result.point[0] - 0.3), 2e-3)
         self.assertGreater(result.n_iterations, 0)
-        self.assertEqual(
-            result.history[0].poll_points.shape[0],
-            result.history[0].poll_objectives.size,
-        )
+        for record in result.history:
+            self.assertGreater(len(record.poll_points), 0)
+            self.assertEqual(len(record.poll_points), len(record.poll_objectives))
+            assert_allclose(
+                record.poll_objectives, (record.poll_points[:, 0] - 0.3) ** 2, atol=1e-12
+            )
+            self.assertTrue(np.all(problem.bounds.contains(record.poll_points)))
 
     def test_pattern_search_uses_feasibility_first_ordering(self) -> None:
         """An infeasible objective minimizer yields to a feasible bounded point."""
@@ -384,25 +422,77 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
         )
 
     def test_scalar_contour_progress_gradient_and_line_search_surfaces(self) -> None:
-        """Scalar result aliases accept typed results and expose Matplotlib objects."""
-
+        """Scalar plotters retain trajectory, objective, contour and trial associations."""
         problem = OptimizationProblem.from_bounds(
             lambda points: (points[:, 0] - 0.25) ** 2 + (points[:, 1] + 0.1) ** 2,
-            np.array([0.8, 0.8]),
-            np.array([-1.0, -1.0]),
-            np.array([1.0, 1.0]),
+            [0.8, 0.8],
+            [-1.0, -1.0],
+            [1.0, 1.0],
         )
         result = steepest_descent(problem, options=LocalOptions(max_iterations=2))
-        plots = (
-            plot_point_optimization_results(result),
-            plot_point_optimization_contour_2d(problem.objective, problem.bounds),
-            plot_objective_value_progress_2d(result),
-            plot_objective_value_progress_nd(result),
-            plot_point_gradient_progress(result),
-            plot_point_line_search_progress(result),
+        styles = ProgressStyleOptions(
+            path={"gid": "trajectory"},
+            objective_line={"gid": "objective"},
+            line_search_curve={"gid": "trial-curve"},
         )
-        for plot in plots:
-            self.assertGreater(len(plot.axes), 0)
+        dashboard = plot_point_optimization_results(
+            result, show_surface=False, style_options=styles
+        )
+        assert_xy_data(dashboard.axes, "trajectory", result.point_history)
+        contour = plot_point_optimization_contour_2d(
+            problem.objective,
+            problem.bounds,
+            contour_levels=(0.25,),
+            grid_relative_step_size=0.02,
+            show_colorbar=False,
+        )
+        vertices = contour_vertices(contour.axes)
+        self.assertTrue(
+            all(
+                artist.colorbar is None
+                for axis in contour.axes
+                for artist in axis.collections
+                if isinstance(artist, QuadContourSet)
+            )
+        )
+        # Linear contour interpolation on a 0.04 grid has quadratic error at most 0.0008.
+        assert_allclose(
+            (vertices[:, 0] - 0.25) ** 2 + (vertices[:, 1] + 0.1) ** 2, 0.25, atol=1e-3, rtol=0.0
+        )
+        for plotter in (plot_objective_value_progress_2d, plot_objective_value_progress_nd):
+            plotted = plotter(result, show_contour=False, style_options=styles)
+            assert_xy_data(plotted.axes, "trajectory", result.point_history)
+            assert_xy_data(
+                plotted.axes,
+                "objective",
+                np.column_stack(
+                    (
+                        [0, *(record.iteration for record in result.history)],
+                        result.objective_history,
+                    )
+                ),
+            )
+        gradient = plot_point_gradient_progress(result, show_contour=False, style_options=styles)
+        assert_xy_data(gradient.axes, "trajectory", result.point_history)
+        line_search = plot_point_line_search_progress(result, style_options=styles)
+        curves = [
+            line
+            for axis in line_search.axes
+            for line in axis.lines
+            if line.get_gid() == "trial-curve"
+        ]
+        self.assertTrue(curves)
+        record = result.history[-1]
+        for curve in curves:
+            alpha = np.asarray(curve.get_xdata())
+            self.assertGreater(alpha.size, 0)
+            points = record.starting_point + alpha[:, None] * record.search_direction
+            assert_allclose(
+                curve.get_ydata(),
+                (points[:, 0] - 0.25) ** 2 + (points[:, 1] + 0.1) ** 2,
+                atol=1e-10,
+                rtol=1e-9,
+            )
 
     def test_constrained_population_and_multiobjective_surfaces(self) -> None:
         """Constraint, population, and Pareto views consume their typed histories."""
@@ -419,7 +509,15 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             options=SlpOptions(max_iterations=2, line_search=False),
         )
         constraint_plot = plot_constraint_optimization_progress(constrained)
-        self.assertEqual(len(constraint_plot.axes), 2)
+        objectives = constrained.objective_history[1:]
+        self.assertTrue(
+            any(
+                np.asarray(line.get_ydata()).shape == objectives.shape
+                and np.allclose(line.get_ydata(), objectives, atol=1e-12)
+                for axis in constraint_plot.axes
+                for line in axis.lines
+            )
+        )
 
         population_problem = OptimizationProblem.from_bounds(
             lambda points: np.sum(points**2, axis=1),
@@ -435,10 +533,18 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
                 generator=default_rng(61),
             ),
         )
-        static = plot_population_progress(population)
-        self.assertEqual(len(static.axes), 2)
-        animation = plot_population_progress(population, animate=True)
+        styles = ProgressStyleOptions(
+            current_population={"gid": "current"}, next_population={"gid": "next"}
+        )
+        static = plot_population_progress(population, show_contour=False, style_options=styles)
+        assert_xy_data(static.axes, "current", population.history[-2].population)
+        assert_xy_data(static.axes, "next", population.final_population)
+        animation = plot_population_progress(
+            population, animate=True, show_contour=False, style_options=styles
+        )
         animation.set_frame(0)
+        assert_xy_data(animation.figure.axes, "current", population.initial_population)
+        assert_xy_data(animation.figure.axes, "next", population.history[0].population)
         animation.figure.canvas.draw()
 
         pareto_problem = OptimizationProblem.from_bounds(
@@ -455,8 +561,19 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
                 generator=default_rng(62),
             ),
         )
-        multiobjective = plot_point_multiobjective_optimization_results(pareto)
-        self.assertEqual(len(multiobjective.axes), 2)
+        multiobjective = plot_point_multiobjective_optimization_results(
+            pareto,
+            style_options=ProgressStyleOptions(
+                objective_line={"gid": "front"}, optimum_candidate={"gid": "designs"}
+            ),
+        )
+        order = np.argsort(pareto.pareto_objectives[:, 0])
+        assert_xy_data(multiobjective.axes, "front", pareto.pareto_objectives[order])
+        assert_xy_data(
+            multiobjective.axes,
+            "designs",
+            np.column_stack((pareto.pareto_designs[:, 0], pareto.pareto_objectives[:, 0])),
+        )
 
     def test_animation_controller_scrubs_and_exports_individual_frames(self) -> None:
         """The common animation helper synchronizes frames and writes PNG snapshots."""
@@ -478,7 +595,21 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             )
             controller.set_frame(2)
             self.assertEqual(controller.current_frame, 2)
-            self.assertEqual(len(list(Path(folder).glob("frame_*.png"))), 3)
+            assert_allclose(line.get_xdata(), [0.0, 1.0, 2.0], atol=1e-12)
+            assert_allclose(line.get_ydata(), [0.0, 1.0, 2.0], atol=1e-12)
+            controller.set_frame(0)
+            assert_allclose(line.get_xdata(), [0.0], atol=1e-12)
+            assert_allclose(line.get_ydata(), [0.0], atol=1e-12)
+            paths = sorted(Path(folder).glob("frame_*.png"))
+            self.assertEqual(len(paths), 3)
+            pixels = []
+            for path in paths:
+                with Image.open(path) as image:
+                    image.load()
+                    self.assertGreater(image.width, 1)
+                    self.assertGreater(image.height, 1)
+                    pixels.append(np.array(image))
+            self.assertFalse(np.array_equal(pixels[0], pixels[-1]))
             controller.figure.canvas.draw()
 
     def test_public_wrapper_aliases_are_callable_end_to_end(self) -> None:
@@ -490,17 +621,17 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
             np.array([0.0]),
             np.array([1.0]),
         )
-        local = optimization_constrained_local_wrapper(scalar, options={"maxiter": 5})
+        local = optimization_constrained_local_wrapper(scalar, options={"maxiter": 50})
         genetic = optimization_genetic_algorithm_wrapper(
-            scalar,
+            replace(scalar, initial_design=np.array([[0.8], [0.2], [0.4], [0.6]])),
             options=GeneticAlgorithmOptions(
-                max_iterations=1,
+                max_iterations=0,
                 population_size=4,
                 generator=default_rng(70),
             ),
         )
         pattern = optimization_pattern_search_wrapper(
-            scalar, options=PatternSearchOptions(max_iterations=1)
+            scalar, options=PatternSearchOptions(max_iterations=50, mesh_tolerance=1e-5)
         )
         multi = OptimizationProblem.from_bounds(
             lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
@@ -516,10 +647,19 @@ class VisualizationAndWrapperSurfaceTests(unittest.TestCase):
                 generator=default_rng(71),
             ),
         )
-        self.assertTrue(np.isfinite(local.objective_value))
-        self.assertTrue(np.isfinite(genetic.objective_value))
-        self.assertTrue(np.isfinite(pattern.objective_value))
-        self.assertEqual(pareto.pareto_objectives.shape[1], 2)
+        for result in (local, genetic, pattern):
+            assert_allclose(result.point, [0.2], atol=2e-3, rtol=0.0)
+            self.assertLess(result.objective_value, 4e-6)
+        self.assertGreater(len(pareto.pareto_designs), 0)
+        self.assertTrue(np.any(np.isclose(pareto.pareto_designs[:, 0], 0.0)))
+        self.assertTrue(np.any(np.isclose(pareto.pareto_designs[:, 0], 1.0)))
+        for first in pareto.pareto_objectives:
+            self.assertFalse(
+                any(
+                    np.all(second <= first) and np.any(second < first)
+                    for second in pareto.pareto_objectives
+                )
+            )
 
 
 class CompletionRegressionTests(unittest.TestCase):
@@ -530,10 +670,11 @@ class CompletionRegressionTests(unittest.TestCase):
     ) -> None:
         """Custom sampling options are forwarded and unthresholded work uses one call."""
 
-        observed: list[object] = []
+        objective_batches = []
+        sampling_requests = []
 
         def objective(points: np.ndarray) -> np.ndarray:
-            observed.append(("objective", points.shape[0]))
+            objective_batches.append(points.copy())
             return points[:, 0] ** 2
 
         def sampler(
@@ -542,7 +683,7 @@ class CompletionRegressionTests(unittest.TestCase):
             _generator: object,
             options: object,
         ) -> np.ndarray:
-            observed.append((count, options))
+            sampling_requests.append((count, options))
             return np.array([[-1.0], [0.0], [1.0]])
 
         problem = OptimizationProblem.from_bounds(
@@ -559,7 +700,15 @@ class CompletionRegressionTests(unittest.TestCase):
                 sampling_options={"offset": 2},
             ),
         )
-        self.assertEqual(observed, [(3, {"offset": 2}), ("objective", 4)])
+        self.assertTrue(sampling_requests)
+        self.assertTrue(
+            all(count == 3 and payload == {"offset": 2} for count, payload in sampling_requests)
+        )
+        self.assertEqual([len(batch) for batch in objective_batches], [4])
+        assert_allclose(
+            np.sort(np.vstack(objective_batches)[:, 0]), [-1.0, 0.0, 0.5, 1.0], atol=1e-12
+        )
+        assert_allclose(result.evaluated_objectives, result.evaluated_points[:, 0] ** 2, atol=1e-12)
         self.assertEqual(result.n_iterations, 1)
         assert_allclose(result.point, np.array([0.0]))
 
@@ -578,15 +727,26 @@ class CompletionRegressionTests(unittest.TestCase):
             *,
             options: object,
         ) -> object:
-            observed.extend((objective, initial.copy(), lower.copy(), upper.copy(), constraints))
             observed.extend((marker, options))
+            assert_allclose(initial, [[0.5]], atol=1e-12)
+            assert_allclose(lower, [0.0], atol=1e-12)
+            assert_allclose(upper, [1.0], atol=1e-12)
+            assert_allclose(objective(np.array([[0.0], [1.0]])), [1.0, 0.0], atol=1e-12)
+            assert_allclose(
+                constraints.evaluate(np.array([[0.0], [1.0]])).inequality,
+                [[-0.8], [0.2]],
+                atol=1e-12,
+            )
+            forwarded = OptimizationProblem.from_bounds(
+                objective, initial, lower, upper, constraints=constraints
+            )
             return sampling_optimization(
-                problem,
+                forwarded,
                 options=SamplingOptions(points=np.array([[0.0], [1.0]])),
             )
 
         problem = OptimizationProblem.from_bounds(
-            lambda points: points[:, 0] ** 2,
+            lambda points: (points[:, 0] - 1.0) ** 2,
             np.array([0.5]),
             np.array([0.0]),
             np.array([1.0]),
@@ -601,6 +761,9 @@ class CompletionRegressionTests(unittest.TestCase):
         )
         self.assertEqual(observed[-2:], ["payload", {"limit": 3}])
         assert_allclose(result.point, np.array([0.0]))
+        self.assertAlmostEqual(result.objective_value, 1.0)
+        self.assertTrue(result.success)
+        assert_allclose(result.evaluated_constraints.inequality, [[-0.8], [0.2]], atol=1e-12)
 
     def test_wrappers_restore_feasible_start_logging_and_two_phase_result(self) -> None:
         """SLSQP receives a feasible start and the combined workflow retains both phases."""
@@ -620,6 +783,9 @@ class CompletionRegressionTests(unittest.TestCase):
         )
         self.assertIsNotNone(local.objective_log)
         self.assertLessEqual(local.point[0], 0.8 + 1e-6)
+        self.assertLessEqual(local.initial_point[0], 0.8 + 1e-6)
+        self.assertTrue(local.problem.bounds.contains(local.initial_point)[0])
+        self.assertGreater(len(local.objective_log.samples), 0)
 
         constrained = OptimizationProblem.from_bounds(
             problem.objective,
@@ -639,6 +805,13 @@ class CompletionRegressionTests(unittest.TestCase):
         self.assertTrue(np.isfinite(combined.search_result.objective_value))
         self.assertTrue(np.isfinite(combined.refinement_result.objective_value))
         self.assertAlmostEqual(combined.objective_value, 0.0, places=6)
+        assert_allclose(
+            combined.refinement_result.initial_point, combined.search_result.point, atol=1e-6
+        )
+        self.assertLessEqual(
+            combined.refinement_result.objective_value,
+            combined.search_result.objective_value + 1e-6,
+        )
 
     def test_pattern_search_wrapper_accepts_linear_constraint_kwargs(self) -> None:
         """The pattern-search wrapper accepts the constraint keywords of its sibling wrappers."""
@@ -656,13 +829,15 @@ class CompletionRegressionTests(unittest.TestCase):
             inequality_rhs=np.array([0.5]),
         )
         self.assertLessEqual(constrained.point[0], 0.5 + 1e-6)
+        self.assertAlmostEqual(constrained.point[0], 0.5, delta=2e-3)
+        self.assertAlmostEqual(constrained.objective_value, 0.16, delta=2e-3)
 
     def test_performance_score_forwards_score_options_to_deficit_to_label_score(self) -> None:
         """A custom score_bad callback replaces the default aggregation."""
 
         class Evaluator:
             def evaluate(self, samples: np.ndarray) -> tuple[np.ndarray, np.ndarray, None]:
-                performance = (samples[:, [0]] - 0.5) ** 2 - 0.1
+                performance = (samples[:, [0]] - 0.5) ** 2 + 0.1
                 physical = samples[:, [0]] - 0.75
                 return performance, physical, None
 
@@ -683,9 +858,10 @@ class CompletionRegressionTests(unittest.TestCase):
         )
         assert_allclose(result.design, np.array([0.5]))
         self.assertTrue(calls)
+        self.assertAlmostEqual(result.objective, 10.0)
 
-    def test_public_constraint_convergence_penalty_and_mma_helpers(self) -> None:
-        """Previously absorbed helper APIs keep their behavioral contracts."""
+    def test_constraint_callback_normalizes_residual_channels(self) -> None:
+        """A single callback keeps residual rows and represents the absent equality channel."""
 
         inequality, equality, single = evaluate_optimization_constraint(
             lambda points, offset: points[:, [0]] - offset,
@@ -695,7 +871,15 @@ class CompletionRegressionTests(unittest.TestCase):
         assert_allclose(inequality, np.array([[-1.0], [1.0]]))
         self.assertEqual(equality.shape, (2, 0))
         self.assertTrue(single)
+
+    def test_penalty_factor_update_has_the_analytic_value(self) -> None:
+        """Controlled penalty coefficients produce the documented update."""
+
         self.assertEqual(penalty_factor_update(10.0, 5.0, 4), 2.5)
+
+    def test_population_convergence_distinguishes_stable_and_varying_objectives(self) -> None:
+        """Population and optimum convergence predicates reject a materially varying state."""
+
         state = (
             np.array([0.0]),
             np.array([1.0]),
@@ -708,6 +892,12 @@ class CompletionRegressionTests(unittest.TestCase):
         )
         self.assertTrue(convergence_criterion_max_population_variance(*state))
         self.assertTrue(convergence_criterion_optimum_candidate_variance(*state))
+        varying = (*state[:2], 1.0, 2.0, *state[4:6], np.array([1.0, 2.0]), state[-1])
+        self.assertFalse(convergence_criterion_max_population_variance(*varying))
+        self.assertFalse(convergence_criterion_optimum_candidate_variance(*varying))
+
+    def test_mma_subproblem_reaches_the_analytic_minimum(self) -> None:
+        """A scalar convex MMA subproblem reaches its controlled stationary point."""
 
         subproblem = mma_subproblem(
             np.array([0.5]),
