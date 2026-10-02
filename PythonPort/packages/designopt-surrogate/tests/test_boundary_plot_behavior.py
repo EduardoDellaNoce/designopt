@@ -11,6 +11,8 @@ from dataclasses import dataclass
 
 import matplotlib.pyplot as plt
 import numpy as np
+from _surrogate_plot_assertions import assert_surface_projects_to_polygon
+from matplotlib.contour import QuadContourSet
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designopt.core.arrays import FloatArray
@@ -141,9 +143,17 @@ class SurrogateBoundaryPlotTest(unittest.TestCase):
         self.assertTrue(surface.get_paths())
 
     def test_three_free_dimensions_respect_fixed_variables(self) -> None:
-        """A four-variable model is reduced to three free dimensions."""
+        """The queried fixed coordinate and displayed sliced plane agree."""
 
-        model = LinearSurrogate(np.zeros((2, 4)))
+        class FixedSliceSurrogate(LinearSurrogate):
+            """Reject predictions that omit the caller's fixed fourth coordinate."""
+
+            def predict(self, design_samples: FloatArray) -> Prediction:
+                """Evaluate the sum only on the requested quarter-unit slice."""
+                np.testing.assert_allclose(design_samples[:, 3], 0.25, atol=1e-12)
+                return super().predict(design_samples)
+
+        model = FixedSliceSurrogate(np.zeros((2, 4)))
         model.design_samples = np.array([[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]])
         figure = plt.figure()
         axes = figure.add_subplot(projection="3d")
@@ -154,7 +164,9 @@ class SurrogateBoundaryPlotTest(unittest.TestCase):
             fixed_variables=np.array([np.nan, np.nan, np.nan, 0.25]),
             interpolation_points=5,
         )
-        self.assertTrue(any(isinstance(artist, Poly3DCollection) for artist in artists))
+        surfaces = [artist for artist in artists if isinstance(artist, Poly3DCollection)]
+        self.assertTrue(surfaces)
+        assert_surface_projects_to_polygon(surfaces, _sum_plane_corners(1.25))
 
     def test_more_than_three_free_dimensions_are_rejected(self) -> None:
         """Four free variables raise an unsupported-dimension error."""
@@ -231,8 +243,8 @@ class TopDownProgressPlotTest(unittest.TestCase):
             model=models[-1],
             design_samples=train,
             measures=np.column_stack((train_total, 2.0 * train_total)),
-            lower_limits=np.array([0.5, 1.0]),
-            upper_limits=np.array([1.5, 3.0]),
+            lower_limits=np.array([0.5, 0.8]),
+            upper_limits=np.array([1.5, 2.5]),
             initial_rng_state={},
             iterations=iterations,
             design_space=Box(np.zeros(dimension), np.ones(dimension)),
@@ -242,7 +254,12 @@ class TopDownProgressPlotTest(unittest.TestCase):
     def test_three_dimensional_progress_draws_both_limit_boundaries(self) -> None:
         """Finite lower and upper limits become two isosurface collections."""
 
-        figures = plot_top_down_iteration_progress(self._result(3), isosurface_points=6)
+        figures = plot_top_down_iteration_progress(
+            self._result(3),
+            isosurface_points=6,
+            lower_boundary_options={"gid": "lower-limit"},
+            upper_boundary_options={"gid": "upper-limit"},
+        )
         surfaces = [
             item
             for figure in figures
@@ -252,6 +269,10 @@ class TopDownProgressPlotTest(unittest.TestCase):
         ]
         self.assertTrue(surfaces)
         self.assertTrue(all(np.all(np.isfinite(surface.get_facecolor())) for surface in surfaces))
+        for role, level in (("lower-limit", 0.5), ("upper-limit", 1.5)):
+            selected = [surface for surface in surfaces if surface.get_gid() == role]
+            self.assertTrue(selected)
+            assert_surface_projects_to_polygon(selected, _sum_plane_corners(level))
 
     def test_three_dimensional_boundary_options_are_honored(self) -> None:
         """Lower/upper boundary options reach the three-dimensional collections."""
@@ -274,10 +295,21 @@ class TopDownProgressPlotTest(unittest.TestCase):
         """The two-dimensional branch keeps its limit contours."""
 
         figures = plot_top_down_iteration_progress(self._result(2), interpolation_points=8)
-        self.assertTrue(any(axis.collections for figure in figures for axis in figure.axes))
+        contours = [
+            artist
+            for figure in figures
+            for axis in figure.axes
+            for artist in axis.collections
+            if isinstance(artist, QuadContourSet)
+        ]
+        for level in (0.5, 1.5):
+            selected = [contour for contour in contours if np.allclose(contour.levels, [level])]
+            self.assertTrue(selected)
+            for contour in selected:
+                _assert_sum_contour(contour, level)
 
     def test_progress_plot_renders_multi_output_histories(self) -> None:
-        """Multi-output histories render nonempty boundary graphics."""
+        """Distinct response limits retain each output's own analytic boundaries."""
 
         for dimension in (2, 3):
             with self.subTest(dimension=dimension):
@@ -286,8 +318,65 @@ class TopDownProgressPlotTest(unittest.TestCase):
                     result,
                     interpolation_points=6,
                     isosurface_points=5,
+                    lower_boundary_options={"gid": "lower-limit"},
+                    upper_boundary_options={"gid": "upper-limit"},
                 )
-                self.assertTrue(any(axis.collections for figure in figures for axis in figure.axes))
+                if dimension == 2:
+                    contours = [
+                        artist
+                        for figure in figures
+                        for axis in figure.axes
+                        for artist in axis.collections
+                        if isinstance(artist, QuadContourSet)
+                    ]
+                    for response_level, coordinate_sum in (
+                        (0.5, 0.5),
+                        (1.5, 1.5),
+                        (0.8, 0.4),
+                        (2.5, 1.25),
+                    ):
+                        selected = [
+                            contour
+                            for contour in contours
+                            if np.allclose(contour.levels, [response_level])
+                        ]
+                        self.assertTrue(selected)
+                        for contour in selected:
+                            _assert_sum_contour(contour, coordinate_sum)
+                else:
+                    observed_pairs = set()
+                    for figure in figures:
+                        lower = [
+                            artist
+                            for axis in figure.axes
+                            for artist in axis.collections
+                            if isinstance(artist, Poly3DCollection)
+                            and artist.get_gid() == "lower-limit"
+                        ]
+                        upper = [
+                            artist
+                            for axis in figure.axes
+                            for artist in axis.collections
+                            if isinstance(artist, Poly3DCollection)
+                            and artist.get_gid() == "upper-limit"
+                        ]
+                        self.assertTrue(lower)
+                        self.assertTrue(upper)
+                        for lower_sum, upper_sum in ((0.5, 1.5), (0.4, 1.25)):
+                            try:
+                                assert_surface_projects_to_polygon(
+                                    lower, _sum_plane_corners(lower_sum)
+                                )
+                                assert_surface_projects_to_polygon(
+                                    upper, _sum_plane_corners(upper_sum)
+                                )
+                            except AssertionError:
+                                continue
+                            observed_pairs.add((lower_sum, upper_sum))
+                            break
+                        else:
+                            self.fail("a response figure lost its paired analytic boundaries")
+                    self.assertTrue({(0.5, 1.5), (0.4, 1.25)} <= observed_pairs)
 
     def test_section_plot_renders_analytic_output_values(self) -> None:
         """Section lines retain the analytic model output relationship."""
@@ -296,12 +385,22 @@ class TopDownProgressPlotTest(unittest.TestCase):
         total = np.sum(train, axis=1)
         measures = np.column_stack((total, 2.0 * total, 3.0 * total))
         model = CountingMultiOutputSurrogate(train, measures)
-        figure = plot_surrogate_sections(model, interpolation_points=5)
-        lines = [line for axis in figure.axes for line in axis.lines]
+        figure = plot_surrogate_sections(
+            model,
+            interpolation_points=5,
+            line_options={"gid": "predicted-section"},
+        )
+        lines = [
+            line
+            for axis in figure.axes
+            for line in axis.lines
+            if line.get_gid() == "predicted-section"
+        ]
         self.assertTrue(lines)
         self.assertTrue(
             any(
                 np.allclose(line.get_ydata(), 3.0 * (line.get_xdata() + 0.5), atol=1e-10)
+                and np.ptp(line.get_xdata()) > 0.5
                 for line in lines
             )
         )
@@ -311,6 +410,28 @@ class TopDownProgressPlotTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             plot_top_down_iteration_progress(self._result(3), isosurface_points=1)
+
+
+def _sum_plane_corners(level: float) -> np.ndarray:
+    """Return hand-built cube intersections for the controlled sum planes."""
+    corners = {
+        0.4: [[0.4, 0, 0], [0, 0.4, 0], [0, 0, 0.4]],
+        0.5: [[0.5, 0, 0], [0, 0.5, 0], [0, 0, 0.5]],
+        1.25: [[1, 0.25, 0], [0.25, 1, 0], [0, 1, 0.25], [0, 0.25, 1], [0.25, 0, 1], [1, 0, 0.25]],
+        1.5: [[1, 0.5, 0], [0.5, 1, 0], [0, 1, 0.5], [0, 0.5, 1], [0.5, 0, 1], [1, 0, 0.5]],
+    }
+    return np.asarray(corners[level], dtype=float)
+
+
+def _assert_sum_contour(contour: QuadContourSet, coordinate_sum: float) -> None:
+    """Require a nondegenerate analytic contour and both domain endpoints."""
+    vertices = np.concatenate([path.vertices for path in contour.get_paths()])
+    assert vertices.size
+    np.testing.assert_allclose(vertices.sum(axis=1), coordinate_sum, atol=1e-10)
+    expected_extent = [max(0.0, coordinate_sum - 1.0), min(1.0, coordinate_sum)]
+    np.testing.assert_allclose(
+        [vertices[:, 0].min(), vertices[:, 0].max()], expected_extent, atol=1e-10
+    )
 
 
 if __name__ == "__main__":

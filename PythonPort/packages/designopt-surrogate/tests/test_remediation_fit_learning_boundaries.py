@@ -121,13 +121,20 @@ def test_positive_matrix_weight_scale_preserves_affine_predictions(scale: float)
 def test_weighted_update_keeps_raw_observations_and_weights_associated(matrix: bool) -> None:
     """Filtering an invalid new row cannot shift the next observation's weight."""
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
-    weights = np.array([1.0, 1.0, 0.0, 1.0])
+    weights = np.array([1.0, 1.0, 0.0, 2.0])
     model.update(
         np.array([[np.nan], [2.0]]),
-        np.array([[9.0], [2.0]]),
+        np.array([[9.0], [4.0]]),
         sample_weights=np.diag(weights) if matrix else weights,
     )
-    assert_allclose(model.predict(np.array([[0.5], [1.5]])).mean, [[0.5], [1.5]], atol=1e-12)
+    # The retained rows have weighted affine coefficients (-4/11, 23/11).
+    assert_allclose(
+        model.predict(np.array([[0.5], [1.5]])).mean,
+        [[15.0 / 22.0], [61.0 / 22.0]],
+        atol=1e-12,
+    )
+    assert_allclose(model.design_samples, [[0.0], [1.0], [2.0]], atol=1e-12)
+    assert_allclose(model.measures, [[0.0], [1.0], [4.0]], atol=1e-12)
 
 
 def test_malformed_gp_callback_does_not_become_a_different_model() -> None:

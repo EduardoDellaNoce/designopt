@@ -272,6 +272,7 @@ def test_unsupported_monochrome_export_raises_before_writing(tmp_path: Path) -> 
     figure.subplots().plot([0, 1], color="red")
     with pytest.raises(ValueError, match="eps-b&w"):
         save_print_figure(figure, tmp_path / "plot", print_format=["eps-b&w"])
+    assert not list(tmp_path.iterdir())
 
 
 def test_axes_grid_disable_and_minimum_tick_sizes_are_honored() -> None:
@@ -300,6 +301,8 @@ def test_export_savefig_overrides_and_rotation_restore_camera(tmp_path: Path) ->
         formats=["png"],
         savefig_options={"bbox_inches": None, "dpi": 60},
     )
+    image = plt.imread(tmp_path / "static.png")
+    assert image.shape[:2] == (120, 120)
     save_gif_video_3d_azimuth_rotation(
         figure,
         tmp_path / "rotating",
@@ -401,9 +404,13 @@ def test_plotting_budget_and_failed_predictions_do_not_leak_figures() -> None:
             raise ValueError("prediction failure")
 
     before = set(plt.get_fignums())
-    with pytest.raises(ValueError, match="prediction"):
-        plot_surrogate_sections(Broken())
-    assert set(plt.get_fignums()) == before
+    try:
+        with pytest.raises(ValueError, match="prediction"):
+            plot_surrogate_sections(Broken())
+        assert set(plt.get_fignums()) == before
+    finally:
+        for number in set(plt.get_fignums()) - before:
+            plt.close(number)
 
 
 def test_packaged_palette_returns_independent_data_and_rejects_paths() -> None:

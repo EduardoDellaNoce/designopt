@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import numpy as np
+from _surrogate_plot_assertions import assert_surface_projects_to_polygon
 from matplotlib.collections import Collection
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.testing import assert_allclose
@@ -119,10 +120,19 @@ class WorkbookDataTests(unittest.TestCase):
         assert_allclose(data.measure_samples[0], [3.0])
         self.assertTrue(np.isnan(data.measure_samples[1, 0]))
 
-    def test_quantity_validation_precedes_optional_import(self) -> None:
-        for value in (-1, 1.5, np.nan, np.inf, 1 + 1j, "1", (1, 1)):
-            with self.subTest(value=value), self.assertRaises((TypeError, ValueError)):
-                read_workbook_model_data("unused.xlsx", has_header=True, quantity_columns=value)  # type: ignore[arg-type]
+    def test_quantity_validation_precedes_workbook_access(self) -> None:
+        """Invalid selectors fail before attempting to open the workbook."""
+        module = ModuleType("openpyxl")
+
+        def forbidden_workbook(**options: object) -> object:
+            """Fail if quantity validation reaches the expensive file reader."""
+            raise AssertionError("invalid quantity selector reached workbook access")
+
+        module.__dict__["load_workbook"] = forbidden_workbook
+        with patch.dict(sys.modules, {"openpyxl": module}):
+            for value in (-1, 1.5, np.nan, np.inf, 1 + 1j, "1", (1, 1)):
+                with self.subTest(value=value), self.assertRaises((TypeError, ValueError)):
+                    read_workbook_model_data("unused.xlsx", has_header=True, quantity_columns=value)  # type: ignore[arg-type]
 
     def test_out_of_range_quantity_column_is_rejected_and_workbook_closed(self) -> None:
         """Workbook-dependent shape validation retains resource cleanup."""
@@ -174,6 +184,7 @@ class ClassifierPlotTests(unittest.TestCase):
     """Exercise protocol-only two- and three-dimensional boundaries."""
 
     def test_two_dimensional_boundary_returns_configured_artists(self) -> None:
+        """Caller style reaches the analytically correct unit-sum contour."""
         figure, axes = plt.subplots()
         self.addCleanup(plt.close, figure)
         artists = plot_classifier_decision_boundary_2d(
@@ -186,8 +197,15 @@ class ClassifierPlotTests(unittest.TestCase):
         )
         self.assertGreaterEqual(len(artists), 1)
         self.assertTrue(all(isinstance(artist, Collection) for artist in artists))
+        for artist in artists:
+            vertices = np.concatenate([path.vertices for path in artist.get_paths()])
+            self.assertGreater(np.ptp(vertices[:, 0]), 0.9)
+            assert_allclose(vertices.sum(axis=1), 1.0, atol=1e-10)
+            assert_allclose(artist.get_edgecolor(), [[0.2, 0.4, 0.6, 1.0]], atol=1e-12)
+            assert_allclose(artist.get_linewidths(), 2.0, atol=1e-12)
 
     def test_three_dimensional_boundary_returns_surface_collection(self) -> None:
+        """A styled surface retains its unit-cube sum plane on borrowed axes."""
         figure = plt.figure()
         self.addCleanup(plt.close, figure)
         axes = figure.add_subplot(projection="3d")
@@ -205,8 +223,24 @@ class ClassifierPlotTests(unittest.TestCase):
         self.assertIn(surface, axes.collections)
         figure.canvas.draw()
         self.assertGreater(len(surface.get_paths()), 0)
-        self.assertEqual(axes.elev, 30.0)
-        self.assertEqual(axes.azim, -37.5)
+        assert_allclose(
+            surface.get_facecolor(),
+            np.broadcast_to([0.3, 0.5, 0.7, 0.25], surface.get_facecolor().shape),
+            atol=1e-12,
+        )
+        assert_surface_projects_to_polygon(
+            surface,
+            np.array(
+                [
+                    [1, 0.5, 0],
+                    [0.5, 1, 0],
+                    [0, 1, 0.5],
+                    [0, 0.5, 1],
+                    [0.5, 0, 1],
+                    [1, 0, 0.5],
+                ]
+            ),
+        )
 
     def test_bad_score_shape_is_rejected(self) -> None:
 
@@ -228,7 +262,8 @@ class ClassifierPlotTests(unittest.TestCase):
 
         samples_2d = np.array([[0.0, 0.0], [1.0, 1.0], [0.4, 0.6]])
         labels = np.array([False, True, True])
-        _, axes_2d = plt.subplots()
+        figure_2d, axes_2d = plt.subplots()
+        self.addCleanup(plt.close, figure_2d)
         artists_2d = plot_classifier_training_data_2d(
             axes_2d,
             _PlanarClassifier(),
@@ -236,10 +271,10 @@ class ClassifierPlotTests(unittest.TestCase):
             labels,
             support_vectors=samples_2d[[2]],
         )
-        plotted_2d = np.concatenate(
-            [np.asarray(artist.get_xdata(), dtype=float) for artist in artists_2d]
-        )
-        assert_allclose(np.sort(plotted_2d), [0.0, 0.4, 0.4, 1.0])
+        for artist, expected in zip(
+            artists_2d, ([[1.0, 1.0], [0.4, 0.6]], [[0.0, 0.0]], [[0.4, 0.6]]), strict=True
+        ):
+            assert_allclose(np.column_stack(artist.get_data()), expected, atol=1e-12)
 
         samples_3d = np.column_stack((samples_2d, [0.0, 1.0, 0.5]))
         figure = plt.figure()
@@ -252,10 +287,12 @@ class ClassifierPlotTests(unittest.TestCase):
             labels,
             support_vectors=samples_3d[[2]],
         )
-        plotted_3d = np.concatenate(
-            [np.asarray(artist.get_data_3d()[0], dtype=float) for artist in artists_3d]
-        )
-        assert_allclose(np.sort(plotted_3d), [0.0, 0.4, 0.4, 1.0])
+        for artist, expected in zip(
+            artists_3d,
+            ([[1.0, 1.0, 1.0], [0.4, 0.6, 0.5]], [[0.0, 0.0, 0.0]], [[0.4, 0.6, 0.5]]),
+            strict=True,
+        ):
+            assert_allclose(np.column_stack(artist.get_data_3d()), expected, atol=1e-12)
 
     def test_training_plot_option_precedence_and_support_coordinates(self) -> None:
         """Per-series styles override overall styles without moving support vectors."""

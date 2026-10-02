@@ -35,7 +35,12 @@ from designopt.surrogate import (
     stepwise_linear_surrogate,
     svm_regression_surrogate,
 )
-from designopt.surrogate.models import LinearSurrogate, Prediction, polynomial_exponents
+from designopt.surrogate.models import (
+    LinearSurrogate,
+    Prediction,
+    SurrogateModel,
+    polynomial_exponents,
+)
 
 
 class SurrogateFamilyBehaviorTests(unittest.TestCase):
@@ -93,7 +98,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]])
 
     def test_polynomial_rejects_invalid_degree_unfitted_queries_and_empty_data(self) -> None:
-        """Degrees, strict linear fits, untrained prediction, and update dimensions validate."""
+        """Invalid degrees and unavailable finite training data fail explicitly."""
 
         with self.assertRaisesRegex(ValueError, "nonnegative integer"):
             PolynomialSurrogate(1.5)  # type: ignore[arg-type]
@@ -101,28 +106,43 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             PolynomialSurrogate().predict(np.array([[0.0]]))
         with self.assertRaisesRegex(ValueError, "no finite training"):
             PolynomialSurrogate(1).fit(np.array([[np.nan], [np.inf]]), np.array([1.0, 2.0]))
+
+    def test_polynomial_filters_nonfinite_design_and_response_rows(self) -> None:
+        """Invalid paired rows are excluded while the retained affine fit predicts."""
         filtered = PolynomialSurrogate(1).fit(
             np.array([[0.0], [1.0], [2.0], [np.nan], [4.0]]),
             np.array([1.0, 3.0, 5.0, 7.0, np.inf]),
         )
         np.testing.assert_array_equal(filtered.design_samples, [[0.0], [1.0], [2.0]])
         np.testing.assert_allclose(filtered.predict([[3.0]]).mean, [[7.0]])
+
+    def test_polynomial_selection_returns_the_requested_response(self) -> None:
+        """A selected linear output remains distinct from the quadratic output."""
         polynomial = PolynomialSurrogate(2).fit(
             np.array([[-1.0], [0.0], [1.0]]),
             np.column_stack((np.array([1.0, 0.0, 1.0]), np.array([-1.0, 0.0, 1.0]))),
         )
         selected = predict_measures(polynomial, np.array([[0.5]]), 1)
         np.testing.assert_allclose(selected.mean, [[0.5]], atol=1e-12)
+
+    def test_polynomial_exponents_cover_distinct_degree_three_monomials(self) -> None:
+        """The basis contains every two-variable cubic monomial without duplicates."""
         exponents = polynomial_exponents(2, 3)
         self.assertEqual(np.unique(exponents, axis=0).shape, exponents.shape)
         exact_degree = exponents[np.sum(exponents, axis=1) == 3]
         exact_degree = exact_degree[np.argsort(exact_degree[:, 0])]
         np.testing.assert_array_equal(exact_degree, [[0, 3], [1, 2], [2, 1], [3, 0]])
+
+    def test_linear_fit_without_intercept_recovers_a_proportional_response(self) -> None:
+        """Disabling the intercept preserves a known slope on held-out queries."""
         strict = LinearSurrogate(include_intercept=False).fit(
             np.array([[-2.0], [-1.0], [1.0], [2.0]]),
             np.array([-6.0, -3.0, 3.0, 6.0]),
         )
         np.testing.assert_allclose(strict.predict([[-0.5], [4.0]]).mean[:, 0], [-1.5, 12.0])
+
+    def test_linear_updates_reject_mismatched_rows_inputs_and_outputs(self) -> None:
+        """All paired-update dimension mismatches fail before replacing a fit."""
         fitted = LinearSurrogate().fit(
             np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
             np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]),
@@ -137,18 +157,23 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
     def test_linear_surrogate_accepts_vector_and_matrix_sample_weights(self) -> None:
         """Linear fitting accepts vector and full weight-matrix forms."""
 
-        x = np.arange(4, dtype=float)[:, None]
-        y = 1.0 + 2.0 * x
-        weights = np.array([1.0, 2.0, 3.0, 4.0])
+        x = np.array([[0.0], [1.0], [2.0]])
+        y = np.array([[0.0], [1.0], [4.0]])
+        weights = np.array([1.0, 1.0, 2.0])
         vector_model = LinearSurrogate().fit(x, y, sample_weights=weights)
         matrix_model = LinearSurrogate().fit(x, y, sample_weights=np.diag(weights))
-        np.testing.assert_allclose(vector_model.predict([[4.0]]).mean, [[9.0]])
-        np.testing.assert_allclose(matrix_model.predict([[4.0]]).mean, [[9.0]])
+        # Weighted affine coefficients are (-4/11, 23/11), not the unweighted fit.
+        np.testing.assert_allclose(
+            vector_model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12
+        )
+        np.testing.assert_allclose(
+            matrix_model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12
+        )
         with self.assertRaisesRegex(ValueError, "match the original sample count"):
-            LinearSurrogate().fit(x, y, sample_weights=np.ones(3))
+            LinearSurrogate().fit(x, y, sample_weights=np.ones(2))
 
     def test_regression_metrics_match_known_weighted_errors_and_medians(self) -> None:
-        """Known errors, weighted medians, tiny scales, warnings, and validation agree."""
+        """Hand-computed errors distinguish weighted moments and a weighted median."""
 
         known = regression_metrics([1.0, 2.0, 3.0], [1.0, 1.0, 5.0])
         np.testing.assert_allclose(known.mae, [1.0])
@@ -169,6 +194,8 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         )
         np.testing.assert_allclose(split.median_absolute_error, [50.0])
 
+    def test_regression_metrics_preserve_quality_in_tiny_units_and_zero_mass_rows(self) -> None:
+        """Finite tiny scales and zero-weight outliers retain their statistical meaning."""
         scale = 1e-20
         tiny = regression_metrics(
             scale * np.array([1.0, 2.0, 3.0]),
@@ -190,6 +217,8 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(zero_weight_outlier.r_squared, [1.0])
         np.testing.assert_allclose(zero_weight_outlier.explained_variance, [1.0])
 
+    def test_regression_metrics_warn_only_for_invalid_logarithmic_channels(self) -> None:
+        """A negative response makes its log metric unavailable without losing its peer."""
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             negative = regression_metrics(
@@ -199,6 +228,9 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         self.assertTrue(any(issubclass(item.category, RuntimeWarning) for item in caught))
         self.assertTrue(np.isnan(negative.msle[0]))
         self.assertTrue(np.isfinite(negative.msle[1]))
+
+    def test_regression_metrics_reject_invalid_predictor_count_and_weight_mass(self) -> None:
+        """Fractional predictor counts and empty effective samples fail explicitly."""
         with self.assertRaisesRegex(ValueError, "n_predictors"):
             regression_metrics([1.0, 2.0], [1.0, 2.0], n_predictors=0.5)  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "sample_weights"):
@@ -259,6 +291,11 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             1,
         )
         self.assertEqual(selected.mean.shape, (3, 1))
+        np.testing.assert_allclose(selected.mean[:, 0], [-1.0, 0.5, 2.0], atol=1e-5)
+
+    def test_gaussian_acquisition_rejects_reversed_limits_and_negative_exploration(self) -> None:
+        """Invalid acquisition parameters fail independently of score arithmetic."""
+        prediction = Prediction(np.zeros((1, 1)), np.ones((1, 1)))
         with self.assertRaisesRegex(ValueError, "must not exceed"):
             gaussian_misclassification_acquisition(prediction, np.array([2.0]), np.array([1.0]))
         with self.assertRaisesRegex(ValueError, "exploration_factor"):
@@ -273,12 +310,44 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         y = 2.0 * x + 3.0
         model = LinearSurrogate().fit(x, y)
         validation = cross_validate(LinearSurrogate, x, y, n_folds=3)
-        scatter = plot_data_scatter_full(x, y)
-        validation_plot = plot_cross_validation_predictions(validation)
-        sections = plot_surrogate_sections(model)
-        self.assertTrue(any(axis.collections for axis in scatter.axes))
-        self.assertTrue(any(axis.collections for axis in validation_plot.axes))
-        self.assertTrue(any(axis.lines for axis in sections.axes))
+        scatter = plot_data_scatter_full(x, y, scatter_options={"gid": "observations"})
+        validation_plot = plot_cross_validation_predictions(
+            validation, scatter_options={"gid": "held-out"}
+        )
+        sections = plot_surrogate_sections(model, line_options={"gid": "response-section"})
+        data_artists = [
+            artist
+            for axis in scatter.axes
+            for artist in axis.collections
+            if artist.get_gid() == "observations"
+        ]
+        self.assertTrue(data_artists)
+        for artist in data_artists:
+            # The upper scatter matrix plots response horizontally, design vertically.
+            np.testing.assert_allclose(
+                artist.get_offsets(), np.column_stack((y[:, 0], x[:, 0])), atol=1e-12
+            )
+        cv_artists = [
+            artist
+            for axis in validation_plot.axes
+            for artist in axis.collections
+            if artist.get_gid() == "held-out"
+        ]
+        self.assertTrue(cv_artists)
+        for artist in cv_artists:
+            np.testing.assert_allclose(
+                artist.get_offsets(), np.column_stack((y[:, 0], y[:, 0])), atol=1e-12
+            )
+        lines = [
+            line
+            for axis in sections.axes
+            for line in axis.lines
+            if line.get_gid() == "response-section"
+        ]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertGreater(np.ptp(line.get_xdata()), 1.0)
+            np.testing.assert_allclose(line.get_ydata(), 2.0 * line.get_xdata() + 3.0, atol=1e-12)
 
     def test_cross_validation_preserves_explicit_fold_data_and_compact_metrics(self) -> None:
         """Cross-validation keeps explicit fold assignments and compact metrics."""
@@ -341,8 +410,10 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             np.testing.assert_allclose(model.fitted_length_scale, [0.4])
             selected = predict_measures(model, x[:2], 1)
             self.assertEqual(selected.mean.shape, (2, 1))
+            np.testing.assert_allclose(selected.mean[:, 0], [1.0, 4.0 / 9.0], atol=1e-5)
             assert selected.standard_deviation is not None
             self.assertEqual(selected.standard_deviation.shape, (2, 1))
+            np.testing.assert_allclose(predict_measures(model, [[0.2]], 0).mean, [[1.4]], atol=1e-5)
 
     def test_gaussian_process_rejects_unknown_optimizer_method(self) -> None:
         """Invalid optimizer configuration is rejected at construction."""
@@ -368,29 +439,56 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         self.assertIn(model.selected_kernel, {"squared_exponential", "matern32"})
         self.assertIn(model.selected_basis, {"constant", "linear"})
         self.assertEqual(len(model.model_selection_scores), 4)
-        self.assertTrue(np.all(np.isfinite(model.predict(x[:2]).mean)))
+        scores = {(kernel, basis): score for kernel, basis, score in model.model_selection_scores}
+        selected_score = scores[(model.selected_kernel, model.selected_basis)]
+        self.assertTrue(np.isfinite(selected_score))
+        self.assertAlmostEqual(selected_score, min(scores.values()), places=12)
+        np.testing.assert_allclose(model.predict(x[:2]).mean, y[:2], atol=1e-5)
 
-    def test_sklearn_regression_factories_are_first_class(self) -> None:
-        """Every sklearn-backed model family can be created and fitted."""
-
+    def _assert_quadratic_predictions(self, model: SurrogateModel, tolerance: float) -> None:
+        """Compare four held-out predictions with literal quadratic responses."""
         x = np.linspace(-1.0, 1.0, 20)[:, None]
-        y = (x[:, 0] ** 2)[:, None]
-        factories = (
-            lambda: regression_tree_surrogate(max_depth=3, random_state=0),
-            lambda: ensemble_tree_surrogate(n_estimators=8, random_state=0),
-            lambda: kernel_surrogate(alpha=1e-4, gamma=1.0),
-            lambda: svm_regression_surrogate(C=10.0, epsilon=0.01),
-            lambda: neural_network_surrogate(
-                hidden_layer_sizes=(8,),
-                max_iter=200,
-                solver="lbfgs",
-            ),
-            lambda: stepwise_linear_surrogate(number_features=1, cross_validation=2),
+        prediction = model.fit(x, x**2).predict([[-0.75], [-0.25], [0.25], [0.75]]).mean
+        np.testing.assert_allclose(
+            prediction, [[0.5625], [0.0625], [0.0625], [0.5625]], atol=tolerance, rtol=0.0
         )
-        for factory in factories:
-            prediction = factory().fit(x, y).predict(x[:3]).mean
-            self.assertEqual(prediction.shape, (3, 1))
-            self.assertTrue(np.all(np.isfinite(prediction)))
+
+    def test_regression_tree_factory_learns_quadratic_response(self) -> None:
+        """A bounded tree resolves low and high held-out quadratic values."""
+        self._assert_quadratic_predictions(
+            regression_tree_surrogate(max_depth=3, random_state=0), 0.15
+        )
+
+    def test_ensemble_tree_factory_learns_quadratic_response(self) -> None:
+        """A seeded forest resolves low and high held-out quadratic values."""
+        self._assert_quadratic_predictions(
+            ensemble_tree_surrogate(n_estimators=8, random_state=0), 0.15
+        )
+
+    def test_kernel_factory_learns_quadratic_response(self) -> None:
+        """Kernel regression interpolates a smooth nonlinear response."""
+        self._assert_quadratic_predictions(kernel_surrogate(alpha=1e-4, gamma=1.0), 0.01)
+
+    def test_svm_regression_factory_learns_quadratic_response(self) -> None:
+        """Support-vector regression resolves the controlled nonlinear values."""
+        self._assert_quadratic_predictions(svm_regression_surrogate(C=10.0, epsilon=0.01), 0.05)
+
+    def test_neural_network_factory_learns_quadratic_response(self) -> None:
+        """A seeded small network resolves the controlled nonlinear values."""
+        self._assert_quadratic_predictions(
+            neural_network_surrogate(
+                hidden_layer_sizes=(8,), max_iter=400, solver="lbfgs", random_state=0
+            ),
+            0.05,
+        )
+
+    def test_stepwise_linear_factory_recovers_affine_response(self) -> None:
+        """Selected linear features retain a known nonzero slope and intercept."""
+        x = np.linspace(-1.0, 1.0, 20)[:, None]
+        model = stepwise_linear_surrogate(number_features=1, cross_validation=2).fit(x, 2 * x + 1)
+        np.testing.assert_allclose(
+            model.predict([[-0.25], [0.75]]).mean, [[0.5], [2.5]], atol=1e-12
+        )
 
     def test_sklearn_factory_can_search_hyperparameters(self) -> None:
         """Factory-level cross-validation search tunes the hyperparameters."""
@@ -407,7 +505,12 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         self.assertEqual(len(model.fitted_models), 1)
         search = model.fitted_models[0]
         self.assertIn(search.best_params_["max_depth"], {1, 2, 3})
-        self.assertEqual(model.predict(x[:2]).mean.shape, (2, 1))
+        scores = np.asarray(search.cv_results_["mean_test_score"])
+        self.assertTrue(np.isfinite(scores).all())
+        self.assertAlmostEqual(search.best_score_, float(np.max(scores)), places=12)
+        self.assertEqual(search.best_params_, search.cv_results_["params"][search.best_index_])
+        prediction = model.predict(x).mean
+        self.assertLess(np.mean((prediction - y) ** 2), 0.1 * np.var(y))
 
     def test_native_cascade_forward_topology_fit_predict_and_update(self) -> None:
         """Every layer receives original and preceding hidden features."""

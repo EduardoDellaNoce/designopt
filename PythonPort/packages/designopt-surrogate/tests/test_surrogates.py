@@ -80,6 +80,8 @@ class SurrogateTests(unittest.TestCase):
         self.assertEqual(int(np.argmax(acquisition)), 1)
 
     def test_active_learning_is_seeded_and_adds_samples(self) -> None:
+        """Seeded learning retains bounded designs and their measured quadratic values."""
+
         def measure(x: np.ndarray) -> np.ndarray:
             return (x[:, 0] ** 2)[:, None]
 
@@ -109,6 +111,9 @@ class SurrogateTests(unittest.TestCase):
         )
         self.assertEqual(first.design_samples.shape, (5, 1))
         np.testing.assert_array_equal(first.design_samples, second.design_samples)
+        self.assertTrue(np.all(first.design_samples >= -1.0))
+        self.assertTrue(np.all(first.design_samples <= 1.0))
+        np.testing.assert_allclose(first.measures, first.design_samples**2, atol=1e-12)
 
     def test_optional_sklearn_adapter_handles_vector_updates(self) -> None:
         x = np.array([[0.0], [1.0], [2.0]])
@@ -117,8 +122,8 @@ class SurrogateTests(unittest.TestCase):
         np.testing.assert_allclose(model.predict(x).mean[:, 0], 2 * x[:, 0] + 1)
 
     def test_top_down_orchestrates_injected_limit_and_exploration_strategies(self) -> None:
+        """Both injected strategies select controlled boundary and exploration designs."""
         candidates = np.array([[-0.75], [-0.5], [0.5], [0.75]])
-        optimizer_calls: list[np.ndarray] = []
 
         def sampler(
             design_space: Box,
@@ -135,14 +140,20 @@ class SurrogateTests(unittest.TestCase):
             rng: np.random.Generator,
         ) -> NDArray[np.float64]:
             del acquisition, design_space, rng
-            optimizer_calls.append(starts.copy())
             return starts.copy()
 
         def measure(designs: NDArray[np.float64]) -> NDArray[np.float64]:
             return designs**2
 
+        class RegionalSurrogate(GaussianProcessSurrogate):
+            """Use analytic response regions and increasing controlled uncertainty."""
+
+            def predict(self, designs: NDArray[np.float64]) -> Prediction:
+                """Keep the boundary at half a unit and prefer outer exploration points."""
+                return Prediction(designs**2, 0.2 + np.abs(designs))
+
         def model_factory() -> GaussianProcessSurrogate:
-            return GaussianProcessSurrogate(length_scale=0.4, optimize_hyperparameters=False)
+            return RegionalSurrogate(length_scale=0.4, optimize_hyperparameters=False)
 
         result: TopDownActiveLearningResult = train_top_down(
             model_factory,
@@ -158,6 +169,7 @@ class SurrogateTests(unittest.TestCase):
                 sampler=sampler, optimizer=optimizer, number_candidates=4
             ),
             pure_exploration_cadence=2,
+            allow_repeated_evaluations=True,
             rng=np.random.default_rng(8),
         )
         self.assertEqual(
@@ -166,7 +178,21 @@ class SurrogateTests(unittest.TestCase):
         )
         # Limits are sampled on every iteration; exploration is supplemental
         # and covers both the feasible and above-upper regions on cadence.
-        self.assertGreaterEqual(result.design_samples.shape[0], 4)
+        for record in result.iterations:
+            self.assertTrue(set(record.selected_designs[:, 0]) <= {-0.75, -0.5, 0.5, 0.75})
+            self.assertIn(0.5, np.abs(record.selected_designs[:, 0]))
+            np.testing.assert_allclose(
+                record.selected_measures, record.selected_designs**2, atol=1e-12
+            )
+        self.assertIn(0.75, np.abs(result.iterations[1].selected_designs[:, 0]))
+        retained = np.vstack(
+            (
+                np.array([[-1.0], [0.0], [1.0]]),
+                *(record.selected_designs for record in result.iterations),
+            )
+        )
+        np.testing.assert_allclose(result.design_samples, retained, atol=1e-12)
+        np.testing.assert_allclose(result.measures, result.design_samples**2, atol=1e-12)
 
     def test_uncertainty_threshold_finds_first_observed_misclassification(self) -> None:
         model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.zeros((2, 1), dtype=float))
@@ -180,14 +206,22 @@ class SurrogateTests(unittest.TestCase):
         self.assertAlmostEqual(result.threshold, 1.0)
 
     def test_optional_svm_training_handles_two_and_one_class_data(self) -> None:
+        """Two-class labels and one-class inlier/outlier decisions retain their meaning."""
         designs = np.array([[-2.0], [-1.0], [1.0], [2.0]])
         labels = np.array([False, False, True, True])
         two_class = train_svm_classifier(designs, labels, two_class_options={"C": 10.0})
         prediction = two_class.predict(designs)
         np.testing.assert_array_equal(prediction.labels, labels)
-        one_class = train_svm_classifier(designs[:2], np.array([False, False]))
+        one_class = train_svm_classifier(
+            np.array([[-2.0], [-1.75], [-1.5], [-1.25], [-1.0]]),
+            np.zeros(5, dtype=bool),
+            one_class_options={"nu": 0.1, "gamma": 1.0},
+        )
         self.assertTrue(one_class.is_one_class)
-        self.assertEqual(one_class.predict(designs[:2]).labels.shape, (2,))
+        one_prediction = one_class.predict(np.array([[-1.5], [10.0]]))
+        np.testing.assert_array_equal(one_prediction.labels, [False, True])
+        self.assertGreater(one_prediction.boundary_distance[0], 0.0)
+        self.assertLess(one_prediction.boundary_distance[1], 0.0)
 
 
 if __name__ == "__main__":

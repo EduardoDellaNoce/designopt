@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import unittest
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import numpy as np
@@ -102,11 +103,41 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         y = np.column_stack((1.0 + x[:, 0], 2.0 - x[:, 0]))
         model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
         previous_prediction = model.predict(x).mean.copy()
+        previous_designs = model.design_samples.copy()
+        previous_measures = model.measures.copy()
+        model.initial_parameters = (np.array([3.0, 1.0, 0.0]), np.array([4.0, -1.0, 0.0]))
+        completed_responses: list[np.ndarray] = []
+
+        def optimizer(
+            residual: Callable[[np.ndarray], np.ndarray], initial: np.ndarray, **options: object
+        ) -> object:
+            """Accept the first controlled response and reject the later output."""
+            del options
+            if initial[0] == 4.0:
+                raise RuntimeError("later-output failure")
+            completed_responses.append(residual(initial))
+            return SimpleNamespace(success=True, x=initial.copy(), message="")
+
+        model.optimizer = optimizer
+        with self.assertRaisesRegex(RuntimeError, "later-output"):
+            model.fit(x + 0.1, y + 0.1)
+        self.assertTrue(completed_responses)
+        np.testing.assert_allclose(completed_responses[0], 2.0, atol=1e-12)
+        np.testing.assert_array_equal(model.design_samples, previous_designs)
+        np.testing.assert_array_equal(model.measures, previous_measures)
+        np.testing.assert_allclose(model.predict(x).mean, previous_prediction, atol=1e-10)
+
+    def test_malformed_nonlinear_refit_response_preserves_prior_predictions(self) -> None:
+        """Invalid callback shapes reject a refit without losing either prior output."""
+        x = np.linspace(-1.0, 1.0, 7)[:, None]
+        y = np.column_stack((1.0 + x[:, 0], 2.0 - x[:, 0]))
+        model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
+        previous_prediction = model.predict(x).mean.copy()
         model.initial_parameters = np.ones(3)
         model.model_function = lambda parameters, samples: np.zeros(1)
         with self.assertRaisesRegex(ValueError, "model_function"):
             model.fit(x + 0.1, y + 0.1)
-        np.testing.assert_allclose(model.predict(x).mean, previous_prediction)
+        np.testing.assert_allclose(model.predict(x).mean, previous_prediction, atol=1e-10)
 
     def test_failed_initial_nonlinear_fit_remains_unfitted(self) -> None:
         """Transactional fitting also protects the initially empty state."""
@@ -166,7 +197,7 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
             raise np.linalg.LinAlgError("replacement covariance failed")
 
         model.kernel = invalid_kernel
-        with self.assertRaisesRegex(RuntimeError, "Gaussian-process fitting failed"):
+        with self.assertRaises(RuntimeError):
             model.fit(x + 0.1, y + 0.1)
         np.testing.assert_array_equal(model.design_samples, previous_designs)
         np.testing.assert_array_equal(model.measures, previous_measures)

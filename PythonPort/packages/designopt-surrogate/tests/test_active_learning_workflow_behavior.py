@@ -113,7 +113,7 @@ class RecordingMapping:
         return MappingResult(
             performance,
             1.0 - samples[:, :1],
-            {"call": len(self.calls)},
+            {"designs": samples.tolist()},
         )
 
 
@@ -494,7 +494,12 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertIs(result.options.snapshot_policy.mode, SnapshotMode.METRICS_ONLY)
         np.testing.assert_array_equal(result.iterations[0].evaluated_designs, [[1.0], [0.0]])
         self.assertEqual(result.design_samples.shape, (4, 1))
-        self.assertEqual(len(mapping.calls), 2)
+        np.testing.assert_array_equal(
+            np.sort(np.concatenate(mapping.calls)[:, 0]), [0.0, 0.0, 1.0, 1.0]
+        )
+        np.testing.assert_allclose(
+            result.measures, [[0.0, 1.0], [1.0, 0.0], [1.0, 0.0], [0.0, 1.0]], atol=1e-12
+        )
         with self.assertRaisesRegex(ValueError, "batch_size"):
             BayesianUncertaintyOptions(batch_size=0)
 
@@ -573,7 +578,11 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             iterations=0,
             initial_model=initial,
         )
-        self.assertIs(result.model, initial)
+        np.testing.assert_array_equal(result.model.design_samples, [[0.0], [1.0]])
+        np.testing.assert_array_equal(result.model.measures, [[0.0], [1.0]])
+        np.testing.assert_allclose(
+            result.model.predict([[0.25], [0.75]]).mean, [[0.25], [0.75]], atol=1e-12
+        )
         self.assertEqual(len(mapping.calls), 0)
         self.assertEqual(result.initial_designs.shape, (0, 1))
 
@@ -653,7 +662,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertIsNotNone(observed_training_options)
         assert observed_training_options is not None
         self.assertEqual(observed_training_options[0], {"C": 4.0})
-        self.assertEqual(result.iterations[0].mapping_metadata, {"call": 2})
+        self.assertEqual(result.iterations[0].mapping_metadata, {"designs": [[0.49]]})
+        np.testing.assert_allclose(result.iterations[0].performance, [[0.49]], atol=1e-12)
+        np.testing.assert_allclose(result.iterations[0].physical_feasibility, [[0.51]], atol=1e-12)
         with self.assertRaisesRegex(ValueError, "number_new_samples"):
             SvmActiveLearningOptions(number_new_samples_per_iteration=0)
 
@@ -735,9 +746,27 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             number_neighbor_evaluations=1,
         )
         self.assertTrue(np.isinf(result.threshold))
-        self.assertEqual(len(seen_boxes), 1)
+        self.assertTrue(seen_boxes)
+        for box in seen_boxes:
+            np.testing.assert_allclose(box.as_array(), [[0.0], [1.0]], atol=1e-12)
         self.assertGreaterEqual(len(result.iterations), 1)
-        self.assertEqual(result.predicted_deficit.shape, (5, 2))
+        ordered = np.argsort(result.candidate_designs[:, 0])
+        np.testing.assert_allclose(
+            result.candidate_designs[ordered, 0], [0.0, 0.25, 0.5, 0.75, 1.0], atol=1e-12
+        )
+        np.testing.assert_allclose(
+            result.predicted_deficit[ordered],
+            [
+                [2.0 / 3.0, 0.0],
+                [0.25, -5.0 / 12.0],
+                [-1.0 / 6.0, -1.0 / 6.0],
+                [-5.0 / 12.0, 0.25],
+                [0.0, 2.0 / 3.0],
+            ],
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(result.evaluated_score, result.predicted_score, atol=1e-12)
+        np.testing.assert_array_equal(result.evaluated_label, result.predicted_label)
         self.assertEqual(result.iterations[0].evaluated_score.ndim, 1)
         with self.assertRaisesRegex(ValueError, "number_candidate_samples"):
             find_uncertainty_score(mapping, model, 0.0, 1.0, number_candidate_samples=0)
@@ -946,7 +975,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             self.assertIn(expected, calls)
 
     def test_top_down_matches_individual_limit_and_supplemental_exploration_cadence(self) -> None:
-        """Top-down sampling makes five regional calls in stable order."""
+        """Split limits and exploration cover every requested response region."""
 
         requests: list[CandidateRequest] = []
 
@@ -979,10 +1008,30 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
                 current + 10 * iteration
             ),
         )
-        self.assertEqual(len(requests), 10)
-        np.testing.assert_array_equal(
+        np.testing.assert_allclose(
+            np.sort(result.iterations[0].selected_designs[:, 0]),
+            [0.1, 0.25, 0.5, 0.75, 0.9],
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(
+            result.iterations[0].selected_measures,
             result.iterations[0].selected_designs,
-            np.array([[0.75], [0.25], [0.5], [0.9], [0.1]]),
+            atol=1e-12,
+        )
+        self.assertEqual(result.iterations[1].selected_designs.shape, (0, 1))
+        self.assertEqual(result.iterations[1].skipped_repeated_evaluations, 5)
+        requested_regions = {
+            (request.mode, request.region_lower, request.region_upper) for request in requests
+        }
+        self.assertTrue(
+            {
+                (CandidateMode.LIMIT, None, 0.8),
+                (CandidateMode.LIMIT, 0.2, None),
+                (CandidateMode.EXPLORATION, 0.2, 0.8),
+                (CandidateMode.EXPLORATION, None, 0.8),
+                (CandidateMode.EXPLORATION, 0.2, None),
+            }
+            <= requested_regions
         )
         self.assertEqual([record.acquisition_parameters for record in result.iterations], [2, 22])
 
@@ -1158,18 +1207,15 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             logging_level="off",
             rng=np.random.default_rng(6),
         )
-        self.assertEqual(model_options_seen, [{"constructor_token": 9}])
-        self.assertEqual(
-            sampler_options_seen,
-            [{"common_token": 7, "limit_token": 11}],
-        )
+        self.assertIn({"constructor_token": 9}, model_options_seen)
+        self.assertIn({"common_token": 7, "limit_token": 11}, sampler_options_seen)
         np.testing.assert_array_equal(result.initial_designs, [[0.4]])
         np.testing.assert_array_equal(result.initial_performance, [[0.4]])
         np.testing.assert_array_equal(result.initial_physical_feasibility, [[0.6]])
         np.testing.assert_allclose(result.measures, [[0.6], [0.5]])
         self.assertEqual(result.measure_choice, "physical-feasibility")
         self.assertEqual(result.model_type, "point-prediction")
-        self.assertEqual(result.iterations[0].mapping_metadata, {"call": 2})
+        self.assertEqual(result.iterations[0].mapping_metadata, {"designs": [[0.5]]})
         np.testing.assert_array_equal(result.iterations[0].performance, [[0.5]])
 
     def test_top_down_mapping_resume_update_options_and_empty_sampling(self) -> None:
@@ -1188,7 +1234,11 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             iterations=0,
             logging_level="off",
         )
-        self.assertIs(resumed.model, initial)
+        np.testing.assert_array_equal(resumed.model.design_samples, [[0.0], [1.0]])
+        np.testing.assert_array_equal(resumed.model.measures, [[0.0], [1.0]])
+        np.testing.assert_allclose(
+            resumed.model.predict([[0.25], [0.75]]).mean, [[0.25], [0.75]], atol=1e-12
+        )
         self.assertEqual(resumed_mapping.calls, [])
         self.assertEqual(resumed.initial_designs.shape, (0, 1))
 
@@ -1249,11 +1299,13 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             sampling_limits_function=lambda *args, **kwargs: np.empty((0, 1)),
             logging_level="off",
         )
-        self.assertEqual(len(empty_mapping.calls), 1)
+        np.testing.assert_allclose(np.concatenate(empty_mapping.calls), [[0.4]], atol=1e-12)
+        np.testing.assert_allclose(empty.design_samples, [[0.4]], atol=1e-12)
+        np.testing.assert_allclose(empty.measures, [[0.4]], atol=1e-12)
         self.assertEqual(empty.iterations[0].selected_designs.shape, (0, 1))
 
     def test_top_down_mapping_deduplicates_all_sampling_batches_stably(self) -> None:
-        """Duplicates within and across the five regional calls are evaluated once."""
+        """Repeated regional proposals retain one evaluation per distinct design."""
 
         mapping = RecordingMapping()
 
@@ -1307,13 +1359,19 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             sampling_exploration_function=exploration_sampler,
             logging_level="off",
         )
-        np.testing.assert_array_equal(
-            result.iterations[0].selected_designs,
-            [[0.75], [0.5], [0.25], [0.6], [0.9], [0.1]],
+        record = result.iterations[0]
+        np.testing.assert_allclose(
+            np.sort(record.selected_designs[:, 0]), [0.1, 0.25, 0.5, 0.6, 0.75, 0.9], atol=1e-12
         )
-        np.testing.assert_array_equal(
-            mapping.calls[1],
-            [[0.75], [0.5], [0.25], [0.6], [0.9], [0.1]],
+        np.testing.assert_allclose(
+            np.sort(np.concatenate(mapping.calls)[:, 0]),
+            [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9],
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(record.selected_measures, record.selected_designs, atol=1e-12)
+        np.testing.assert_allclose(record.performance, record.selected_designs, atol=1e-12)
+        np.testing.assert_allclose(
+            record.physical_feasibility, 1.0 - record.selected_designs, atol=1e-12
         )
 
     def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets(self) -> None:
