@@ -6,14 +6,19 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.animation import writers
+import pytest
+from matplotlib.animation import FFMpegWriter, writers
+from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from PIL import Image, ImageSequence
 
 from designopt.core.plotting import (
     format_figure_text,
@@ -80,6 +85,24 @@ class PlottingTests(unittest.TestCase):
         self.assertGreaterEqual(axes_3d.get_ylim()[1], 7.0)
         self.assertLessEqual(axes_3d.get_zlim()[0], 3.0)
         self.assertGreaterEqual(axes_3d.get_zlim()[1], 9.0)
+        figure.canvas.draw()
+        # Public polygon paths retain the projections of all eight box corners.
+        corners = np.array(
+            [
+                [1, 2, 3],
+                [1, 2, 9],
+                [1, 7, 3],
+                [1, 7, 9],
+                [4, 2, 3],
+                [4, 2, 9],
+                [4, 7, 3],
+                [4, 7, 9],
+            ]
+        )
+        x, y, _ = proj3d.proj_transform(*corners.T, axes_3d.get_proj())
+        vertices = np.vstack([path.vertices for path in collection.get_paths()])
+        for point in np.column_stack((x, y)):
+            self.assertTrue(np.any(np.linalg.norm(vertices - point, axis=1) < 1e-10))
 
     def test_design_interval_plot_applies_supplied_options(self) -> None:
         """Intervals show design ranges, corridor lines, values, and variable labels."""
@@ -150,11 +173,16 @@ class PlottingTests(unittest.TestCase):
         self.assertEqual([text.get_text() for text in legend.get_texts()], ["first", "second"])
 
     def test_surrogate_boundary(self) -> None:
+        """Quadratic interpolation locates both analytic roots of x squared equal to 0.25."""
         x = np.linspace(-1, 1, 10)[:, None]
         model = PolynomialSurrogate(2).fit(x, x**2)
         _, axes = plt.subplots()
         artists = plot_surrogate_boundary(axes, model, 0.25)
         self.assertGreaterEqual(len(artists), 1)
+        self.assertTrue(all(artist.axes is axes for artist in artists))
+        crossings = np.concatenate([artist.get_xdata() for artist in artists])
+        # Linear interpolation on a 100-node grid has O(h^2) root error.
+        np.testing.assert_allclose(np.sort(crossings), [-0.5, 0.5], atol=2e-4, rtol=0)
 
     def test_figure_text_size_position_and_print_option_contracts(self) -> None:
         """Figure text, size, position, and print options validate and format as documented."""
@@ -239,6 +267,16 @@ class PlottingTests(unittest.TestCase):
             self.assertIsInstance(output, Path)
             assert isinstance(output, Path)
             self.assertTrue(output.is_file())
+            with Image.open(output) as animation:
+                self.assertEqual(animation.n_frames, 2)
+                self.assertEqual(animation.info["loop"], 0)
+                frames = []
+                for frame in ImageSequence.Iterator(animation):
+                    self.assertEqual(frame.info["duration"], 500)
+                    pixels = np.asarray(frame.convert("RGB"))
+                    self.assertTrue(np.any(np.ptp(pixels.reshape(-1, 3), axis=0) > 0))
+                    frames.append(pixels.copy())
+                self.assertFalse(np.array_equal(frames[0], frames[1]))
         self.assertEqual((axes.elev, axes.azim), original)
         with self.assertRaisesRegex(ValueError, "at least one"):
             save_gif_video_3d_azimuth_rotation(
@@ -253,9 +291,10 @@ class PlottingTests(unittest.TestCase):
                 figure, "unused", axes=axes, gif_writer_options=("Quality",)
             )
 
-    @unittest.skipUnless(writers.is_available("ffmpeg"), "FFmpeg is not installed")
+    @pytest.mark.slow
+    @unittest.skipUnless(writers.is_available("ffmpeg"), "Optional video lane requires FFmpeg")
     def test_rotation_video_profile(self) -> None:
-        """Video-only export with the ``MPEG-4`` profile writes an ``.mp4`` file through FFmpeg."""
+        """Optional slow lane requires FFmpeg and decodes the exported MPEG-4 frame."""
 
         figure = plt.figure()
         axes = figure.add_subplot(111, projection="3d")
@@ -276,6 +315,30 @@ class PlottingTests(unittest.TestCase):
             assert isinstance(output, Path)
             self.assertEqual(output.suffix, ".mp4")
             self.assertTrue(output.is_file())
+            decoded = subprocess.run(
+                [
+                    FFMpegWriter.bin_path(),
+                    "-v",
+                    "error",
+                    "-i",
+                    str(output),
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "png",
+                    "pipe:1",
+                ],
+                capture_output=True,
+                check=True,
+                timeout=30,
+            )
+            with Image.open(BytesIO(decoded.stdout)) as frame:
+                self.assertGreater(frame.width, 0)
+                self.assertGreater(frame.height, 0)
+                pixels = np.asarray(frame.convert("RGB")).reshape(-1, 3)
+                self.assertTrue(np.any(np.ptp(pixels, axis=0) > 0))
 
 
 if __name__ == "__main__":

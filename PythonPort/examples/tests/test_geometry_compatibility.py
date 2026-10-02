@@ -9,7 +9,10 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+from matplotlib import rcParams
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d import proj3d
 
 from designopt.core.geometry import (
     Box,
@@ -57,6 +60,20 @@ from designopt.core.plotting import (
 from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_response
 
 
+def _assert_rendered_points(axes: object, artist: object, points: object) -> None:
+    """Check known world-space anchors in the public, drawn 3-D polygon paths.
+
+    Projection through the owning axes makes an incorrect third coordinate
+    observable without depending on Matplotlib's private 3-D storage.
+    """
+    FigureCanvasAgg(axes.figure).draw()
+    vertices = np.vstack([path.vertices for path in artist.get_paths()])
+    world = np.asarray(points, dtype=float)
+    x, y, _ = proj3d.proj_transform(*world.T, axes.get_proj())
+    for projected in np.column_stack((x, y)):
+        assert np.any(np.linalg.norm(vertices - projected, axis=1) < 1e-10)
+
+
 class GeometryCompatibilityTests(unittest.TestCase):
     """Verify tuple facades and the construct-or-evaluate overloads of the geometry factories."""
 
@@ -70,7 +87,9 @@ class GeometryCompatibilityTests(unittest.TestCase):
         references, normals, found_indices, found_measure = find_convex_hull_facet_normal_inside(
             points
         )
-        np.testing.assert_array_equal(found_indices, indices)
+        expected_edges = {frozenset(edge) for edge in ((0, 1), (1, 2), (2, 3), (3, 0))}
+        self.assertEqual({frozenset(edge) for edge in indices}, expected_edges)
+        self.assertEqual({frozenset(edge) for edge in found_indices}, expected_edges)
         self.assertAlmostEqual(found_measure, measure)
         inside, score = is_in_convex_hull_with_facet_normal(references, normals, query)
         np.testing.assert_array_equal(inside, [True, False])
@@ -108,22 +127,24 @@ class GeometryCompatibilityTests(unittest.TestCase):
         circle_response = circle_2d(np.array([[0.0, 0.0], [2.0, 0.0]]), [0.0, 0.0, 2.0])
         np.testing.assert_allclose(circle_response, [0.0, 1.0])
 
-    def test_ellipsoid_geometry_covers_rotations_boundaries_and_validation(self) -> None:
-        """Ellipsoid factories preserve omitted rotations and inclusive boundaries."""
+    def test_rotated_ellipsoid_preserves_independent_world_boundaries(self) -> None:
+        """A right-angle rotation swaps the unequal world axes and preserves its boundary."""
 
-        geometry = ellipsoid_3d([1.0, 2.0, 3.0], [2.0, 3.0, 4.0], 0.2, 0.3, 0.4)
+        geometry = ellipsoid_3d([1.0, 2.0, 3.0], [2.0, 3.0, 4.0], 0, 0, np.pi / 2)
         self.assertIsInstance(geometry, Ellipsoid)
         assert isinstance(geometry, Ellipsoid)
-        boundary = geometry.center + geometry.rotation @ np.array([2.0, 0.0, 0.0])
-        inside, score = geometry.classify([geometry.center, boundary])
-        np.testing.assert_array_equal(inside, [True, True])
-        np.testing.assert_allclose(score, [-1.0, 0.0], atol=1e-12)
+        inside, score = geometry.classify([[1, 2, 3], [1, 4, 3], [1, 6, 3]])
+        np.testing.assert_array_equal(inside, [True, True, False])
+        np.testing.assert_allclose(score, [-1.0, 0.0, 3.0], atol=1e-12)
         self.assertEqual(geometry.dimension, 3)
         np.testing.assert_allclose(
             geometry.quadratic_form,
-            geometry.rotation @ np.diag(1.0 / geometry.semi_axes**2) @ geometry.rotation.T,
+            np.diag([1 / 9, 1 / 4, 1 / 16]),
+            atol=1e-12,
         )
 
+    def test_ellipsoid_response_accepts_omitted_zero_rotation_angles(self) -> None:
+        """All supported abbreviated parameter forms retain the same axis-aligned surface."""
         points = np.array([[1.0, 2.0, 3.0], [3.0, 2.0, 3.0]])
         for parameters in (
             [1.0, 2.0, 3.0, 2.0, 3.0, 4.0],
@@ -136,6 +157,10 @@ class GeometryCompatibilityTests(unittest.TestCase):
             sphere_3d(points, [1.0, 2.0, 3.0, 2.0]),
             [0.0, 1.0],
         )
+
+    def test_ellipsoid_validation_rejects_invalid_geometry_and_query(self) -> None:
+        """Invalid semi-axes, rotations, query widths and classification tolerances fail."""
+        geometry = Ellipsoid(np.array([1, 2, 3]), np.ones(3), np.eye(3))
         with self.assertRaisesRegex(ValueError, "positive"):
             ellipse_2d([0.0, 0.0], [1.0, 0.0])
         with self.assertRaisesRegex(ValueError, "orthonormal"):
@@ -160,6 +185,27 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertEqual(grid[0].shape, (2, 3, 3))
         self.assertEqual(data.points_evaluated.shape, (6, 3))
         np.testing.assert_allclose(data.points_evaluated[:, 1], 0.25)
+        rows = np.column_stack(
+            (
+                data.points_evaluated[:, [0, 2]],
+                data.function_values,
+                data.secondary_function_values,
+            )
+        )
+        np.testing.assert_allclose(
+            sorted(map(tuple, rows)),
+            [
+                (0, 0, 0, 0),
+                (0, 1, 1, -1),
+                (0.5, 0, 0.5, 0.5),
+                (0.5, 1, 1.5, -0.5),
+                (1, 0, 1, 1),
+                (1, 1, 2, 0),
+            ],
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(np.sort(grid[0][..., -1].ravel()), [0, 0.5, 1, 1, 1.5, 2])
+        np.testing.assert_allclose(np.sort(grid[1][..., -1].ravel()), [-1, -0.5, 0, 0, 0.5, 1])
 
     def test_grid_single_output_constraint_has_empty_equality_channel(self) -> None:
         """A conventional inequality-only constraint remains plottable."""
@@ -205,12 +251,28 @@ class GeometryCompatibilityTests(unittest.TestCase):
         axes = figure.subplots()
         points = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
         indices, _ = compute_convex_hull(points)
-        self.assertIsNotNone(plot_convex_hull_2d(axes, points, indices))
-        self.assertIsNotNone(plot_circle_2d(axes, [0.0, 0.0], 1.0, fill=False))
-        self.assertIsNotNone(plot_ellipse_2d(axes, [0.0, 0.0], [2.0, 1.0], fill=False))
+        hull = plot_convex_hull_2d(axes, points, indices)
+        self.assertIs(hull.axes, axes)
+        self.assertEqual(
+            {frozenset(map(tuple, segment)) for segment in hull.get_segments()},
+            {
+                frozenset((tuple(points[a]), tuple(points[b])))
+                for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))
+            },
+        )
+        circle = plot_circle_2d(axes, [0.0, 0.0], 1.0, fill=False)
+        ellipse = plot_ellipse_2d(axes, [0.0, 0.0], [2.0, 1.0], fill=False)
+        self.assertIs(circle.axes, axes)
+        self.assertIs(ellipse.axes, axes)
+        np.testing.assert_allclose(np.sum(circle.get_xy() ** 2, axis=1), 1, atol=1e-12)
+        np.testing.assert_allclose(np.sum((ellipse.get_xy() / [2, 1]) ** 2, axis=1), 1, atol=1e-12)
         line, region = plot_line_with_shaded_region(axes, [0, 1], [1, 2], [0.1, 0.2])
-        self.assertIsNotNone(line)
-        self.assertIsNotNone(region)
+        self.assertIs(line.axes, axes)
+        self.assertIs(region.axes, axes)
+        np.testing.assert_allclose(line.get_xydata(), [[0, 1], [1, 2]], atol=1e-12)
+        shaded = region.get_paths()[0].vertices
+        for point in ([0, 0.9], [0, 1.1], [1, 1.8], [1, 2.2]):
+            self.assertTrue(np.any(np.all(np.isclose(shaded, point, atol=1e-12), axis=1)))
         positions = np.array([[0.0, 0.0], [1.0, 0.0]])
         connectivity = np.array([[0, 1]])
         undeformed, deformed = plot_truss_deformation(
@@ -219,11 +281,15 @@ class GeometryCompatibilityTests(unittest.TestCase):
             connectivity,
             node_displacements=np.array([[0.0, 0.0], [0.1, 0.0]]),
         )
-        self.assertIsNotNone(undeformed)
-        self.assertIsNotNone(deformed)
-        self.assertIsNotNone(
-            plot_truss_element_response(axes, positions, connectivity, np.array([3.0]))
-        )
+        self.assertIs(undeformed.axes, axes)
+        assert deformed is not None
+        self.assertIs(deformed.axes, axes)
+        np.testing.assert_allclose(undeformed.get_segments(), [[[0, 0], [1, 0]]], atol=1e-12)
+        np.testing.assert_allclose(deformed.get_segments(), [[[0, 0], [1.1, 0]]], atol=1e-12)
+        response = plot_truss_element_response(axes, positions, connectivity, np.array([3.0]))
+        self.assertIs(response.axes, axes)
+        np.testing.assert_allclose(response.get_segments(), [[[0, 0], [1, 0]]], atol=1e-12)
+        np.testing.assert_allclose(response.get_array(), [3], atol=1e-12)
 
     def test_all_geometry_plot_dimensions_create_owned_native_artists(self) -> None:
         """One- and three-dimensional hull and ellipsoid plots retain their geometry."""
@@ -237,21 +303,29 @@ class GeometryCompatibilityTests(unittest.TestCase):
         points = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
         hull = plot_convex_hull_3d(axes_3d, points, [[0, 1, 2], [0, 1, 3]])
         self.assertIn(hull, axes_3d.collections)
+        _assert_rendered_points(axes_3d, hull, points)
         surface = plot_ellipsoid_3d(
             axes_3d,
             [0.0, 0.0, 0.0],
             [2.0, 1.0, 0.5],
-            resolution=8,
-            alpha=0.2,
+            resolution=9,
+            alpha=np.pi / 2,
+            FaceAlpha=0.2,
         )
         self.assertIn(surface, axes_3d.collections)
-        sphere = plot_sphere_3d(axes_3d, [0.0, 0.0, 0.0], 1.0, resolution=8)
+        _assert_rendered_points(
+            axes_3d, surface, [[2, 0, 0], [-2, 0, 0], [0, 0, 1], [0, -0.5, 0], [0, 0.5, 0]]
+        )
+        sphere = plot_sphere_3d(axes_3d, [0.0, 0.0, 0.0], 1.0, resolution=9)
         self.assertIn(sphere, axes_3d.collections)
+        _assert_rendered_points(
+            axes_3d, sphere, [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]]
+        )
         with self.assertRaisesRegex(ValueError, "resolution"):
             plot_ellipsoid_3d(axes_3d, np.zeros(3), np.ones(3), resolution=3)
 
-    def test_region_distance_selection_and_line_search_cover_boundary_cases(self) -> None:
-        """Distance and boundary helpers retain metric, uniqueness, and stopping contracts."""
+    def test_region_distance_selection_and_paths_have_literal_rankings(self) -> None:
+        """Cross-label boundaries and greedy farthest/nearest choices retain geometric meaning."""
 
         samples = np.array([[0.0], [1.0], [3.0], [4.0]])
         labels = np.array([False, False, True, True])
@@ -264,17 +338,22 @@ class GeometryCompatibilityTests(unittest.TestCase):
         selected = select_max_distance(
             [[0.0, 0.0]],
             [[0.5, 0.0], [1.0, 0.0], [0.0, 2.0]],
-            3,
+            2,
+            normalize_dimensions=False,
         )
-        self.assertEqual(len(np.unique(selected)), 3)
+        np.testing.assert_array_equal(selected, [2, 1])
         self.assertEqual(select_max_distance([[0.0]], [[1.0]], 0).size, 0)
-        order, path = sort_min_distance([[0.0], [4.0], [1.0]], n_initial_points=3)
-        np.testing.assert_array_equal(np.sort(order), [0, 1, 2])
-        self.assertEqual(path[0], 0.0)
+        order, path = sort_min_distance(
+            [[0.0], [4.0], [1.0]], n_initial_points=1, normalize_dimensions=False
+        )
+        np.testing.assert_array_equal(order, [0, 2, 1])
+        np.testing.assert_allclose(path, [0, 1, 3], atol=1e-12)
         single_order, single_path = sort_min_distance([[2.0]])
         np.testing.assert_array_equal(single_order, [0])
         np.testing.assert_array_equal(single_path, [0.0])
 
+    def test_region_line_search_refines_the_analytic_boundary(self) -> None:
+        """The inside/outside steps bracket x=0.6 within the requested tolerance."""
         space = Box(np.array([0.0]), np.array([1.0]))
         inside, outside = region_limit_line_search(
             lambda points: points[:, 0] <= 0.6,
@@ -288,6 +367,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
         self.assertLessEqual(inside[0], 0.4)
         assert outside is not None
         self.assertGreaterEqual(outside[0], 0.4)
+        self.assertLessEqual(outside[0] - inside[0], 1e-3 + 1e-12)
         zero, absent = region_limit_line_search(None, [[0.2]], [[0.0]], space)
         np.testing.assert_array_equal(zero, [0.0])
         self.assertIsNone(absent)
@@ -299,11 +379,25 @@ class GeometryCompatibilityTests(unittest.TestCase):
 
         figure = Figure()
         axes = figure.subplots()
+        axes.set_xlabel("coordinate")
+        other = Figure()
+        other_axes = other.subplots()
+        other_axes.set_xlabel("unrelated")
+        before = dict(rcParams)
+        self.addCleanup(rcParams.update, before)
+        unrelated_size = other_axes.xaxis.label.get_fontsize()
         (line,) = axes.plot([0, 1], [0, 1])
         self.assertIs(activate_graphics_object(axes), axes)
-        self.assertIs(format_figure_text(figure, use_minimum_font_size=False), figure)
+        self.assertIs(
+            format_figure_text(figure, label_font_size=19, use_minimum_font_size=False), figure
+        )
+        self.assertEqual(axes.xaxis.label.get_fontsize(), 19)
+        self.assertEqual(other_axes.xaxis.label.get_fontsize(), unrelated_size)
+        self.assertEqual(dict(rcParams), before)
         legend = legend_valid(axes, [None, line], ["ignored", "line"])
         self.assertIsNotNone(legend)
+        assert legend is not None
+        self.assertEqual([text.get_text() for text in legend.get_texts()], ["line"])
         self.assertIs(set_figure_size(figure, [10, 5], units="centimeters"), figure)
         np.testing.assert_allclose(figure.get_size_inches(), np.array([10, 5]) / 2.54)
 

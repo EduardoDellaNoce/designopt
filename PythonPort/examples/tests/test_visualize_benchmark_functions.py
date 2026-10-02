@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d import proj3d
 
 from examples.simple_examples.visualize_benchmark_functions import (
     BenchmarkStatistics,
@@ -22,13 +24,46 @@ from examples.simple_examples.visualize_benchmark_functions import (
 )
 
 
+def _assert_booth_surface(figure: Figure) -> None:
+    """Locate the actual surface through projected analytic corner heights."""
+    FigureCanvasAgg(figure).draw()
+    axes = next(axis for axis in figure.axes if axis.name == "3d")
+    surfaces = [artist for artist in axes.collections if artist.get_array() is not None]
+    assert surfaces
+    corners = np.array([[-10, -10, 2594], [-10, 10, 234], [10, -10, 314], [10, 10, 1154]])
+    x, y, _ = proj3d.proj_transform(*corners.T, axes.get_proj())
+    expected = np.column_stack((x, y))
+    assert any(
+        all(
+            np.any(
+                np.linalg.norm(
+                    np.vstack([path.vertices for path in artist.get_paths()]) - point,
+                    axis=1,
+                )
+                < 1e-10
+            )
+            for point in expected
+        )
+        for artist in surfaces
+    )
+
+
 class TestComputeBenchmarkStatistics:
     def test_1d_benchmark_uses_a_structured_linspace_grid(self) -> None:
+        """The Forrester grid spans [0, 1] uniformly and retains analytic responses."""
         result = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=25)
         assert result.design_samples.shape == (25, 1)
         assert result.output_values.shape == (25, 1)
         np.testing.assert_allclose(
-            result.design_samples[:, 0], np.sort(result.design_samples[:, 0])
+            np.diff(result.design_samples[:, 0]),
+            1 / 24,
+            atol=1e-12,
+        )
+        np.testing.assert_allclose(result.design_samples[[0, -1], 0], [0, 1], atol=1e-12)
+        np.testing.assert_allclose(
+            result.output_values[[0, 12, 24], 0],
+            [3.027209981231713, 0.9092974268256817, 15.829731945974109],
+            atol=1e-12,
         )
 
     def test_gramacy_lee_grid_includes_its_finite_zero_endpoint(self) -> None:
@@ -40,13 +75,48 @@ class TestComputeBenchmarkStatistics:
         assert np.all(np.isfinite(result.output_values))
 
     def test_2d_benchmark_uses_a_structured_grid_of_the_requested_resolution(self) -> None:
-        result = compute_benchmark_statistics("Booth", n_levels_2d=12)
-        assert result.design_samples.shape == (144, 2)
-        assert result.output_values.shape == (144, 1)
+        """A three-level Cartesian Booth grid associates each point with its literal value."""
+        result = compute_benchmark_statistics("Booth", n_levels_2d=3)
+        rows = np.column_stack((result.design_samples, result.output_values))
+        np.testing.assert_allclose(
+            sorted(map(tuple, rows)),
+            [
+                (-10, -10, 2594),
+                (-10, 0, 914),
+                (-10, 10, 234),
+                (0, -10, 954),
+                (0, 0, 74),
+                (0, 10, 194),
+                (10, -10, 314),
+                (10, 0, 234),
+                (10, 10, 1154),
+            ],
+            atol=1e-12,
+        )
 
     def test_higher_dimensional_benchmark_uses_random_sampling(self) -> None:
-        result = compute_benchmark_statistics("Ackley-10-RegularLimits", n_samples_high_d=64)
+        """Random draws stay bounded and varied and preserve two analytic Ackley anchors."""
+
+        class AnchorGenerator(np.random.Generator):
+            """Keep random variation while supplying two known analytic designs."""
+
+            def uniform(self, low: object, high: object, size: object) -> np.ndarray:
+                """Return bounded random rows with origin and all-two anchors."""
+                samples = super().uniform(low, high, size)
+                samples[:2] = [np.zeros(10), np.full(10, 2.0)]
+                return samples
+
+        result = compute_benchmark_statistics(
+            "Ackley-10-RegularLimits",
+            n_samples_high_d=64,
+            rng=AnchorGenerator(np.random.PCG64(3)),
+        )
         assert result.design_samples.shape == (64, 10)
+        assert np.all((result.design_samples >= -5) & (result.design_samples <= 5))
+        assert np.all(np.ptp(result.design_samples, axis=0) > 1)
+        np.testing.assert_allclose(
+            result.output_values[:2, 0], [0, 20 * (1 - np.exp(-0.4))], atol=1e-12
+        )
 
     def test_four_corner_booth_statistics_have_analytic_values(self) -> None:
         """The four corner objectives are 2594, 314, 234 and 1154."""
@@ -80,11 +150,13 @@ class TestPlotBenchmark:
         curve = figure.axes[0].get_lines()[0]
         np.testing.assert_allclose(curve.get_ydata(), statistics.output_values[:, 0])
 
-    def test_2d_surface_figure_has_a_3d_projection(self) -> None:
-        statistics = compute_benchmark_statistics("Booth", n_levels_2d=10)
+    def test_2d_surface_preserves_analytic_corner_heights(self) -> None:
+        """Independent nonzero corner heights survive in the public drawn surface paths."""
+        statistics = compute_benchmark_statistics("Booth", n_levels_2d=2)
         figure = plot_benchmark_2d_surface(statistics, "Booth")
         assert isinstance(figure, Figure)
         assert figure.axes[0].name == "3d"
+        _assert_booth_surface(figure)
 
     def test_2d_projection_figure_partitions_every_sample(self) -> None:
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=10)
@@ -106,6 +178,7 @@ class TestPlotBenchmark:
         )
 
     def test_projection_subsamples_when_above_the_point_limit(self) -> None:
+        """The requested cap contains unique source designs with their correct classes."""
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=20)
         figure = plot_benchmark_2d_projection(
             statistics, "Booth", max_points=50, rng=np.random.default_rng(3)
@@ -114,10 +187,49 @@ class TestPlotBenchmark:
             collection.get_offsets().shape[0] for collection in figure.axes[0].collections
         )
         assert total_points == 50
+        shown = []
+        for collection in figure.axes[0].collections:
+            within = np.allclose(collection.get_facecolor(), to_rgba("tab:green"))
+            eligible = {
+                tuple(point)
+                for point in statistics.design_samples[
+                    statistics.is_within_desired_limits == within
+                ]
+            }
+            points = list(map(tuple, collection.get_offsets()))
+            assert set(points) <= eligible
+            shown.extend(points)
+        assert len(set(shown)) == len(shown)
 
-    def test_dispatch_returns_one_figure_for_1d_and_two_for_2d(self) -> None:
-        assert len(plot_benchmark("ForresterEtAl2008", rng=np.random.default_rng(1))) == 1
-        assert len(plot_benchmark("Booth", rng=np.random.default_rng(1))) == 2
+    def test_dispatch_renders_curve_surface_and_projection_content(self) -> None:
+        """Dispatch exposes the requested curve, surface and classified source designs."""
+        one = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=3)
+        curves = plot_benchmark("ForresterEtAl2008", statistics=one)
+        assert any(
+            np.asarray(line.get_xdata()).shape == (3,)
+            and np.allclose(line.get_xdata(), [0, 0.5, 1])
+            and np.allclose(
+                line.get_ydata(), [3.027209981231713, 0.9092974268256817, 15.829731945974109]
+            )
+            for figure in curves
+            for axes in figure.axes
+            for line in axes.lines
+        )
+        two = compute_benchmark_statistics("Booth", n_levels_2d=2)
+        figures = plot_benchmark("Booth", statistics=two)
+        surface = next(
+            figure for figure in figures if any(axes.name == "3d" for axes in figure.axes)
+        )
+        _assert_booth_surface(surface)
+        displayed = [
+            tuple(point)
+            for figure in figures
+            for axes in figure.axes
+            if axes.name != "3d"
+            for artist in axes.collections
+            for point in artist.get_offsets()
+        ]
+        assert set(displayed) == {(-10, -10), (-10, 10), (10, -10), (10, 10)}
 
     def test_dispatch_returns_no_figure_for_higher_dimensional_benchmarks(self) -> None:
         assert plot_benchmark("Ackley-10-RegularLimits", rng=np.random.default_rng(1)) == ()

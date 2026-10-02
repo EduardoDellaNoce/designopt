@@ -89,6 +89,25 @@ class QuadrotorApplicationTests(unittest.TestCase):
         self.assertEqual(result.physical_feasibility.shape, (1, 5))
         self.assertTrue(np.all(result.performance[:, :5] > 0.0))
         np.testing.assert_allclose(result.performance[:, 5:], quadrotor.run().performance)
+        single = quadrotor.drone_individual_design_model(
+            quadrotor.reference_design(),
+            payload_mass=200.0,
+            number_units=1,
+            economies_of_scale_factor=0.0,
+        )
+        # Catalogue fits at the reference design, including four motors/propellers.
+        np.testing.assert_allclose(
+            single.performance[0, :5],
+            [105.8902119533876, 87.858, 157.433001599407, 82.8971, 10.701479997535305],
+            rtol=1e-12,
+            atol=1e-10,
+        )
+        # Economy scaling uses total component count: 40 motors, ten other components.
+        np.testing.assert_allclose(
+            result.performance[0, :5] / single.performance[0, :5],
+            [10 * 40**-0.1, 10**0.9, 10**0.9, 10**0.9, 10 * 40**-0.1],
+            rtol=1e-12,
+        )
 
 
 class TrussApplicationTests(unittest.TestCase):
@@ -155,6 +174,13 @@ class TrussApplicationTests(unittest.TestCase):
         self.assertEqual(no_optional.shape, (1, 6))
         self.assertTrue(np.isneginf(no_optional[0, 1]))
         self.assertTrue(np.all(np.isneginf(no_optional[0, -2:])))
+        # Two symmetric bars have L=sqrt(5)/2 and vertical stiffness 2EA/(5L).
+        np.testing.assert_allclose(
+            no_optional[0, [0, 2, 3]],
+            [5 * np.sqrt(5) / 800_000, 500_000 * np.sqrt(5), 500_000 * np.sqrt(5)],
+            rtol=1e-12,
+            atol=1e-10,
+        )
         complete = truss_examples.evaluate_movable_node_truss(
             np.array([[1.0, 0.5]]),
             movable,
@@ -164,6 +190,14 @@ class TrussApplicationTests(unittest.TestCase):
             moments_of_inertia=1e-7,
         )
         self.assertTrue(np.all(np.isfinite(complete)))
+        np.testing.assert_allclose(complete[0, [0, 2, 3]], no_optional[0, [0, 2, 3]], rtol=1e-12)
+        np.testing.assert_allclose(complete[0, 1], 7.8 * np.sqrt(5), rtol=1e-12)
+        np.testing.assert_allclose(
+            complete[0, -2:],
+            [np.sqrt(5) / (32 * np.pi**2), 0.0],
+            rtol=1e-12,
+            atol=1e-12,
+        )
 
 
 class PointProblemFamilyTests(unittest.TestCase):

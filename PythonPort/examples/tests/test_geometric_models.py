@@ -18,6 +18,14 @@ def test_ellipse_centers_have_zero_corresponding_score() -> None:
 
     performance, feasibility = two_ellipses_requirement_space([[11.0, 5.0], [5.0, 6.0]])
     np.testing.assert_allclose([performance[0], feasibility[1]], [0.0, 0.0], atol=1e-12)
+    # A right-angle rotation of unequal axes gives independent world-space anchors.
+    parameters = [[0, 0, 2, 1, np.pi / 2], [3, 4, 3, 1, 0]]
+    performance, feasibility = two_ellipses_requirement_space(
+        [[0, 2], [6, 4]],
+        parameters,
+    )
+    np.testing.assert_allclose(performance, [1, 40], atol=1e-12)
+    np.testing.assert_allclose(feasibility, [5, 1], atol=1e-12)
 
 
 def test_distances_measure_each_design_from_each_center() -> None:

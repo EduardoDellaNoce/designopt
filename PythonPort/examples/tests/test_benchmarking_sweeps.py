@@ -53,6 +53,11 @@ class TestSurrogateSweep:
         )
         assert len(results) == 2
         assert all(isinstance(result, BenchmarkSurrogateResult) for result in results)
+        assert [result.benchmark_key for result in results] == ["Booth", "Branin"]
+        for result in results:
+            for curve in (result.random_gp, result.active_learning):
+                assert [point.n_training_samples for point in curve] == [8, 10]
+                assert all(0.0 <= point.error_rate <= 1.0 for point in curve)
 
     def test_convergence_curves_cover_every_requested_budget(self) -> None:
         results = run_surrogate_sweep(
