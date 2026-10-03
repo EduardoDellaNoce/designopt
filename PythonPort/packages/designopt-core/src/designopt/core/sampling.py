@@ -1,9 +1,9 @@
 """Generate design samples within a box using an explicit random generator.
 
-Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run
-sampling. A region predicate can restrict feasible samples. Resource limits bound known
-allocations and candidate work. Each sampling method uses its own geometric construction
-or stochastic transition rule.
+Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run sampling. A
+region predicate can restrict feasible samples. Resource limits bound known allocations and
+candidate work. Each sampling method uses its own geometric construction or random rule for
+moving from the current point to the next point.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,8 +31,9 @@ RegionCriterion = Callable[[FloatArray], object]
 class RandomBackendOptions:
     """Store the floating-point data type for NumPy uniform random draws.
 
-    The selected type affects both quantization and advancement of the explicit random
-    generator.
+    The selected type controls rounding precision and how many random values the generator
+    consumes. A generator stores state that determines later draws; this state advances when
+    drawing values.
 
     Parameters
     ----------
@@ -41,8 +42,9 @@ class RandomBackendOptions:
 
     Notes
     -----
-    NumPy supports single- and double-precision draws. Selecting single precision
-    changes both the generated values and generator advancement before box scaling.
+    NumPy supports single- and double-precision draws. Selecting single precision changes both
+    the generated values and generator advancement before box scaling.
+    behavior before box scaling.
     """
 
     dtype: DTypeLike = np.float64
@@ -59,31 +61,35 @@ class RandomBackendOptions:
 class LatinHypercubeBackendOptions:
     """Store validated SciPy and quality-criterion controls for Latin-hypercube generation.
 
-    A Latin hypercube places one sample in each marginal stratum before optional
-    optimization or rejection.
+    A Latin hypercube places one sample in each marginal stratum before optional optimization or
+    rejection. Each marginal stratum is one equal interval along an individual coordinate.
 
     Parameters
     ----------
     scramble : bool, default=True
-        Whether SciPy scrambles samples within strata.
+        Whether SciPy randomizes each position within its assigned coordinate interval,
+        called a stratum.
     strength : {1, 2}, default=1
-        Latin-hypercube strength. Strength two requests an orthogonal-array design and
+        Latin-hypercube strength. Strength two requests an orthogonal-array design, which
+        balances combinations of coordinate intervals in every pair of dimensions, and
         imposes SciPy's restrictions on sample count.
     optimization : {"random-cd", "lloyd"}, optional
-        Native SciPy post-optimization method.
+        SciPy optimization method applied after the initial Latin design.
     criterion : {"none", "maximin", "correlation"}, optional
-        Post-optimization criterion name.
+        Quality criterion. Maximin maximizes the smallest pairwise
+        distance. Correlation minimizes the largest absolute correlation between coordinate
+        columns.
     iterations : int, default=1
         Number of independently randomized Latin designs considered per batch.
 
     Notes
     -----
-    ``criterion`` accepts ``none``, ``maximin``, and ``correlation``. The last two select
-    SciPy's discrepancy-reducing ``random-cd`` native optimization; candidates are then
-    ranked by the requested quality. ``none`` disables post-optimization. Random-CD
-    preserves one point per stratum in each coordinate. Lloyd improves spacing but can
-    lose the Latin stratum property; rejection also removes that guarantee. Defaults use
-    one scrambled design without optimization.
+    ``maximin`` and ``correlation`` select SciPy's
+    ``random-cd`` optimization, which reduces uneven coverage through randomized coordinate
+    descent; candidates are then ranked by the requested quality. ``none`` disables
+    post-optimization. Random-CD preserves one point per stratum in each coordinate. Lloyd
+    improves spacing but can lose the Latin stratum property; rejection also removes that
+    guarantee. Defaults use one scrambled design without optimization.
     """
 
     scramble: bool = True
@@ -116,11 +122,11 @@ class LatinHypercubeBackendOptions:
         Returns
         -------
         {"random-cd", "lloyd"} or None
-            Explicit native optimization when supplied; otherwise ``"random-cd"`` for
-            the compatibility criteria ``"maximin"`` and ``"correlation"``, or ``None``.
+            Explicit SciPy optimization when supplied; otherwise ``"random-cd"`` for the
+            compatibility criteria ``"maximin"`` and ``"correlation"``, or ``None``.
 
-        Explicit ``optimization`` takes precedence. Otherwise ``maximin`` and
-        ``correlation`` map to ``"random-cd"`` and ``none`` maps to ``None``.
+        Explicit ``optimization`` takes precedence. Otherwise ``maximin`` and ``correlation``
+        map to ``"random-cd"`` and ``none`` maps to ``None``.
         """
 
         if self.optimization is not None:
@@ -138,11 +144,11 @@ def random_sample(
     backend_options: RandomBackendOptions | Mapping[str, object] | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
-    """Draw uniform samples from a box and optionally reject samples outside the
-    requested region.
+    """Draw uniform samples from a box and optionally reject samples outside the requested region.
 
-    Each candidate uses independent unit coordinates mapped into the box. Iteration and
-    resource limits bound rejection work.
+    Each candidate uses independent unit coordinates mapped into the box. Reject rows where the
+    supplied region function returns false. Iteration and resource limits bound the number of
+    candidate rows considered.
 
     Parameters
     ----------
@@ -151,14 +157,16 @@ def random_sample(
     n_sample : int
         Nonnegative number of accepted rows to return.
     rng : numpy.random.Generator
-        Explicit generator used for all random draws.
+        Caller-supplied random number generator (RNG) used for every draw. Its stored state
+        advances as draws occur; a repeated initial state reproduces the same draws.
     region_criterion : callable, optional
-        Vectorized predicate returning one Boolean per candidate, optionally as the
-        first element of a tuple.
+        Function called once for all candidate rows, returning one Boolean per candidate,
+        optionally as the first element of a tuple.
     max_iterations : int, default=1000
         Maximum number of full ``n_sample`` candidate batches.
     backend_options : RandomBackendOptions or mapping, optional
         Draw precision. Dictionary-like mappings accept NumPy data type ``dtype`` and
+        ``Like``, which takes the data type of its value.
     resource_policy : ResourceBudgetPolicy, optional
         Bounds sample arrays and total generated candidate rows. Rejection batches stop
         before exceeding the work cap.
@@ -171,8 +179,8 @@ def random_sample(
     Raises
     ------
     RuntimeError
-        If rejection sampling cannot collect the requested count within the iteration
-        budget.
+        If rejection sampling cannot collect the requested count within the maximum number
+        of candidate batches.
     """
 
     _validate_box_dimension(design_box)
@@ -221,11 +229,11 @@ def latin_hypercube_sample(
     backend_options: LatinHypercubeBackendOptions | Mapping[str, object] | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
-    """Generate Latin-hypercube batches and retain samples accepted by the region
-    predicate.
+    """Generate Latin-hypercube batches and retain samples accepted by the region predicate.
 
-    The initial design stratifies each marginal coordinate. Optimization and rejection
-    can change the final stratification as documented below.
+    The initial design places one point in each equal interval along every coordinate. These
+    intervals are called strata. Optimization and rejection can change the final stratification
+    as documented below.
 
     Parameters
     ----------
@@ -234,24 +242,25 @@ def latin_hypercube_sample(
     n_sample : int
         Nonnegative number of accepted rows to return.
     rng : numpy.random.Generator
-        Explicit generator used to seed each SciPy Latin-hypercube batch.
+        Caller-supplied random number generator (RNG) providing initial random states for
+        SciPy batches. Consuming those states advances this generator too.
     region_criterion : callable, optional
-        Vectorized predicate returning one Boolean per candidate, optionally as the
-        first element of a tuple.
+        Function called once for all candidate rows, returning one Boolean per candidate,
+        optionally as the first element of a tuple.
     max_iterations : int, default=1000
         Maximum number of complete Latin-hypercube batches.
     scramble : bool, optional
-        Override backend scrambling.
+        Override implementation scrambling.
     strength : {1, 2}, optional
-        Override backend design strength.
+        Override implementation design strength.
     optimization : {"random-cd", "lloyd"}, optional
-        Override native SciPy post-optimization.
+        Override SciPy optimization applied after the initial design.
     criterion : {"none", "maximin", "correlation"}, optional
         Override the quality criterion.
     iterations : int, optional
         Override the number of independent Latin designs ranked per batch.
     backend_options : LatinHypercubeBackendOptions or mapping, optional
-        Typed defaults for native and compatibility controls.
+        Option object or dictionary supplying defaults for SciPy and quality-criterion
     resource_policy : ResourceBudgetPolicy, optional
         Bounds known arrays and total candidate rows across rejection and ranking
         iterations. The estimates exclude hidden SciPy optimization workspace.
@@ -264,13 +273,12 @@ def latin_hypercube_sample(
     Raises
     ------
     RuntimeError
-        If the requested feasible count is not reached within ``max_iterations``
-        batches.
+        If the requested feasible count is not reached within ``max_iterations`` batches.
 
     Notes
     -----
-    SciPy's scrambling, orthogonal-array strength, and post-optimization settings are
-    exposed directly as keyword options.
+    SciPy's scrambling, orthogonal-array strength, and post-optimization settings are exposed
+    directly as keyword options.
     """
 
     _validate_box_dimension(design_box)
@@ -330,8 +338,8 @@ def _best_latin_hypercube(
     rng: np.random.Generator,
     options: LatinHypercubeBackendOptions,
 ) -> FloatArray:
-    """Generate independent Latin designs and select the best according to the
-    configured criterion.
+    """Generate independent Latin designs and select the best according to the configured
+    criterion.
     """
 
     best: FloatArray | None = None
@@ -358,7 +366,12 @@ def _latin_hypercube_quality(
     samples: FloatArray,
     criterion: Literal["none", "maximin", "correlation"] | None,
 ) -> float:
-    """Calculate a Latin-design quality score for which larger values are better."""
+    """Calculate a Latin-design quality score for which larger values are better.
+
+    Maximin uses the smallest pairwise distance, favoring separated samples. Correlation negates
+    the largest absolute coordinate-column correlation, favoring weaker correlation. If the
+    criterion has no meaningful comparison, return zero.
+    """
 
     if criterion == "maximin" and samples.shape[0] > 1:
         return float(np.min(pdist(samples)))
@@ -380,8 +393,8 @@ def full_factorial_sample(
 ) -> FloatArray:
     """Generate every combination of equally spaced coordinate levels in a box.
 
-    The requested count must be a perfect power of the box dimension. The first
-    coordinate varies fastest.
+    The requested count must be a perfect power of the box dimension. The first coordinate
+    varies fastest.
 
     Parameters
     ----------
@@ -390,8 +403,8 @@ def full_factorial_sample(
     n_sample : int
         Positive total sample count. It must be an exact ``dimension``-th power.
     condensed : bool, default=False
-        If true, place levels strictly inside the bounds at ``i/(n_levels+1)``;
-        otherwise include both bounds when more than one level exists.
+        If true, place levels strictly inside the bounds at ``i/(n_levels+1)``; otherwise
+        include both bounds when more than one level exists.
     resource_policy : ResourceBudgetPolicy, optional
         Bounds total rows and known grid/output allocations before generation.
 
@@ -403,7 +416,7 @@ def full_factorial_sample(
     Notes
     -----
     The first design variable changes fastest, as in an ``ij``-indexed grid followed by
-    column-major flattening.
+    column-major flattening: finish each column before starting the next column.
     """
 
     _validate_box_dimension(design_box)
@@ -441,8 +454,8 @@ def full_factorial_sample(
 class HitAndRunOptions(ImmutableArrayRecord):
     """Store controls for hybrid hit-and-run and adaptive ball-walk sampling.
 
-    Burn-in and thinning separate retained samples from initialization and intermediate
-    chain steps.
+    A chain updates the current point to form each next candidate. Burn-in discards initial
+    updates. Thinning keeps selected updates and discards intervening ones.
 
     Parameters
     ----------
@@ -453,15 +466,16 @@ class HitAndRunOptions(ImmutableArrayRecord):
     initial_line_scans, initial_line_scan_grid_points : int, default=100
         Number of random rays and points per ray used as a final start search.
     burn_in_steps : int, default=100
-        Markov-chain transitions discarded before collecting samples.
+        Initial updates discarded before collecting samples. Each Markov-chain update
+        depends on the current point.
     thinning_steps : int, default=10
         Transitions generated between returned samples.
     thinning_criterion : {"last", "max-distance"}, default="max-distance"
-        Retain the final transition or the thinning candidate farthest from already
-        returned samples.
+        Retain the final transition or the thinning candidate farthest from already returned
+        samples.
     ball_walk_probability : float, default=0.2
-        Probability of choosing an adaptive ball-walk proposal instead of a hit-and-run
-        line proposal.
+        Probability of choosing an adaptive ball-walk proposal instead of a hit-and-run line
+        proposal.
     ball_walk_initial_radius_factor, ball_walk_minimum_radius_factor,
     ball_walk_maximum_radius_factor : float
         Per-dimension radii expressed as fractions of box side lengths.
@@ -594,11 +608,10 @@ def point_hit_and_run_sample(
     options: HitAndRunOptions | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
-    """Sample a feasible box region with a hybrid hit-and-run and adaptive ball-walk
-    chain.
+    """Sample a feasible box region with a hybrid hit-and-run and adaptive ball-walk chain.
 
-    Alternate bounded directional moves with local ball proposals. Acceptance-rate
-    feedback adjusts the ball radius within the configured bounds.
+    Alternate bounded directional moves with local ball proposals. Acceptance-rate feedback
+    adjusts the ball radius within the configured bounds.
 
     Parameters
     ----------
@@ -607,9 +620,10 @@ def point_hit_and_run_sample(
     n_sample : int
         Nonnegative number of samples to return.
     rng : numpy.random.Generator
-        Explicit random-number generator.
+        Caller-supplied random number generator (RNG). Drawing random candidates advances
+        its stored state without using NumPy's global generator.
     region_criterion : callable, optional
-        Additional vectorized feasibility predicate inside the box.
+        Additional function returning one Boolean feasibility result per row inside the box.
     options : HitAndRunOptions, optional
         Initialization, transition, adaptation, and thinning controls.
     resource_policy : ResourceBudgetPolicy, optional
@@ -628,9 +642,11 @@ def point_hit_and_run_sample(
 
     Notes
     -----
-    The chain mixes random-direction hit-and-run transitions with adaptive anisotropic
-    ball-walk proposals. Burn-in is discarded. Under ``"max-distance"`` thinning, one
-    intermediate state is selected to improve separation from previously returned rows.
+    Hit-and-run chooses a random line through the current point and moves within its feasible
+    interval. A ball walk proposes a local displacement; its scale can differ by coordinate. The
+    chain mixes these moves and adapts the ball radius to observed acceptance. Burn-in means
+    discarded initial moves. Under ``"max-distance"`` thinning, one intermediate state is
+    selected to improve separation from previously returned rows.
     """
 
     _validate_box_dimension(design_box)
@@ -677,8 +693,8 @@ def point_hit_and_run_sample(
     if original_criterion is not None:
 
         def unit_criterion(points: FloatArray) -> object:
-            """Convert unit coordinates to physical box coordinates, then evaluate the
-            region predicate.
+            """Convert unit coordinates to physical box coordinates, then evaluate the region
+            predicate.
 
             Parameters
             ----------
@@ -783,8 +799,8 @@ def _initial_point(
     rng: np.random.Generator,
     options: HitAndRunOptions,
 ) -> FloatArray:
-    """Find a feasible initial point using the supplied preference, random candidates,
-    then line scans.
+    """Find a feasible initial point using the supplied preference, random candidates, then line
+    scans.
     """
     initial = (
         box.lower / 2.0 + box.upper / 2.0
@@ -825,9 +841,7 @@ def _initial_point(
 
 
 def _unit_directions(rng: np.random.Generator, count: int, dimension: int) -> FloatArray:
-    """Normalize Gaussian vectors to draw uniformly distributed directions on a
-    hypersphere.
-    """
+    """Normalize Gaussian vectors to draw uniformly distributed directions on a hypersphere."""
     direction = rng.normal(size=(count, dimension))
     norm = np.linalg.norm(direction, axis=1)
     while np.any(norm == 0.0):
@@ -841,9 +855,7 @@ def _is_feasible(
     box: Box,
     criterion: RegionCriterion | None,
 ) -> BoolArray:
-    """Require inclusive box membership and, when supplied, acceptance by the region
-    predicate.
-    """
+    """Require inclusive box membership and, when supplied, acceptance by the region predicate."""
     inside = box.classify(candidates)[0]
     if criterion is None:
         return inside
@@ -886,8 +898,8 @@ def _random_backend_options(
 ) -> RandomBackendOptions:
     """Validate typed or mapping options for uniform random draws.
 
-    Mapping keys are case-, underscore-, and hyphen-insensitive. ``Like`` uses the dtype
-    of its value and is mutually exclusive with ``dtype``.
+    Dictionary-like option keys ignore letter case, underscores, and hyphens. ``Like`` uses the
+    NumPy element data type (dtype) of its value and is mutually exclusive with ``dtype``.
     """
 
     if value is None:
@@ -917,7 +929,7 @@ def _latin_hypercube_backend_options(
 ) -> LatinHypercubeBackendOptions:
     """Validate typed or mapping Latin-hypercube controls.
 
-    Mapping keys are case-, underscore-, and hyphen-insensitive. ``Smooth`` accepts
+    Dictionary-like option keys ignore letter case, underscores, and hyphens. ``Smooth`` accepts
     Boolean values or ``"on"``/``"off"`` and aliases ``scramble``.
     """
 

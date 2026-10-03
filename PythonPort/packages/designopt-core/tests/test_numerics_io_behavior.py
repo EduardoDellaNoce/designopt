@@ -1,7 +1,7 @@
 """Check differentiation, integration, filtering, and input/output (I/O) behavior.
 
-Literal numeric results and controlled filesystem fixtures verify the documented
-contracts and archive recovery.
+Literal numeric results and controlled filesystem controlled test data verify the documented
+input and result rules and archive recovery.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -57,11 +57,12 @@ from designopt.core.signal import (
 
 @contextmanager
 def _directory_link(target: Path, link: Path) -> Iterator[None]:
-    """Create a real fixture directory link and remove only the link on exit.
+    """Create a real link to the test directory and remove only the link on exit.
 
-    Windows junctions exercise the archive's reparse-point boundary without
-    symbolic-link privilege. POSIX uses a native directory symbolic link. Failure to
-    create a required fixture fails the test instead of skipping it.
+    Windows junctions are directory redirections and test whether archives reject redirected
+    paths. They do not require symbolic-link privileges. POSIX systems use an operating-system
+    directory symbolic link. Failure to create a required controlled test data fails the test
+    instead of skipping it.
     """
     if os.name == "nt":
         subprocess.run(
@@ -83,7 +84,7 @@ def _directory_link(target: Path, link: Path) -> Iterator[None]:
 
 
 def _archive_tree(root: Path) -> dict[Path, bytes | None]:
-    """Read the controlled archive's visible directories and exact file payloads."""
+    """Read the controlled archive's visible directories and exact file returned values."""
     return {
         path.relative_to(root): path.read_bytes() if path.is_file() else None
         for path in root.rglob("*")
@@ -91,9 +92,7 @@ def _archive_tree(root: Path) -> dict[Path, bytes | None]:
 
 
 class DifferentiationTests(unittest.TestCase):
-    """Check arbitrary finite-difference stencils and tensors whose first axis
-    represents samples.
-    """
+    """Check finite-difference point patterns and arrays with samples on the first axis."""
 
     def test_coefficients_and_polynomial_signal(self) -> None:
         assert_allclose(finite_difference_coefficients([-1, 0, 1], 1), [-0.5, 0.0, 0.5])
@@ -118,7 +117,7 @@ class DifferentiationTests(unittest.TestCase):
         assert_allclose(result.values, expected, rtol=1e-8, atol=1e-8)
 
     def test_gradient_values_can_be_reused(self) -> None:
-        """The public pre-evaluated derivative adapter reproduces a linear gradient."""
+        """The public derivative function using stored evaluations reproduces a linear gradient."""
         result = gradient(
             lambda points: np.sum(points, axis=1),
             [[2.0, 3.0]],
@@ -136,7 +135,9 @@ class DifferentiationTests(unittest.TestCase):
         assert_allclose(reused, result.values)
 
     def test_gradient_evaluation_adapter_preserves_empty_constraint_output(self) -> None:
-        """Injected evaluators support objective/constraint-shaped call protocols."""
+        """A caller-supplied evaluation adapter preserves objective values and an empty constraint
+        result.
+        """
 
         def adapter(
             function: Callable[[np.ndarray], object],
@@ -181,9 +182,7 @@ class DifferentiationTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
-    """Check Runge--Kutta states, auxiliary outputs, and inputs held constant within
-    each interval.
-    """
+    """Check Runge--Kutta states, extra outputs, and inputs held constant per interval."""
 
     def test_rk4_exponential_and_auxiliary_output(self) -> None:
         def ode(state: np.ndarray, time: float) -> tuple[np.ndarray, np.ndarray]:
@@ -263,7 +262,9 @@ class SignalFilteringTests(unittest.TestCase):
             low_pass_filter_first_order([1.0, 2.0], [0.0, 1.0], 0.0)
 
     def test_derivative_filter_caps_initial_stencil_for_short_signal(self) -> None:
-        """The capped two-point stencil retains the exact affine derivative."""
+        """The capped two-point finite-difference evaluation set retains the exact derivative of a
+        constant-slope signal.
+        """
 
         derivative = derivative_with_low_pass_filter([0.0, 1.0], [0.0, 1.0], 1.0)
         self.assertEqual(derivative.shape, (2,))
@@ -334,7 +335,9 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
                 create_run_directory(root, "../escape")
 
     def test_run_directory_creation_is_atomic_under_concurrency(self) -> None:
-        """Concurrent callers receive distinct directories without a check-create race."""
+        """Concurrent callers receive distinct directories without a gap between checking and
+        creating that could select the same path twice.
+        """
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -395,9 +398,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertFalse((root / "RESULTS" / "invalid").exists())
 
     def test_archive_files_preserves_paths_and_rejects_link_escape(self) -> None:
-        """Archive copies cannot flatten collisions or follow links outside search
-        roots.
-        """
+        """Archive copies cannot flatten collisions or follow links outside search roots."""
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -466,9 +467,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
 
     @pytest.mark.slow
     def test_archive_files_recovers_a_process_interrupted_swap(self) -> None:
-        """A bounded interrupted update recovers prior bytes and discards uncommitted
-        data.
-        """
+        """A bounded interrupted update recovers prior bytes and discards uncommitted data."""
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -503,9 +502,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertEqual(_archive_tree(run), prior_tree | {Path("Files/added.txt"): b"added"})
 
     def test_archive_files_serializes_same_run_updates_and_rejects_existing_links(self) -> None:
-        """Preserve concurrent additions and reject archive trees that already contain
-        links.
-        """
+        """Preserve concurrent additions and reject archive trees that already contain links."""
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -544,7 +541,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
 
     @pytest.mark.slow
     def test_archive_files_preserves_concurrent_process_additions(self) -> None:
-        """Concurrent public archive additions retain both distinct payloads."""
+        """Concurrent public archive additions retain both distinct returned values."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             run = root / "run"
@@ -599,7 +596,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertEqual(outside.read_bytes(), b"x")
 
     def test_timestamp_uses_portable_result_folder_grammar(self) -> None:
-        """Timestamp output remains suitable for the documented result-folder protocol."""
+        """Timestamp output remains suitable for the documented result-folder naming format."""
 
         self.assertRegex(get_date_time(), r"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$")
 
@@ -637,9 +634,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
         self.assertEqual(diagnostic_stream.getvalue(), "error value=9")
 
     def test_diary_facade_creates_an_archive_without_capturing_streams(self) -> None:
-        """Disabled diary capture still creates the requested run and archives its
-        payload.
-        """
+        """Disabling diary capture still creates the requested run and stores returned values."""
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

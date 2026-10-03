@@ -1,6 +1,7 @@
 # designopt-core
 
 `designopt-core` provides shared DesignOpt algorithms and data interfaces.
+An interface specifies the accepted inputs, callable methods, and returned values.
 Install and version this component independently. Import it through `designopt.core`.
 
 After publication, install it with `python -m pip install designopt-core`.
@@ -17,9 +18,12 @@ Real-valued array validators and callback adapters reject complex data before fl
 `Box.interpolate` and `Box.unit_coordinates` support finite opposite-sign bounds whose full width exceeds floating-point range.
 They use scaled differences and convex interpolation to avoid an overflowing intermediate width.
 Ellipsoid membership uses local principal-axis coordinates divided by the corresponding semi-axis lengths.
+Principal axes are perpendicular directions aligned with the ellipsoid.
+Each semi-axis length runs from the center to the boundary.
 It does not require the explicit quadratic-form matrix.
 If the requested `quadratic_form` cannot be represented, that property raises `OverflowError`.
-Convex-hull facet construction requires points that span the full ambient dimension.
+A convex-hull facet is a boundary face.
+Facet construction requires points that span every coordinate direction.
 Linear-programming (LP) membership also supports segments, planes, and single-point hulls.
 The LP method tests whether nonnegative weights that sum to one can express each query as a convex combination.
 
@@ -31,20 +35,21 @@ The `"pseudoinverse"` policy also permits Mahalanobis distance with a singular c
 Supplied variance and inverse-covariance arrays must pass validation. The functions do not repair invalid parameters.
 `designopt.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
-`ResourceBudgetPolicy` bounds known coordinate, output, stencil, grid, and sampler allocations and work estimates.
-The estimates exclude hidden NumPy and SciPy workspace and arbitrary user-callback workspace.
+`ResourceBudgetPolicy` sets maximum known memory and work estimates for coordinates, outputs, grids, and sampling.
+It also bounds derivative stencils: the offsets where finite differences evaluate the function.
+The estimates exclude hidden NumPy and SciPy workspace and workspace in arbitrary user-supplied functions.
 An explicit policy therefore limits known work without promising a bound on every allocation inside a dependency.
 
 Single-point design grids and initialization scans use the interval midpoint.
 Fixed interpolation constraints replace free nodes at the same locations.
 Bounds, initial values, and component indices then describe the remaining free values.
 Repeated fixed constraints with equal values merge. Conflicting values at the same location are rejected.
-A fully fixed functional variable exposes zero free values and still produces a callable interpolation function.
+A fully fixed functional variable exposes zero free values and still produces an interpolation function that callers can evaluate with parentheses.
 This keeps the function available while removing independent values that cannot change.
 
 For a single-time state query, `integrate_runge_kutta` returns the initial state without calling the derivative.
 To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
-For multiple times, the default `None` collects available auxiliary channels and requires consistent channel presence and shape.
+For multiple times, the default `None` collects available auxiliary output groups and requires consistent output-group presence and shape.
 The value `False` returns states alone.
 Integration uses the supplied time intervals and an explicit Runge–Kutta coefficient table, without adaptive error control.
 Spencer smoothing preserves the first and last three values, including at the minimum supported length of nine.
@@ -54,9 +59,11 @@ Latin-hypercube sampling uses SciPy optimization and candidate ranking.
 Each coordinate initially places one sample in each marginal interval, called a stratum.
 Randomized coordinate descent (`random-cd`) preserves those strata.
 Lloyd optimization and feasibility rejection can remove the final design's Latin property.
-Samplers receive explicit NumPy random generators. Their algorithms and random values follow the native Python implementations.
+Samplers receive explicit NumPy random generators. Their algorithms and random values follow the Python implementations.
+Each generator retains state that determines later draws. Reusing its initial state reproduces its draws.
 
 Requirement scoring treats negative-infinity deficits as inactive requirements.
+A deficit is a signed distance from the allowed measure limits: positive violates a limit; nonpositive satisfies it.
 Geometric weights are normalized over active requirements in each row.
 Every built-in good scorer returns `-1` when all requirements are inactive or the row has no requirements.
 Scaling all geometric weights by the same positive factor leaves the score unchanged because their relative weights stay equal.

@@ -2,10 +2,10 @@
 
 XML means Extensible Markup Language.
 
-Validate archive metadata and worksheet coordinates before loading cell rows. Coordinate
-checks limit rectangular expansion even when worksheet dimension metadata is absent or
-incorrect. OpenPyXL and safe XML parsing are optional dependencies loaded when workbook
-operations need them.
+Validate archive metadata and worksheet coordinates before loading cell rows. Coordinate checks
+limit rectangular expansion even when worksheet dimension metadata is absent or incorrect.
+OpenPyXL and safe XML parsing are optional dependencies loaded when workbook operations need
+them.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,8 +30,8 @@ from designopt.core.resources import ResourceBudgetPolicy
 
 
 class _Worksheet(Protocol):
-    """Define the worksheet methods required from the OpenPyXL application programming
-    interface (API).
+    """Define the worksheet methods required from the OpenPyXL application programming interface
+    (API).
     """
 
     def iter_rows(self, *, values_only: bool) -> Iterable[Sequence[object]]:
@@ -50,8 +50,8 @@ class _Worksheet(Protocol):
 
 
 class _Workbook(Protocol):
-    """Define the workbook methods required from the OpenPyXL application programming
-    interface (API).
+    """Define the workbook methods required from the OpenPyXL application programming interface
+    (API).
     """
 
     worksheets: Sequence[_Worksheet]
@@ -124,7 +124,8 @@ class WorkbookReadLimits:
         Returns
         -------
         WorkbookReadLimits
-            Narrow immutable policy consumed by workbook and CSV readers.
+            Workbook-specific limits whose fields cannot be reassigned. Workbook and
+            comma-separated value (CSV) readers use these limits.
         """
 
         if not isinstance(policy, ResourceBudgetPolicy):
@@ -145,8 +146,7 @@ class WorkbookReadLimits:
 class WorkbookModelData(ImmutableArrayRecord):
     """Store workbook design and measure matrices with their column names.
 
-    Each row pairs one design with its measures. NaN marks missing or unparseable
-    numeric cells.
+    Each row pairs one design with its measures. NaN marks missing or unparseable numeric cells.
 
     Parameters
     ----------
@@ -189,19 +189,18 @@ def read_workbook_model_data(
     has_header: bool,
     limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
 ) -> WorkbookModelData:
-    """Read paired design and measure samples from a one- or two-sheet ``.xlsx``
-    workbook.
+    """Read paired design and measure samples from a one- or two-sheet ``.xlsx`` workbook.
 
-    Explicit column selection separates designs from measures. Preflight checks and
-    bounded row iteration limit workbook expansion.
+    Explicit column selection separates designs from measures. Checks before workbook loading
+    and bounded row iteration limit workbook expansion.
 
     Parameters
     ----------
     filename : path_like
         Existing Excel ``.xlsx`` workbook accepted by OpenPyXL.
     quantity_columns : int or sequence of int, optional
-        In one-sheet mode, unique zero-based measure columns. Ignored when two
-        worksheets are present.
+        In one-sheet mode, unique measure-column indices starting at zero for the first
+        column. Ignored when two worksheets are present.
     has_header : bool
         Treat the first row of each sheet as names. Missing names become ``Column1``,
         ``Column2``, and so on.
@@ -222,13 +221,13 @@ def read_workbook_model_data(
 
     Notes
     -----
-    In one-sheet mode, ``quantity_columns`` contains unique zero-based
-    quantity-of-interest columns; all remaining columns are design variables. With two
-    sheets, the first sheet contains designs and the second measures. Every cell is
-    converted independently to ``float`` and unparseable or empty values become ``NaN``.
+    In one-sheet mode, ``quantity_columns`` contains unique measure-column indices starting at
+    zero for the first column; all remaining columns are design variables. With two sheets, the
+    first sheet contains designs and the second measures. Every cell is converted independently
+    to ``float`` and unparseable or empty values become ``NaN``.
 
-    OpenPyXL is imported only when this function is called. Install the
-    ``designopt-core[io]`` extra to enable it.
+    OpenPyXL is imported only when this function is called. Install the ``designopt-core[io]``
+    extra to enable it.
     """
 
     selected_columns = _validate_quantity_columns(quantity_columns)
@@ -310,8 +309,8 @@ def read_workbook_model_data(
 
 
 def validate_workbook_archive(path: Path, limits: WorkbookReadLimits) -> None:
-    """Validate the ZIP archive metadata in an Excel Open Extensible Markup Language
-    (XML) (XLSX) workbook before loading cells.
+    """Validate the ZIP file archive metadata in an Excel Open Extensible Markup Language (XML)
+    (XLSX) workbook before loading cells.
 
     Parameters
     ----------
@@ -340,7 +339,7 @@ def validate_workbook_archive(path: Path, limits: WorkbookReadLimits) -> None:
 
 
 class _ArchiveLimits(Protocol):
-    """Define read-only ZIP archive limits required by workbook consumers."""
+    """Define read-only ZIP file archive limits required by workbook consumers."""
 
     @property
     def maximum_archive_members(self) -> int:
@@ -359,13 +358,14 @@ class _ArchiveLimits(Protocol):
 
 
 def validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits) -> None:
-    """Reject duplicate or encrypted ZIP entries and entries above size or
-    compression-ratio limits.
+    """Reject duplicate or encrypted ZIP entries and entries above size or compression-ratio
+    limits.
 
     Parameters
     ----------
     members : sequence of zipfile.ZipInfo
-        Container member metadata to validate before loading cell data.
+        Information about files contained in the ZIP file archive to validate before loading
+        cell data.
     limits : archive-limit policy
         Member count, expanded bytes and per-member compression ratio limits.
 
@@ -382,7 +382,7 @@ def validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits)
     Notes
     -----
     Worksheet coordinate/Extensible Markup Language (XML) validation is separate; use
-    :func:`preflight_workbook_worksheets` for a complete workbook preflight.
+    :func:`preflight_workbook_worksheets` for complete checks before workbook loading.
     """
     if len(members) > limits.maximum_archive_members:
         raise ValueError(
@@ -417,23 +417,26 @@ def validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits)
 
 @dataclass(frozen=True, slots=True)
 class WorksheetXMLInfo:
-    """Store validated worksheet extents and formula-cache diagnostics.
+    """Store validated worksheet extents and diagnostics for stored formula results.
+
+    A formula cache is the result saved by a spreadsheet program; this reader does not
+    recalculate formulas.
 
     Parameters
     ----------
     title : str
         Workbook-visible worksheet name.
     archive_member : str
-        Extensible Markup Language (XML) member path in the Excel Open XML workbook
-        (XLSX) archive.
+        Extensible Markup Language (XML) member path in the Excel Open XML workbook (XLSX)
+        archive.
     maximum_row, maximum_column : int
         Header-inclusive extent from declared dimensions and actual coordinates.
     uncached_formula_coordinates : frozenset[str]
         Cell coordinates containing formulas without a nonempty cached value. Consumers
         decide which formulas require numeric cached results.
     formula_coordinates : frozenset[str], optional
-        Every formula cell, including cells with cached values. Schema consumers
-        validate cached result types when a field requires real numeric data.
+        Every formula cell, including cells with cached values. Readers following the field
+        rules validate cached result types when a field requires real numeric data.
     """
 
     title: str
@@ -452,20 +455,21 @@ def _xml_coordinate(value: str, limits: WorkbookReadLimits) -> tuple[int, int]:
     Parameters
     ----------
     value : str
-        Unqualified letter-column/positive-row coordinate, such as ``B12``.
+        Cell coordinate with a letter column and positive row number, such as ``B12``,
+        without a sheet name.
     limits : WorkbookReadLimits
-        Hard row and column limits, enforced while decoding to avoid creating
-        arbitrarily large integers from malicious coordinate attributes.
+        Hard row and column limits, enforced while decoding to avoid creating arbitrarily
+        large integers from malicious coordinate attributes.
 
     Returns
     -------
     tuple of int
-        One-based row and column positions.
+        Row and column positions starting at one for the first row or column.
 
     Raises
     ------
     ValueError
-        If the syntax is invalid or the coordinate exceeds its budget.
+        If the syntax is invalid or the coordinate exceeds its row or column limit.
     """
     match = re.fullmatch(r"([A-Za-z]+)([1-9][0-9]*)", value)
     if match is None:
@@ -485,8 +489,8 @@ def _xml_coordinate(value: str, limits: WorkbookReadLimits) -> tuple[int, int]:
 
 
 def _xml_cell_coordinate(row: int, column: int) -> str:
-    """Encode a validated cell position as an Excel Open Extensible Markup Language
-    (XML) (XLSX) coordinate.
+    """Encode a validated cell position as an Excel Open Extensible Markup Language (XML) (XLSX)
+    coordinate.
     """
     letters: list[str] = []
     while column:
@@ -496,9 +500,7 @@ def _xml_cell_coordinate(row: int, column: int) -> str:
 
 
 def _check_sheet_extent(rows: int, columns: int, limits: WorkbookReadLimits) -> None:
-    """Reject worksheet extents above the row, column, or cell budgets, including header
-    rows.
-    """
+    """Reject worksheet extents above the row, column, or cell budgets, including header rows."""
     if rows > limits.maximum_rows:
         raise ValueError("worksheet exceeds maximum_rows")
     if columns > limits.maximum_columns:
@@ -510,17 +512,15 @@ def _check_sheet_extent(rows: int, columns: int, limits: WorkbookReadLimits) -> 
 def preflight_workbook_worksheets(
     filename: str | Path, limits: WorkbookReadLimits | ResourceBudgetPolicy
 ) -> tuple[WorksheetXMLInfo, ...]:
-    """Validate archive metadata and worksheet coordinates before OpenPyXL loads cell
-    objects.
+    """Validate archive metadata and worksheet coordinates before OpenPyXL loads cell objects.
 
-    Actual cell coordinates bound expansion independently of the declared worksheet
-    dimensions.
+    Actual cell coordinates bound expansion independently of the declared worksheet dimensions.
 
     Parameters
     ----------
     filename : path_like
-        Existing Excel Open XML workbook (XLSX)/macro-enabled Excel Open XML workbook
-        (XLSM) ZIP container.
+        Existing Excel Open XML workbook (XLSX)/macro-enabled Excel Open XML workbook (XLSM)
+        ZIP container.
     limits : WorkbookReadLimits or ResourceBudgetPolicy
         File, archive, row, column, cell and text limits. Row and cell budgets include
         headers and empty cells in the rectangular worksheet extent.
@@ -529,7 +529,8 @@ def preflight_workbook_worksheets(
     -------
     tuple of WorksheetXMLInfo
         Worksheet metadata in workbook order. Actual coordinates expand missing or
-        understated dimension metadata; no worksheet values are materialized.
+        understated dimension metadata; no worksheet values are loaded into cell objects or
+        arrays.
 
     Raises
     ------
@@ -674,20 +675,20 @@ def iter_bounded_worksheet_rows(
 ) -> Iterable[tuple[object, ...]]:
     """Yield worksheet rows while enforcing row, column, and cell limits.
 
-    Bound the rectangular extent before retaining each row, including empty cells within
-    that extent.
+    Bound the rectangular extent before retaining each row, including empty cells within that
+    extent.
 
     Parameters
     ----------
     worksheet : worksheet-like
-        OpenPyXL worksheet or collaborator exposing ``iter_rows``.
+        OpenPyXL worksheet or supplied object exposing ``iter_rows``.
     limits : WorkbookReadLimits
-        Header-inclusive materialization and text budgets.
+        Maximum row/cell counts, including headers, and maximum cell text length.
     values_only : bool, optional
         False preserves styled OpenPyXL cells; True yields resolved values.
     info : WorksheetXMLInfo or None, optional
-        Preflight metadata. Read-only dimensions are reset to avoid truncation by
-        understated metadata, and the validated column extent is requested.
+        Metadata checked before loading cells. Read-only dimensions are reset to avoid
+        truncation by understated metadata, and the validated column extent is requested.
 
     Yields
     ------
@@ -731,7 +732,7 @@ def iter_bounded_worksheet_rows(
 
 
 def _validate_quantity_columns(value: object) -> tuple[int, ...]:
-    """Require unique, nonnegative, zero-based indices for measure columns."""
+    """Require unique, nonnegative, measure-column indices starting at zero for the first column."""
     if isinstance(value, bool):
         raise ValueError("quantity_columns must contain nonnegative integer indices")
     if isinstance(value, Integral):
@@ -761,25 +762,27 @@ def _read_numeric_sheet(
     limits: WorkbookReadLimits,
     info: WorksheetXMLInfo | None = None,
 ) -> tuple[FloatArray, tuple[str, ...]]:
-    """Read bounded worksheet rows into a rectangular numeric matrix and corresponding
-    column names.
+    """Read bounded worksheet rows into a rectangular numeric matrix and corresponding column
+    names.
 
     Parameters
     ----------
     worksheet : worksheet-like
-        Read-only worksheet or row-iterator collaborator.
+        Read-only worksheet or supplied object yielding one row at a time through
+        ``iter_rows``.
     has_header : bool
         Treat the first row as names rather than numeric samples.
     limits : WorkbookReadLimits
-        Header-inclusive row, column, cell and cell-text budgets.
+        Maximum rows, columns, cells, and cell text length. Row and cell counts include
+        headers.
     info : WorksheetXMLInfo or None
         Validated coordinate extent used to recover absent/understated metadata.
 
     Returns
     -------
     data, names : tuple
-        Numeric sample-major matrix and one name per column. Trailing wholly blank rows
-        are removed; short rows are padded with NaN cells.
+        Numeric matrix with one sample per row and one name per column. Trailing wholly
+        blank rows are removed; short rows are padded with NaN cells.
 
     Raises
     ------
@@ -828,9 +831,7 @@ def _read_numeric_sheet(
 
 
 def _cell_to_float(value: object, *, maximum_text_length: int) -> float:
-    """Convert a cell to a floating-point value. Return NaN when the value cannot be
-    parsed.
-    """
+    """Convert a cell to a floating-point value. Return NaN when the value cannot be parsed."""
     if value is None:
         return np.nan
     if isinstance(value, bool):

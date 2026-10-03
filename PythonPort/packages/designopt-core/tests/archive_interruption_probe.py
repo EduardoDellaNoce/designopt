@@ -1,7 +1,7 @@
 """Interrupt a controlled archive update after the destination move.
 
-The injected path collaborator terminates the process before cleanup. The recovery test
-can then examine the next archive update.
+The supplied path object terminates the process before cleanup. The recovery test can then
+examine the next archive update.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,8 +28,8 @@ class InterruptingPath(type(Path())):
 
 
 def main() -> None:
-    """Attempt an archive addition with the supplied path collaborator that interrupts
-    the destination move.
+    """Attempt an archive addition with the supplied path object that interrupts the destination
+    move.
     """
     archive_files(InterruptingPath(sys.argv[1]), ("uncommitted.txt",), (Path(sys.argv[2]),))
 

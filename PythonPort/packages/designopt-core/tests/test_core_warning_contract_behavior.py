@@ -1,7 +1,7 @@
 """Check the warning diagnostics of core numerical and graphics functions.
 
-Controlled stencils, solver results, and graphics inputs distinguish warning, result,
-and rejection paths.
+Controlled stencils, solver results, and graphics inputs distinguish warning, result, and
+rejection paths.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -69,7 +69,7 @@ class ConvexHullSolverDiagnosticTests(unittest.TestCase):
 
 
 class GraphicsObjectActivationTests(unittest.TestCase):
-    """Check rejection of unsupported graphics objects."""
+    """Check rejection of graphics objects that the figure helpers cannot use."""
 
     def test_unsupported_graphics_object_is_rejected(self) -> None:
         """An unsupported graphics object raises ``TypeError``."""

@@ -1,5 +1,7 @@
 """Validate domain constraints that Python type hints do not describe.
 
+Type hints annotate expected Python value types; they do not enforce array contents or shapes.
+
 Predicates check binary labels, component partitions, and design boxes without raising
 conversion errors for malformed input. The checks enforce numeric domains and shape
 relationships before callers use the data.
@@ -31,9 +33,7 @@ def _is_numeric(array: np.ndarray) -> bool:
 
 
 def _nonnegative_integer(value: object) -> int | None:
-    """Return an exact nonnegative scalar integer. If the input is invalid, return
-    ``None``.
-    """
+    """Return an exact nonnegative scalar integer. If the input is invalid, return ``None``."""
     try:
         array = as_integer_array(value, name="integer", ndim=0, minimum=0)
     except (TypeError, ValueError):
@@ -54,9 +54,9 @@ def is_binary_label_array(value: object) -> bool:
     bool
         Whether every entry is Boolean or a finite numeric zero or one.
 
-    Boolean arrays of any shape are accepted. Otherwise the array must have a real
-    numeric dtype and contain only finite zeros and ones. This predicate never raises
-    merely because ``value`` cannot be converted to a numeric array.
+    Boolean arrays of any shape are accepted. Otherwise the array must have a real numeric NumPy
+    data type (dtype) and contain only finite zeros and ones. This predicate never raises merely
+    because ``value`` cannot be converted to a numeric array.
     """
 
     array = _real_array(value)
@@ -72,10 +72,11 @@ def is_valid_component_index(
     n_dimension: object = None,
     require_complete_partition: object = True,
 ) -> tuple[bool, str]:
-    """Check zero-based component index groups for valid, disjoint entries.
+    """Check component index groups starting at zero for the first variable for valid entries that
+    never occur in more than one group.
 
-    When a complete partition is required, verify that the groups cover the declared
-    design dimensions.
+    When a complete partition is required, verify that the groups cover the declared design
+    dimensions.
 
     Parameters
     ----------
@@ -150,14 +151,12 @@ def is_valid_design_box(
     design_box: object,
     n_dimension: object = None,
 ) -> tuple[bool, str]:
-    """Check finite lower and upper bound rows with lower bounds no greater than upper
-    bounds.
+    """Check finite lower and upper bound rows with lower bounds no greater than upper bounds.
 
     Parameters
     ----------
     design_box : array_like
-        Candidate matrix whose first row contains lower bounds and second row upper
-        bounds.
+        Candidate matrix whose first row contains lower bounds and second row upper bounds.
     n_dimension : int, optional
         Required column count. When omitted, the matrix width is used.
 

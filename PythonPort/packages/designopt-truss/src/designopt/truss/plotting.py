@@ -1,8 +1,8 @@
 """Plot truss geometry, deformation, and element responses with Matplotlib.
 
-Create element line collections and optional endpoint markers on supplied axes.
-Map areas to line widths and scalar responses to colors.
-If plotting fails, remove new objects and restore the caller's axes view.
+Create element line collections and optional endpoint markers on supplied axes. Map areas to
+line widths and scalar responses to colors. If plotting fails, remove new objects and restore
+the caller's axes view.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,12 +42,12 @@ _MARKER_OPTION_NAMES = frozenset(
 
 @contextmanager
 def _artist_transaction(axes: Axes) -> Iterator[None]:
-    """Roll back only this plotting operation's artists and borrowed axes view.
+    """Remove this operation's graphics objects and restore the caller's axes view after a failure.
 
     Notes
     -----
-    Record existing axes objects and limits before plotting. On an exception, remove
-    only newly created objects and restore saved limits, scaling flags, and position.
+    Record existing axes objects and limits before plotting. On an exception, remove only newly
+    created objects and restore saved limits, scaling flags, and position.
     """
     children = set(axes.get_children())
     figure_axes = set(axes.figure.axes)
@@ -87,8 +87,8 @@ def _geometry(
 
     Notes
     -----
-    Check node dimension and exact in-range integer endpoint pairs before indexing
-    coordinates. Return one two-endpoint segment per element.
+    Check node dimension and exact in-range integer endpoint pairs before indexing coordinates.
+    Return one two-endpoint segment per element.
     """
     positions = as_samples(node_positions, name="node_positions")
     if positions.shape[1] not in (2, 3):
@@ -121,8 +121,8 @@ def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
 
     Notes
     -----
-    Require the destination axes to match the number of coordinate columns. Three-
-    dimensional coordinates need Axes3D.
+    Require the destination axes to match the number of coordinate columns. Three- dimensional
+    coordinates need Axes3D.
     """
     if dimension == 3 and not isinstance(axes, Axes3D):
         raise ValueError("three-dimensional node_positions require three-dimensional axes")
@@ -139,9 +139,9 @@ def _line_widths(
 ) -> FloatArray:
     """Map scalar or per-element areas linearly to display widths.
 
-    ``None`` or NaN minimum width anchors scaling at zero area and zero width;
-    an explicit minimum maps the smallest observed area to that width. Equal
-    areas always use ``maximum_linewidth``.
+    ``None`` or NaN minimum width anchors scaling at zero area and zero width; an explicit
+    minimum maps the smallest observed area to that width. Equal areas always use
+    ``maximum_linewidth``.
     """
     raw_areas = as_float_array(cross_section_areas, name="cross_section_areas")
     if np.iscomplexobj(raw_areas):
@@ -180,11 +180,11 @@ def _line_widths(
 
 
 def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
-    """Merge artist mappings while canonicalizing common line-option aliases.
+    """Merge dictionaries of graphics-object options while normalizing common line-option aliases.
 
     Notes
     -----
-    Convert supported aliases to canonical collection keys. Later option groups replace
+    Convert supported aliases to standard collection option names. Later option groups replace
     earlier values for the same key.
     """
     merged: dict[str, object] = {}
@@ -211,8 +211,8 @@ def _split_marker_options(options: dict[str, object]) -> tuple[dict[str, Any], d
 
     Notes
     -----
-    Line collections and scatter markers accept different properties. Split the option
-    mapping so each object receives its supported values.
+    Line collections and scatter markers accept different properties. Split the option mapping
+    so each object receives its supported values.
     """
     collection_options = {
         key: value for key, value in options.items() if key not in _MARKER_OPTION_NAMES
@@ -230,8 +230,8 @@ def _make_collection(
 
     Notes
     -----
-    Choose LineCollection for two coordinates or Line3DCollection for three coordinates,
-    then attach it to the supplied axes.
+    Choose LineCollection for two coordinates or Line3DCollection for three coordinates, then
+    attach it to the supplied axes.
     """
     collection_options, marker_options = _split_marker_options(options)
     if segments.shape[2] == 2:
@@ -249,8 +249,8 @@ def _marker_indices(number_endpoints: int, markevery: object) -> np.ndarray:
 
     Notes
     -----
-    Interpret None as all endpoints, a positive integer as a stride, and a Boolean mask
-    or integer sequence as explicit endpoint selection.
+    Interpret None as all endpoints, a positive integer as a stride (use every specified number
+    of endpoints), and a Boolean mask or integer sequence as explicit endpoint selection.
     """
     if markevery is None:
         return np.arange(number_endpoints, dtype=np.int64)
@@ -290,8 +290,8 @@ def _add_markers(
 
     Notes
     -----
-    Flatten segment endpoints and apply marker selection. Repeat element colors or
-    scalar response values for both endpoints before drawing scatter markers.
+    Flatten segment endpoints and apply marker selection. Repeat element colors or scalar
+    response values for both endpoints before drawing scatter markers.
     """
     marker = marker_options.get("marker")
     if marker is None:
@@ -348,12 +348,13 @@ def _add_markers(
 
 
 def _autoscale(axes: Axes, positions: FloatArray) -> None:
-    """Autoscale two-dimensional or three-dimensional axes to include all supplied positions.
+    """Adjust plotting limits automatically for two-dimensional or three-dimensional axes to
+    include all supplied positions.
 
     Notes
     -----
-    Update data limits from every supplied position using the axes method for its
-    spatial dimension.
+    Update data limits from every supplied position using the axes method for its spatial
+    dimension.
     """
     if positions.shape[1] == 2:
         axes.update_datalim(positions)
@@ -372,8 +373,8 @@ def _add_bar_numbers(
 
     Notes
     -----
-    Average each pair of endpoints to obtain the label location. Start displayed element
-    numbers at one.
+    Average each pair of endpoints to obtain the label location. Start displayed element numbers
+    at one.
     """
     text_options = cast(dict[str, Any], {"horizontalalignment": "center", **(options or {})})
     midpoints = np.mean(segments, axis=1)
@@ -410,7 +411,7 @@ def plot_truss_deformation(
     node_positions : array_like of shape (n_nodes, 2 or 3)
         Undeformed finite node coordinates.
     connectivity : array_like of shape (n_elements, 2)
-        Zero-based node pairs.
+        Node pairs using indices starting at zero for the first node.
     node_displacements : array_like, optional
         Displacements matching ``node_positions``. Omission plots no deformed copy.
     cross_section_areas : array_like, default=1.0
@@ -435,16 +436,15 @@ def plot_truss_deformation(
 
     Notes
     -----
-    ``cross_section_areas`` may be scalar or contain one value per element.
-    With no ``minimum_linewidth``, widths are scaled from an area/width origin
-    of zero to the largest area and ``maximum_linewidth``.  Supplying a minimum
-    instead maps the smallest element area to that width.  Equal areas always
-    use ``maximum_linewidth``.
+    ``cross_section_areas`` may be scalar or contain one value per element. With no
+    ``minimum_linewidth``, widths are scaled from an area/width origin of zero to the largest
+    area and ``maximum_linewidth``.  Supplying a minimum instead maps the smallest element area
+    to that width.  Equal areas always use ``maximum_linewidth``.
 
-    ``truss_options`` contains shared Matplotlib collection properties;
-    undeformed and deformed options override them independently.  Common line
-    marker properties are accepted and rendered as companion scatter artists.
-    The returned objects remain line collections as the public plotting result.
+    ``truss_options`` contains shared Matplotlib collection properties; undeformed and deformed
+    options override them independently.  Common line marker properties are accepted and
+    rendered as companion scatter graphics objects (Matplotlib artists). The returned objects
+    remain line collections as the public plotting result.
     """
 
     scale = float(deformation_scale)
@@ -518,15 +518,16 @@ def plot_truss_element_response(
     axes : matplotlib.axes.Axes
         Two- or three-dimensional destination.
     node_positions, connectivity : array_like
-        Finite node coordinates and zero-based element node pairs.
+        Finite node coordinates and element node pairs starting at index zero for the first
+        node.
     element_response : array_like
-        One finite scalar per element used for colormapping.
+        One finite scalar per element used for mapping values onto a color scale.
     cross_section_areas : array_like, default=1.0
         Scalar or per-element values used for linewidths.
     minimum_linewidth, maximum_linewidth : float, optional
         Nonnegative linewidth scaling bounds.
     plot_options : mapping, optional
-        Typed Matplotlib collection and marker properties.
+        Dictionary-like Matplotlib line-group and marker options.
     show_colorbar : bool, default=True
         Add a colorbar for the response scale.
     **collection_options : object
@@ -539,10 +540,10 @@ def plot_truss_element_response(
 
     Notes
     -----
-    ``plot_options`` is the typed mapping form of the Matplotlib collection
-    options.  Direct keyword options from the original Python API remain
-    supported and take precedence.  Linewidth options supplied in either map
-    override area scaling, mirroring the underlying plotting API.
+    ``plot_options`` is the dictionary-like mapping form of the Matplotlib collection options.
+    Direct keyword options from the original Python API remain supported and take precedence.
+    Linewidth options supplied in either map override area scaling, mirroring the underlying
+    plotting API.
     """
 
     positions, _, segments = _geometry(node_positions, connectivity)

@@ -1,7 +1,8 @@
 """Test truss validation, numerical range, geometry reuse, and plotting failure cleanup.
 
-Analytic fixtures expose physical responses across extreme material scales.
-Prepared geometry must preserve rigidity checks while rebuilding responses for new inputs.
+Controlled test data with formula-based expected results expose physical responses across
+extreme material scales. Prepared geometry must preserve rigidity checks while rebuilding
+responses for new inputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -60,8 +61,8 @@ def _sensitive_model(independent_bars: int) -> TrussModel:
 def test_independent_supported_augmentation_preserves_sensitive_rigidity(
     independent_bars: int,
 ) -> None:
-    """Verify adding independent supported bars preserves an existing sensitive subsystem's rigidity
-    result.
+    """Verify adding independent supported bars preserves an existing sensitive subsystem's
+    rigidity result.
     """
     with pytest.warns(RuntimeWarning, match="conditioning"):
         result = analyze_truss(_sensitive_model(independent_bars))
@@ -129,7 +130,9 @@ def test_prepared_geometry_rebuilds_response_for_changed_loads() -> None:
 
 
 class _FalsyMaterial:
-    """Return an infeasible material score from a callable whose Boolean value is false."""
+    """Return an infeasible material score from a callable object, supporting parentheses calls,
+    whose Boolean value is false.
+    """
 
     def __bool__(self) -> bool:
         return False
@@ -140,7 +143,9 @@ class _FalsyMaterial:
 
 @pytest.mark.parametrize("rows", [0, 1])
 def test_supplied_falsy_material_has_its_own_retained_channel(rows: int) -> None:
-    """Verify supplied feasibility callbacks contribute channels for empty and populated batches."""
+    """Verify supplied feasibility supplied functions contribute output groups for empty and
+    populated batches.
+    """
     result = evaluate_truss_bar_properties(
         np.tile([1.0, 1.0, 10.0, 1.0, 10.0], (rows, 1)),
         _definition(),
@@ -201,7 +206,9 @@ def test_positive_product_quotient_does_not_hide_available_overflow_with_zero_ro
 
 
 def test_positive_product_quotient_retains_representable_subnormal_values() -> None:
-    """Verify representable subnormal results survive cancellation of extreme material factors."""
+    """Verify representable subnormal results (nonzero values below the normal floating-point
+    magnitude range) survive cancellation of extreme material factors.
+    """
     result = positive_product_quotient((1e-308, 1e-200), (1e-200,), name="area")
     assert_allclose(result, 1e-308, rtol=1e-12, atol=0.0)
 
@@ -279,7 +286,9 @@ def test_work_policy_rejects_assembly_and_result_estimates() -> None:
 
 
 def test_prepared_chunked_wrappers_forward_material_feasibility() -> None:
-    """Both material wrappers forward feasibility callbacks and match full-property results."""
+    """Both material wrappers forward feasibility supplied functions and match full-property
+    results.
+    """
     context = PreparedTrussApplication(_definition(), TrussWorkPolicy(batch_size=1))
     designs = [[1.0, 1.0, 10.0], [2.0, 1.0, 20.0]]
     expected = context.evaluate(
@@ -311,8 +320,8 @@ def test_prepared_chunked_wrappers_forward_material_feasibility() -> None:
 
 
 def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
-    """Verify deterministic condition estimates preserve the global random number generator (RNG)
-    state.
+    """Verify repeatable condition estimates without random draws preserve the global random number
+    generator (RNG) state.
     """
     before = np.random.get_state()
     with pytest.warns(RuntimeWarning, match="conditioning"):

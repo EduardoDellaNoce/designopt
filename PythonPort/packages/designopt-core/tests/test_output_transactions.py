@@ -1,7 +1,7 @@
-"""Check output-file transaction commits, rollback, and cleanup.
+"""Check replacement of output files, restoration after failure, and cleanup.
 
-Controlled replacement and rendering failures verify that previous destination contents
-survive handled failures.
+Controlled replacement and rendering failures verify that previous destination contents survive
+handled failures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,7 +15,7 @@ from designopt.core.io.outputs import staged_output_files
 
 
 def test_success_commits_existing_and_new_output_bytes(tmp_path: Path) -> None:
-    """Normal context exit publishes all completed staging files."""
+    """Normal context exit publishes all completed temporary output files."""
     previous = tmp_path / "previous.txt"
     added = tmp_path / "added.txt"
     previous.write_bytes(b"old")
@@ -30,7 +30,7 @@ def test_success_commits_existing_and_new_output_bytes(tmp_path: Path) -> None:
 
 
 def test_render_failure_preserves_previous_outputs(tmp_path: Path) -> None:
-    """An exception while writing staging bytes never commits partial data."""
+    """An exception while writing temporary output bytes never commits partial data."""
     previous = tmp_path / "previous.txt"
     added = tmp_path / "added.txt"
     previous.write_bytes(b"old")
@@ -88,7 +88,7 @@ def test_directory_destination_preserves_existing_file(tmp_path: Path) -> None:
 
 
 def test_overlapping_destinations_are_rejected(tmp_path: Path) -> None:
-    """A file cannot have two ambiguous staged owners in one transaction."""
+    """A file cannot have two ambiguous temporary replacements in one transaction."""
     destination = tmp_path / "output.txt"
     destination.write_bytes(b"old")
     with (
@@ -100,16 +100,14 @@ def test_overlapping_destinations_are_rejected(tmp_path: Path) -> None:
 
 
 def test_recovery_failure_retains_prior_bytes_and_original_error(tmp_path: Path) -> None:
-    """A blocked rollback preserves a recovery copy and all failure evidence."""
+    """A blocked restoration preserves a recovery copy and all failure evidence."""
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
     first.write_bytes(b"old first")
     second.write_bytes(b"old second")
 
     def block_recovery(source: Path, destination: Path) -> None:
-        """Block restoration with a controlled filesystem obstacle after a later commit
-        fails.
-        """
+        """Block restoration with a controlled filesystem obstacle after a later commit fails."""
         if destination == second:
             first.unlink()
             first.mkdir()

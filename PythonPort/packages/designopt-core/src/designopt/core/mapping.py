@@ -1,8 +1,9 @@
-"""Map design samples to system measures through composable mapping objects.
+"""Map design samples to system measures through mapping objects that can be combined.
 
-Mappings can call functions, use predictive models, restore fixed variables, or build
-functional design variables. Each result keeps one response row per design. Composition
-preserves that pairing as the design representation changes.
+Mappings can call functions, use predictive models, restore fixed variables, or build functional
+design variables. Each result keeps one response row per design. Combining mappings applies
+design transformations before system evaluation. Each transformation preserves the
+design/response row pairing.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,13 +42,12 @@ def _default_interpolator_factory(
     y: FloatArray,
     **options: object,
 ) -> Interpolator:
-    """Create a constant interpolator for one support point or a shape-preserving
-    interpolator for multiple points.
+    """Create a constant interpolator for one support point or a shape-preserving interpolator for
+    multiple points.
 
-    If there is one support point, return a constant function. For two or more points,
-    pass the points and ``options`` to :class:`scipy.interpolate.PchipInterpolator`.
-    This piecewise cubic Hermite interpolating polynomial (PCHIP) preserves the local
-    data shape.
+    If there is one support point, return a constant function. For two or more points, pass the
+    points and ``options`` to :class:`scipy.interpolate.PchipInterpolator`. This piecewise cubic
+    Hermite interpolating polynomial (PCHIP) preserves the local data shape.
     """
 
     if x.size == 1:
@@ -79,18 +79,20 @@ def _default_interpolator_factory(
 class MappingResult(ImmutableArrayRecord):
     """Store system measures and optional metadata returned for a design batch.
 
-    Every supplied measure channel has one row per design, including channels with no
-    columns.
+    A channel is a separate output group: performance or physical feasibility. Each supplied
+    group has one row per design, including groups with no columns. An absent group is ``None``;
+    an empty matrix still declares its row and column dimensions.
 
     Parameters
     ----------
     performance : array_like or None
-        Finite sample-major performance measures.
+        Finite performance matrix with one design per row.
     physical_feasibility : array_like or None, optional
-        Finite sample-major feasibility measures with the same number of rows as
+        Finite feasibility matrix with one design per row with the same number of rows as
         ``performance`` when both are present.
     metadata : object, optional
-        Uninterpreted model output retained for downstream consumers.
+        Additional model information retained for later functions. The record does not copy
+        this object.
     """
 
     performance: FloatArray | None
@@ -116,35 +118,36 @@ class MappingResult(ImmutableArrayRecord):
 
     @property
     def performance_measure(self) -> FloatArray | None:
-        """Return the performance channel through the alias ``performance_measure``.
+        """Return the performance output group through its older property name.
 
         Returns
         -------
         numpy.ndarray or None
-            Sample-major performance measures, or ``None`` when that channel was not
-            produced.
+            Performance matrix with one design per row, or ``None`` when that output group
+            was not produced.
         """
 
         return self.performance
 
     @property
     def physical_feasibility_measure(self) -> FloatArray | None:
-        """Return the physical-feasibility channel through the alias
-        ``physical_feasibility_measure``.
+        """Return the physical-feasibility output group through its older property name.
 
         Returns
         -------
         numpy.ndarray or None
-            Sample-major physical-feasibility measures, or ``None`` when that channel
-            was not produced.
+            Physical-feasibility matrix with one design per row, or ``None`` when that
+            output group was not produced.
         """
 
         return self.physical_feasibility
 
 
 class BottomUpMapping(Protocol):
-    """Define the response method required to map numeric design samples to system
-    measures.
+    """Define the response method required to map numeric design samples to system measures.
+
+    This Python protocol specifies method and result requirements. Independent classes can
+    satisfy it by providing ``response`` without inheriting from this protocol.
     """
 
     def response(self, design_sample: FloatArray, /) -> MappingResult:
@@ -153,7 +156,8 @@ class BottomUpMapping(Protocol):
         Parameters
         ----------
         design_sample : numpy.ndarray
-            Positional-only design matrix of shape ``(n_samples, n_dimensions)``.
+            Design matrix passed by position, rather than by keyword name, with shape
+            ``(n_samples, n_dimensions)``.
 
         Returns
         -------
@@ -169,8 +173,9 @@ class CallableMappingOutput(ImmutableArrayRecord):
     Parameters
     ----------
     system_output, physical_feasibility_output : object or None
-        Caller-owned auxiliary values returned by the corresponding callback. The record
-        does not inspect or copy them. Each value compares by identity.
+        Caller-owned auxiliary values returned by the corresponding supplied function. The
+        record does not inspect or copy them. Equality requires the same Python object for
+        each value.
     """
 
     system_output: object | None = field(metadata={"immutable": "opaque"})
@@ -181,24 +186,25 @@ class CallableMappingOutput(ImmutableArrayRecord):
 class CallableMapping:
     """Call Python functions through the :class:`BottomUpMapping` response interface.
 
-    Explicit parameter modes determine how configuration reaches each callback. Defaults
-    supply measures when a channel has no callback.
+    Explicit parameter modes determine how configuration reaches each supplied function.
+    Defaults supply measures when an output group has no supplied function.
 
     Parameters
     ----------
     system_function : callable
-        Vectorized callable receiving a sample-major design array.
+        Function or callable object called once with the full design matrix. A callable
+        object defines Python behavior for a call with parentheses.
     parameters : object, optional
         Parameter values passed according to ``parameter_mode``.
     parameter_mode : {"omit", "single", "expand"}, default="omit"
-        Omit parameters, pass them as one positional object, or expand a
-        sequence/mapping into positional/keyword arguments.
+        Omit parameters, pass them as one positional object, or expand a sequence into
+        positional arguments or a dictionary-like mapping into keyword arguments.
     feasibility_function : callable, optional
-        Separate callback used only when ``system_function`` does not return a
+        Separate supplied function used only when ``system_function`` does not return a
         feasibility measure.
     default_feasibility : array_like, optional
-        Row repeated for each sample when no feasibility callback or system feasibility
-        result is available.
+        Row repeated for each sample when no supplied feasibility function or system
+        feasibility result is available.
     feasibility_parameters : object, optional
         Parameter values for ``feasibility_function``. ``None`` reuses ``parameters``.
     feasibility_parameter_mode : {"omit", "single", "expand"}, optional
@@ -206,7 +212,7 @@ class CallableMapping:
 
     Notes
     -----
-    A system callback may return a performance array, ``(performance, feasibility)``,
+    A supplied system function may return a performance array, ``(performance, feasibility)``,
     ``(performance, feasibility, metadata)``, or a :class:`MappingResult`.
     """
 
@@ -219,7 +225,7 @@ class CallableMapping:
     feasibility_parameter_mode: str | None = None
 
     def __post_init__(self) -> None:
-        """During construction, validate callbacks and their parameter modes."""
+        """During construction, validate supplied functions and their parameter modes."""
 
         if not callable(self.system_function):
             raise TypeError("system_function must be callable")
@@ -233,8 +239,7 @@ class CallableMapping:
             )
 
     def response(self, design_sample: FloatArray) -> MappingResult:
-        """Evaluate the configured system and feasibility callbacks for each design
-        batch.
+        """Evaluate the configured system and supplied feasibility functions for each design batch.
 
         Parameters
         ----------
@@ -244,12 +249,12 @@ class CallableMapping:
         Returns
         -------
         MappingResult
-            Validated measure arrays and auxiliary callback outputs.
+            Validated measure arrays and auxiliary supplied function outputs.
 
         Raises
         ------
         ValueError
-            If a callback result does not contain one finite row per sample.
+            If a supplied function result does not contain one finite row per sample.
         """
         samples = as_samples(design_sample)
         system_value = self._invoke(self.system_function, samples)
@@ -275,11 +280,11 @@ class CallableMapping:
         )
 
     def _invoke(self, function: SystemFunction, samples: FloatArray) -> object:
-        """Call the system callback using its configured parameter mode."""
+        """Call the supplied system function using its configured parameter mode."""
         return _invoke_with_parameters(function, samples, self.parameters, self.parameter_mode)
 
     def _invoke_feasibility(self, function: SystemFunction, samples: FloatArray) -> object:
-        """Call the feasibility callback with its explicit options or inherited system
+        """Call the supplied feasibility function with its explicit options or inherited system
         options.
         """
         parameters = (
@@ -294,7 +299,13 @@ class CallableMapping:
 
 
 def _coerce_mapping_result(value: object, n_sample: int) -> MappingResult:
-    """Convert supported callback outputs to :class:`MappingResult`."""
+    """Convert a supplied function result to :class:`MappingResult`.
+
+    Accept an existing record, a measure array, or a tuple containing two or three values. Tuple
+    positions hold performance, feasibility, and optional metadata. Require one row per design
+    in every supplied measure group, including zero-column groups. This keeps response rows
+    paired with the input designs.
+    """
     if isinstance(value, MappingResult):
         result = value
     elif isinstance(value, tuple):
@@ -323,7 +334,11 @@ def _coerce_feasibility_result(
     value: object,
     n_sample: int,
 ) -> tuple[FloatArray, object | None]:
-    """Separate a feasibility callback result into measures and auxiliary output."""
+    """Separate a supplied feasibility function result into measures and auxiliary output.
+
+    A two-entry tuple contains the measure array followed by additional model information. A
+    single array has no additional information. Validate one finite measure row per design.
+    """
     if isinstance(value, tuple):
         if len(value) != 2:
             raise ValueError("a feasibility function tuple must contain measure and output")
@@ -332,9 +347,7 @@ def _coerce_feasibility_result(
 
 
 def _repeat_default(value: object | None, n_sample: int, name: str) -> FloatArray | None:
-    """Repeat a finite default row for each sample. Preserve an absent default as
-    ``None``.
-    """
+    """Repeat a finite default row for each sample. Preserve an absent default as ``None``."""
     if value is None or np.asarray(value).size == 0:
         return None
     row = as_float_array(value, name=name).reshape(1, -1)
@@ -349,8 +362,11 @@ def _invoke_with_parameters(
     parameters: object,
     parameter_mode: str,
 ) -> object:
-    """Call a callback with omitted, single, or expanded parameters according to its
+    """Call a supplied function with omitted, single, or expanded parameters according to its
     configured mode.
+
+    Omit parameters, pass them as one object, or expand their contents. Dictionary-like mappings
+    supply arguments by keyword name; ordered sequences supply them by position.
     """
     mode = _validate_parameter_mode(parameter_mode, "parameter_mode")
     if mode == "omit":
@@ -369,7 +385,7 @@ def _invoke_with_parameters(
 
 
 def _validate_parameter_mode(value: object, name: str) -> str:
-    """Validate the callback parameter mode and return its normalized value.
+    """Validate the supplied function parameter mode and return its normalized value.
 
     Raises
     ------
@@ -388,14 +404,19 @@ def _validate_parameter_mode(value: object, name: str) -> str:
 
 
 def _coerce_optional_measure(value: object, n_sample: int, name: str) -> FloatArray | None:
-    """Validate a supplied measure channel and preserve its declared empty dimensions."""
+    """Validate a supplied measure output group and preserve its declared empty dimensions."""
     if value is None:
         return None
     return _coerce_measure(value, n_sample, name)
 
 
 def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
-    """Convert finite callback measures to a matrix with one sample per row."""
+    """Convert finite supplied function measures to a matrix with one sample per row.
+
+    A scalar is valid only for one sample. A vector holds one measure per sample, or multiple
+    measures when there is one sample. Validate row counts after reshaping so conversion cannot
+    silently change which design a response describes.
+    """
     array = as_float_array(value, name=name)
     if array.ndim == 0:
         if n_sample != 1:
@@ -415,7 +436,11 @@ def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
 
 
 class Predictor(Protocol):
-    """Define the prediction method required by :class:`SurrogateMapping`."""
+    """Define the prediction method required by :class:`SurrogateMapping`.
+
+    A predictor estimates measures from designs through ``predict``. This protocol specifies the
+    method without requiring models to share a base class.
+    """
 
     def predict(self, design_sample: FloatArray, /) -> object:
         """Predict measures for a design matrix with one sample per row.
@@ -428,24 +453,24 @@ class Predictor(Protocol):
         Returns
         -------
         object
-            A measure array, ``(measure, output)`` pair, or prediction object exposing
-            its measure array through a ``mean`` attribute.
+            A measure array, ``(measure, output)`` pair, or prediction object exposing its
+            measure array through a ``mean`` attribute. Here ``mean`` is predicted response
+            data, not an averaging method.
 
-        Returns may be a value array, ``(value, output)``, or an object exposing a
-        ``mean`` attribute.
+        Returns may be a value array, ``(value, output)``, or an object exposing a ``mean``
+        attribute.
         """
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SurrogateMappingOutput(ImmutableArrayRecord):
-    """Store auxiliary prediction results from performance and physical-feasibility
-    models.
+    """Store auxiliary prediction results from performance and physical-feasibility models.
 
     Parameters
     ----------
     performance_output, physical_feasibility_output : object or None
-        Caller-owned model results stored alongside their converted mean arrays. The
-        record does not inspect or copy them. Each result compares by identity.
+        Caller-owned model results stored alongside their converted mean arrays. The record
+        does not inspect or copy them. Each result compares by identity.
     """
 
     performance_output: object | None = field(metadata={"immutable": "opaque"})
@@ -454,16 +479,16 @@ class SurrogateMappingOutput(ImmutableArrayRecord):
 
 @dataclass(slots=True)
 class SurrogateMapping:
-    """Predict system measures using separate performance and physical-feasibility
-    models.
+    """Predict system measures using separate performance and physical-feasibility models.
 
-    A missing model uses its configured default. Prediction means become the
-    corresponding measure matrices.
+    A missing model uses its configured default. Prediction means become measure matrices. A
+    surrogate estimates system responses instead of evaluating the original system calculation.
+    Each matrix preserves one response row per design.
 
     Parameters
     ----------
     performance_model, feasibility_model : predictor or callable, optional
-        Model exposing ``predict(samples)`` or callable receiving ``samples``.
+        Model exposing ``predict(samples)`` or function/object called with ``samples``.
     default_performance, default_feasibility : array_like, optional
         Rows repeated across samples when the corresponding model is absent.
     """
@@ -474,8 +499,7 @@ class SurrogateMapping:
     default_feasibility: object | None = None
 
     def response(self, design_sample: FloatArray) -> MappingResult:
-        """Return predicted or default performance and feasibility measures for each
-        design sample.
+        """Return predicted or default performance and feasibility measures for each design sample.
 
         Parameters
         ----------
@@ -507,9 +531,7 @@ class SurrogateMapping:
         samples: FloatArray,
         name: str,
     ) -> tuple[FloatArray | None, object | None]:
-        """Return model predictions, or repeat the default measure when no model is
-        configured.
-        """
+        """Return model predictions, or repeat the default measure when no model is configured."""
         if model is not None:
             prediction = model(samples) if callable(model) else model.predict(samples)
             prediction_output = prediction
@@ -526,12 +548,11 @@ class SurrogateMapping:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class FixedVariableDesignData(ImmutableArrayRecord):
-    """Store bounds, starting values, and components after removing fixed design
-    variables.
+    """Store bounds, starting values, and components after removing fixed design variables.
 
-    Store optional reduced lower and upper bounds and an optional reduced initial
-    design. Component vectors use zero-based indices. Remove fixed entries and renumber
-    the remaining indices.
+    Store optional reduced lower and upper bounds and an optional reduced initial design.
+    Component vectors start at index zero for the first variable. Remove fixed entries and
+    renumber the remaining indices.
     """
 
     lower_bound: FloatArray | None
@@ -542,11 +563,10 @@ class FixedVariableDesignData(ImmutableArrayRecord):
 
 @dataclass(slots=True)
 class FixedVariableMapping:
-    """Expose free design variables and restore fixed values before calling the
-    underlying mapping.
+    """Expose free design variables and restore fixed values before calling the underlying mapping.
 
-    The full design preserves original column positions while callers supply only the
-    free columns.
+    The full design preserves original column positions while callers supply only the free
+    columns.
 
     Parameters
     ----------
@@ -555,7 +575,8 @@ class FixedVariableMapping:
     n_dimension : int
         Number of variables in that complete design vector.
     fixed_indices : array_like of int
-        Unique zero-based columns to reconstruct with fixed values.
+        Unique column indices starting at zero for the first variable to reconstruct with
+        fixed values.
     fixed_values : array_like
         One finite value per fixed index.
     """
@@ -584,7 +605,7 @@ class FixedVariableMapping:
 
     @property
     def free_indices(self) -> IntArray:
-        """Return the sorted, zero-based indices of the free design variables.
+        """Return the sorted indices starting at zero of the free design variables.
 
         Returns
         -------
@@ -604,13 +625,12 @@ class FixedVariableMapping:
         )
 
     def expand(self, design_sample: FloatArray) -> FloatArray:
-        """Insert fixed values into the free-variable samples to reconstruct complete
-        designs.
+        """Insert fixed values into the free-variable samples to reconstruct complete designs.
 
         Parameters
         ----------
         design_sample : array_like
-            Sample-major values for free variables only.
+            Free-variable matrix with one design per row.
 
         Returns
         -------
@@ -627,13 +647,12 @@ class FixedVariableMapping:
         return full
 
     def response(self, design_sample: FloatArray) -> MappingResult:
-        """Restore fixed columns, then pass the complete designs to the underlying
-        mapping.
+        """Restore fixed columns, then pass the complete designs to the underlying mapping.
 
         Parameters
         ----------
         design_sample : array_like
-            Sample-major matrix containing only the free-variable columns.
+            Matrix containing only free-variable columns, with one design per row.
 
         Returns
         -------
@@ -669,8 +688,8 @@ class FixedVariableMapping:
         is_fixed_variable: object,
         fixed_values: object,
     ) -> FixedVariableMapping:
-        """Construct a fixed-variable mapping using a Boolean mask and the corresponding
-        fixed values.
+        """Construct a fixed-variable mapping using a Boolean mask and the corresponding fixed
+        values.
 
         Parameters
         ----------
@@ -685,10 +704,10 @@ class FixedVariableMapping:
         Returns
         -------
         FixedVariableMapping
-            Mapping configured with zero-based fixed indices derived from the mask.
+            Mapping configured with fixed indices starting at zero derived from the mask.
 
-        ``True`` entries identify fixed variables and the mask length defines the full
-        design dimension.
+        ``True`` entries identify fixed variables and the mask length defines the full design
+        dimension.
         """
 
         mask = np.asarray(is_fixed_variable)
@@ -711,7 +730,7 @@ class FixedVariableMapping:
         lower_bound, upper_bound, initial_design : array_like, optional
             Full-length vectors to reduce. ``None`` or an empty value remains absent.
         component_indices : sequence of array_like, optional
-            Groups of zero-based full-design indices.
+            Groups of full-design indices starting at zero for the first variable.
 
         Returns
         -------
@@ -720,14 +739,13 @@ class FixedVariableMapping:
         """
 
         def reduced(value: object | None, name: str) -> FloatArray | None:
-            """If a full-design vector is supplied, retain only its free-variable
-            entries.
+            """If a full-design vector is supplied, retain only its free-variable entries.
 
             Parameters
             ----------
             value : array_like or None
-                Full-design vector to subset. ``None`` and empty arrays denote
-                unavailable data and remain absent.
+                Full-design vector to subset. ``None`` and empty arrays denote unavailable
+                data and remain absent.
             name : str
                 Field name used in validation errors.
 
@@ -758,9 +776,7 @@ class FixedVariableMapping:
 
 
 def _index_vector(value: object, name: str) -> IntArray:
-    """Validate zero-based integer indices before conversion can truncate fractional
-    values.
-    """
+    """Validate integer indices starting at zero before conversion discards fractional parts."""
 
     array = as_integer_array(value, name=name, minimum=0)
     if array.ndim > 1:
@@ -770,19 +786,21 @@ def _index_vector(value: object, name: str) -> IntArray:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ContinuousMappingSetup(ImmutableArrayRecord):
-    """Store a functional-variable mapping and design data expanded over its free
-    interpolation nodes.
+    """Store a functional-variable mapping and design data expanded over its free interpolation
+    nodes.
 
     Parameters
     ----------
     mapping : ContinuousVariableMapping
-        Constructed mapping from discrete values to callable functions.
+        Constructed mapping from discrete values to functions that evaluate each design
+        curve.
     functional_bounds : numpy.ndarray
         Expanded lower/upper value bounds with shape ``(2, mapping.n_discrete_values)``.
     initial_design : numpy.ndarray
         Initial functional values repeated at the free interpolation nodes.
     component_indices : tuple of numpy.ndarray
-        Component groups expanded into zero-based nodal-value indices.
+        Component groups expanded into node-value indices starting at zero for the first
+        value.
     """
 
     mapping: ContinuousVariableMapping = field(metadata={"immutable": "opaque"})
@@ -792,50 +810,53 @@ class ContinuousMappingSetup(ImmutableArrayRecord):
 
 
 class FunctionalDesignMapping(Protocol):
-    """Define the response method for designs represented by tuples of interpolation
-    functions.
+    """Define the response method for designs represented by tuples of interpolation functions.
+
+    A tuple is an ordered collection whose entries cannot be reassigned. This protocol requires
+    one result row per tuple of functions, without a shared base class.
     """
 
     def response(self, design_sample: FunctionalDesignBatch, /) -> MappingResult:
-        """Evaluate functional designs, each represented by a tuple of interpolation
-        functions.
+        """Evaluate functional designs, each represented by a tuple of interpolation functions.
 
         Parameters
         ----------
         design_sample : sequence of tuples of callables
-            Positional-only batch. Each tuple contains one real-valued interpolation
-            function per functional variable.
+            Batch passed by position, rather than by keyword name. Each tuple contains one
+            real-valued interpolation function per functional variable.
 
         Returns
         -------
         MappingResult
-            One measure row per functional design in each supplied channel.
+            One measure row per functional design in each supplied output group.
         """
 
 
 @dataclass(slots=True)
 class ContinuousVariableMapping:
-    """Convert nodal design values into interpolation functions, then evaluate the
-    system mapping.
+    """Convert nodal design values into interpolation functions, then evaluate the system mapping.
 
-    Fixed support points and free values define each curve. Coincident fixed points
-    replace free nodes instead of adding duplicate degrees of freedom.
+    Nodes are the locations where design values define an interpolation curve. Fixed support
+    points and free values define each curve. Coincident fixed points replace free nodes,
+    avoiding duplicate independently adjustable values.
 
     Parameters
     ----------
     system_function : FunctionalDesignMapping or callable
-        Consumer of a sequence containing one tuple of interpolation functions per
-        design sample.
+        Function or object with ``response`` that accepts one tuple of interpolation
+        functions per design sample.
     parameter_points : tuple of array_like
-        Strictly increasing free interpolation locations for each functional variable.
-        Fixed constraints replace coincident free locations.
+        Strictly increasing free interpolation locations for each functional variable. Fixed
+        constraints replace coincident free locations.
     fixed_points : tuple of ``(locations, values)``, optional
         Fixed interpolation constraints for each functional variable.
     interpolator_factory : callable, optional
-        Factory called as ``factory(x, y, **interpolation_options)``.
+        Function that constructs an interpolator as ``factory(x, y,
+        **interpolation_options)``.
     interpolation_options : mapping, optional
-        Keyword options for the factory. Piecewise cubic Hermite interpolating
-        polynomial (PCHIP) extrapolation is enabled by default.
+        Dictionary-like keyword/value options for the function that constructs each
+        interpolator. Piecewise cubic Hermite interpolating polynomial (PCHIP) extrapolation
+        is enabled by default.
     """
 
     system_function: FunctionalDesignMapping | Callable[[FunctionalDesignBatch], object]
@@ -847,9 +868,7 @@ class ContinuousVariableMapping:
     )
 
     def __post_init__(self) -> None:
-        """Validate interpolation grids, fixed support points, and interpolation
-        options.
-        """
+        """Validate interpolation grids, fixed support points, and interpolation options."""
         points = tuple(as_vector(value, name="parameter_points") for value in self.parameter_points)
         if not points or any(np.any(np.diff(value) <= 0.0) for value in points):
             raise ValueError("each continuous variable needs increasing parameter points")
@@ -893,14 +912,14 @@ class ContinuousVariableMapping:
         return sum(points.size for points in self.parameter_points)
 
     def response(self, design_sample: FloatArray) -> MappingResult:
-        """Build one interpolation function per variable, then evaluate the functional
-        system mapping.
+        """Build one interpolation function per variable, then evaluate the functional system
+        mapping.
 
         Parameters
         ----------
         design_sample : array_like
-            Finite matrix with one row per functional design and
-            :attr:`n_discrete_values` columns.
+            Finite matrix with one row per functional design and :attr:`n_discrete_values`
+            columns.
 
         Returns
         -------
@@ -908,8 +927,9 @@ class ContinuousVariableMapping:
             System measures for the generated tuple of interpolation functions, with one
             output row per input design.
 
-        Each input row is partitioned according to ``parameter_points``. Fixed and free
-        points are stably sorted before the interpolator is built.
+        Each input row is partitioned according to ``parameter_points``. Fixed and free points
+        are sorted by location before the interpolator is built. Stable sorting keeps input
+        order for equal sorting values.
 
         Raises
         ------
@@ -974,35 +994,37 @@ class ContinuousVariableMapping:
         interpolation_options: Mapping[str, object] | None = None,
         resource_policy: ResourceBudgetPolicy | None = None,
     ) -> ContinuousMappingSetup:
-        """Construct a functional-variable mapping and expand design data over its
-        interpolation nodes.
+        """Construct a functional-variable mapping and expand design data over its interpolation
+        nodes.
 
         Parameters
         ----------
         system_function : BottomUpMapping or callable
-            Consumer of the generated interpolation functions.
+            Function or response object that evaluates the generated interpolation
+            functions.
         base_variable_bounds : array_like
-            Finite, strictly ordered location bounds of shape
-            ``(2, n_functional_variables)``.
+            Finite, strictly ordered location bounds of shape ``(2,
+            n_functional_variables)``.
         functional_bounds : array_like
             Lower/upper value bounds with the same shape.
         initial_design : array_like
             One initial value per functional variable.
         component_indices : sequence of array_like, optional
-            Zero-based functional-variable groups to expand over interpolation nodes.
+            Functional-variable groups with indices starting at zero to expand over
+            interpolation nodes.
         number_of_free_interpolation_nodes : int or sequence of int, default=1
-            Positive grid-node count per functional variable before fixed-node
-            replacement. A count of one places the sole node at the midpoint.
+            Positive grid-node count per functional variable before fixed-node replacement.
+            A count of one places the sole node at the midpoint.
         number_of_stencils : int or sequence of int, optional
             Compatibility alias for ``number_of_free_interpolation_nodes``.
         fixed_point_locations, fixed_point_values : array_like, optional
-            Equal row-by-variable matrices. NaN locations mark absent fixed points;
-            values at present locations must be finite.
+            Equal row-by-variable matrices. NaN locations mark absent fixed points; values
+            at present locations must be finite.
         interpolator_factory, interpolation_options : optional
-            Factory and keyword arguments used by the resulting mapping.
+            Interpolator construction function and its keyword/value arguments.
         resource_policy : ResourceBudgetPolicy, optional
-            Bounds interpolation nodes and transformed design arrays before constructing
-            any grid. The estimate excludes hidden interpolation workspace.
+            Bounds interpolation nodes and transformed design arrays before constructing any
+            grid. The estimate excludes hidden interpolation workspace.
 
         Returns
         -------
@@ -1097,8 +1119,7 @@ def _wrap_interpolator(
     """Wrap an interpolator and convert each query result to a floating-point array."""
 
     def evaluate(query: object) -> FloatArray:
-        """Evaluate one interpolation query and convert its result to a floating-point
-        array.
+        """Evaluate one interpolation query and convert its result to a floating-point array.
 
         Parameters
         ----------
@@ -1127,9 +1148,7 @@ def _coerce_free_interpolation_node_count(
     value: int | Sequence[int],
     n_dimension: int,
 ) -> IntArray:
-    """Validate positive node counts and expand a scalar count to every functional
-    variable.
-    """
+    """Validate positive node counts and expand a scalar count to every functional variable."""
     raw = as_integer_array(value, name="number_of_free_interpolation_nodes", minimum=1)
     result = np.full(n_dimension, int(raw), dtype=np.int64) if raw.ndim == 0 else raw
     if result.ndim != 1 or result.size != n_dimension:
@@ -1144,9 +1163,7 @@ def _coerce_fixed_point_matrices(
     values: object | None,
     n_dimension: int,
 ) -> tuple[tuple[FloatArray, FloatArray], ...]:
-    """Convert fixed-point matrices into location and value arrays for each functional
-    variable.
-    """
+    """Convert fixed-point matrices into location and value arrays for each functional variable."""
     if locations is None or np.asarray(locations).size == 0:
         if values is not None and np.asarray(values).size:
             raise ValueError("fixed_point_values require fixed_point_locations")

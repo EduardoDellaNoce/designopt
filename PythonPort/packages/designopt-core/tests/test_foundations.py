@@ -1,7 +1,7 @@
 """Check requirement evaluation, mapping composition, geometry, and sampling.
 
-Small fixtures and mathematical invariants verify output values, labels, and distance
-selection.
+Small controlled test data and mathematical invariants verify output values, labels, and
+distance selection.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -158,7 +158,7 @@ class GeometryTests(unittest.TestCase):
         self.assertGreater(score[1], 0.0)
 
     def test_convex_hull_classification_is_translation_scale_and_rotation_invariant(self) -> None:
-        """Local facet projections preserve labels under affine representations."""
+        """Local facet projections preserve labels under translation, scaling, and rotation."""
 
         vertices = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
         queries = np.array([[0.5, 0.5], [1.5, 0.5], [1.0, 1.0], [-0.25, 0.5]])
@@ -227,7 +227,9 @@ class GeometryTests(unittest.TestCase):
         assert_array_equal(labels, [True, False, False, False])
 
     def test_boundary_discovery_chunking_is_exact_for_every_default_metric(self) -> None:
-        """Chunked running minima reproduce dense opposite-class nearest neighbors."""
+        """Minimum distances updated block by block select the same opposite-class neighbors as a
+        complete distance matrix.
+        """
 
         samples = np.random.default_rng(20260823).normal(size=(23, 4))
         labels = np.array([False, True] * 11 + [False])
@@ -375,7 +377,9 @@ class SamplingTests(unittest.TestCase):
         )
 
     def test_max_distance_handles_singular_fixed_covariance(self) -> None:
-        """A singular pooled covariance has a deterministic pseudoinverse path."""
+        """A singular pooled covariance has a repeatable result using the pseudoinverse, which
+        inverts only nonzero covariance directions.
+        """
 
         selection = select_max_distance(
             [[0.0, 0.0]],
@@ -421,7 +425,7 @@ if __name__ == "__main__":
 
 
 def test_sample_evaluation_normalizes_vectorized_and_scalar_callables() -> None:
-    """The shared callable dispatcher preserves sample-major output shape."""
+    """The shared function evaluator preserves one output row per sample."""
 
     samples = np.array([[1.0, 2.0], [3.0, 4.0]])
     vectorized = evaluate_samples(lambda value: np.sum(value, axis=1), samples)

@@ -1,7 +1,7 @@
 """Check plotting and palette resource limits before allocation or capture.
 
-Small explicit budgets reject known excessive work. Larger explicit budgets permit the
-same valid requests.
+Small explicit budgets reject known excessive work. Larger explicit budgets permit the same
+valid requests.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,7 +51,7 @@ def test_vertex_limit_rejects_before_adding_artist(plotter: Callable[..., object
 
 @pytest.mark.parametrize("plotter", [plot_sphere_3d, plot_ellipsoid_3d])
 def test_surface_limit_rejects_before_adding_artist(plotter: Callable[..., object]) -> None:
-    """The sphere wrapper applies the same preflight as the ellipsoid."""
+    """The sphere wrapper applies the same initial resource checks as the ellipsoid."""
     figure = plt.figure()
     axes = figure.add_subplot(projection="3d")
     try:
@@ -95,8 +95,8 @@ def test_plot_memory_limit_and_explicit_override() -> None:
 
 @pytest.mark.parametrize("palette", [colormap_viridis, colormap_cmocean])
 def test_palette_resolution_is_budgeted(palette: Callable[..., NDArray[np.float64]]) -> None:
-    """Enforce color-sample limits and known byte-allocation limits during red, green,
-    and blue (RGB) resampling.
+    """Enforce color-sample limits and known byte-allocation limits during red, green, and blue
+    (RGB) resampling.
     """
     with pytest.raises(OverflowError, match="maximum_samples"):
         palette(number_levels=10, resource_policy=ResourceBudgetPolicy(maximum_samples=9))
@@ -114,7 +114,7 @@ def test_palette_resolution_is_budgeted(palette: Callable[..., NDArray[np.float6
 
 
 class CaptureForbidden(Artist):
-    """Raise if frame capture occurs after a resource-budget rejection."""
+    """Raise if frame capture occurs after a rejection caused by resource limits."""
 
     def draw(self, renderer: object) -> None:
         """Raise if frame capture occurs despite rejected storage requirements."""
@@ -122,7 +122,7 @@ class CaptureForbidden(Artist):
 
 
 def test_gif_storage_limit_rejects_before_capture(tmp_path: Path) -> None:
-    """Existing frame-storage preflight rejects without changing a borrowed view."""
+    """Initial frame-storage checks reject oversized requests without changing the caller's view."""
     figure = plt.figure(figsize=(1.0, 1.0), dpi=20)
     axes = figure.add_subplot(projection="3d")
     axes.view_init(elev=15.0, azim=25.0)

@@ -1,6 +1,6 @@
 """Check numeric, mapping, sampling, and geometry boundary behavior.
 
-Analytic solutions, explicit limits, and controlled callbacks verify validation before
+Analytic solutions, explicit limits, and controlled supplied functions verify validation before
 work and preservation of meaningful empty outputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -56,9 +56,7 @@ from designopt.core.validation import is_valid_component_index
 
 @pytest.mark.parametrize("value", [1 + 2j, 1 + 0j, np.complex128(1 + 2j), np.complex128(1)])
 def test_real_array_validator_rejects_complex_object_entries(value: object) -> None:
-    """Reject complex entries in an object array with a diagnostic for the supplied
-    parameter name.
-    """
+    """Reject complex object-array entries and report the supplied parameter name."""
 
     samples = np.array([[2, value]], dtype=object)
     with pytest.raises(ValueError, match="response"):
@@ -79,7 +77,7 @@ def test_real_object_array_conversion_preserves_values_and_rank() -> None:
 
 
 def test_real_object_array_sentinels_remain_caller_owned() -> None:
-    """NaN and infinite sentinel acceptance remains controlled by finite callers."""
+    """Each caller decides whether NaN and infinity are valid unavailable-value markers."""
 
     samples = np.array([[np.nan, np.inf, -np.inf]], dtype=object)
     result = as_samples(samples, name="limits", finite=False)
@@ -200,7 +198,7 @@ def test_facet_membership_is_translation_invariant_in_local_units() -> None:
 
 @pytest.mark.parametrize("counts", [[1.5, 2], [True, False], [1 + 0j, 2 + 0j], [1, np.inf]])
 def test_grid_counts_reject_raw_invalid_values(counts: object) -> None:
-    """Count validation precedes integer conversion or callback evaluation."""
+    """Count validation precedes integer conversion or supplied function evaluation."""
 
     with pytest.raises(ValueError, match="number_points"):
         compute_design_space_grid_value(
@@ -227,9 +225,7 @@ def test_one_point_grid_uses_midpoint_and_preserves_fixed_coordinates() -> None:
 
 @pytest.mark.parametrize("vectorized", [True, False])
 def test_sample_callbacks_reject_complex_values_before_cast(vectorized: bool) -> None:
-    """Reject imaginary callback data before conversion can discard imaginary
-    components.
-    """
+    """Reject complex function outputs before conversion can discard their imaginary parts."""
 
     with pytest.raises(ValueError, match="function output"):
         evaluate_samples(lambda _: np.array([[1 + 2j]]), [[0]], vectorized=vectorized)
@@ -237,7 +233,7 @@ def test_sample_callbacks_reject_complex_values_before_cast(vectorized: bool) ->
 
 @pytest.mark.parametrize("differentiator", [gradient, hessian])
 def test_derivative_adapters_reject_complex_callback_outputs(differentiator: object) -> None:
-    """Direct and adapter-mediated numerical callbacks preserve the real boundary."""
+    """Direct calls and supplied wrapper functions both reject complex response values."""
 
     with pytest.raises(ValueError, match="function output"):
         differentiator(
@@ -295,7 +291,7 @@ def test_ode_auxiliary_presence_is_consistent_after_absent_initial_output() -> N
     """An output appearing later produces a diagnostic rather than disappearing."""
 
     def inconsistent(_: np.ndarray, time: float) -> object:
-        """Return an auxiliary channel after initially returning no channel."""
+        """Return an auxiliary output group after initially returning no output group."""
         return [1] if time == 0 else ([1], [time])
 
     with pytest.raises(ValueError, match="auxiliary"):
@@ -304,8 +300,8 @@ def test_ode_auxiliary_presence_is_consistent_after_absent_initial_output() -> N
 
 @pytest.mark.parametrize("boundary", ["derivative", "input"])
 def test_ode_rejects_complex_numeric_boundaries(boundary: str) -> None:
-    """ordinary differential equation (ODE) stage values and held inputs cannot lose
-    imaginary components.
+    """ordinary differential equation (ODE) stage values and held inputs cannot lose imaginary
+    components.
     """
 
     with pytest.raises(ValueError, match=r"derivative|external_input"):
@@ -325,7 +321,7 @@ def test_vector_rk4_matches_analytic_oscillator() -> None:
 
 
 def test_spencer_short_signal_preserves_protected_endpoints() -> None:
-    """All six protected endpoint samples survive the minimum length fixture."""
+    """All six protected endpoint samples survive the minimum length controlled test data."""
 
     result = spencer_smoothing([0, 0, 1, 0, 0, 0, 2, 0, 0])
     assert_array_equal(result[:3], [0, 0, 1])
@@ -426,9 +422,7 @@ def test_public_metric_preparation_has_analytic_pooled_scale_and_covariance() ->
 def test_distance_preparation_does_not_repair_invalid_supplied_parameters(
     metric: str, options: dict[str, object], token: str
 ) -> None:
-    """Require valid real scales and inverse covariance without repairing invalid
-    supplied values.
-    """
+    """Require valid real scales and inverse covariance; do not repair invalid values."""
 
     with pytest.raises(ValueError, match=token):
         prepare_distance_metric(
@@ -495,7 +489,7 @@ def test_samplers_contain_opposite_sign_extreme_bounds(sampler: object) -> None:
     [random_sample, latin_hypercube_sample, full_factorial_sample, point_hit_and_run_sample],
 )
 def test_samplers_reject_tiny_known_array_budget(sampler: object) -> None:
-    """All sampler families enforce a caller's deterministic allocation cap."""
+    """All sampler families enforce a caller's limit for known array-allocation estimates."""
 
     kwargs = {} if sampler is full_factorial_sample else {"rng": np.random.default_rng(5)}
     with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
@@ -522,7 +516,7 @@ def test_rejection_sampling_enforces_total_candidate_budget() -> None:
 
 
 def test_native_random_cd_latin_backend_preserves_strata() -> None:
-    """Native criterion substitution retains the documented Latin invariant."""
+    """SciPy randomized coordinate descent preserves one point in each equal coordinate interval."""
 
     samples = latin_hypercube_sample(
         Box([0, 0], [1, 1]),
@@ -536,8 +530,8 @@ def test_native_random_cd_latin_backend_preserves_strata() -> None:
 
 @pytest.mark.parametrize("scalar", [3.0, np.float64(3.0), np.array(3.0)])
 def test_surrogate_mapping_accepts_equivalent_numeric_scalars(scalar: object) -> None:
-    """Keep numeric results as values instead of treating their ``mean`` methods as
-    prediction data.
+    """Keep numeric results as values instead of treating their ``mean`` methods as prediction
+    data.
     """
 
     result = SurrogateMapping(performance_model=lambda _: scalar).response(np.array([[0]]))
@@ -549,7 +543,7 @@ def test_surrogate_mapping_unwraps_prediction_data_field() -> None:
 
     @dataclass
     class Prediction:
-        """Store a prediction fixture with a ``mean`` data field."""
+        """Store a prediction controlled test data with a ``mean`` data field."""
 
         mean: np.ndarray
 
@@ -607,10 +601,10 @@ def test_callback_inner_errors_propagate_through_native_output_adapter() -> None
     """Arbitrary user errors survive array/tuple output inspection unchanged."""
 
     class CallbackError(RuntimeError):
-        """Identify the controlled exception raised inside the callback."""
+        """Identify the controlled exception raised inside the supplied function."""
 
     def failed(_: np.ndarray) -> object:
-        """Raise the controlled exception inside the callback."""
+        """Raise the controlled exception inside the supplied function."""
         raise CallbackError("owned failure")
 
     with pytest.raises(CallbackError):
@@ -638,7 +632,7 @@ def test_gradient_preflights_stencil_work_and_memory() -> None:
     """Differentiation enforces explicit known-work caps before user evaluation."""
 
     def unavailable(_: np.ndarray) -> object:
-        """Raise if a request rejected by resource limits still evaluates the callback."""
+        """Raise if a request rejected by resource limits still evaluates the supplied function."""
         raise RuntimeError("callback unavailable")
 
     for policy, token in (

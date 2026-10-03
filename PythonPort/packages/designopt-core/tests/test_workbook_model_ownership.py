@@ -1,6 +1,6 @@
 """Check workbook column selection, numeric conversion, and resource cleanup.
 
-Small one- and two-sheet fixtures verify paired data and validation before workbook
+Small one- and two-sheet controlled test data verify paired data and validation before workbook
 access.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -113,9 +113,7 @@ class WorkbookDataTests(unittest.TestCase):
         module = ModuleType("openpyxl")
 
         def forbidden_workbook(**options: object) -> object:
-            """Raise if invalid measure-column selection still reaches the workbook
-            reader.
-            """
+            """Raise if invalid measure-column selection still reaches the workbook reader."""
             raise AssertionError("invalid quantity selector reached workbook access")
 
         module.__dict__["load_workbook"] = forbidden_workbook

@@ -1,8 +1,9 @@
 """Calculate binary classification diagnostics without a machine-learning dependency.
 
-Compare expected and predicted labels to form four confusion-matrix categories. Metrics
-combine their counts into ratios. Scaling the participating counts avoids intermediate
-overflow.
+Compare expected and predicted labels to form four confusion-matrix categories: true/false
+positive and true/false negative. True means the prediction matches the expected class. Positive
+is the class labeled one or true. Metrics combine their counts into ratios. Scaling the
+participating counts avoids intermediate overflow.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,7 +34,7 @@ class ConfusionMatrix(ImmutableArrayRecord):
     The masks are mutually exclusive and together cover every label entry.
 
     Each field is a Boolean array with the original label shape. The masks are mutually
-    exclusive and collectively exhaustive.
+    exclusive and together cover all label entries.
     """
 
     true_positive: BoolArray
@@ -101,11 +102,16 @@ class ConfusionMatrix(ImmutableArrayRecord):
 class ClassificationMetrics:
     """Store binary classification ratios and correlation measures.
 
+    Precision is the fraction of predicted positives that are correct. Recall is the fraction of
+    expected positives detected; specificity is the fraction of expected negatives rejected. F1
+    is the harmonic mean of precision and recall. Balanced accuracy averages recall and
+    specificity. Matthews correlation compares both binary label vectors.
+
     An undefined zero denominator produces NaN instead of a numeric score.
 
-    Attributes are accuracy, positive precision, recall/sensitivity, specificity, F1
-    score, balanced accuracy, false-positive rate, false-negative rate, and Matthews
-    correlation coefficient. Any ratio with a zero denominator is represented by NaN.
+    Attributes are accuracy, positive precision, recall/sensitivity, specificity, F1 score,
+    balanced accuracy, false-positive rate, false-negative rate, and Matthews correlation
+    coefficient. Any ratio with a zero denominator is represented by NaN.
     """
 
     accuracy: float
@@ -120,8 +126,7 @@ class ClassificationMetrics:
 
 
 def confusion_matrix(expected: object, predicted: object) -> ConfusionMatrix:
-    """Compare expected and predicted binary labels and return the four classification
-    masks.
+    """Compare expected and predicted binary labels and return the four classification masks.
 
     Parameters
     ----------
@@ -159,8 +164,7 @@ def _count_ratio(
 ) -> FloatArray:
     """Scale participating counts before calculating their ratio.
 
-    A common scale preserves the ratio and prevents intermediate count sums from
-    overflowing.
+    A common scale preserves the ratio and prevents intermediate count sums from overflowing.
     """
     values = np.stack(counts)
     scale = np.max(values, axis=0)
@@ -175,8 +179,8 @@ def _count_ratio(
 
 
 def classification_metrics(expected: object, predicted: object) -> ClassificationMetrics:
-    """Calculate binary classification metrics from equally shaped expected and
-    predicted label arrays.
+    """Calculate binary classification metrics from equally shaped expected and predicted label
+    arrays.
 
     Parameters
     ----------
@@ -186,10 +190,10 @@ def classification_metrics(expected: object, predicted: object) -> Classificatio
     Returns
     -------
     ClassificationMetrics
-        Aggregate metrics across every element.
+        Metrics calculated from all array entries together.
 
-    Returns a :class:`ClassificationMetrics` record. Counts are aggregated over every
-    array element, and undefined metrics are NaN.
+    Returns a :class:`ClassificationMetrics` record. Counts are aggregated over every array
+    element, and undefined metrics are NaN.
     """
     matrix = confusion_matrix(expected, predicted)
     tp = float(matrix.true_positive_count)
@@ -232,11 +236,10 @@ def classification_evaluation_metrics(
     FloatArray | float,
     FloatArray | float,
 ]:
-    """Calculate nine metrics from four counts or four classification membership
-    arrays.
+    """Calculate nine metrics from four counts or four classification membership arrays.
 
-    Membership arrays reduce along the sample axis. Scale participating counts to
-    preserve representable ratios without intermediate overflow.
+    Membership arrays reduce along the sample axis. Scale participating counts to preserve
+    representable ratios without intermediate overflow.
 
     Parameters
     ----------
@@ -247,16 +250,15 @@ def classification_evaluation_metrics(
     Returns
     -------
     accuracy, precision, recall, specificity, f1_score : float or numpy.ndarray
-        Scalars for scalar-count input. Array inputs are summed over axis zero,
-        preserving their remaining test dimensions.
+        Scalars for scalar-count input. Array inputs are summed over axis zero, preserving
+        their remaining test dimensions.
 
     Notes
     -----
-    Four scalar nonnegative counts produce scalar metrics. Four identically shaped
-    binary arrays are reduced along their first axis, preserving one metric value per
-    remaining test column. Scaling all counts by the same positive factor leaves these
-    ratios unchanged. Zero denominators return NaN. Scaled sums avoid intermediate
-    overflow for finite large counts.
+    Four scalar nonnegative counts produce scalar metrics. Four identically shaped binary arrays
+    are reduced along their first axis, preserving one metric value per remaining test column.
+    Scaling all counts by the same positive factor leaves these ratios unchanged. Zero
+    denominators return NaN. Scaled sums avoid intermediate overflow for finite large counts.
     """
 
     raw = tuple(

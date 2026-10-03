@@ -1,7 +1,7 @@
 """Check public core imports in fresh Python processes.
 
-Each isolated process starts without earlier package imports, which exposes dependencies
-on import order.
+Each isolated process starts without earlier package imports, which exposes dependencies on
+import order.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -43,7 +43,7 @@ def _run_fresh(code: str) -> None:
 
 @pytest.mark.parametrize("module_name", _CORE_FACADES)
 def test_each_public_core_facade_imports_first(module_name: str) -> None:
-    """Every public core façade imports and resolves its exports in a clean process."""
+    """Every public core module imports and exposes its public names in a fresh Python process."""
 
     _run_fresh(
         "import importlib; "

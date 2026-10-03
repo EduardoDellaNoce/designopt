@@ -1,7 +1,7 @@
-"""Check the contracts of core behaviors.
+"""Check the input and result rules of core behaviors.
 
-Controlled mapping, sampling, and integration inputs verify output shapes, numeric
-domains, and callback failures.
+Controlled mapping, sampling, and integration inputs verify output shapes, numeric domains, and
+supplied function failures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,10 +32,10 @@ from designopt.core.validation import (
 
 
 class MappingBoundaryBehaviorTests(unittest.TestCase):
-    """Check mapping construction and callback output validation."""
+    """Check mapping construction and supplied function output validation."""
 
     def test_callable_configuration_fails_at_construction(self) -> None:
-        """Invalid callbacks and call modes are rejected before evaluation."""
+        """Invalid supplied functions and call modes are rejected before evaluation."""
 
         with self.assertRaisesRegex(TypeError, "system_function"):
             CallableMapping(None)  # type: ignore[arg-type]
@@ -50,8 +50,8 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
             )
 
     def test_callable_errors_are_not_retried_or_reinterpreted(self) -> None:
-        """Propagate an error raised inside the user function without retrying the
-        callback.
+        """Propagate an error raised inside the user function without retrying the supplied
+        function.
         """
 
         calls = 0
@@ -67,8 +67,8 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
         self.assertEqual(calls, 1)
 
     def test_callable_rejects_complex_and_nonfinite_boundaries(self) -> None:
-        """Reject complex values before conversion and reject non-finite callback
-        values.
+        """Reject complex values before conversion and reject nonfinite (NaN or infinite) supplied
+        function values.
         """
 
         with self.assertRaisesRegex(ValueError, "real values"):
@@ -82,9 +82,7 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
             ).response(np.array([[1.0]]))
 
     def test_fixed_mapping_rejects_lossy_integer_coercions(self) -> None:
-        """Reject fractional and Boolean values before they can become dimension
-        indices.
-        """
+        """Reject fractional and Boolean values before they can become dimension indices."""
 
         base = CallableMapping(lambda sample: sample)
         for invalid_indices in ([0.5], [True], [np.inf], [1.0 + 1.0j]):
@@ -102,13 +100,13 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
 
 
 class CompatibilityPredicateBehaviorTests(unittest.TestCase):
-    """Check that validation predicates return a result for malformed inputs without
-    raising conversion errors.
+    """Check that validation predicates return a result for malformed inputs without raising
+    conversion errors.
     """
 
     def test_ragged_and_wrong_type_inputs_return_false(self) -> None:
-        """Return validation failure for malformed containers without propagating NumPy
-        conversion errors.
+        """Return validation failure for malformed containers without propagating NumPy conversion
+        errors.
         """
 
         self.assertFalse(is_binary_label_array([[0], [0, 1]]))
@@ -124,9 +122,7 @@ class SamplingBehaviorTests(unittest.TestCase):
     """Check sampler validation, empty output shapes, and option-domain relationships."""
 
     def test_empty_sampling_is_defined_and_does_not_advance_rng(self) -> None:
-        """Return the declared empty sample shape without advancing the random
-        generator.
-        """
+        """Return the declared empty sample shape without advancing the random generator."""
 
         box = Box(np.zeros(2), np.ones(2))
         for sampler in (random_sample, latin_hypercube_sample, point_hit_and_run_sample):
@@ -138,8 +134,8 @@ class SamplingBehaviorTests(unittest.TestCase):
                 assert_allclose(actual_rng.random(5), expected_rng.random(5))
 
     def test_all_samplers_reject_dimensionless_boxes_and_boolean_counts(self) -> None:
-        """Reject a zero-dimensional box as a sampling domain, although generic box
-        construction permits it.
+        """Reject a zero-dimensional box as a sampling domain, although generic box construction
+        permits it.
         """
 
         empty_box = Box(np.empty(0), np.empty(0))
@@ -226,8 +222,8 @@ class RungeKuttaBehaviorTests(unittest.TestCase):
     """Check the Runge--Kutta coefficients and output behavior."""
 
     def test_every_documented_tableau_integrates_a_constant_derivative(self) -> None:
-        """Verify that each public integration method advances every state for a
-        constant derivative.
+        """Verify that each public integration method advances every state for a constant
+        derivative.
         """
 
         for method in RungeKuttaMethod:
@@ -245,9 +241,7 @@ class RungeKuttaBehaviorTests(unittest.TestCase):
                 )
 
     def test_derivative_and_auxiliary_outputs_are_validated_at_every_time(self) -> None:
-        """Reject wrong derivative widths and inconsistent auxiliary outputs at stored
-        times.
-        """
+        """Reject wrong derivative widths and inconsistent auxiliary outputs at stored times."""
 
         with self.assertRaisesRegex(ValueError, "derivative"):
             integrate_runge_kutta(

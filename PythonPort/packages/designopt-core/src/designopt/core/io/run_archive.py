@@ -1,9 +1,10 @@
-"""Create timestamped run directories, copy run inputs, and record scoped console
-output.
+"""Create timestamped run directories, copy run inputs, and record console output while the run
+context is active.
 
-Each run owns its directory, log handler, and optional console capture. Archive updates
-use locks and temporary trees to preserve prior files if a copy or replacement fails.
-Interrupted archive updates recover from the stored transaction trees when the next
+Each run creates its directory and a log handler, which sends logging records to its output
+file. It closes that handler and restores captured console streams when its ``with`` block ends.
+Archive updates use locks and temporary trees to preserve prior files if a copy or replacement
+fails. Interrupted archive updates recover from the stored transaction trees when the next
 update starts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -59,8 +60,8 @@ class _TeeTextIO:
         Returns
         -------
         str or None
-            Encoding reported by the original console stream, or ``None`` if the stream
-            does not specify one.
+            Encoding reported by the original console stream, or ``None`` if the stream does
+            not specify one.
         """
 
         return self._console.encoding
@@ -84,7 +85,11 @@ class _TeeTextIO:
         return console_count
 
     def flush(self) -> None:
-        """Flush the console stream and the archive stream."""
+        """Flush the console stream and archive stream.
+
+        Flushing sends buffered text to each stream's destination instead of retaining it in
+        memory.
+        """
 
         self._console.flush()
         self._archive.flush()
@@ -137,8 +142,8 @@ def get_number_digits_integer(values: object) -> np.ndarray:
     numpy.ndarray
         Integer digit counts with the input shape.
 
-    Signs are not counted. Zero, NaN, and infinity receive one digit. The integer result
-    has the same shape as ``values``.
+    Signs are not counted. Zero, NaN, and infinity receive one digit. The integer result has the
+    same shape as ``values``.
     """
 
     array = np.asarray(values)
@@ -161,9 +166,7 @@ class ConsoleLoggingError(RuntimeError):
     """
 
     def __init__(self, message: str, *, diagnostic_identifier: str | None = None) -> None:
-        """Initialize the logging exception and store its optional diagnostic
-        identifier.
-        """
+        """Initialize the logging exception and store its optional diagnostic identifier."""
         super().__init__(message)
         self.diagnostic_identifier = diagnostic_identifier
 
@@ -171,14 +174,14 @@ class ConsoleLoggingError(RuntimeError):
 class ConsoleLogging:
     """Provide severity methods through Python :mod:`logging`.
 
-    A threshold controls message emission. Error messages also raise
-    :class:`ConsoleLoggingError`.
+    A threshold selects which message severities are written. Severity expresses importance,
+    such as warning or error. Error messages also raise :class:`ConsoleLoggingError`.
 
     Parameters
     ----------
     severity_log_level : str or int, default="INFO"
-        Threshold name from ``ALL``, ``TRACE``, ``DEBUG``, ``INFO``, ``WARN``,
-        ``ERROR``, ``OFF`` or the corresponding one-based integer 1--7.
+        Threshold name from ``ALL``, ``TRACE``, ``DEBUG``, ``INFO``, ``WARN``, ``ERROR``,
+        ``OFF`` or the corresponding one-based integer 1--7.
     streams : iterable of text streams, optional
         Additional destinations receiving formatted messages without added terminators.
     logger : logging.Logger, optional
@@ -218,9 +221,7 @@ class ConsoleLogging:
         *args: object,
         diagnostic_identifier: str | None = None,
     ) -> None:
-        """If the severity is enabled, format the message and write it to the logger and
-        streams.
-        """
+        """If the severity is enabled, format the message and write it to the logger and streams."""
         if self.severity_log_level > level_index:
             return
         formatted = message % args if args else message
@@ -243,8 +244,7 @@ class ConsoleLogging:
             stream.write(formatted)
 
     def trace(self, message: str, *args: object) -> None:
-        """If trace logging is enabled, write the message with its supplied formatting
-        arguments.
+        """If trace logging is enabled, write the message with its supplied formatting arguments.
 
         Parameters
         ----------
@@ -257,8 +257,7 @@ class ConsoleLogging:
         self._emit(2, message, *args)
 
     def debug(self, message: str, *args: object) -> None:
-        """If debug logging is enabled, write the message with its supplied formatting
-        arguments.
+        """If debug logging is enabled, write the message with its supplied formatting arguments.
 
         Parameters
         ----------
@@ -271,8 +270,8 @@ class ConsoleLogging:
         self._emit(3, message, *args)
 
     def info(self, message: str, *args: object) -> None:
-        """If information logging is enabled, write the message with its supplied
-        formatting arguments.
+        """If information logging is enabled, write the message with its supplied formatting
+        arguments.
 
         Parameters
         ----------
@@ -286,24 +285,23 @@ class ConsoleLogging:
         self._emit(4, message, *args)
 
     def warn(self, message: str, *args: object) -> None:
-        """Write a warning message using the supplied formatting arguments and optional
-        diagnostic identifier.
+        """Write a warning message using the supplied formatting arguments and optional diagnostic
+        identifier.
 
         Parameters
         ----------
         message : str
-            Format string, or a colon-delimited diagnostic identifier when the
-            first item of ``args`` supplies the format string.
+            Format string, or a colon-delimited diagnostic identifier when the first
+            item of ``args`` supplies the format string.
         *args : object
             Optional format string after an identifier and values interpolated with the
             percent operator.
 
         Notes
         -----
-        Besides normal ``logging``-style ``message, *args`` calls, an initial
-        colon-delimited diagnostic identifier may precede the format string. The
-        identifier is compatibility metadata; streams receive the formatted
-        human-readable message.
+        Besides normal ``logging``-style ``message, *args`` calls, an initial colon-delimited
+        diagnostic identifier may precede the format string. The identifier is
+        metadata only; streams receive the formatted human-readable message.
         """
 
         formatted_message, formatted_args, identifier = _split_diagnostic_identifier(message, args)
@@ -320,16 +318,16 @@ class ConsoleLogging:
         Parameters
         ----------
         message : str
-            Format string, or a colon-delimited diagnostic identifier when the
-            first item of ``args`` supplies the format string.
+            Format string, or a colon-delimited diagnostic identifier when the first
+            item of ``args`` supplies the format string.
         *args : object
             Optional format string after an identifier and values interpolated with the
             percent operator.
 
         Notes
         -----
-        An initial colon-delimited diagnostic identifier is accepted before the actual
-        message, using the same convention as :meth:`warn`.
+        An initial colon-delimited identifier is accepted before the actual message,
+        using the same convention as :meth:`warn`.
         """
 
         formatted_message, formatted_args, identifier = _split_diagnostic_identifier(message, args)
@@ -349,9 +347,7 @@ def _split_diagnostic_identifier(
     message: str,
     args: tuple[object, ...],
 ) -> tuple[str, tuple[object, ...], str | None]:
-    """Separate an optional diagnostic identifier from the message and formatting
-    arguments.
-    """
+    """Separate the optional diagnostic identifier, message, and formatting arguments."""
 
     if _DIAGNOSTIC_IDENTIFIER_PATTERN.fullmatch(message) and args and isinstance(args[0], str):
         return args[0], args[1:], message
@@ -362,8 +358,10 @@ def _split_diagnostic_identifier(
 class RunArchive:
     """Manage a unique results folder, archived inputs, and optional console capture.
 
-    The context owns its logging resources. Console capture changes process-wide streams
-    and therefore requires serialized ownership.
+    Use this context manager in a ``with`` block to create and close its logging resources.
+    Console capture temporarily replaces standard output and standard error for the whole
+    process. Such captures must run one at a time because other threads share those output
+    streams.
 
     Parameters
     ----------
@@ -378,11 +376,12 @@ class RunArchive:
     logger : logging.Logger, optional
         Logger whose records are written to ``Console Output.txt``.
     start_logging : bool, default=True
-        Tee standard output/error and attach the file handler while active.
+        Copy standard output/error to both console and log file, and attach the log handler
+        while active.
     capture_console : bool, default=True
         Capture process-wide stdout/stderr as well as the selected logger. Such contexts
-        serialize and also capture unrelated threads' printing. Set false for
-        logger-only capture with a task-specific logger when running concurrent work.
+        serialize and also capture unrelated threads' printing. Set false for logger-only
+        capture with a task-specific logger when running concurrent work.
     resource_policy : ResourceBudgetPolicy | None, optional
         Effective resource policy recorded as run evidence on entry.
     work_estimates : mapping of str to number, optional
@@ -395,10 +394,10 @@ class RunArchive:
 
     Notes
     -----
-    File additions transactionally copy the prior archive for recovery. Batch related
-    additions in one call to avoid quadratic cumulative copying. An instance may be
-    reused after exit, but entry while it is active raises RuntimeError before creating
-    a second directory or attaching resources.
+    Each file addition first copies the prior archive so a handled failure can restore it. Batch
+    related additions in one call to avoid quadratic cumulative copying. An instance may be
+    reused after exit, but entry while it is active raises RuntimeError before creating a second
+    directory or attaching resources.
     """
 
     folder_name: str
@@ -419,8 +418,8 @@ class RunArchive:
     _active: bool = field(init=False, default=False, repr=False)
 
     def __enter__(self) -> RunArchive:
-        """Create the run folder, copy requested inputs, and attach this context's
-        logging resources.
+        """Create the run folder, copy requested inputs, and attach this context's logging
+        resources.
         """
         if self._active:
             raise RuntimeError("RunArchive instance is already active")
@@ -464,8 +463,8 @@ class RunArchive:
         return self
 
     def __exit__(self, exc_type: object, exc_value: object, traceback: object) -> None:
-        """Restore console streams and close this context's logging resources. Propagate
-        any context error.
+        """Restore console streams and close this context's logging resources. Propagate any
+        context error.
         """
         if self._owns_stream_lock and (
             not _STREAM_ARCHIVE_STACK or _STREAM_ARCHIVE_STACK[-1] != id(self)
@@ -480,9 +479,7 @@ class RunArchive:
             self._active = False
 
     def _close_logging_resources(self) -> None:
-        """Restore console streams and close the logging resources created by this
-        archive.
-        """
+        """Restore console streams and close the logging resources created by this archive."""
         if self._stdout_previous is not None:
             sys.stdout = self._stdout_previous
             self._stdout_previous = None
@@ -543,14 +540,15 @@ def save_diary_files(
     Returns
     -------
     RunArchive
-        Unentered context manager. Its ``path`` is populated by ``with``.
+        Context manager ready for a ``with`` block. Entering that block creates its
+        ``path``.
 
     Notes
     -----
     Use the returned object as a context manager. This gives Python callers the same
     result-folder and console-diary lifetime as the ``with`` block, while keeping
-    stream and handler ownership explicit. Standard output, standard error, and records
-    sent to the configured logger are retained until the context exits.
+    responsibility for closing streams and handlers explicit. Standard output, standard error,
+    and records sent to the configured logger are retained until the context exits.
     """
 
     return RunArchive(
@@ -569,9 +567,7 @@ def _resource_evidence_text(
     policy: ResourceBudgetPolicy | None,
     estimates: Mapping[str, int | float],
 ) -> str | None:
-    """Validate a resource policy and work estimates, then format them for the run
-    record.
-    """
+    """Validate a resource policy and work estimates, then format them for the run record."""
 
     if policy is not None and not isinstance(policy, ResourceBudgetPolicy):
         raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
@@ -607,8 +603,8 @@ def _remove_failed_run_directory(path: Path) -> None:
 def create_run_directory(root: Path | str, folder_name: str) -> Path:
     """Create a unique timestamped result directory under the supplied root.
 
-    Atomic directory creation and numbered suffixes prevent concurrent callers from
-    selecting the same path.
+    A single operating-system directory-creation operation and numbered suffixes prevent
+    concurrent callers from selecting the same path.
 
     Parameters
     ----------
@@ -622,8 +618,8 @@ def create_run_directory(root: Path | str, folder_name: str) -> Path:
     pathlib.Path
         Newly created unique directory.
 
-    Returns ``root/RESULTS/folder_name/timestamp``. Existing timestamps receive
-    ``_001``, ``_002``, and subsequent collision suffixes.
+    Returns ``root/RESULTS/folder_name/timestamp``. Existing timestamps receive ``_001``,
+    ``_002``, and subsequent collision suffixes.
     """
 
     _validate_folder_name(folder_name)
@@ -651,11 +647,11 @@ def archive_files(
     files: Iterable[Path | str],
     search_folders: Iterable[Path | str],
 ) -> tuple[Path, ...]:
-    """Copy requested files into the run's ``Files`` directory while preserving relative
-    paths.
+    """Copy requested files into the run's ``Files`` directory while preserving relative paths.
 
-    A locked transaction keeps concurrent updates from losing files and restores prior
-    data after a handled failure.
+    A transaction groups archive updates with recovery after failure. A lock permits only one
+    update at a time, keeping concurrent updates from losing files and restores prior data after
+    a handled failure.
 
     Parameters
     ----------
@@ -668,8 +664,9 @@ def archive_files(
 
     Notes
     -----
-    Only relative, non-traversing names are accepted. Search folders are tried in order,
-    missing files produce warnings, and metadata is preserved with :func:`shutil.copy2`.
+    Only relative, names that cannot move outside the selected directory are accepted. Search
+    folders are tried in order, missing files produce warnings, and metadata is preserved with
+    :func:`shutil.copy2`.
 
     Returns
     -------
@@ -693,8 +690,11 @@ def _archive_files_transaction(
     files: Iterable[Path | str],
     search_folders: Iterable[Path | str],
 ) -> tuple[Path, ...]:
-    """With the per-run lock held, copy requested files and commit the completed archive
-    tree.
+    """While holding the per-run lock, copy requested files and replace the archive with the
+    completed directory tree.
+
+    The lock permits only one update at a time. Temporary copies retain prior files for
+    recovery.
     """
     resolved_run_directory = run_directory.resolve(strict=True)
     archive_directory = run_directory / "Files"
@@ -787,7 +787,7 @@ def _recover_interrupted_archive_transaction(
     run_directory: Path,
     archive_directory: Path,
 ) -> None:
-    """Recover transaction trees left by process termination.
+    """Recover temporary archive directory trees left by process termination.
 
     Restore prior committed data and discard incomplete updates according to the stored
     transaction state.
@@ -824,9 +824,7 @@ def _exclusive_archive_lock(
     *,
     timeout_seconds: float = 30.0,
 ) -> Iterator[None]:
-    """Acquire thread and process locks for one run directory, then release both on
-    context exit.
-    """
+    """Acquire thread and process locks for one run directory, then release both on context exit."""
     lock_path = run_directory / ".Files.lock"
     with _ARCHIVE_LOCKS_GUARD:
         thread_lock = _ARCHIVE_LOCKS.setdefault(lock_path, threading.RLock())
@@ -854,8 +852,9 @@ def _exclusive_archive_lock(
 
 
 def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
-    """Require a regular lock file and reject symbolic links, reparse points, and hard
-    links.
+    """Require a regular lock file and reject symbolic links, Windows path redirections (reparse
+    points), and hard
+        links.
     """
     metadata = path.lstat()
     descriptor_metadata = os.fstat(stream.fileno())
@@ -871,7 +870,9 @@ def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
 
 
 def _lock_one_byte(stream: BinaryIO) -> None:
-    """Acquire a nonblocking operating-system lock on one file byte."""
+    """Acquire a operating-system lock that fails immediately when another process holds it on one
+    file byte.
+    """
     stream.seek(0)
     if os.name == "nt":
         windows_locking = importlib.import_module("msvcrt")
@@ -896,7 +897,9 @@ def _unlock_one_byte(stream: BinaryIO) -> None:
 
 
 def _reject_archive_links(root: Path) -> None:
-    """Reject symbolic links and Windows reparse points throughout the archive tree."""
+    """Reject symbolic links and Windows Windows path redirections (reparse points) throughout the
+    archive tree.
+    """
     pending = [root]
     while pending:
         current = pending.pop()
@@ -915,8 +918,8 @@ def _reject_archive_links(root: Path) -> None:
 
 
 def _validate_folder_name(value: str) -> None:
-    """Validate a single, nonempty portable directory name that cannot traverse to
-    another directory.
+    """Validate a single, nonempty portable directory name that cannot traverse to another
+    directory.
     """
     if (
         not isinstance(value, str)

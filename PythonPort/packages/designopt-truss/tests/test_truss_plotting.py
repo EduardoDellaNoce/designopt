@@ -1,7 +1,7 @@
 """Test two-dimensional and three-dimensional truss plots.
 
-Inspect public coordinates, colors, line widths, and labels for controlled geometry.
-Projected coordinates provide observable checks for three-dimensional line collections.
+Inspect public coordinates, colors, line widths, and labels for controlled geometry. Projected
+coordinates provide observable checks for three-dimensional line collections.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

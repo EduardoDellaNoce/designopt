@@ -1,8 +1,7 @@
 """Convert design measures into requirement deficits, labels, and ranking scores.
 
-A non-positive deficit satisfies a requirement. A positive deficit violates it.
-Normalization makes measure scales comparable. Weights control the importance of limits
-and ranking criteria.
+A non-positive deficit satisfies a requirement. A positive deficit violates it. Normalization
+makes measure scales comparable. Weights control the importance of limits and ranking criteria.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,12 +29,11 @@ type Metadata = object
 
 
 class RequirementSpace(StrEnum):
-    """Define how performance and physical feasibility determine acceptance and
-    usefulness.
+    """Define how performance and physical feasibility determine acceptance and usefulness.
 
-    The four spaces correspond to the toolbox's ``Omega0`` through ``Omega3``
-    conventions. Use :meth:`parse` to accept either enum members or their
-    case-insensitive string values.
+    The four spaces correspond to the toolbox's ``Omega0`` through ``Omega3`` conventions. An
+    enum is an enumeration: a named set of permitted values. Use :meth:`parse` for named members
+    or their case-insensitive string values.
     """
 
     OMEGA_0 = "Omega0"
@@ -78,22 +76,22 @@ class DesignEvaluation(ImmutableArrayRecord):
     Parameters
     ----------
     performance_deficit : array_like
-        Sample-major performance deficits of shape
-        ``(n_samples, n_performance_requirements)``.
+        Performance deficits with one sample per row and shape ``(n_samples,
+        n_performance_requirements)``.
     physical_feasibility_deficit : array_like
-        Sample-major physical-feasibility deficits of shape
-        ``(n_samples, n_feasibility_requirements)``. Its row count must match
-        ``performance_deficit``.
+        Physical-feasibility deficits with one sample per row and shape ``(n_samples,
+        n_feasibility_requirements)``. Its row count must match ``performance_deficit``.
     metadata : object, optional
-        Caller-owned information associated with the evaluation. The record does not
-        inspect or copy it. Comparisons use its identity.
+        Caller-owned information associated with the evaluation. The record does not inspect
+        or copy it. Equality requires the same metadata object, rather than equal copied
+        contents.
 
     Notes
     -----
-    Non-positive deficits satisfy their corresponding requirements. Negative infinity
-    may represent an unbounded or automatically satisfied requirement; NaN and positive
-    infinity are rejected. Arrays are copied into read-only ``float64`` snapshots,
-    including after pickle restoration.
+    Non-positive deficits satisfy their corresponding requirements. Negative infinity may
+    represent an unbounded or automatically satisfied requirement; NaN and positive infinity are
+    rejected. Arrays are copied into read-only ``float64`` snapshots, including after saving and
+    restoring with Python pickle.
     """
 
     performance_deficit: FloatArray
@@ -101,9 +99,7 @@ class DesignEvaluation(ImmutableArrayRecord):
     metadata: Metadata | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
-        """Validate both deficit matrices and store independent, read-only
-        floating-point copies.
-        """
+        """Validate both deficit matrices and store independent, read-only floating-point copies."""
         performance = as_samples(
             self.performance_deficit,
             name="performance_deficit",
@@ -134,7 +130,11 @@ class DesignEvaluation(ImmutableArrayRecord):
 
 
 class DesignEvaluator(Protocol):
-    """Define the evaluation method and result required from a design evaluator."""
+    """Define the evaluation method and result required from a design evaluator.
+
+    This Python protocol specifies an interface through method names and input/result rules.
+    Independent evaluator classes need not inherit from the protocol to provide this method.
+    """
 
     def evaluate(self, design_sample: FloatArray, /) -> DesignEvaluation:
         """Evaluate a design matrix with one design per row.
@@ -142,7 +142,8 @@ class DesignEvaluator(Protocol):
         Parameters
         ----------
         design_sample : numpy.ndarray
-            Positional-only design matrix with shape ``(n_samples, n_dimensions)``.
+            Design matrix passed by position rather than with ``design_sample=`` with shape
+            ``(n_samples, n_dimensions)``.
 
         Returns
         -------
@@ -152,7 +153,11 @@ class DesignEvaluator(Protocol):
 
 
 class ScoreFunction(Protocol):
-    """Define the callable interface for scoring satisfying or violating deficit rows."""
+    """Define a callable interface for scoring satisfying or violating deficit rows.
+
+    A callable is a function or object that Python can call with parentheses. This protocol
+    specifies the required arguments and one finite score per row.
+    """
 
     def __call__(
         self,
@@ -170,7 +175,8 @@ class ScoreFunction(Protocol):
         weights : numpy.ndarray
             One positive weight per deficit column.
         *args, **kwargs : object
-            User options forwarded by :func:`deficit_to_label_score`.
+            Extra arguments forwarded by :func:`deficit_to_label_score`. ``*args`` supplies
+            positional values; ``**kwargs`` supplies values by keyword name.
 
         Returns
         -------
@@ -184,7 +190,7 @@ type ScoreOptions = Sequence[object] | Mapping[str, object] | None
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DeficitConversionPolicy(ImmutableArrayRecord):
-    """Store reusable measure-to-deficit settings with independent option snapshots.
+    """Store reusable measure-to-deficit settings with independent copies of option values.
 
     Explicit normalization factors keep later batches on the same reference scale.
 
@@ -200,8 +206,8 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
         Direction-specific weights overriding ``weight``.
     normalize_with_measure : bool, default=False
         Permit observed statistics in automatic normalization. For comparable batches,
-        retain the factors returned from a reference batch and create a policy with
-        those explicit factors before converting other batches.
+        retain the factors returned from a reference batch and create a policy with those
+        explicit factors before converting other batches.
     """
 
     lower_limit: object = -np.inf
@@ -234,8 +240,8 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def convert(self, measure: object) -> tuple[FloatArray, FloatArray]:
-        """Convert a finite measure batch using this policy and return the effective
-        normalization factors.
+        """Convert a finite measure batch using this policy and return the effective normalization
+        factors.
 
         Parameters
         ----------
@@ -266,21 +272,20 @@ class DeficitConversionPolicy(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DeficitScoringPolicy(ImmutableArrayRecord):
-    """Store reusable ranking settings while deriving satisfaction labels from the
-    deficits.
+    """Store reusable ranking settings while deriving satisfaction labels from the deficits.
 
-    Changing a scorer changes ranking. It does not change whether a requirement is
-    satisfied.
+    Changing a scorer changes ranking. It does not change whether a requirement is satisfied.
 
     Parameters
     ----------
     deficit_weight : array_like, default=1.0
         Positive finite scalar or per-requirement ranking weights.
     score_good, score_bad : callable, str or None, optional
-        Custom scorer or ``"worst-case"``/``"max"``. None retains geometric good scores
-        and Euclidean violation scores. Callback objects retain their identity.
+        Custom scorer or ``"worst-case"``/``"max"``. None retains geometric good scores and
+        Euclidean violation scores. Supplied function objects retain their identity.
     score_good_options, score_bad_options : sequence, mapping or None, optional
-        Independent snapshots passed to the corresponding scorer.
+        Independent copies passed to the matching scorer. A sequence supplies ordered
+        positional arguments. A mapping supplies keyword/value pairs.
     """
 
     deficit_weight: object = 1.0
@@ -290,7 +295,7 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
     score_bad_options: ScoreOptions = None
 
     def __post_init__(self) -> None:
-        """Validate scorers and options before storing independent option snapshots."""
+        """Validate scorers and options before storing independent copies of option values."""
         _validate_scoring_configuration(self.score_good, self.score_good_options, "score_good")
         _validate_scoring_configuration(self.score_bad, self.score_bad_options, "score_bad")
         _validate_positive_weights(self.deficit_weight, "deficit_weight")
@@ -302,7 +307,8 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
         Parameters
         ----------
         measure_deficit : array_like
-            Sample-major signed deficits; negative infinity is inactive.
+            Signed deficits with one sample per row; negative infinity marks an inactive
+            requirement.
 
         Returns
         -------
@@ -312,7 +318,7 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If deficits, weights, or callback results are invalid.
+            If deficits, weights, or supplied function results are invalid.
         """
         return deficit_to_label_score(
             measure_deficit,
@@ -333,19 +339,19 @@ def measure_normalization_factor(
 ) -> FloatArray:
     """Calculate one positive normalization factor per measure column.
 
-    Use limit-based scales first. Optional observation-based scales and a final value of
-    one cover missing or unusable scales.
+    Use limit-based scales first. Optional observation-based scales and a final value of one
+    cover missing or unusable scales.
 
     Parameters
     ----------
     measure : array_like
         Observations with shape ``(n_samples, n_measures)``.
     lower_limit, upper_limit : array_like, optional
-        Scalar or one value per measure. NaN is interpreted as an unbounded lower or
-        upper limit, respectively.
+        Scalar or one value per measure. NaN is interpreted as an unbounded lower or upper
+        limit, respectively.
     normalize_with_measure : bool, default=False
-        Whether observed range and absolute mean may be used when neither limit supplies
-        a usable scale.
+        Whether observed range and absolute mean may be used when neither limit supplies a
+        usable scale.
 
     Returns
     -------
@@ -360,11 +366,11 @@ def measure_normalization_factor(
 
     Notes
     -----
-    Use this fallback order: finite limit span, absolute upper limit,
-    absolute lower limit, then optional observation statistics. The observation
-    statistics are the range and absolute mean, in that order. If all scales are
-    unusable, use one. Empty batches preserve their declared measure width. Skip
-    observation statistics because those batches contain no observations.
+    Use this fallback order: finite limit span, absolute upper limit, absolute
+    lower limit, then optional observation statistics. The observation statistics are the range
+    and absolute mean, in that order. If all scales are unusable, use one. Empty batches
+    preserve their declared measure width. Skip observation statistics because those batches
+    contain no observations.
     """
 
     values = as_samples(measure, name="measure", finite=False)
@@ -379,8 +385,8 @@ def measure_normalization_factor(
     factor = upper - lower
 
     def unsuitable(candidate: FloatArray) -> BoolArray:
-        """Identify non-finite or non-positive values that require another normalization
-        scale.
+        """Identify nonfinite (NaN or infinite) or non-positive values that require another
+        normalization scale.
 
         Parameters
         ----------
@@ -390,8 +396,8 @@ def measure_normalization_factor(
         Returns
         -------
         numpy.ndarray
-            Boolean mask with the same shape as ``candidate``; true entries require
-            another normalization fallback.
+            Boolean mask with the same shape as ``candidate``; true entries require another
+            normalization fallback.
         """
         return (~np.isfinite(candidate)) | (candidate <= 0.0)
 
@@ -424,8 +430,8 @@ def measure_to_deficit(
 ) -> tuple[FloatArray, FloatArray]:
     """Convert each measure to a weighted deficit relative to its limits.
 
-    Normalize each limit difference and select the larger signed violation. Positive
-    deficits violate a limit.
+    Normalize each limit difference and select the larger signed violation. Positive deficits
+    violate a limit.
 
     Parameters
     ----------
@@ -455,11 +461,11 @@ def measure_to_deficit(
     Raises
     ------
     ValueError
-        If measures are non-finite, shapes are incompatible, limits are reversed,
-        factors are invalid, or weights are not positive and finite.
+        If measures are nonfinite (NaN or infinite), shapes are incompatible, limits are
+        reversed, factors are invalid, or weights are not positive and finite.
 
-    Empty batches are valid and return an empty deficit matrix with the same column
-    count plus one validated normalization factor per measure.
+    Empty batches are valid and return an empty deficit matrix with the same column count plus
+    one validated normalization factor per measure.
     """
 
     if not isinstance(normalize_with_measure, bool):
@@ -538,49 +544,51 @@ def deficit_to_label_score(
 ) -> tuple[BoolArray, FloatArray]:
     """Return satisfaction labels and ranking scores for deficit rows.
 
-    Labels require every deficit to be non-positive. Default scores combine satisfied
-    margins geometrically and violations through a Euclidean norm.
+    Labels require every deficit to be non-positive. A margin is the distance below a
+    requirement limit. Default good scores use a weighted product of margins with normalized
+    weight exponents. Bad scores use a Euclidean norm: the square root of the summed squared
+    weighted violations.
 
     Parameters
     ----------
     measure_deficit : array_like
-        Signed deficits with shape ``(n_samples, n_requirements)``. Non-positive rows
-        are labeled good. Negative infinity denotes an automatically satisfied
-        requirement.
+        Signed deficits with shape ``(n_samples, n_requirements)``. Non-positive rows are
+        labeled good. Negative infinity denotes an automatically satisfied requirement.
     deficit_weight : array_like, default=1.0
         Positive scalar or one positive weight per requirement.
     score_good, score_bad : callable or {"worst-case", "max"}, optional
-        Scoring rule for satisfying and violating rows. Without callbacks, good rows use
-        a negative weighted geometric mean of margins and bad rows use the weighted
-        Euclidean norm of violations.
+        Function or callable object for satisfying and violating rows. Without supplied
+        functions, good rows use a negative weighted geometric mean of margins and bad rows
+        use the weighted Euclidean norm of violations.
     score_good_options, score_bad_options : sequence or mapping, optional
-        Positional or keyword arguments forwarded to the matching callback.
+        Extra scorer arguments. An ordered sequence supplies positional arguments. A
+        dictionary-like mapping supplies arguments by keyword name.
 
     Returns
     -------
     label : numpy.ndarray
-        Boolean vector of shape ``(n_samples,)``; true means every deficit is
-        non-positive.
+        Boolean vector of shape ``(n_samples,)``; true means every deficit is non-positive.
     score : numpy.ndarray
-        One finite score per sample. Default scores are non-positive for good samples
-        and positive for bad samples. Negative-infinity requirements are neutral:
-        geometric weights are normalized over finite requirements per row, and every
-        built-in good scorer returns -1 for all-inactive rows, including rows with no
-        requirements. Geometric scores are invariant to common positive weight scaling;
-        violation norms use absolute weights.
+        One finite score per sample. Default scores are non-positive for good samples and
+        positive for bad samples. Negative-infinity requirements are neutral: geometric
+        weights are normalized over finite requirements per row, and every built-in good
+        scorer returns -1 for all-inactive rows, including rows with no requirements.
+        Geometric scores are invariant to common positive weight scaling; violation norms
+        use absolute weights.
 
     Raises
     ------
     TypeError
-        If callback options are neither a mapping, non-string sequence, nor ``None``.
+        If supplied function options are neither a mapping, non-string sequence, nor
+        ``None``.
     ValueError
-        If deficits, weights, scoring modes, or callback results are invalid.
+        If deficits, weights, scoring modes, or supplied function results are invalid.
 
     Notes
     -----
-    Pass option mappings as Python keyword arguments. Pass option sequences as
-    positional arguments. When no options are supplied, call the scorer
-    with the two documented arguments.
+    An option mapping gives the scorer Python keyword arguments. An option sequence gives it
+    positional arguments. When no options are supplied, call the scorer with the two documented
+    arguments.
     """
 
     _validate_scoring_configuration(score_good, score_good_options, "score_good")
@@ -660,7 +668,10 @@ def _validate_scoring_configuration(
     options: ScoreOptions,
     name: str,
 ) -> None:
-    """Validate both scoring branches, including branches with no selected samples."""
+    """Validate good and bad scoring rules even when no rows need one of them.
+
+    Checking both configurations before selecting rows makes validity independent of the data.
+    """
     if (
         scorer is not None
         and not callable(scorer)
@@ -676,8 +687,9 @@ def _validate_scoring_configuration(
 
 
 def _validate_positive_weights(value: object, name: str) -> None:
-    """Reject invalid weights before broadcasting, including when the output has no
-    columns.
+    """Reject invalid weights before repeating them across output columns.
+
+    Checking the supplied values first also catches invalid weights when there are no columns.
     """
     weights = as_float_array(value, name=name)
     if np.any(~np.isfinite(weights)) or np.any(weights <= 0.0):
@@ -685,9 +697,7 @@ def _validate_positive_weights(value: object, name: str) -> None:
 
 
 def _validate_normalization_factor(value: object) -> None:
-    """Validate explicit divisors and preserve NaN as a request for automatic
-    normalization.
-    """
+    """Validate explicit divisors and preserve NaN as a request for automatic normalization."""
     factors = as_float_array(value, name="normalization_factor")
     if np.any(np.isinf(factors)) or np.any(np.isfinite(factors) & (factors <= 0.0)):
         raise ValueError("normalization_factor must contain positive finite values or NaN")
@@ -701,8 +711,9 @@ def _invoke_score(
 ) -> object:
     """Call a custom scorer with positional or keyword options.
 
-    If options are ``None``, add no arguments. Expand mappings as keyword arguments.
-    Expand non-string sequences as positional arguments.
+    If options are ``None``, add no arguments. Expand dictionary-like mappings by keyword name
+    and ordered sequences by position. This supports both keyword options and
+    ordered option cells.
     """
 
     if options is None:
@@ -721,8 +732,7 @@ def requirement_space_labels(
 ) -> tuple[BoolArray, BoolArray]:
     """Combine performance and feasibility labels into acceptance and usefulness labels.
 
-    The selected requirement space defines the Boolean combination of the two input
-    labels.
+    The selected requirement space defines the Boolean combination of the two input labels.
 
     Parameters
     ----------
@@ -734,15 +744,14 @@ def requirement_space_labels(
     Returns
     -------
     is_acceptable, is_useful : numpy.ndarray
-        Boolean arrays with the input shape. Their definitions are: ``Omega0`` uses
-        ``(good, true)``, ``Omega1`` uses ``(good & feasible, true)``, ``Omega2`` uses
-        ``(good, feasible)``, and ``Omega3`` uses ``(good | ~feasible, feasible)``.
+        Boolean arrays with the input shape. Their definitions are: ``Omega0`` uses ``(good,
+        true)``, ``Omega1`` uses ``(good & feasible, true)``, ``Omega2`` uses ``(good,
+        feasible)``, and ``Omega3`` uses ``(good | ~feasible, feasible)``.
 
     Raises
     ------
     ValueError
-        If labels are not equally shaped Boolean arrays or the requirement space is
-        unknown.
+        If labels are not equally shaped Boolean arrays or the requirement space is unknown.
     """
 
     good = np.asarray(is_good_performance)

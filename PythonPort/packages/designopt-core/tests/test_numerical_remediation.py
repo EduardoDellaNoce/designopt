@@ -1,4 +1,4 @@
-"""Check differentiation, distance, and sampling with controlled numeric fixtures.
+"""Check differentiation, distance, and sampling with controlled numeric controlled test data.
 
 Analytic derivatives and explicit resource limits distinguish valid computations from
 unrepresentable steps or excessive known work.
@@ -39,10 +39,10 @@ from designopt.core.sampling import HitAndRunOptions, point_hit_and_run_sample
 def test_derivative_memory_budget_includes_response_width(
     differentiate: object, retain_trace: bool
 ) -> None:
-    """Reject derivative arrays whose response width exceeds the supplied memory budget."""
+    """Reject derivative arrays wider than the supplied memory estimate allows."""
 
     def quadratic(points: np.ndarray) -> np.ndarray:
-        """Return one hundred output channels with the same analytic quadratic value."""
+        """Return one hundred output groups with the same analytic quadratic value."""
         return np.repeat(np.sum(points**2, axis=1)[:, None], 100, axis=1)
 
     with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
@@ -68,7 +68,9 @@ def test_hessian_sufficient_budget_preserves_analytic_result_and_tuple_channels(
 
 
 def test_hessian_trace_can_be_omitted_to_fit_owned_memory_budget() -> None:
-    """Dropping trace storage admits the same derivatives under a tighter cap."""
+    """Dropping stored evaluation points and values admits the same derivatives under a tighter
+    cap.
+    """
 
     policy = ResourceBudgetPolicy(maximum_memory_estimate_bytes=650)
 
@@ -89,7 +91,7 @@ def test_unrepresentable_derivative_steps_fail_before_callback(differentiate: ob
     """A collapsed requested offset cannot silently yield a zero derivative."""
 
     def unavailable(_: np.ndarray) -> object:
-        """Raise if rejected derivative planning still calls the collaborator."""
+        """Raise if rejected derivative planning still calls the supplied function."""
         pytest.fail("callback called with an unrepresentable stencil")
 
     with pytest.raises(ValueError, match="step_size"):
@@ -114,7 +116,7 @@ def test_representable_scaled_stencils_differentiate_translated_functions() -> N
 
 @pytest.mark.parametrize("differentiate", [gradient, hessian])
 def test_empty_derivative_batch_preserves_known_axes(differentiate: object) -> None:
-    """Zero rows retain the callback's width and design variable dimensions."""
+    """Zero rows retain the supplied function's width and design variable dimensions."""
 
     result = differentiate(lambda rows: np.empty((rows.shape[0], 3)), np.empty((0, 2)))
     expected = (0, 3, 2) if differentiate is gradient else (0, 3, 2, 2)
@@ -143,8 +145,8 @@ def test_empty_batch_still_validates_steps_and_trace_switch(differentiate: objec
 
 
 def test_empty_derivative_reuse_validates_coefficients_and_preserves_axes() -> None:
-    """Validate coefficients and steps for precomputed empty matrices and preserve the
-    declared output dimensions.
+    """Validate coefficients and steps for precomputed empty matrices and preserve the declared
+    output dimensions.
     """
 
     result = gradient_from_function_values(np.empty((0, 3)), False, [-0.5, 0.5], np.empty((0, 2)))
@@ -201,7 +203,7 @@ def test_unrepresentable_euclidean_distance_raises_owned_error() -> None:
 
 
 def test_bounded_path_starts_preserve_permutation_and_literal_segments() -> None:
-    """One deterministic start gives a complete analytically known line path."""
+    """One fixed starting row gives a complete analytically known line path."""
 
     rows = [[0.0], [3.0], [1.0], [2.0]]
     order, distances = sort_min_distance(rows, n_initial_points=1, normalize_dimensions=False)
@@ -231,7 +233,7 @@ def test_hit_and_run_configuration_rejects_mismatched_initial_width(count: int) 
 
 
 def test_valid_empty_hit_and_run_does_not_advance_generator_or_invoke_predicate() -> None:
-    """Empty sampling preserves its shape without random or callback side effects."""
+    """Empty sampling preserves its shape without random or supplied function side effects."""
 
     rng = np.random.default_rng(123)
     state = pickle.dumps(rng.bit_generator.state)
@@ -300,12 +302,12 @@ def test_shared_triangle_edge_is_excluded_from_free_boundary() -> None:
 
 @pytest.mark.parametrize("role", ["scalar", "objective", "constraint"])
 def test_grid_roles_preserve_scalar_channels_and_options(role: str) -> None:
-    """One role determines callback interpretation and the returned grid channels."""
+    """One role determines supplied function interpretation and the returned grid channels."""
 
     marker = object()
 
     def callback(rows: np.ndarray, *, scale: float) -> object:
-        """Return literal endpoint values in the output form for the selected callback
+        """Return literal endpoint values in the output form for the selected supplied function
         role.
         """
         primary = scale * rows[:, 0]
@@ -331,7 +333,9 @@ def test_grid_roles_preserve_scalar_channels_and_options(role: str) -> None:
 
 @pytest.mark.parametrize("options", [{"role": "unknown"}, {"callback_options": []}])
 def test_grid_invalid_role_or_options_fail_before_callback(options: dict[str, object]) -> None:
-    """Grid mode and callback containers are checked independently of callback work."""
+    """Grid mode and supplied function containers are checked independently of supplied function
+    work.
+    """
 
     with pytest.raises((TypeError, ValueError), match=r"role|callback_options"):
         compute_design_space_grid_value(
@@ -343,7 +347,7 @@ def test_grid_invalid_role_or_options_fail_before_callback(options: dict[str, ob
 
 
 def test_scalar_grid_rejects_ambiguous_tuple_output() -> None:
-    """Tuple channel meaning requires an explicit objective or constraint role."""
+    """Meaning of tuple output groups requires an explicit objective or constraint role."""
 
     with pytest.raises(ValueError, match="scalar"):
         compute_design_space_grid_value(

@@ -1,7 +1,8 @@
-"""Test truss mechanics and endpoint colors with analytic fixtures.
+"""Test truss mechanics and endpoint colors with controlled test data with formula-based expected
+results.
 
-Use known bar extensions, stress, mass, and stiffness to check observable responses.
-Vary scale, supports, and geometry to separate numerical sensitivity from mechanisms.
+Use known bar extensions, stress, mass, and stiffness to check observable responses. Vary scale,
+supports, and geometry to separate numerical sensitivity from mechanisms.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -66,8 +67,9 @@ def test_real_numeric_and_boolean_supports_keep_the_two_bar_response(
 ) -> None:
     """Verify numeric NaN markers and Boolean supports both give unit extension.
 
-    A degree of freedom (DOF) is one nodal displacement coordinate.
-    NaN marks a free coordinate; a True Boolean value fixes it."""
+    A degree of freedom (DOF) is one nodal displacement coordinate. NaN marks a free coordinate;
+    a True Boolean value fixes it.
+    """
     prescribed = (
         orthogonal_application.prescribed_displacements
         if boolean_supports
@@ -91,7 +93,7 @@ def test_real_numeric_and_boolean_supports_keep_the_two_bar_response(
 def test_dependent_material_callbacks_reject_complex_properties(
     orthogonal_application: TrussApplicationDefinition, complex_callback: str
 ) -> None:
-    """Verify both material callbacks reject complex property values."""
+    """Verify both material supplied functions reject complex property values."""
     with pytest.raises(ValueError, match=complex_callback):
         evaluate_truss_bar_properties_dependent_material(
             [[1.0, 1.0, 10.0] * 2],
@@ -114,7 +116,8 @@ def test_real_dependent_materials_keep_analytic_mass_stress_and_load_displacemen
 ) -> None:
     """Verify real dependent materials give analytic mass, stress, and displacement.
 
-    Solid unit-radius bars have mass 4*pi and tensile stress ratio 1/pi."""
+    Solid unit-radius bars have mass 4*pi and tensile stress ratio 1/pi.
+    """
     result = evaluate_truss_bar_properties_dependent_material(
         [[1.0, 1.0, 10.0] * 2],
         orthogonal_application,
@@ -215,7 +218,8 @@ def test_real_movable_coordinates_keep_nan_replacement_and_absent_measure_sentin
 def test_inclined_mechanism_is_rejected_independently_of_load(load: tuple[float, float]) -> None:
     """Verify one inclined bar cannot restrain two independent free coordinates.
 
-    A displacement transverse to that bar produces no first-order axial extension."""
+    A displacement transverse to that bar produces no first-order axial extension.
+    """
     model = TrussModel(
         [[0.0, 0.0], [2.0, 3.0]],
         [[0, 1]],
@@ -231,7 +235,8 @@ def test_inclined_mechanism_is_rejected_independently_of_load(load: tuple[float,
 def test_stable_anisotropy_returns_verified_solution_and_conditioning_diagnostic() -> None:
     """Verify orthogonal bars remain rigid with stiffnesses 1 and 1e-18.
 
-    Independent bar directions restrain both coordinates despite the stiffness contrast."""
+    Independent bar directions restrain both coordinates despite the stiffness contrast.
+    """
     model = TrussModel(
         [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],
         [[0, 2], [1, 2]],
@@ -285,7 +290,8 @@ def test_translated_unit_bar_keeps_local_response() -> None:
 def test_equilibrium_acceptance_uses_the_applied_force_scale(load: float) -> None:
     """Verify equilibrium checks use the applied force scale.
 
-    Scaling load and stiffness together preserves the linear displacement response."""
+    Scaling load and stiffness together preserves the linear displacement response.
+    """
     model = TrussModel([[0.0], [1.0]], [[0, 1]], 1.0, 10.0, [[0.0], [load]], [[True], [False]])
     result = analyze_truss(model)
     assert_allclose(result.displacements[1], [0.1 * load], rtol=1e-12, atol=0.0)
@@ -331,7 +337,8 @@ def test_representable_stiffness_avoids_material_product_overflow(
 ) -> None:
     """Verify E=A=L=1e200 gives stiffness 1e200 for free and prescribed endpoints.
 
-    Exponent scaling avoids an overflowing intermediate E*A product."""
+    Exponent scaling avoids an overflowing intermediate E*A product.
+    """
     model = TrussModel(
         [[0.0], [1e200]],
         [[0, 1]],
@@ -396,7 +403,7 @@ def test_application_load_projection_has_one_stable_column(
 
 @pytest.mark.parametrize("moduli", [(np.nan, 5.0), (np.inf, 5.0), np.array([1.0 + 1.0j, 5.0])])
 def test_fixed_continuous_materials_reject_nonfinite_moduli(moduli: object) -> None:
-    """Verify both fixed-modulus bars reject nonfinite material properties."""
+    """Verify both fixed-modulus bars reject NaN or infinite material properties."""
     with pytest.raises(ValueError, match="young_moduli"):
         two_bar_continuous_area_stiffness(
             [[2.0, 4.0]], lengths=(2.0, 4.0), young_moduli=moduli, interpolation_points=17
@@ -407,7 +414,8 @@ def test_fixed_continuous_materials_reject_nonfinite_moduli(moduli: object) -> N
 def test_constant_continuous_bars_have_analytic_parallel_stiffness(fixed_moduli: bool) -> None:
     """Verify two uniform parallel bars add stiffnesses ten and twenty.
 
-    Both bars undergo the same extension, so their resisting forces add."""
+    Both bars undergo the same extension, so their resisting forces add.
+    """
     if fixed_moduli:
         stiffness = two_bar_continuous_area_stiffness(
             [[2.0, 2.0, 3.0, 3.0]],

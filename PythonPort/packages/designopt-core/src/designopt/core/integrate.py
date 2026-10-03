@@ -1,9 +1,8 @@
-"""Integrate ordinary differential equations (ODEs) with fixed-step explicit
-Runge--Kutta methods.
+"""Integrate ordinary differential equations (ODEs) with fixed-step explicit Runge--Kutta methods.
 
-Store states at the supplied times and optionally evaluate auxiliary outputs there. Each
-method combines derivative stages to advance the state over one supplied interval. The
-methods do not estimate integration error or adapt the interval length.
+Store states at the supplied times and optionally evaluate auxiliary outputs there. Each method
+combines derivative stages to advance the state over one supplied interval. The methods do not
+estimate integration error or adapt the interval length.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,9 +25,8 @@ OdeFunction = Callable[..., object]
 class RungeKuttaMethod(StrEnum):
     """Define the supported fixed-step explicit Runge--Kutta coefficient tables.
 
-    Methods range from first-order forward Euler to the fixed-step fifth-order
-    Dormand--Prince formula. Every method uses the supplied intervals without adaptive
-    step-size control.
+    Methods range from first-order forward Euler to the fixed-step fifth-order Dormand--Prince
+    formula. Every method uses the supplied intervals without adaptive step-size control.
     """
 
     FORWARD_EULER = "ForwardEuler"
@@ -79,8 +77,7 @@ class OdeResult(ImmutableArrayRecord):
         State trajectory with shape ``(n_times, n_states)``.
     outputs : numpy.ndarray, optional
         Auxiliary trajectory with shape ``(n_times, n_outputs)`` when the ordinary
-        differential equation (ODE) returns ``(derivative, output)``; otherwise
-        ``None``.
+        differential equation (ODE) returns ``(derivative, output)``; otherwise ``None``.
     """
 
     times: FloatArray
@@ -100,55 +97,55 @@ def integrate_runge_kutta(
 ) -> OdeResult:
     """Integrate an ordinary differential equation (ODE) at the supplied times.
 
-    An explicit Runge--Kutta coefficient table combines derivative stages over each
-    supplied interval.
+    An explicit Runge--Kutta table combines intermediate derivative evaluations, called stages,
+    over each supplied interval. Each stage uses already computed states and derivatives, so no
+    implicit equations need solving.
 
     Parameters
     ----------
     ode_function : callable
-        Called as ``f(state, time)`` without external inputs or
-        ``f(state, input_value, time)`` otherwise. It must return one finite derivative
-        per state and may return ``(derivative, auxiliary_output)``.
+        Called as ``f(state, time)`` without external inputs or ``f(state, input_value,
+        time)`` otherwise. It must return one finite derivative per state and may return
+        ``(derivative, auxiliary_output)``.
     time_values : array_like
         Nonempty, finite, strictly increasing integration times.
     initial_state : array_like
         Nonempty finite initial-state vector.
     external_input : array_like, optional
-        Time-major array with shape ``(n_times, n_inputs)``. A vector is interpreted as
-        one input channel.
+        Array with one row per time and shape ``(n_times, n_inputs)``. A vector is
+        interpreted as one time-varying input column.
     method : RungeKuttaMethod or str, default=RungeKuttaMethod.FORWARD_EULER
-        Fixed explicit tableau used on every supplied time interval.
+        Fixed explicit tableau (coefficient table) used on every supplied time interval.
     evaluate_auxiliary_outputs : bool or None, default=None
-        None evaluates available auxiliary outputs for multi-time trajectories and
-        returns a state-only single-time trajectory. True requests and validates
-        auxiliary outputs at every stored time, including a single time; False returns
-        states without a separate output evaluation.
+        None evaluates available auxiliary outputs for multi-time trajectories and returns a
+        state-only single-time trajectory. True requests and validates auxiliary outputs at
+        every stored time, including a single time; False returns states without a separate
+        output evaluation.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds known state/stage arrays and callback work (stages and requested output
-        times) before callbacks.
+        Bounds known state/stage arrays and supplied function work (stages and requested
+        output times) before supplied functions.
 
     Returns
     -------
     OdeResult
-        Copies of the times, the time-major state trajectory, and an optional time-major
-        auxiliary-output trajectory.
+        Copies of the times, the state trajectory with one row per time, and optional
+        auxiliary outputs with the same row ordering.
 
     Raises
     ------
     ValueError
         If times, state, external input, derivatives, or auxiliary outputs have invalid
-        shapes or contain non-finite values, or if auxiliary output is returned
-        inconsistently.
+        shapes or contain nonfinite (NaN or infinite) values, or if auxiliary output is
+        returned inconsistently.
 
     Notes
     -----
-    Use exactly the intervals in ``time_values``. Do not estimate integration error or
-    refine intervals adaptively. Hold external inputs at the previous output-time value
-    throughout each interval's internal stages. For a single-time state-only request,
-    return the initial state without calling the callback. If auxiliary output is
-    requested explicitly, validate that channel without validating an unused derivative.
-    If numerical overflow or divergence occurs, raise ``ValueError`` instead of
-    returning infinity.
+    Use exactly the intervals in ``time_values``. Do not estimate integration error or refine
+    intervals adaptively. Hold external inputs at the previous output-time value throughout each
+    interval's internal stages. For a single-time state-only request, return the initial state
+    without calling the supplied function. If auxiliary output is requested explicitly, validate
+    that channel without validating an unused derivative. If numerical overflow or divergence
+    occurs, raise ``ValueError`` instead of returning infinity.
     """
 
     times = as_vector(time_values, name="time_values")
@@ -225,9 +222,7 @@ def _invoke(
     input_value: FloatArray | None,
     time: float,
 ) -> object:
-    """Call the ordinary differential equation (ODE) with or without its external-input
-    argument.
-    """
+    """Call the ordinary differential equation (ODE) with or without its external-input argument."""
     return function(state, time) if input_value is None else function(state, input_value, time)
 
 
@@ -238,9 +233,7 @@ def _derivative(
     time: float,
     n_state: int,
 ) -> FloatArray:
-    """Extract one Runge--Kutta stage derivative and require a finite value for each
-    state.
-    """
+    """Extract one Runge--Kutta stage derivative and require a finite value for each state."""
     value = _invoke(function, state, input_value, time)
     if isinstance(value, tuple) and not value:
         raise ValueError("ODE derivative tuple must contain a derivative")
@@ -299,10 +292,10 @@ def _auxiliary_trajectory(
 
 
 def _tableau(method: RungeKuttaMethod) -> tuple[FloatArray, FloatArray, FloatArray]:
-    """Return the explicit Runge--Kutta coefficients ``(A, b, c)`` for the selected
-    method.
+    """Return the explicit Runge--Kutta coefficients ``(A, b, c)`` for the selected method.
 
-    The Butcher table specifies stage combinations, final weights, and stage times.
+    The Butcher table is the method coefficient table. ``A`` combines earlier stage derivatives,
+    ``b`` weights the final update, and ``c`` sets stage times.
     """
     if method is RungeKuttaMethod.FORWARD_EULER:
         return np.array([[0.0]]), np.array([1.0]), np.array([0.0])

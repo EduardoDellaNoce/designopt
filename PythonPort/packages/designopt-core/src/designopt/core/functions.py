@@ -1,7 +1,7 @@
 """Evaluate user functions with one design sample per array row.
 
-Call a function with the complete sample matrix or separately with each row. Validate
-returned row counts and finite values so outputs remain paired with their input samples.
+Call a function with the complete sample matrix or separately with each row. Validate returned
+row counts and finite values so outputs remain paired with their input samples.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,37 +25,38 @@ def evaluate_samples(
 ) -> FloatArray:
     """Evaluate a function with the full design matrix or separately with each sample.
 
-    Normalize output shapes so each result row remains paired with its input design.
+    Adjust output shapes so each result row remains paired with its input design. Vectorized
+    evaluation calls the function once with all rows; per-row evaluation calls it separately.
 
     Parameters
     ----------
     function : callable
-        Function that accepts either the complete sample matrix when ``vectorized`` is
-        true or one one-dimensional sample at a time.
+        Function or object callable with parentheses. It accepts the complete sample matrix
+        when ``vectorized`` is true or one one-dimensional sample at a time.
     samples : array_like
-        Design points with shape ``(n_samples, n_dimensions)``. A one-dimensional value
-        is interpreted as one sample.
+        Design points with shape ``(n_samples, n_dimensions)``. A one-dimensional value is
+        interpreted as one sample.
     vectorized : bool, default=True
-        Whether to call ``function`` once with all samples. If false, the function is
-        called once per row.
+        Whether to call ``function`` once with all samples. If false, the function is called
+        once per row.
     output_shape : tuple of int, optional
-        Declared trailing output dimensions. An empty tuple declares a scalar output,
-        promoted to one column. Required for an empty per-row batch, whose callable
-        output schema cannot otherwise be discovered.
+        Declared trailing output dimensions. An empty tuple declares a scalar output, stored
+        as one column. Required for an empty per-row batch. Without evaluations, the
+        function cannot discover the output dimensions.
 
     Returns
     -------
     numpy.ndarray
-        Finite floating-point values with shape ``(n_samples, n_outputs)`` (or
-        additional trailing output dimensions returned by a vectorized function). A
-        one-dimensional result is promoted to a single column.
+        Finite floating-point values with shape ``(n_samples, n_outputs)`` (or additional
+        trailing output dimensions returned by a vectorized function). A one-dimensional
+        result is promoted to a single column.
 
     Raises
     ------
     ValueError
-        If the samples are invalid, the function returns a mismatched number of rows,
-        any returned value is non-finite, or an empty per-row batch has no declared
-        output schema.
+        If the samples are invalid, the function returns a mismatched number of rows, any
+        returned value is nonfinite (NaN or infinite), or an empty per-row batch has no
+        declared output dimensions.
     TypeError
         If the function is not callable or vectorized is not Boolean.
 

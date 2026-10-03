@@ -2,7 +2,7 @@
 
 XML means Extensible Markup Language.
 
-Small XML fixtures expose misleading dimensions, sparse extents, and missing formula
+Small XML controlled test data expose misleading dimensions, sparse extents, and missing formula
 caches before broad cell allocation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -42,8 +42,8 @@ def _workbook(tmp_path: Path) -> Path:
 
 
 def _rewrite_worksheet(path: Path, transform: Callable[[ET.Element], None]) -> None:
-    """Replace the fixture's worksheet Extensible Markup Language (XML) while preserving
-    the other archive members.
+    """Replace the controlled test data's worksheet Extensible Markup Language (XML) while
+    preserving the other archive members.
     """
     with ZipFile(path) as archive:
         members = [(member, archive.read(member.filename)) for member in archive.infolist()]
@@ -79,13 +79,11 @@ def test_model_data_preserves_nan_and_owns_equal_real_samples() -> None:
 def test_missing_or_understated_dimensions_preserve_numeric_content(
     tmp_path: Path, dimension: str | None
 ) -> None:
-    """Coordinate preflight keeps values outside missing or understated dimension
-    metadata.
-    """
+    """Initial coordinate checks keeps values outside missing or understated dimension metadata."""
     path = _workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Change the fixture's declared worksheet dimensions."""
+        """Change the controlled test data's declared worksheet dimensions."""
         node = root.find("{*}dimension")
         assert node is not None
         if dimension is None:
@@ -108,8 +106,8 @@ def test_missing_or_understated_dimensions_preserve_numeric_content(
 def test_coordinate_preflight_rejects_sparse_extents_before_materialization(
     tmp_path: Path, coordinate: str, token: str
 ) -> None:
-    """A tiny sparse Extensible Markup Language (XML) fixture cannot cause an oversized
-    dense worksheet expansion.
+    """A tiny sparse Extensible Markup Language (XML) controlled test data cannot cause an
+    oversized dense worksheet expansion.
     """
     path = _workbook(tmp_path)
 
@@ -184,9 +182,7 @@ def test_styled_read_only_cells_survive_bounded_iterator(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("cached", ["NaN", "Infinity", "invalid"])
 def test_preflight_rejects_unusable_numeric_formula_cache(tmp_path: Path, cached: str) -> None:
-    """Malformed numeric formula caches fail with location before OpenPyXL numeric
-    parsing.
-    """
+    """Malformed numeric formula caches fail with location before OpenPyXL numeric parsing."""
     path = _workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
@@ -205,8 +201,7 @@ def test_preflight_rejects_unusable_numeric_formula_cache(tmp_path: Path, cached
 def test_preflight_reports_formula_locations_without_explicit_cell_references(
     tmp_path: Path,
 ) -> None:
-    """Implicit Excel Open XML workbook (XLSX) cell coordinates retain actionable
-    formula metadata.
+    """Implicit Excel Open XML workbook (XLSX) cell coordinates retain actionable formula metadata.
 
     XML means Extensible Markup Language.
     """

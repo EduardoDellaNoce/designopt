@@ -1,8 +1,9 @@
 """Apply explicit resource limits to file processing and numerical work.
 
-Estimate known allocations and work before starting an operation. Reject estimates that
-exceed the selected immutable policy. These estimates bound known arrays and operations.
-They do not include hidden backend allocations or arbitrary callback work.
+Estimate known allocations and work before starting an operation. Reject estimates that exceed
+the selected policy, whose field values cannot be reassigned. These estimates bound known arrays
+and operations. They do not include hidden implementation allocations or arbitrary supplied
+function work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,15 +20,16 @@ from types import MappingProxyType
 
 @dataclass(frozen=True, slots=True)
 class ResourceBudgetPolicy:
-    """Store immutable resource limits for file processing and numerical operations.
+    """Store resource limits for file processing and numerical operations.
+
+    The policy is immutable: callers cannot reassign its limit fields after construction.
 
     Explicit estimates bound known work before allocation. They do not bound hidden
-    backend or arbitrary user-callback work.
+    implementation or arbitrary user-supplied function work.
 
-    The policy is deliberately a vocabulary rather than global mutable state. Public
-    workflows accept an instance explicitly and may adapt only the fields relevant to
-    their responsibility.  Every field is a strictly positive finite limit; there is no
-    environment-variable bypass.
+    Pass one policy object explicitly to each operation. Operations use only limits relevant to
+    their work; they do not change application-wide settings. Every field is a strictly positive
+    finite limit. Environment variables cannot disable these limits.
 
     Parameters
     ----------
@@ -52,9 +54,10 @@ class ResourceBudgetPolicy:
     maximum_output_rows, maximum_output_bytes : int
         Serialized output row and byte limits.
     maximum_memory_estimate_bytes : int
-        Maximum deterministic pre-allocation estimate.
+        Maximum planned memory estimate, in bytes, before arrays are created.
     maximum_wall_time_seconds : float
-        Cooperative or supervising wall-time limit.
+        Elapsed-time limit in seconds. Enforce it through checks during work or through a
+        supervising process.
     """
 
     maximum_file_bytes: int = 50 * 1024 * 1024
@@ -98,8 +101,7 @@ class ResourceBudgetPolicy:
                 raise ValueError(f"{item.name} must be a positive integer")
 
     def require_at_most(self, actual: int, limit_name: str, operation: str) -> None:
-        """Validate a nonnegative work estimate and reject it if it exceeds the named
-        limit.
+        """Validate a nonnegative work estimate and reject it if it exceeds the named limit.
 
         Parameters
         ----------
@@ -130,8 +132,7 @@ class ResourceBudgetPolicy:
         copies: int = 1,
         operation: str = "allocation",
     ) -> int:
-        """Calculate the bytes required by a dense array and enforce the allocation
-        limit.
+        """Calculate the bytes required by a dense array and enforce the allocation limit.
 
         Multiply the dimensions, element size, and simultaneous copy count using integer
         arithmetic.
@@ -166,7 +167,9 @@ class ResourceBudgetPolicy:
         return estimate
 
     def as_mapping(self) -> Mapping[str, int | float]:
-        """Return resource limits as a read-only mapping for logs and evidence reports.
+        """Return resource limits as a read-only mapping for logs and reports.
+
+        The mapping contains dictionary-like pairs of field names and limits.
 
         Returns
         -------

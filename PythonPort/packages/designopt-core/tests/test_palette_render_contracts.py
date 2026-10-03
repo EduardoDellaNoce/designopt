@@ -1,7 +1,7 @@
 """Check palette endpoints, authored intermediate colors, and interpolated channels.
 
-Independent red, green, and blue (RGB) anchors and channel bounds verify palette order
-and valid interpolation.
+Independent red, green, and blue (RGB) anchors and channel bounds verify palette order and valid
+interpolation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,8 +32,8 @@ def test_spline_channels_are_finite_and_valid_rgb() -> None:
 
 
 def test_nightfall_and_iridescent_match_authored_intermediate_colors() -> None:
-    """Four red, green, and blue (RGB) rows follow Tol's independent Figure 14 and
-    Figure 20 definitions.
+    """Four red, green, and blue (RGB) rows follow Tol's independent Figure 14 and Figure 20
+    definitions.
     """
     np.testing.assert_allclose(
         color_palette_tol([9, 12], "nightfall"),

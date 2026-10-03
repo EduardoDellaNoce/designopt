@@ -1,8 +1,8 @@
 """Smooth sampled signals and calculate filtered derivatives.
 
-First-order filters use trapezoidal integration. Spencer smoothing combines fixed
-interior weights with polynomial edge filters. These rules reduce short-scale variation
-while preserving the documented initial values and endpoint behavior.
+First-order filters use trapezoidal integration. Spencer smoothing combines fixed interior
+weights with polynomial edge filters. These rules reduce short-scale variation while preserving
+the documented initial values and endpoint behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,11 +20,10 @@ def low_pass_filter_first_order(
     time_values: object,
     filter_time_constant: float = 0.01,
 ) -> FloatArray:
-    """Smooth a signal with a first-order low-pass filter and preserve its initial
-    value.
+    """Smooth a signal with a first-order low-pass filter and preserve its initial value.
 
-    Implicit trapezoidal integration supports irregular sample times. Increase the
-    effective time constant to at least the largest sample interval.
+    Implicit trapezoidal integration supports irregular sample times. Increase the effective
+    time constant to at least the largest sample interval.
 
     Parameters
     ----------
@@ -42,8 +41,8 @@ def low_pass_filter_first_order(
     Notes
     -----
     For numerical stability, the effective time constant is at least the largest sample
-    interval. The implicit trapezoidal recurrence solves ``tau * y' + y = signal``,
-    initialized with ``y[0] = signal[0]``.
+    interval. The implicit trapezoidal recurrence solves ``tau * y' + y = signal``, initialized
+    with ``y[0] = signal[0]``.
     """
 
     signal, times = _signal_and_times(signal_values, time_values)
@@ -80,8 +79,8 @@ def derivative_with_low_pass_filter(
     filter_time_constant : float, default=0.01
         Positive time constant, clamped to at least the largest time step.
     first_value_approximation_order : int, default=3
-        Positive forward-difference order for the initial derivative, limited
-        automatically by the available sample count.
+        Positive forward-difference order for the initial derivative, limited automatically
+        by the available sample count.
 
     Returns
     -------
@@ -90,10 +89,10 @@ def derivative_with_low_pass_filter(
 
     Notes
     -----
-    The initial derivative uses the actual initial interpolation coordinates. Subsequent
-    values solve ``tau * d' + d = function'`` with an implicit trapezoidal recurrence
-    and piecewise-linear function increments. Thus an affine signal has its exact
-    constant derivative even on irregular grids.
+    The initial derivative uses the actual initial interpolation coordinates. Subsequent values
+    solve ``tau * d' + d = function'`` with an implicit trapezoidal recurrence and
+    piecewise-linear function increments. Thus an affine signal (a constant slope plus an
+    offset) has its exact constant derivative even on irregular grids.
     """
 
     signal, times = _signal_and_times(function_values, time_values)
@@ -120,11 +119,10 @@ def derivative_with_low_pass_filter(
 
 
 def spencer_smoothing(signal_values: object) -> FloatArray:
-    """Smooth a signal with Spencer's 15-point interior rule and Savitzky--Golay
-    polynomial edge filters.
+    """Smooth a signal with Spencer's 15-point interior rule and Savitzky--Golay polynomial edge
+    filters.
 
-    Preserve the first and last three samples. The edge filters use quadratic polynomial
-    fits.
+    Preserve the first and last three samples. The edge filters use quadratic polynomial fits.
 
     Parameters
     ----------
@@ -167,9 +165,7 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
 
 
 def _signal_and_times(signal_values: object, time_values: object) -> tuple[FloatArray, FloatArray]:
-    """Require equal-length finite signal and time vectors with strictly increasing
-    times.
-    """
+    """Require equal-length finite signal and time vectors with strictly increasing times."""
     signal = as_vector(signal_values, name="signal_values")
     times = as_vector(time_values, name="time_values", size=signal.size)
     if signal.size < 2 or np.any(np.diff(times) <= 0.0):

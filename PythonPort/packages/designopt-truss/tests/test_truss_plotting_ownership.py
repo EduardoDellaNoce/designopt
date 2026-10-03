@@ -1,7 +1,7 @@
 """Test truss plotting on axes supplied by the caller.
 
-Check returned line collections and response coordinates.
-Each plotting function adds its objects to the supplied axes.
+Check returned line collections and response coordinates. Each plotting function adds its
+objects to the supplied axes.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

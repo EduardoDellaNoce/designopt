@@ -1,9 +1,10 @@
 """Write a set of output files through temporary files beside their destinations.
 
-On normal completion, replace the destinations with the completed files. On a handled
-failure, restore previous file contents. Sibling temporary files support filesystem
-replacement. Backups allow recovery after a later replacement fails. The transaction
-does not provide reader isolation or recovery after process termination.
+On normal completion, replace the destinations with the completed files. On a handled failure,
+restore previous file contents. Sibling temporary files support filesystem replacement. Backups
+allow recovery after a later replacement fails. A transaction groups file replacements with
+recovery after a handled failure. Readers can see intermediate replacements. Recovery does not
+cover process termination.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,7 +31,7 @@ def _temporary_sibling(destination: Path, *, suffix: str) -> Path:
     destination : pathlib.Path
         Output whose parent already exists.
     suffix : str
-        Temporary suffix, preserving an encoder's format when staging.
+        Temporary suffix, preserving a file writer's format for temporary output.
 
     Returns
     -------
@@ -49,29 +50,31 @@ def staged_output_files(
     *,
     replace_output: Callable[[Path, Path], object] | None = None,
 ) -> Iterator[tuple[Path, ...]]:
-    """Write outputs to temporary files and commit them together on normal context exit.
+    """Write outputs to temporary files and replace their destinations when the ``with`` block
+    exits normally.
 
-    Back up existing destinations before replacement. Restore prior contents if a
-    handled replacement fails.
+    Back up existing destinations before replacement. Restore prior contents if a handled
+    replacement fails.
 
     Parameters
     ----------
     destinations : sequence of path_like
-        Distinct regular-file destinations in requested order. Missing parent
-        directories are created. Existing directories and symbolic links are rejected
-        before yielding staging files.
+        Distinct regular-file destinations in requested order. Missing parent directories
+        are created. Existing directories and symbolic links are rejected before yielding
+        staging files.
     replace_output : callable, optional
-        Commit collaborator receiving a staging path and destination. It must implement
-        atomic file replacement, as ``Path.replace`` does. The default uses that native
-        operation; recovery always uses native replacement. This hook supports
-        controlled filesystem-failure tests.
+        Supplied function receiving a temporary path and destination. It must replace one
+        file atomically: readers see either the old file or the completed replacement, as
+        with ``Path.replace``. The default and all recovery replacements use
+        ``Path.replace``. Supplying this function allows controlled filesystem-failure
+        tests.
 
     Yields
     ------
     tuple of pathlib.Path
-        Temporary sibling files in destination order, with matching suffixes. Write
-        complete outputs there. Normal context exit commits every file; an exception
-        inside the context leaves prior destinations untouched.
+        Temporary sibling files in destination order, with matching suffixes. Write complete
+        outputs there. A normal exit from the ``with`` block replaces every destination; an
+        exception inside the context leaves prior destinations untouched.
 
     Raises
     ------
@@ -80,20 +83,20 @@ def staged_output_files(
     OSError
         If staging, backup, or replacement fails and recovery succeeds.
     BaseExceptionGroup
-        If recovery also fails. Its message lists retained backup paths for manual
-        recovery; the original failure and recovery failures are kept. Cleanup failures
-        are also grouped after attempting every removal.
+        If recovery also fails. Its message lists retained backup paths for manual recovery;
+        the original failure and recovery failures are kept. Cleanup failures are also
+        grouped after attempting every removal.
 
     Notes
     -----
-    Before the first replacement, existing destination bytes and metadata are copied to
-    sibling backups. A handled commit failure restores those files and removes newly
-    created destinations. Staging and recovered backups are removed on exit. The context
-    does not lock destinations or provide a process-crash transaction, and readers may
-    observe intermediate commits. Callers must own their destinations for the duration
-    of the context. Archive hierarchies require their separate archive recovery
-    protocol. A temporary-file cleanup failure after a successful commit leaves the
-    completed outputs available and reports the retained temporary paths.
+    Before the first replacement, existing destination bytes and metadata are copied to sibling
+    backups. A handled destination-replacement failure restores those files and removes newly
+    created destinations. Temporary outputs and recovered backups are removed on exit. The
+    context does not lock destinations or provide recovery after process termination, and
+    readers may observe intermediate replacements. Callers must control their destinations and
+    prevent other writers during the ``with`` block. Archive hierarchies require their separate
+    archive recovery procedure. A temporary-file cleanup failure after a successful replacement
+    leaves the completed outputs available and reports the retained temporary paths.
     """
     outputs = tuple(Path(destination) for destination in destinations)
     identities = tuple(normcase(str(output.resolve())) for output in outputs)

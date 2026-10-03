@@ -1,11 +1,11 @@
 """Validate arrays and make independent, read-only value snapshots.
 
-Every DesignOpt distribution uses these shared array types and validators. Sample-major
-arrays store one sample per row. The aliases are ``FloatArray``, ``BoolArray``, and
-``IntArray``. Validators check array rank, size, and finite values when objects receive
-data. The aliases use the Python Enhancement Proposal (PEP) 695 ``type`` syntax. Integer
-arrays use ``numpy.int64`` on every platform. Independent copies prevent later input
-changes from changing stored records.
+Every installable DesignOpt package uses these array types and validation functions.
+Sample-major arrays store one sample per row. The aliases are ``FloatArray``, ``BoolArray``, and
+``IntArray``. Validation checks array rank (number of axes), size, and finite values when
+objects receive data. Finite values exclude not-a-number (NaN) and infinity. The aliases use the
+Python Enhancement Proposal (PEP) 695 ``type`` syntax. Integer arrays use ``numpy.int64`` on
+every platform. Independent copies prevent later input changes from changing stored records.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,8 +41,10 @@ type IntArray = NDArray[np.int64]
 
 
 class _FrozenMapping(Mapping[object, object]):
-    """Store recursively copied values in a read-only mapping that supports pickle
-    serialization.
+    """Store copied key/value pairs in a read-only mapping.
+
+    A mapping is a dictionary-like object. Nested supported values are copied too. Python pickle
+    can save and restore this object.
     """
 
     __slots__ = ("_data",)
@@ -72,8 +74,11 @@ class _FrozenMapping(Mapping[object, object]):
 
 
 def _immutable_values_equal(left: object, right: object) -> bool:
-    """Compare recursively copied values without converting array comparisons to a
-    single Boolean.
+    """Compare copied values recursively, including nested containers.
+
+    Array equality returns one Boolean per element. Compare all array entries explicitly to
+    avoid treating that Boolean array as a single true/false value. Functions compare as the
+    same Python object, and corresponding NaNs compare as unavailable markers.
     """
 
     if callable(left) or callable(right):
@@ -124,22 +129,23 @@ def snapshot_value(value: object) -> object:
     Parameters
     ----------
     value : object
-        An array, mapping, sequence, set, bytearray, or other object. Unsupported
-        objects retain their identity.
+        An array, dictionary-like mapping, ordered sequence, set, bytearray, or other
+        object. Unsupported objects remain the same objects; they are not copied.
 
     Returns
     -------
     object
         Arrays become independent, read-only copies. Mappings become read-only mappings.
-        Sequences become tuples. Sets become frozensets, and bytearrays become bytes.
-        Copy nested supported containers recursively. Other objects, including
-        callbacks, retain their identity.
+        Sequences become tuples. Sets become frozensets, and bytearrays become bytes. Copy
+        nested supported containers recursively. Other objects, including supplied
+        functions, retain their identity.
 
     Notes
     -----
-    These copies prevent ordinary input mutations from changing stored values. They do
-    not provide a security boundary. Cyclic containers are unsupported. After pickle
-    deserialization, :class:`ImmutableArrayRecord` applies these snapshots again.
+    A snapshot stores a copy of the current value. Later input changes do not change that copy.
+    These copies do not prevent deliberate changes through Python internals. Containers that
+    contain themselves, directly or indirectly, are unsupported. After loading Python pickle
+    data, :class:`ImmutableArrayRecord` makes these copies again.
     """
 
     if isinstance(value, np.ndarray):
@@ -165,7 +171,11 @@ def _restore_immutable_array_record(
     record_type: type[object],
     values: tuple[tuple[str, object], ...],
 ) -> object:
-    """Restore a frozen record with slots and copy its fields into read-only snapshots."""
+    """Restore a record and copy its fields into independent, read-only values.
+
+    A frozen record prevents field reassignment. Slots reserve storage for its declared fields.
+    Constructing without the normal initializer allows restoration from saved field values.
+    """
 
     instance = record_type.__new__(record_type)
     for name, value in values:
@@ -175,24 +185,29 @@ def _restore_immutable_array_record(
 
 
 class ImmutableArrayRecord:
-    """Copy mutable dataclass fields into independent, read-only snapshots.
+    """Copy changeable dataclass fields into independent, read-only values.
 
-    Frozen dataclasses prevent attribute reassignment, but their arrays can remain
-    writable and share input storage. This mixin recursively copies arrays, mappings,
-    sequences, and sets during record construction. Arrays become independent, read-only
-    copies. Mappings expose only the :class:`~collections.abc.Mapping` interface.
-    Mutable sequences become tuples. To retain opaque callback metadata, declare
-    dataclass field metadata ``{"immutable": "opaque"}``. Use ``eq=False`` to inherit
-    exact recursive value comparison from this mixin. Comparison checks array shape and
-    content. Corresponding NaNs compare as unavailable markers. Opaque fields compare by
-    identity. Records are unhashable.
+    A dataclass is a Python class whose declared fields generate record operations. A frozen
+    dataclass prevents field reassignment, but its arrays can still share writable input
+    storage. This mixin supplies copying behavior to classes that inherit from it. It copies
+    arrays, dictionary-like mappings, ordered sequences, and sets, including nested values.
+    Arrays become independent, read-only copies. Mappings expose only the
+    :class:`~collections.abc.Mapping` interface. Changeable sequences become tuples, whose
+    entries cannot be reassigned. Opaque metadata means a value retained without inspection or
+    copying. To retain it, declare dataclass field metadata ``{"immutable": "opaque"}``. Use
+    ``eq=False`` to inherit exact recursive value comparison from this mixin. Comparison checks
+    array shape and content. Corresponding NaNs compare as unavailable markers. Opaque fields
+    compare by identity, meaning that they must be the same Python object. Records are
+    unhashable: they cannot be dictionary keys or set members.
     """
 
     __slots__ = ()
 
     def __post_init__(self) -> None:
-        """After validation, recursively copy each supported dataclass field into a
-        read-only snapshot.
+        """After validation, copy each declared record field and its nested supported values.
+
+        A dataclass field is a named value declared in a Python record class. Independent,
+        read-only copies prevent later input changes from changing the record.
         """
 
         for record_field in fields(cast(Any, self)):
@@ -215,10 +230,11 @@ class ImmutableArrayRecord:
         Returns
         -------
         bool or NotImplemented
-            Exact recursive equality for the same concrete record type. Fields excluded
-            from dataclass comparison are ignored; opaque collaborators compare by
-            identity and corresponding NaNs compare as unavailable markers. No numerical
-            tolerance is used.
+            Exact equality for the same record class, checking nested values recursively.
+            Fields excluded from comparison through Python dataclass field settings are
+            ignored; opaque supplied objects compare as the same Python object and
+            corresponding NaNs compare as unavailable markers. No numerical tolerance is
+            used.
         """
 
         if type(self) is not type(other):
@@ -241,7 +257,12 @@ class ImmutableArrayRecord:
         self,
         protocol: SupportsIndex,
     ) -> tuple[object, tuple[type[object], tuple[tuple[str, object], ...]]]:
-        """Serialize each field and restore arrays as independent, read-only snapshots."""
+        """Save each field through Python pickle and restore arrays as independent, read-only
+        copies.
+
+        Reapplying the copying step prevents restored arrays from retaining ordinary write
+        access.
+        """
 
         del protocol
         values = tuple(
@@ -259,17 +280,17 @@ def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray
     value : array_like
         Source data.
     dtype : numpy.dtype, optional
-        Requested output dtype.
+        Requested NumPy data type, which controls each stored element, such as ``float64``.
 
     Returns
     -------
     numpy.ndarray
         Independent, read-only array copy.
 
-    Always copy the input. If ``dtype`` is supplied, convert the copy to that type. Mark
-    the result as read-only. Later input changes cannot affect the result. A caller can
-    deliberately enable writes on an independent array. The snapshot therefore prevents
-    ordinary mutations but does not provide a security boundary.
+    Always copy the input. If ``dtype`` is supplied, convert the copy to that type. Mark the
+    result as read-only. Later input changes cannot affect the result. A caller can deliberately
+    enable writes on an independent array. The snapshot therefore prevents ordinary input
+    changes but does not prevent a deliberate change to Python write flags.
     """
 
     result = np.array(value, dtype=dtype, copy=True)
@@ -278,7 +299,8 @@ def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray
 
 
 def as_float_array(value: object, *, name: str, ndim: int | None = None) -> FloatArray:
-    """Convert real data to ``float64`` and check its rank when requested.
+    """Convert real data to 64-bit floating-point values and check its number of axes when
+    requested.
 
     Parameters
     ----------
@@ -287,17 +309,18 @@ def as_float_array(value: object, *, name: str, ndim: int | None = None) -> Floa
     name : str
         Argument name used in errors.
     ndim : int, optional
-        Exact required rank.
+        Exact required number of array axes: zero for a scalar, one for a vector, two for a
+        matrix.
 
     Returns
     -------
     numpy.ndarray
         Real ``float64`` array.
 
-    If the data is complex or its rank differs from ``ndim``, raise :class:`ValueError`.
-    Complex entries in object arrays and complex values with zero imaginary components
-    are also rejected. Real object arrays use NumPy's numeric conversion rules. Callers
-    must validate finite values when their contracts require them.
+    If the data is complex or its rank differs from ``ndim``, raise :class:`ValueError`. Complex
+    entries in object arrays and complex values with zero imaginary components are also
+    rejected. Real object arrays use NumPy's numeric conversion rules. Callers must reject NaN
+    and infinity when their input rules require finite values.
     """
 
     array = np.asarray(value)
@@ -321,8 +344,8 @@ def as_integer_array(
 ) -> IntArray:
     """Check real integer values before converting them to signed 64-bit integers.
 
-    Checking the original values prevents fractional truncation and integer overflow
-    during conversion.
+    Checking the original values prevents fractional truncation and integer overflow during
+    conversion.
 
     Parameters
     ----------
@@ -331,7 +354,7 @@ def as_integer_array(
     name : str
         Argument name used in diagnostics.
     ndim : int, optional
-        Required array rank.
+        Required number of array axes, such as one for a vector or two for a matrix.
     minimum, maximum : int, optional
         Inclusive bounds in addition to the signed 64-bit representable range.
 
@@ -399,8 +422,7 @@ def as_vector(
     size: int | None = None,
     finite: bool = True,
 ) -> FloatArray:
-    """Convert a vector to floating-point values and check its size and finite-value
-    requirements.
+    """Convert a vector to floating-point values and check its size and finite-value requirements.
 
     Parameters
     ----------
@@ -418,8 +440,8 @@ def as_vector(
     numpy.ndarray
         Validated one-dimensional ``float64`` array.
 
-    ``size`` optionally requires an exact entry count and ``finite`` controls whether
-    NaN and infinity are accepted.
+    ``size`` optionally requires an exact entry count and ``finite`` controls whether NaN and
+    infinity are accepted.
     """
 
     result = as_float_array(value, name=name)
@@ -450,9 +472,9 @@ def expand_row(value: object, size: int, *, name: str) -> FloatArray:
         Flattened ``float64`` vector of length ``size``.
 
     Repeat scalars and single-entry arrays ``size`` times. Otherwise, require a one- or
-    two-dimensional value with exactly ``size`` entries. Flatten it in NumPy's default
-    row-major order. The result can share storage with the input. Before changing it,
-    make a copy.
+    two-dimensional value with exactly ``size`` entries. Flatten it in NumPy's default row-major
+    order: finish each row before starting the next row. The result can share storage with the
+    input. Before changing it, make a copy.
     """
 
     array = as_float_array(value, name=name)

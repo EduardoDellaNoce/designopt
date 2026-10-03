@@ -1,7 +1,7 @@
 """Check fixed color-name values and hexadecimal color conversion.
 
-Literal red, green, and blue (RGB) values verify fixed-table names. Separate cases check
-Matplotlib fallback names.
+Literal red, green, and blue (RGB) values verify fixed-table names. Separate cases check Matplotlib
+fallback names.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,9 +51,7 @@ def test_table_names_are_case_insensitive() -> None:
 
 
 def test_unmapped_name_still_falls_back_to_matplotlib() -> None:
-    """Resolve names outside the fixed table through the additional Matplotlib
-    fallback.
-    """
+    """Resolve names outside the fixed table through the additional Matplotlib fallback."""
 
     # The fixed table does not contain 'chartreuse'. The conversion also supports
     # names from the Matplotlib table.

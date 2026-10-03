@@ -1,7 +1,7 @@
 """Export truss analysis, plotting, and parametric application models.
 
-The analysis solver computes linear axial equilibrium.
-Application models convert design rows into solver inputs and performance columns.
+The analysis solver computes linear axial equilibrium. Application models convert design rows
+into solver inputs and performance columns.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,8 +1,8 @@
 """Parse configuration values, read bounded workbooks, and archive run files.
 
-Literal parsing treats input text as data and never executes it. File operations use
-explicit resource limits and scoped ownership to control allocation, output replacement,
-and cleanup.
+Literal parsing treats input text as data and never executes it. File operations use explicit
+resource limits and responsibility for creating and closing each file to control allocation,
+output replacement, and cleanup.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

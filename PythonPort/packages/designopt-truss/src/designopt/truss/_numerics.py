@@ -1,6 +1,7 @@
 """Calculate truss products and ratios without avoidable intermediate overflow.
 
-Separate binary mantissas from exponents before combining material factors.
+Represent each value as a binary mantissa (scaled significant digits) multiplied by a power of
+two. Combine mantissas separately from their exponents before combining material factors.
 Reconstruct only the final quantity and reject nonzero results outside float64 range.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -26,8 +27,9 @@ def positive_product_quotient(
     Parameters
     ----------
     numerators, denominators : tuple of array-like
-        Broadcast-compatible real finite factors. Denominators are positive;
-        numerators are positive unless allow_zero is True.
+        Real finite factors whose shapes NumPy can expand to a common shape by repeating
+        size-one axes. Denominators are positive; numerators are positive unless allow_zero
+        is True.
     name : str
         Physical quantity named in a range/domain diagnostic.
     allow_zero : bool
@@ -36,8 +38,9 @@ def positive_product_quotient(
     Returns
     -------
     ndarray
-        Broadcast product divided by the denominator product. Intermediate
-        products cannot overflow merely because the final quantity is representable.
+        Product of expanded numerator factors divided by the denominator product.
+        Intermediate products cannot overflow merely because the final quantity is
+        representable.
 
     Raises
     ------
@@ -46,9 +49,9 @@ def positive_product_quotient(
 
     Notes
     -----
-    Split each factor into a binary mantissa and exponent. Combine mantissas while
-    adding or subtracting exponents, then reconstruct the result with ldexp. Preserve
-    genuine zero numerators when allow_zero is true.
+    Split each factor into a binary mantissa (scaled significant digits) and an exponent (power
+    of two). Combine mantissas while adding or subtracting exponents, then reconstruct the
+    result with ldexp. Preserve genuine zero numerators when allow_zero is true.
     """
     factors = [as_float_array(value, name=name) for value in (*numerators, *denominators)]
     if not factors:
@@ -100,7 +103,7 @@ def require_available_values(
     values : array-like
         Produced measure or response matrix; its shape is retained.
     name : str
-        Owning channel named in the diagnostic.
+        Output quantity named in the diagnostic.
     allow_absent : bool
         Accept -infinity for explicitly unavailable measures; default False.
 
@@ -116,9 +119,8 @@ def require_available_values(
 
     Notes
     -----
-    Convert values with the shared real-array validator. Accept negative infinity only
-    when allow_absent explicitly marks missing measures; all available measures must
-    remain finite.
+    Convert values with the shared real-array validator. Accept negative infinity only when
+    allow_absent explicitly marks missing measures; all available measures must remain finite.
     """
     array = as_float_array(values, name=name)
     valid = np.isfinite(array) | (allow_absent & np.isneginf(array))

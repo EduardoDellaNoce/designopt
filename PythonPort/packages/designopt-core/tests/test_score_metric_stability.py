@@ -1,7 +1,7 @@
 """Check numeric stability of requirement scores and classification ratios.
 
-Analytic extreme-value results and scaling invariants distinguish intermediate overflow
-from unrepresentable final values.
+Analytic extreme-value results and scaling invariants distinguish intermediate overflow from
+unrepresentable final values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,9 +24,7 @@ def test_violation_norm_keeps_representable_extreme_magnitudes(scale: float) -> 
 
 
 def test_unrepresentable_violation_score_reports_failure() -> None:
-    """Report an unrepresentable final norm separately from avoidable intermediate
-    overflow.
-    """
+    """Report an unrepresentable final norm separately from avoidable intermediate overflow."""
     with pytest.raises(ValueError, match="nonfinite"):
         deficit_to_label_score([[np.finfo(float).max, np.finfo(float).max]])
 
@@ -62,7 +60,7 @@ def test_active_zero_margin_sets_geometric_score_to_zero() -> None:
 def test_all_inactive_built_in_modes_use_satisfying_sentinel(
     mode: str | None, deficits: np.ndarray
 ) -> None:
-    """No active requirement yields good labels and the finite -1 sentinel."""
+    """No active requirement yields good labels and the finite -1 marker for a satisfied row."""
     labels, scores = deficit_to_label_score(deficits, score_good=mode)
     assert np.all(labels)
     np.testing.assert_array_equal(scores, [-1.0, -1.0])

@@ -1,7 +1,7 @@
-"""Check portable export controls and rollback after rendering failures.
+"""Check portable export controls and restoration after failure after rendering failures.
 
-Caller-owned figures and existing destination files reveal property changes and
-replacement failures.
+Caller-owned figures and existing destination files reveal property changes and replacement
+failures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,7 +38,7 @@ from designopt.core.plotting.figures import (
 def test_unsupported_control_is_rejected_before_mutation(
     tmp_path: Path, name: str, value: object, format_name: str
 ) -> None:
-    """Reject a control that the backend cannot implement before changing the figure."""
+    """Reject a control that the implementation cannot implement before changing the figure."""
     figure = plt.figure(facecolor="blue")
     try:
         original_size = figure.get_size_inches().copy()
@@ -60,7 +60,7 @@ class FailingArtist(Artist):
     """Raise a controlled rendering failure after figure formatting."""
 
     def draw(self, renderer: object) -> None:
-        """Raise during rendering so the test can examine rollback."""
+        """Raise during rendering so the test can examine restoration after failure."""
         raise RuntimeError("fixture_render_failure")
 
 
@@ -80,8 +80,8 @@ def test_basic_render_failure_preserves_existing_destination(tmp_path: Path) -> 
 
 
 def test_invalid_second_print_destination_preserves_existing_output(tmp_path: Path) -> None:
-    """A directory at the Portable Document Format (PDF) path cannot replace prior
-    Portable Network Graphics (PNG) bytes.
+    """A directory at the Portable Document Format (PDF) path cannot replace prior Portable Network
+    Graphics (PNG) bytes.
     """
     figure = plt.figure(facecolor="blue")
     output = tmp_path / "plot.png"
@@ -116,7 +116,7 @@ def test_render_failure_preserves_destination_and_figure(tmp_path: Path) -> None
 
 
 def test_numeric_background_channels_must_be_finite(tmp_path: Path) -> None:
-    """NaN red, green, and blue (RGB) values are rejected before formatting a borrowed
+    """NaN red, green, and blue (RGB) values are rejected before formatting a caller-supplied
     figure.
     """
     figure = plt.figure()
@@ -148,8 +148,8 @@ def test_rotation_failure_preserves_output_and_restores_view(tmp_path: Path) -> 
 
 
 def test_supported_size_and_resolution_affect_written_geometry(tmp_path: Path) -> None:
-    """Physical figure size changes Portable Document Format (PDF) pages and dots per
-    inch (DPI) changes raster dimensions.
+    """Physical figure size changes Portable Document Format (PDF) pages and dots per inch (DPI)
+    changes raster dimensions.
     """
     figure = plt.figure()
     try:

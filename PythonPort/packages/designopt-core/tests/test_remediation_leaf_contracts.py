@@ -1,8 +1,8 @@
-"""Check value snapshots, callback adapters, scoring policies, and archive lifecycle
+"""Check value snapshots, supplied function adapters, scoring policies, and archive lifecycle
 behavior.
 
-Input mutations, empty batches, and controlled failures verify independent records and
-explicit resource cleanup.
+Input mutations, empty batches, and controlled failures verify independent records and explicit
+resource cleanup.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,8 +49,8 @@ def test_box_snapshot_survives_source_mutation_and_pickle() -> None:
 
 
 def test_evaluation_snapshot_retains_explicitly_borrowed_metadata() -> None:
-    """Copy deficit arrays into independent snapshots and preserve caller-owned metadata
-    by identity.
+    """Copy deficit arrays into independent snapshots and preserve caller-owned metadata by
+    identity.
     """
     deficits = np.array([[-2.0, -np.inf]])
     metadata = {"notes": ["initial"]}
@@ -78,7 +78,7 @@ def test_value_record_equality_compares_shape_content_and_opaque_identity() -> N
 
 @dataclass(frozen=True, slots=True, eq=False)
 class NestedEvidence(ImmutableArrayRecord):
-    """Store nested mutable values supplied by the test."""
+    """Store nested values that the caller can change supplied by the test."""
 
     payload: object
 
@@ -93,7 +93,7 @@ def test_value_record_equality_matches_unavailable_nan_markers_exactly() -> None
 
 
 def test_recursive_snapshot_owns_nested_containers_and_object_array_values() -> None:
-    """Nested mutable evidence is copied and remains read-only after restoration."""
+    """Nested changeable input values is copied and remains read-only after restoration."""
     source = {"items": [np.array([1.0, 2.0])], "flags": {"ready"}}
     record = NestedEvidence(source)
     source["items"][0][0] = 7.0
@@ -121,9 +121,7 @@ def test_mapping_tuple_preserves_known_empty_channel_axes(shape: tuple[int, int]
 
 
 def test_mapping_rejects_wrong_rows_even_when_supplied_channel_has_no_columns() -> None:
-    """Require one response row per design even when the response channel has no
-    columns.
-    """
+    """Require one response row per design even when the response output group has no columns."""
     mapping = CallableMapping(lambda points: (np.zeros((len(points), 1)), np.empty((2, 0))))
     with pytest.raises(ValueError, match="row"):
         mapping.response(np.zeros((3, 1)))
@@ -138,7 +136,9 @@ def test_mapping_tuple_none_preserves_an_unavailable_performance_channel() -> No
 
 
 def test_fixed_mapping_validates_underlying_response_rows() -> None:
-    """Expanding fixed columns does not allow an invalid collaborator batch through."""
+    """Expanding fixed columns does not allow an invalid result batch from the supplied function
+    through.
+    """
 
     class WrongRows:
         """Return one response row to test rejection of a mismatched batch size."""
@@ -154,9 +154,7 @@ def test_fixed_mapping_validates_underlying_response_rows() -> None:
 
 @pytest.mark.parametrize("value", [np.complex128(1 + 2j), np.complex128(1)])
 def test_mapping_real_boundary_rejects_complex_object_results_and_defaults(value: object) -> None:
-    """Complex object storage is rejected before conversion can discard its imaginary
-    part.
-    """
+    """Complex object storage is rejected before conversion can discard its imaginary part."""
     invalid = np.array([[value]], dtype=object)
     with pytest.raises(ValueError, match="performance"):
         CallableMapping(lambda points: invalid).response([[0.0]])
@@ -165,8 +163,8 @@ def test_mapping_real_boundary_rejects_complex_object_results_and_defaults(value
 
 
 def test_continuous_mapping_accepts_explicit_functional_consumer() -> None:
-    """Pass interpolation functions to a typed consumer and verify the analytic midpoint
-    response.
+    """Pass interpolation functions to a object implementing the functional-design response method
+    and verify the analytic midpoint response.
     """
 
     class FunctionalConsumer:
@@ -258,7 +256,7 @@ def test_empty_per_row_evaluation_requires_schema_and_never_calls_function() -> 
     """Declared output axes survive empty batches without fabricated callable evidence."""
 
     def unexpected_call(point: FloatArray) -> object:
-        """Raise if empty-batch evaluation calls the collaborator."""
+        """Raise if empty-batch evaluation calls the supplied function."""
         raise AssertionError("empty batch must not invoke function")
 
     with pytest.raises(ValueError, match="output_shape"):
@@ -296,9 +294,7 @@ def test_run_archive_reentry_is_rejected_and_logging_ownership_is_released(tmp_p
 
 
 def test_run_archive_cleanup_failure_releases_file_and_allows_reuse(tmp_path: Path) -> None:
-    """A controlled detach failure still closes archive resources and ends its
-    lifecycle.
-    """
+    """A controlled detach failure still closes archive resources and ends its lifecycle."""
 
     class FailingDetachLogger(logging.Logger):
         """Remove the handler, then raise one controlled cleanup failure."""

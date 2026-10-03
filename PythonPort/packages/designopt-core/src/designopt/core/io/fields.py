@@ -1,8 +1,8 @@
 """Select, rename, and flatten mapping fields without executing their values.
 
-Return references to selected values. Apply explicit policies when a field is missing or
-two fields share a destination name. Separating field selection from value evaluation
-prevents callbacks from running during configuration extraction.
+Return references to selected values. Apply explicit policies when a field is missing or two
+fields share a destination name. Separating field selection from value evaluation prevents
+supplied functions from running during configuration extraction.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,22 +26,24 @@ def extract_fields(
     collision: str = "error",
     defaults: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    """Copy selected field references and apply the configured missing-field and
+    """Copy references to selected field values and apply the configured missing-field and
     collision policies.
 
-    Selection and renaming change field names without evaluating their values.
+    The source is a dictionary-like mapping of field names to values. A reference retains the
+    same Python object instead of making an independent copy. Selection and renaming change
+    field names without evaluating their values.
 
     Explicit field selection is case-sensitive. Prefix and nested-field selection are
-    case-insensitive. Nested scalar mappings are flattened one level. ``rename`` applies
-    to explicit selection; prefix removal applies only to prefix selection. Defaults
-    fill missing explicitly selected fields before the missing policy is applied.
-    Values, including callables and nested objects, are copied by reference and never
-    invoked.
+    case-insensitive. Nested dictionary-like mappings are flattened one level. ``rename``
+    applies to explicit selection; prefix removal applies only to prefix selection. Defaults
+    fill missing explicitly selected fields before the missing policy is applied. Values,
+    including functions or callable objects and nested objects, are retained as references to
+    the same Python objects and never invoked.
 
     Parameters
     ----------
     source : mapping of str to object
-        Source mapping. Keys must be nonempty strings.
+        Source dictionary-like mapping. Keys must be nonempty strings.
     desired_fields : sequence of str or None
         Explicit fields to copy, or all source fields when omitted.
     rename : mapping of str to str or None
@@ -55,7 +57,8 @@ def extract_fields(
     collision : {'error', 'warning', 'overwrite'}
         Response to destination collisions. Warning retains the last value.
     defaults : mapping of str to object or None
-        Fallback values for missing explicit fields; callables remain values.
+        Fallback values for missing explicit fields; functions and callable objects remain
+        unevaluated values.
 
     Returns
     -------
@@ -110,7 +113,11 @@ def extract_fields(
 
 
 def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
-    """Validate a sequence of field names and reject a single string."""
+    """Validate an ordered collection of field names and reject a single string.
+
+    A string is one field name here; treating it as a sequence would incorrectly select
+    individual characters.
+    """
     if isinstance(values, str) or not isinstance(values, Sequence):
         raise TypeError(f"{name} must be a sequence of field names")
     names = tuple(values)

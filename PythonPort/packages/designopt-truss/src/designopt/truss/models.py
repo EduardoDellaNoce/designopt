@@ -1,9 +1,9 @@
 """Evaluate truss designs with variable materials, tube dimensions, or node positions.
 
-Return displacement, mass, stress, buckling, and available physical-feasibility measures.
-Supply geometry as data to reusable models instead of duplicating solver scripts.
-Each design uses the direct-stiffness solver with its material or geometry values.
-Fixed geometry can be prepared once while each design rebuilds material stiffness.
+Return displacement, mass, stress, buckling, and available physical-feasibility measures. Supply
+geometry as data to reusable models instead of duplicating solver scripts. Each design uses the
+direct-stiffness solver with its material or geometry values. Fixed geometry can be prepared
+once while each design rebuilds material stiffness.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -56,12 +56,12 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
     node_forces : ndarray of shape (n_nodes, n_dimensions)
         Applied nodal forces in units consistent with the geometry and modulus.
     connectivity : ndarray of shape (n_elements, 2)
-        Zero-based start/end node indices.
+        Start/end node indices starting at zero for the first node.
 
     Notes
     -----
-    Validate source values at construction, including empty evaluation workflows. NaN
-    node coordinates remain placeholders for movable-node designs.
+    Validate source values at construction, including empty evaluation workflows. NaN node
+    coordinates remain placeholders for movable-node designs.
     """
 
     node_positions: FloatArray
@@ -107,15 +107,15 @@ class TrussBarEvaluation(ImmutableArrayRecord):
     Attributes
     ----------
     performance : ndarray
-        Sample-major displacement, mass, stress-ratio, and buckling-ratio data.
+        Displacement, mass, stress-ratio, and buckling-ratio data, with one design per row.
     physical_feasibility : ndarray
-        Tube-geometry deficits and optional material feasibility scores.
-        Nonpositive values satisfy the corresponding feasibility condition.
+        Tube-geometry deficits and optional material feasibility scores. Nonpositive values
+        satisfy the corresponding feasibility condition.
 
     Notes
     -----
-    Store one row per design and keep names aligned with performance columns.
-    Nonpositive physical-feasibility residuals satisfy their corresponding conditions.
+    Store one row per design and keep names aligned with performance columns. Nonpositive
+    physical-feasibility residuals satisfy their corresponding conditions.
     """
 
     performance: FloatArray
@@ -125,7 +125,7 @@ class TrussBarEvaluation(ImmutableArrayRecord):
     owned_memory_estimate_bytes: int = 0
 
     def __post_init__(self) -> None:
-        """Retain only finite available channels in owning sample-major snapshots."""
+        """Retain only finite available channels in independent copies with one design per row."""
         performance = as_samples(self.performance, name="performance")
         feasibility = as_samples(self.physical_feasibility, name="physical_feasibility")
         if performance.shape[0] != feasibility.shape[0]:
@@ -145,11 +145,11 @@ class TrussBarEvaluation(ImmutableArrayRecord):
 class PreparedTrussApplication(ImmutableArrayRecord):
     """Retain fixed geometry for reuse across separately evaluated design batches.
 
-    ``definition`` must contain finite fixed coordinates. Geometry assembly maps,
-    lengths, supports and material-independent rigidity are prepared once. Every
-    material candidate rebuilds its stiffness matrix and factorization. The scoped
-    ``work_policy`` estimates owned arrays; sparse factor fill and callback-owned
-    work remain external to the exact estimate.
+    ``definition`` must contain finite fixed coordinates. Geometry assembly maps, lengths,
+    supports and material-independent rigidity are prepared once. Every material candidate
+    rebuilds its stiffness matrix and factorization. The scoped ``work_policy`` estimates owned
+    arrays; additional storage during sparse factorization and arrays created by supplied
+    functions remain outside the estimate.
     """
 
     definition: TrussApplicationDefinition
@@ -179,8 +179,8 @@ class PreparedTrussApplication(ImmutableArrayRecord):
 
         Notes
         -----
-        Forward each design to the five-property evaluator using the prepared context.
-        Geometry is reused, but material stiffness is rebuilt for each design.
+        Forward each design to the five-property evaluator using the prepared context. Geometry
+        is reused, but material stiffness is rebuilt for each design.
         """
         return evaluate_truss_bar_properties(
             designs,
@@ -201,8 +201,8 @@ def two_bar_continuous_stiffness(
     Parameters
     ----------
     designs : array_like of shape (n_samples, 4 * n_divisions)
-        Four positive blocks: Young's modulus and cross-sectional area for bar
-        one, followed by modulus and area for bar two.
+        Four positive blocks: Young's modulus and cross-sectional area for bar one, followed
+        by modulus and area for bar two.
     lengths : tuple[float, float]
         Positive finite bar lengths.
     interpolation_points : int
@@ -211,17 +211,18 @@ def two_bar_continuous_stiffness(
     Returns
     -------
     ndarray of shape (n_samples,)
-        Equivalent axial stiffness of the two parallel bars. Each bar uses
-        ``1 / integral(1 / (E(x) A(x)), x)`` and the two stiffnesses are added.
+        Equivalent axial stiffness of the two parallel bars. Each bar uses ``1 / integral(1
+        / (E(x) A(x)), x)`` and the two stiffnesses are added.
 
     Notes
     -----
-    Each row contains four equally sized blocks: modulus and area for bar one,
-    followed by modulus and area for bar two.
+    Each row contains four equally sized blocks: modulus and area for bar one, followed by
+    modulus and area for bar two.
 
-    Interpolate normalized modulus and area profiles with a shape-preserving cubic
-    interpolator. Integrate compliance on a uniform normalized coordinate with the
-    trapezoidal rule. Invert each compliance and add the parallel stiffnesses.
+    Compliance is extension per unit axial force; stiffness is its reciprocal. Interpolate
+    normalized modulus and area profiles with a shape-preserving cubic interpolator. Integrate
+    compliance on a uniform normalized coordinate with the trapezoidal rule. Invert each
+    compliance and add the parallel stiffnesses.
     """
 
     samples = _positive_samples(designs, block_count=4)
@@ -265,9 +266,10 @@ def two_bar_continuous_area_stiffness(
 
     Notes
     -----
-    Use fixed modulus profiles and interpolate normalized area profiles. Integrate
-    reciprocal axial rigidity along each bar, invert compliance, and add the two
-    parallel stiffnesses.
+    Compliance is extension per unit axial force; axial rigidity is the product of modulus and
+    area. Use fixed modulus profiles and interpolate normalized area profiles. Integrate
+    reciprocal axial rigidity along each bar, invert compliance, and add the two parallel
+    stiffnesses.
     """
 
     samples = _positive_samples(designs, block_count=2)
@@ -300,41 +302,42 @@ def evaluate_truss_bar_properties(
     Parameters
     ----------
     designs : array_like of shape (n_samples, 5 * n_elements)
-        Positive consecutive ``radius, thickness, modulus, density,
-        yield_strength`` values for every element.
+        Positive consecutive ``radius, thickness, modulus, density, yield_strength`` values
+        for every element.
     definition : TrussApplicationDefinition
         Fixed geometry, connectivity, loads, and supports.
     material_feasibility_estimator : callable, optional
-        Called as ``estimator(modulus, density)`` for each sample and must
-        return one finite score per element.
+        Called as ``estimator(modulus, density)`` for each sample and must return one finite
+        score per element. A callable is a function or object that supports calls with
+        parentheses.
 
     work_policy : TrussWorkPolicy | None, optional
-        Default owned-array limits and batch_size=256 when omitted. Returned
-        arrays must fit; sparse factor fill and collaborator work are external.
+        Default owned-array limits and batch_size=256 when omitted. Returned arrays must
+        fit; extra sparse-factorization storage and work in supplied functions are outside
+        the estimate.
     prepared : PreparedTrussApplication | None, optional
-        Reuse fixed-geometry qualification across calls. Source definition and
-        any explicit policy must match the context.
+        Reuse fixed-geometry checks across calls. Source definition and any explicit policy
+        must match the context.
 
     Returns
     -------
     TrussBarEvaluation
-        Performance columns are scalar load-direction displacement, total mass,
-        absolute stress/yield-strength ratios, and compression/buckling
-        ratios. Feasibility starts with ``thickness - radius`` and optionally
-        appends material scores.
+        Performance columns are scalar load-direction displacement, total mass, absolute
+        stress/yield-strength ratios, and compression/buckling ratios. Feasibility starts
+        with ``thickness - radius`` and optionally appends material scores.
 
     Raises
     ------
     ValueError
-        If the design layout is invalid, tube area/inertia is nonpositive, or
-        the material estimator returns an invalid result.
+        If the design layout is invalid, tube area/inertia is nonpositive, or the material
+        estimator returns an invalid result.
 
     Notes
     -----
-    For each design, compute tube area and Euler buckling load, then solve linear
-    equilibrium. Scale absolute stress by yield strength and compression force by
-    buckling load. Tension has zero buckling demand. Factored tube formulas avoid
-    subtracting nearly equal radius powers.
+    For each design, compute tube area and Euler buckling load, then solve linear equilibrium.
+    Scale absolute stress by yield strength and compression force by buckling load. Euler
+    buckling is elastic instability under compression. Tension has zero buckling demand.
+    Factored tube formulas avoid subtracting nearly equal radius powers.
     """
 
     number_elements = _number_elements(definition)
@@ -423,26 +426,27 @@ def evaluate_truss_bar_properties_fixed_material(
         Positive scalar, per-element vector, or sample-by-element matrix.
 
     work_policy : TrussWorkPolicy | None, optional
-        Default owned-array limits and batch_size=256 when omitted. Returned
-        arrays must fit; sparse factor fill and collaborator work are external.
+        Default owned-array limits and batch_size=256 when omitted. Returned arrays must
+        fit; extra sparse-factorization storage and work in supplied functions are outside
+        the estimate.
     prepared : PreparedTrussApplication | None, optional
-        Reuse fixed-geometry qualification across calls. Source definition and
-        any explicit policy must match the context.
+        Reuse fixed-geometry checks across calls. Source definition and any explicit policy
+        must match the context.
     material_feasibility_estimator : callable | None, optional
-        Forwarded to the full evaluator; None omits the independent material
-        channel. Every supplied callable contributes one deficit per element.
+        Forwarded to the full evaluator; None omits the independent material output group.
+        Every supplied function or callable object contributes one deficit per element.
+        Callable objects support Python calls with parentheses.
 
     Returns
     -------
     TrussBarEvaluation
-        Measures produced after expanding the fixed properties into the full
-        five-property representation.
+        Measures produced after expanding the fixed properties into the full five-property
+        representation.
 
     Notes
     -----
-    Broadcast fixed density and yield strength to design-by-element matrices. Expand
-    radius, thickness, and modulus rows into the full five-property layout in bounded
-    chunks.
+    Repeat fixed density and yield strength to design-by-element matrices. Expand radius,
+    thickness, and modulus rows into the full five-property layout in bounded chunks.
     """
 
     number_elements = _number_elements(definition)
@@ -495,18 +499,20 @@ def evaluate_truss_bar_properties_dependent_material(
     definition : TrussApplicationDefinition
         Truss geometry and boundary conditions.
     density_estimator, yield_strength_estimator : callable
-        Vectorized functions receiving the ``(n_samples, n_elements)`` modulus
-        matrix and returning scalar, element, or sample-by-element properties.
+        Functions called once with the full the ``(n_samples, n_elements)`` modulus matrix
+        and returning scalar, element, or sample-by-element properties.
 
     work_policy : TrussWorkPolicy | None, optional
-        Default owned-array limits and batch_size=256 when omitted. Returned
-        arrays must fit; sparse factor fill and collaborator work are external.
+        Default owned-array limits and batch_size=256 when omitted. Returned arrays must
+        fit; extra sparse-factorization storage and work in supplied functions are outside
+        the estimate.
     prepared : PreparedTrussApplication | None, optional
-        Reuse fixed-geometry qualification across calls. Source definition and
-        any explicit policy must match the context.
+        Reuse fixed-geometry checks across calls. Source definition and any explicit policy
+        must match the context.
     material_feasibility_estimator : callable | None, optional
-        Forwarded to the full evaluator; None omits the independent material
-        channel. Every supplied callable contributes one deficit per element.
+        Forwarded to the full evaluator; None omits the independent material output group.
+        Every supplied function or callable object contributes one deficit per element.
+        Callable objects support Python calls with parentheses.
 
     Returns
     -------
@@ -515,8 +521,9 @@ def evaluate_truss_bar_properties_dependent_material(
 
     Notes
     -----
-    Evaluate density and strength callbacks on the modulus matrix. Forward their results
-    and every supplied feasibility callback through the fixed-material evaluator.
+    Evaluate density and strength supplied functions on the modulus matrix. Forward their
+    results and every supplied feasibility supplied function through the fixed-material
+    evaluator.
     """
 
     number_elements = _number_elements(definition)
@@ -567,30 +574,30 @@ def evaluate_movable_node_truss(
     density, moments_of_inertia : array_like, optional
         Positive scalar or per-element values used for mass and Euler buckling.
     available_measures_only : bool, default=False
-        Omit unavailable mass and buckling columns, producing finite measures
-        suitable for ``CallableMapping`` and ``SurrogateMapping``. Use
-        :func:`truss_performance_names` with the same availability flags for
-        column metadata. The default preserves explicit ``-inf`` sentinels.
+        Omit unavailable mass and buckling columns, producing finite measures suitable for
+        ``CallableMapping`` and ``SurrogateMapping``. Use :func:`truss_performance_names`
+        with the same availability flags for column metadata. The default preserves explicit
+        ``-inf`` markers for unavailable measures.
 
     work_policy : TrussWorkPolicy | None, optional
-        Default owned-array limits and batch_size=256 when omitted. Returned
-        arrays must fit; sparse factor fill and collaborator work are external.
+        Default owned-array limits and batch_size=256 when omitted. Returned arrays must
+        fit; extra sparse-factorization storage and work in supplied functions are outside
+        the estimate.
 
     Returns
     -------
     ndarray of shape (n_samples, n_measures)
-        One work-conjugate load-direction displacement, total mass, absolute
-        stresses, and nonnegative compression/buckling-load ratios. The first
-        column is ``dot(force, displacement) / norm(force)`` over the complete
-        load case and remains zero for zero load. Tension has zero buckling
-        demand. Mass is ``-inf`` when
-        density is absent; every buckling value is ``-inf`` when inertia is absent.
+        One load-direction displacement, total mass, absolute stresses, and nonnegative
+        compression/buckling-load ratios. The first column is ``dot(force, displacement) /
+        norm(force)`` over the complete load case and remains zero for zero load. Tension
+        has zero buckling demand. Mass is ``-inf`` when density is absent; every buckling
+        value is ``-inf`` when inertia is absent.
 
     Notes
     -----
-    Fill NaN coordinate positions from each design row and prepare that geometry
-    separately. Rebuild equilibrium for each design. Optional density and inertia
-    determine whether mass and buckling channels are available.
+    Fill NaN coordinate positions from each design row and prepare that geometry separately.
+    Rebuild equilibrium for each design. Optional density and inertia determine whether mass and
+    buckling output groups are available.
     """
 
     base = as_samples(definition.node_positions, name="node_positions", finite=False)
@@ -672,13 +679,14 @@ def truss_performance_names(
     include_buckling: bool = True,
     normalized_stress: bool = False,
 ) -> tuple[str, ...]:
-    """Describe ordered application output columns using zero-based indices.
+    """Describe ordered application output columns using indices starting at zero for the first
+    element.
 
-    The first scalar displacement column is present even for zero load.
-    Disable mass/buckling names when requesting only available movable-truss
-    measures and their corresponding optional properties are absent. Material
-    models normalize stress by yield strength; set normalized_stress=True for
-    their ratio names. Movable models use the default physical stress names.
+    The first scalar displacement column is present even for zero load. Disable mass/buckling
+    names when requesting only available movable-truss measures and their corresponding optional
+    properties are absent. Material models normalize stress by yield strength; set
+    normalized_stress=True for their ratio names. Movable models use the default physical stress
+    names.
     """
     names = ["displacement_in_load_direction"]
     if include_mass:
@@ -705,8 +713,8 @@ def two_bar_definition(*, load: float = -60_000.0) -> TrussApplicationDefinition
 
     Notes
     -----
-    Two bars connect fixed nodes at (0,0) and (0,1) to the free node at (1,0.5). Apply
-    the supplied vertical load at that free node.
+    Two bars connect fixed nodes at (0,0) and (0,1) to the free node at (1,0.5). Apply the
+    supplied vertical load at that free node.
     """
 
     return TrussApplicationDefinition(
@@ -730,9 +738,9 @@ def _parallel_stiffness(
 
     Notes
     -----
-    Normalize material profiles and the spatial coordinate before interpolation and
-    integration. Binary exponent arithmetic reconstructs each stiffness without an
-    overflowing intermediate material product.
+    Normalize material profiles and the spatial coordinate before interpolation and integration.
+    Binary exponent arithmetic reconstructs each stiffness without an overflowing intermediate
+    material product.
     """
     length_values = _single_element_property(lengths, 2, "lengths")
     if (
@@ -780,8 +788,8 @@ def _model(
 
     Notes
     -----
-    Pass source coordinates, connectivity, loads, and supports unchanged to TrussModel
-    with the supplied element properties.
+    Pass source coordinates, connectivity, loads, and supports unchanged to TrussModel with the
+    supplied element properties.
     """
     return TrussModel(
         definition.node_positions,
@@ -812,8 +820,8 @@ def _prepared_context(
 
     Notes
     -----
-    Create a context when none is supplied. Otherwise require the same definition and,
-    when explicit, the same work policy.
+    Create a context when none is supplied. Otherwise require the same definition and, when
+    explicit, the same work policy.
     """
     if prepared is None:
         return PreparedTrussApplication(
@@ -837,8 +845,8 @@ def _batch_estimate(
 
     Notes
     -----
-    Use integer row and column counts to estimate returned arrays and the bounded
-    expanded design chunk before allocating them.
+    Use integer row and column counts to estimate returned arrays and the bounded expanded
+    design chunk before allocating them.
     """
     policy.resource_policy.require_at_most(int(rows), "maximum_samples", "truss batch")
     estimate = (
@@ -868,12 +876,14 @@ def _element_lengths(definition: TrussApplicationDefinition) -> FloatArray:
 
 
 def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) -> float:
-    """Return one work-conjugate scalar for the complete load case, zero if unloaded.
+    """Return one load-direction displacement for the complete load case, zero if unloaded.
+
+    This work-conjugate scalar divides force/displacement work by the load magnitude.
 
     Notes
     -----
-    Normalize the complete force vector before taking its dot product with displacement.
-    Return zero when no force component is nonzero.
+    Normalize the complete force vector before taking its dot product with displacement. Return
+    zero when no force component is nonzero.
     """
     loaded = forces != 0.0
     if not np.any(loaded):
@@ -888,8 +898,8 @@ def _positive_samples(value: object, *, block_count: int) -> FloatArray:
 
     Notes
     -----
-    Require finite positive values and a column count divisible by block_count so each
-    row has complete property blocks.
+    Require finite positive values and a column count divisible by block_count so each row has
+    complete property blocks.
     """
     samples = as_samples(value, name="designs")
     if (
@@ -908,8 +918,8 @@ def _single_element_property(value: object, count: int, name: str) -> FloatArray
 
     Notes
     -----
-    Broadcast a scalar to all elements. Otherwise require exactly one finite positive
-    value per element.
+    Repeat a scalar to all elements. Otherwise require exactly one finite positive value per
+    element.
     """
     array = as_float_array(value, name=name).reshape(-1)
     if array.size == 1:
@@ -920,12 +930,12 @@ def _single_element_property(value: object, count: int, name: str) -> FloatArray
 
 
 def _element_property(value: object, rows: int, columns: int, name: str) -> FloatArray:
-    """Broadcast a positive property to a sample-by-element matrix.
+    """Repeat a positive property as needed to a sample-by-element matrix.
 
     Notes
     -----
-    Repeat scalar or per-element values across design rows. Require the resulting matrix
-    to match the requested dimensions and contain finite positive values.
+    Repeat scalar or per-element values across design rows. Require the resulting matrix to
+    match the requested dimensions and contain finite positive values.
     """
     array = as_float_array(value, name=name)
     if array.size == 1:

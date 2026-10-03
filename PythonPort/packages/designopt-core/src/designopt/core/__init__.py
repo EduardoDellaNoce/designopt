@@ -1,8 +1,7 @@
 """Evaluate design requirements and compose design mappings.
 
-The public interfaces use sample-major arrays: each row represents one design. Deficits
-describe requirement satisfaction. Mapping objects convert designs into measures before
-evaluation.
+The public interfaces use sample-major arrays: each row represents one design. Deficits describe
+requirement satisfaction. Mapping objects convert designs into measures before evaluation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,8 +1,8 @@
 """Format individual figures and export graphics in portable formats.
 
-Apply text, size, legend, and view controls to caller-supplied objects. Temporary output
-files preserve completed destinations when rendering fails. Saved property values
-restore views after animation or export.
+Apply text, size, legend, and view controls to caller-supplied objects. Temporary output files
+preserve completed destinations when rendering fails. Saved property values restore views after
+animation or export.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,9 +51,9 @@ def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axe
     matplotlib.axes.Axes
         The same modified axes.
 
-    Set tick and label sizes and increase the title size. Apply the optional translucent
-    grid and resize existing legend text. Return the same axes so the caller can pass it
-    to another operation.
+    Set tick and label sizes and increase the title size. Apply the optional translucent grid
+    and resize existing legend text. Return the same axes so the caller can pass it to another
+    operation.
     """
     axes.tick_params(labelsize=font_size)
     axes.xaxis.label.set_fontsize(font_size)
@@ -73,7 +73,7 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
     Parameters
     ----------
     graphics_object : matplotlib Artist, Axes, or Figure
-        Object whose figure canvas should redraw.
+        Object whose figure canvas, the drawing surface, should redraw.
 
     Returns
     -------
@@ -82,9 +82,8 @@ def activate_graphics_object(graphics_object: Artist | Axes | Figure) -> Artist 
 
     Notes
     -----
-    Matplotlib provides no portable application programming interface (API) for
-    operating-system window focus. Request a canvas redraw, which also works without an
-    interactive display.
+    Matplotlib provides no portable application programming interface (API) for operating-system
+    window focus. Request a canvas redraw, which also works without an interactive display.
     """
 
     if not isinstance(graphics_object, (Artist, Axes, Figure)):
@@ -119,11 +118,11 @@ def format_figure_text(
     Parameters
     ----------
     figure : matplotlib.figure.Figure
-        Figure whose existing text artists are modified.
+        Figure whose existing text objects are modified.
     interpreter : {"latex", "tex", "none"}, default="latex"
         Enable or disable Matplotlib math parsing for text.
     text_font_size : float, default=11.0
-        Positive size in points applied to general text artists.
+        Positive size in points applied to general text objects.
     axes_font_size : float, default=11.0
         Positive tick-label size in points.
     label_font_size : float, default=13.0
@@ -156,10 +155,10 @@ def format_figure_text(
         Parameters
         ----------
         text : matplotlib.text.Text
-            Existing text artist to modify in place.
+            Existing text object to modify in place.
         size : float
-            Category font size. When ``use_minimum_font_size`` is true, an existing
-            larger size is retained.
+            Category font size. When ``use_minimum_font_size`` is true, an existing larger
+            size is retained.
         """
         text.set_fontsize(max(float(text.get_fontsize()), size) if use_minimum_font_size else size)
         text.set_parse_math(normalized_interpreter != "none")
@@ -190,9 +189,9 @@ def legend_valid(
     labels: Sequence[str],
     **legend_options: object,
 ) -> Legend | None:
-    """Create a legend from attached artists with nonempty labels.
+    """Create a legend from attached graphics objects (Matplotlib artists) with nonempty labels.
 
-    Discard absent or removed artists so the legend represents visible entries.
+    Discard absent or removed graphics objects so the legend represents visible entries.
 
     Parameters
     ----------
@@ -208,9 +207,8 @@ def legend_valid(
     matplotlib.legend.Legend or None
         Created legend, or ``None`` if no valid pair remains.
 
-    Omit detached artists, ``None`` artists, and empty labels. If no valid pair remains,
-    return ``None``. Otherwise, pass ``legend_options`` to
-    :meth:`matplotlib.axes.Axes.legend`.
+    Omit detached artists, ``None`` artists, and empty labels. If no valid pair remains, return
+    ``None``. Otherwise, pass ``legend_options`` to :meth:`matplotlib.axes.Axes.legend`.
     """
 
     if len(handles) != len(labels):
@@ -235,8 +233,7 @@ def set_figure_size(
 ) -> Figure:
     """Set a figure's physical size and, when supported, its window position.
 
-    Pixel sizes use the figure's dots-per-inch (DPI) setting to convert to physical
-    dimensions.
+    Pixel sizes use the figure's dots-per-inch (DPI) setting to convert to physical dimensions.
 
     Parameters
     ----------
@@ -254,10 +251,10 @@ def set_figure_size(
     matplotlib.figure.Figure
         The same modified figure.
 
-    Provide positive width and height in inches, centimetres, millimetres, or pixels
-    through ``size``. Pixel conversion uses the figure's dots-per-inch (DPI) setting.
-    Provide x and y window coordinates in the same units through ``position``. If the
-    active backend supports window movement, apply the position. Return the same figure.
+    Provide positive width and height in inches, centimetres, millimetres, or pixels through
+    ``size``. Pixel conversion uses the figure's dots-per-inch (DPI) setting. Provide x and y
+    window coordinates in the same units through ``position``. If the selected Matplotlib
+    display implementation supports window movement, apply the position. Return the same figure.
     """
 
     values = np.asarray(size, dtype=float).reshape(-1)
@@ -285,8 +282,8 @@ def _set_figure_position(
     position: Sequence[float],
     units: str,
 ) -> None:
-    """If the Matplotlib backend supports window movement, set the graphical user
-    interface (GUI) window position.
+    """If the Matplotlib implementation supports window movement, set the graphical user interface
+    (GUI) window position.
     """
 
     location = np.asarray(position, dtype=float).reshape(-1)
@@ -322,8 +319,8 @@ def save_figure(
 ) -> tuple[Path, ...]:
     """Save a caller-supplied figure in one or more portable formats.
 
-    Render to temporary files first. Commit completed files together so a rendering
-    failure preserves prior destinations.
+    Render to temporary files first. Commit completed files together so a rendering failure
+    preserves prior destinations.
 
     Parameters
     ----------
@@ -336,12 +333,12 @@ def save_figure(
         Vector Graphics (SVG), Encapsulated PostScript (EPS), Joint Photographic Experts
         Group (JPEG), or Tagged Image File Format (TIFF) spellings.
     dpi : int, default=150
-        Raster resolution passed to Matplotlib.
+        Pixel-image resolution passed to Matplotlib.
     transparent : bool, default=False
         Whether to save transparent backgrounds.
     savefig_options : mapping, optional
-        Extra keyword arguments for :meth:`Figure.savefig`, overriding the format, dots
-        per inch (DPI), transparency, and tight bounding-box defaults.
+        Extra keyword arguments for :meth:`Figure.savefig`, overriding the format, dots per
+        inch (DPI), transparency, and tight bounding-box defaults.
 
     Returns
     -------
@@ -350,11 +347,10 @@ def save_figure(
 
     Notes
     -----
-    All formats render before any destination is replaced. A handled rendering or commit
-    failure preserves prior destination bytes and removes newly created outputs.
-    Recovery failures retain backups as documented by
-    :func:`designopt.core.io.outputs.staged_output_files`. The figure remains
-    caller-owned and is neither closed nor reformatted.
+    All formats render before any destination is replaced. A handled rendering or commit failure
+    preserves prior destination bytes and removes newly created outputs. Recovery failures
+    retain backups as documented by :func:`designopt.core.io.outputs.staged_output_files`. The
+    figure remains under the caller's control and is neither closed nor reformatted.
     """
     destination = Path(path)
     supported = {"png", "pdf", "svg", "eps", "jpg", "jpeg", "tif", "tiff"}
@@ -432,7 +428,7 @@ def save_print_figure(
     print_format : iterable of str, default=("png",)
         Requested portable raster/vector formats.
     resolution : int, optional
-        Raster dots per inch (DPI); ``None`` or zero uses the current figure DPI.
+        Pixel-image dots per inch (DPI); ``None`` or zero uses the current figure DPI.
     content_type, page_layout : str
         Only ``"auto"`` content and ``"figure"`` layout are supported.
     eps_level : {2, 3}, default=3
@@ -453,16 +449,15 @@ def save_print_figure(
 
     Notes
     -----
-    Nondefault renderer, content type, page layout, paper-position mode, EPS language
-    level, preview and color-space requests are rejected because Matplotlib cannot
-    implement those controls through this application programming interface (API).
-    Native format, DPI, bounding-box and EPS orientation controls affect the exported
-    file. Enhanced Metafile (EMF) serialization is intentionally not created. All
-    formats render to temporary files before committing completed
-    outputs. Handled rendering or commit failures preserve prior destination bytes and
-    remove newly created outputs. Recovery failures retain backups as described by
-    :func:`designopt.core.io.outputs.staged_output_files`. A failed export restores the
-    figure properties changed by this operation.
+    Nondefault renderer, content type, page layout, paper-position mode, EPS language level,
+    preview and color-space requests are rejected because Matplotlib cannot implement those
+    controls through this application programming interface (API). Matplotlib format, DPI,
+    bounding-box and EPS orientation controls affect the exported file. Reopenable figure files and
+    Enhanced Metafile (EMF) saved files are intentionally not created. All formats render to
+    temporary files before committing completed outputs. Handled rendering or commit failures
+    preserve prior destination bytes and remove newly created outputs. Recovery failures retain
+    backups as described by :func:`designopt.core.io.outputs.staged_output_files`. A failed
+    export restores the figure properties changed by this operation.
     """
 
     normalized_content = content_type.casefold()
@@ -614,11 +609,11 @@ def save_gif_video_3d_azimuth_rotation(
     video_writer_profile: str = "Motion JPEG 2000",
     video_writer_options: Mapping[str, object] | Sequence[object] | None = None,
 ) -> Path | tuple[Path, ...]:
-    """Save a full azimuth rotation as an animated Graphics Interchange Format (GIF)
-    file, video, or both.
+    """Save a full azimuth rotation as an animated Graphics Interchange Format (GIF) file, video,
+    or both.
 
-    Capture successive camera views within the frame and storage limits. Restore the
-    caller's view after success or failure.
+    Capture successive camera views within the frame and storage limits. Restore the caller's
+    view after success or failure.
 
     Parameters
     ----------
@@ -637,9 +632,10 @@ def save_gif_video_3d_azimuth_rotation(
     maximum_frame_count : int, default=10000
         Safety limit applied after rounding ``duration * frames_per_second``.
     resource_policy : ResourceBudgetPolicy, optional
-        Limits predictable GIF frame storage before capture. The default permits at most
-        512 mebibytes (MiB) of estimated frame bytes allocated here. Canvas, renderer,
-        encoder, and FFmpeg subprocess allocations are excluded.
+        Limits predictable GIF frame storage before capture. The default permits at most 512
+        mebibytes (MiB) of estimated frame bytes allocated here. Allocations in the canvas
+        (drawing surface), renderer (drawing implementation), encoder (file writer), and
+        FFmpeg child process are excluded.
     save_gif, save_video : bool
         Select at least one output type.
     gif_writer_options, video_writer_options : mapping or name/value sequence
@@ -659,9 +655,9 @@ def save_gif_video_3d_azimuth_rotation(
 
     Notes
     -----
-    The original axes view is restored even if export fails. Requested media render to
-    staging files before any destination is replaced. Handled rendering or commit
-    failures preserve prior output bytes and remove newly created outputs, using
+    The original axes view is restored even if export fails. Requested media render to temporary
+    output files before any destination is replaced. Handled rendering or commit failures
+    preserve prior output bytes and remove newly created outputs, using
     :func:`designopt.core.io.outputs.staged_output_files`.
     """
 
@@ -723,12 +719,13 @@ def save_gif_video_3d_azimuth_rotation(
         Parameters
         ----------
         frame : int
-            Zero-based frame index mapped linearly over one full revolution.
+            Frame index starting at zero mapped linearly over one full revolution.
 
         Returns
         -------
         tuple
-            Empty artist tuple because the animation does not use blitting.
+            Empty graphics-object tuple because each frame redraws the complete view.
+            Blitting, which redraws only changed image regions, is disabled.
         """
         selected.view_init(
             target_elevation,
@@ -841,8 +838,8 @@ def _option_mapping(
     value: Mapping[str, object] | Sequence[object] | None,
     name: str,
 ) -> dict[str, object]:
-    """Convert option mappings or name/value sequences to one validated
-    mapping.
+    """Convert dictionary-like options or ordered name/value pairs into one checked
+    dictionary.
     """
 
     if value is None:

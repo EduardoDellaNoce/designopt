@@ -1,8 +1,7 @@
-"""Evaluate scalar callback channels on a structured design-space grid.
+"""Evaluate scalar supplied function outputs on a structured design-space grid.
 
-One to three dimensions vary over the box. The remaining dimensions stay fixed. Grid
-coordinates retain the relation between each design point and its objective or
-constraint values.
+One to three dimensions vary over the box. The remaining dimensions stay fixed. Grid coordinates
+retain the relation between each design point and its objective or constraint values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,19 +29,22 @@ from designopt.core.resources import ResourceBudgetPolicy
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DesignSpaceGridData(ImmutableArrayRecord):
-    """Store evaluated grid points, scalar output channels, and callback metadata.
+    """Store evaluated grid points, scalar output groups, and supplied function metadata.
+
+    Each output group has one row per evaluated point. Metadata stores additional information
+    returned by the function without interpreting it.
 
     Parameters
     ----------
     points_evaluated : numpy.ndarray
-        Full sample-major design matrix passed to the callback.
+        Full design matrix passed to the supplied function, with one row per sample.
     function_values : numpy.ndarray
         Primary scalar output, kept as a one-column sample matrix.
     secondary_function_values : numpy.ndarray, optional
         Secondary scalar output (normally equality constraints), or an empty matrix when
-        that constraint channel is absent.
+        that constraint output group is absent.
     evaluation_data : object, optional
-        Uninterpreted auxiliary callback output.
+        Uninterpreted auxiliary supplied function output.
     """
 
     points_evaluated: FloatArray
@@ -64,15 +66,16 @@ def compute_design_space_grid_value(
     callback_options: Mapping[str, object] | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
-    """Evaluate a callback on a structured grid with one to three free dimensions.
+    """Evaluate a supplied function on a structured grid with one to three free dimensions.
 
-    Single-point dimensions use their midpoint. Explicit callback roles determine
-    objective, inequality, and equality channels.
+    Single-point dimensions use their midpoint. The role selects how returned values represent
+    an objective, inequalities, or equalities. A channel is one separate output group, stored
+    with one row per grid point.
 
     Parameters
     ----------
     function : callable
-        Vectorized objective, constraint, or general scalar callback.
+        Objective, constraint, or scalar function called once with all grid points.
     design_space : Box
         Axis-aligned bounds for the full design vector.
     number_points : int or sequence of int, default=100
@@ -81,15 +84,16 @@ def compute_design_space_grid_value(
         One value per design dimension. NaN marks a free dimension; finite entries fix a
         dimension within its bounds. Exactly one to three dimensions must remain free.
     role : {"scalar", "objective", "constraint"}, default="scalar"
-        Scalar callbacks return one scalar channel. Objectives may return
+        Scalar supplied functions return one scalar channel. Objectives may return
         ``(values, metadata)``. Constraints may return inequalities alone or
-        ``(inequalities, equalities[, metadata])``; constraints always produce an
-        inequality grid and an equality grid.
+        ``(inequalities, equalities[, metadata])``; constraints always produce an inequality
+        grid and an equality grid.
     callback_options : mapping, optional
-        Keyword arguments expanded into the callback, regardless of its role.
+        Dictionary-like keyword/value pairs passed to the supplied function, regardless of
+        its role.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds grid evaluations and deterministic live-array estimates before grid
-        allocation or any callback. Defaults to the standard policy.
+        Bounds grid evaluations and estimates for arrays retained in memory at the same time
+        before grid allocation or any supplied function. Defaults to the standard policy.
 
     Returns
     -------
@@ -97,20 +101,19 @@ def compute_design_space_grid_value(
         Coordinate grids with the scalar output in the final axis. Constraints return
         separate inequality and equality grids.
     data : DesignSpaceGridData
-        Flattened evaluated points, raw sample-major outputs, and metadata.
+        Flattened evaluated points, raw outputs with one sample per row, and metadata.
 
     Raises
     ------
     ValueError
-        If fixed variables, grid counts, callback rows, or scalar-output requirements
-        are invalid, or the role is unknown.
+        If fixed variables, grid counts, supplied function rows, or scalar-output
+        requirements are invalid, or the role is unknown.
     TypeError
-        If the callback, bounds, or supplied option containers have invalid types.
+        If the supplied function, bounds, or supplied option containers have invalid types.
 
     Notes
     -----
-    A single-output constraint is interpreted as inequalities with an empty equality
-    channel.
+    A single-output constraint is interpreted as inequalities with an empty equality channel.
     """
 
     if not callable(function):
@@ -193,15 +196,15 @@ def compute_design_space_grid_value(
         raise ValueError("grid visualization requires scalar primary and secondary outputs")
 
     def full_grid(values: FloatArray) -> FloatArray:
-        """Append a scalar output channel to the grid coordinates.
+        """Append a scalar output group to the grid coordinates.
 
-        If the channel has no columns, return coordinates alone.
+        If the output group has no columns, return coordinates alone.
 
         Parameters
         ----------
         values : numpy.ndarray
-            Sample-major scalar channel with one row per grid point. An empty second
-            dimension requests coordinates without an output channel.
+            Scalar output matrix with one sample per row with one row per grid point. An
+            empty second dimension requests coordinates without an output group.
 
         Returns
         -------
@@ -227,26 +230,26 @@ def compute_design_space_grid_value(
 
 
 def _grid_values(value: object, count: int, name: str) -> FloatArray:
-    """Convert a grid output channel to a finite sample-major matrix.
+    """Convert a grid output group to a finite matrix with one sample per row.
 
     Parameters
     ----------
     value : array_like
-        Finite response vector or sample-major matrix.
+        Finite response vector or matrix with one sample per row.
     count : int
         Expected number of evaluated design points.
     name : str
-        Channel name used in validation diagnostics.
+        Output group name used in validation diagnostics.
 
     Returns
     -------
     numpy.ndarray
-        Finite sample-major matrix. Scalar-width checks belong to the caller.
+        Finite matrix with one sample per row. Scalar-width checks belong to the caller.
 
     Raises
     ------
     ValueError
-        If a channel is nonreal, nonfinite, or has a mismatched row count.
+        If an output group is nonreal, NaN, infinite, or has a mismatched row count.
     """
     values = as_float_array(value, name=name)
     if values.ndim == 1:

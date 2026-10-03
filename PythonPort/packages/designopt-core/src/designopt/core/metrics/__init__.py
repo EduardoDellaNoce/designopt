@@ -1,7 +1,7 @@
 """Calculate binary classification masks, counts, and evaluation metrics.
 
-Masks identify true and false predictions. Count ratios describe classification
-performance and return NaN for undefined denominators.
+Masks identify true and false predictions. Count ratios describe classification performance and
+return NaN for undefined denominators.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

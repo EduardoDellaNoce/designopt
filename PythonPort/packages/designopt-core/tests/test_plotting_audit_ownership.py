@@ -1,7 +1,7 @@
 """Check figure exports, local formatting, and packaged palette data.
 
-Controlled options and failures verify observable files, figure properties, and
-independent returned color arrays.
+Controlled options and failures verify observable files, figure properties, and independent
+returned color arrays.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,8 +26,8 @@ from designopt.core.plotting.colors import colormap_viridis
 
 
 def test_unsupported_monochrome_export_raises_before_writing(tmp_path: Path) -> None:
-    """An unsupported monochrome request cannot silently produce colored Encapsulated
-    PostScript (EPS).
+    """An unsupported monochrome request cannot silently produce colored Encapsulated PostScript
+    (EPS).
     """
     figure = Figure()
     figure.subplots().plot([0, 1], color="red")
@@ -49,7 +49,7 @@ def test_axes_grid_disable_and_minimum_tick_sizes_are_honored() -> None:
 
 
 def test_export_savefig_overrides_and_rotation_restore_camera(tmp_path: Path) -> None:
-    """Native savefig options override defaults and rotation leaves the camera intact."""
+    """Matplotlib savefig options override defaults and rotation leaves the camera intact."""
     figure = Figure(figsize=(2, 2))
     FigureCanvasAgg(figure)
     axis = figure.add_subplot(projection="3d")

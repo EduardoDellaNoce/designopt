@@ -1,8 +1,7 @@
-"""Check colors, ellipse plots, sampling controls, and requirement
-scores.
+"""Check colors, ellipse plots, sampling controls, and requirement scores.
 
-Literal palette rows, geometric anchors, and controlled collaborators provide
-independent expected results.
+Literal palette rows, geometric anchors, and controlled collaborators provide independent
+expected results.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -201,7 +200,9 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_and_rotation_aliases() -> N
 
 
 def test_random_backend_dtype_matches_like_semantics_and_advances_generator() -> None:
-    """Single-precision controls quantization, aliases, and generator advancement."""
+    """Single precision controls numeric rounding, option aliases, and advancement of the
+    generator's stored state.
+    """
 
     box = Box(np.zeros(2), np.ones(2))
     actual_rng = np.random.default_rng(19)
@@ -267,21 +268,21 @@ def test_latin_hypercube_backend_options_accept_typed_controls_and_name_aliases(
 def test_latin_hypercube_iterations_rank_independent_maximin_designs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The ``Iterations`` option selects the best design without losing strata."""
+    """The iterations option selects the best design while preserving one point per equal
+    coordinate interval.
+    """
 
     clustered = np.array([[0.125, 0.125], [0.375, 0.375], [0.625, 0.625], [0.875, 0.875]])
     separated = np.array([[0.125, 0.375], [0.375, 0.875], [0.625, 0.125], [0.875, 0.625]])
     candidates = iter(())
 
     class ControlledLatinHypercube:
-        """Provide two independently specified valid Latin-hypercube designs through an
-        external sampler fixture.
+        """Provide two independently specified valid Latin-hypercube designs through an external
+        sampler controlled test data.
         """
 
         def __init__(self, **_: object) -> None:
-            """Accept sampler configuration without using its random number generator
-            (RNG).
-            """
+            """Accept sampler configuration without using its random number generator (RNG)."""
 
         def random(self, n: int) -> np.ndarray:
             """Return the supplied designs in order, then repeat the better candidate."""
@@ -291,7 +292,7 @@ def test_latin_hypercube_iterations_rank_independent_maximin_designs(
 
     controlled_box = Box(np.zeros(2), np.ones(2))
     # The public sampling interface provides no sampler injection option.
-    # Substitute the controlled collaborator for this ranking check, then restore the
+    # Substitute the controlled sampler for this ranking check, then restore the
     # original sampler.
     with monkeypatch.context() as fixture_patch:
         fixture_patch.setattr(qmc, "LatinHypercube", ControlledLatinHypercube)
@@ -349,7 +350,7 @@ def test_latin_hypercube_iterations_rank_independent_maximin_designs(
 
 
 def test_deficit_score_callbacks_receive_positional_and_keyword_options() -> None:
-    """Good and bad scorers receive their keyword and positional options in order."""
+    """Good and bad score callbacks receive their positional and keyword options in order."""
 
     calls: dict[str, tuple[np.ndarray, np.ndarray, object]] = {}
 

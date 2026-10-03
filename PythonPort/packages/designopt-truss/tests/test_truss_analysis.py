@@ -1,9 +1,9 @@
 """Test sparse direct-stiffness analysis and geometric strain and stress helpers.
 
-These tests cover truss-analysis and deformed-response behavior.
-Python uses zero-based connectivity and (n_node, dimension) coordinate arrays.
-Boolean support arrays fix True coordinates; numeric NaN values mark free coordinates.
-Compare responses with analytic bar solutions and reject invalid geometry or materials.
+These tests cover truss-analysis and deformed-response behavior. Python uses connectivity
+starting at node index zero and (n_node, dimension) coordinate arrays. Boolean support arrays
+fix True coordinates; numeric NaN values mark free coordinates. Compare responses with analytic
+bar solutions and reject invalid geometry or materials.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,7 +19,7 @@ from designopt.truss.analysis import TrussModel, analyze_truss, truss_strain, tr
 
 
 class TrussAnalysisTests(unittest.TestCase):
-    """Verify equilibrium responses across dimension, scale, and topology."""
+    """Verify equilibrium responses across spatial dimension, scale, and bar connections."""
 
     def test_stable_one_dimensional_bar(self) -> None:
         """Verify one bar reproduces the analytic displacement, reaction, strain, and stress."""
@@ -79,7 +79,8 @@ class TrussAnalysisTests(unittest.TestCase):
     def test_inclined_two_dimensional_bar(self) -> None:
         """Verify two-dimensional displacement indexing matches the analytic inclined-bar solution.
 
-        Each degree of freedom (DOF) corresponds to one nodal coordinate."""
+        Each degree of freedom (DOF) corresponds to one nodal coordinate.
+        """
 
         model = TrussModel(
             node_positions=np.array([[0.0, 0.0], [1.0, 1.0]]),

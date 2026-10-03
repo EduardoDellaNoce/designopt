@@ -1,8 +1,9 @@
 """Construct geometric regions and classify points against their boundaries.
 
-Boxes use coordinate limits. Convex hulls use facets or barycentric coordinates.
-Ellipsoids use normalized principal-axis distances. Region operations load when
-requested to avoid circular imports between geometry and region modules.
+Boxes use coordinate limits. A facet is a hull boundary face. Barycentric coordinates are
+nonnegative point weights that sum to one and reconstruct a query point. Ellipsoids use
+normalized principal-axis distances. Region operations load when requested to avoid circular
+imports between geometry and region modules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -70,7 +71,10 @@ def __getattr__(name: str) -> object:
 
 
 def __dir__() -> list[str]:
-    """Include lazy region exports in interactive module discovery."""
+    """List region functions in interactive module discovery without importing them yet.
+
+    Lazy loading delays a module import until its function is first requested.
+    """
 
     return sorted(set(globals()) | _REGION_EXPORTS | _GRID_EXPORTS)
 

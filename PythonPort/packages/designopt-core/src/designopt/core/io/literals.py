@@ -1,8 +1,7 @@
 """Parse a restricted set of spreadsheet literals without executing code.
 
-Supported text describes numbers, strings, numeric matrices, and cell arrays. Other text
-remains unchanged. Text length, nesting depth, and parsed element counts limit parsing
-work.
+Supported text describes numbers, strings, numeric matrices, and cell arrays. Other text remains
+unchanged. Text length, nesting depth, and parsed element counts limit parsing work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,11 +31,11 @@ def parse_spreadsheet_value(
     maximum_elements: int = 100_000,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> SpreadsheetValue | object:
-    """Parse numbers, strings, numeric matrices, and cell arrays from bracketed
-    spreadsheet text.
+    """Parse numbers, strings, numeric matrices, and cell arrays from spreadsheet text.
+    text.
 
-    A restricted grammar treats input as data. It never evaluates expressions or
-    executes code.
+    A grammar specifies accepted text forms, such as numbers inside square brackets. This
+    restricted grammar treats input as data. It never evaluates expressions or executes code.
 
     Parameters
     ----------
@@ -56,23 +55,24 @@ def parse_spreadsheet_value(
     -------
     object
         Existing numeric/Boolean/array values unchanged; parsed Booleans, floating-point
-        scalars, quoted text, numeric matrices, or nested cell arrays; unrecognized
-        plain text unchanged.
+        scalars, quoted text, numeric matrices, or nested cell arrays; unrecognized plain
+        text unchanged.
 
     Raises
     ------
     TypeError
         If the input is neither a supported scalar/text value nor an array.
     ValueError
-        If a bracketed literal is malformed, ragged, or contains unsupported elements.
+        If a bracketed literal is malformed, has unequal row lengths, or contains
+        unsupported elements.
 
     Notes
     -----
-    The parser never calls ``eval``. Numeric matrices use whitespace or commas between
-    columns and semicolons between rows. Cell arrays use commas and semicolons at
-    top-level nesting depth. ``maximum_elements`` counts scalar values, not container
-    nodes or live bytes. Empty nested containers therefore consume text/depth limits but
-    no scalar-element allowance; these limits are not a peak-memory guarantee.
+    The parser never calls ``eval``. Numeric matrices use whitespace or commas between columns
+    and semicolons between rows. Cell arrays use commas and semicolons at top-level nesting
+    depth. ``maximum_elements`` counts scalar values, not containers or bytes held in memory.
+    Empty nested containers therefore consume text/depth limits but no scalar-element allowance;
+    these limits are not a peak-memory guarantee.
     """
 
     if resource_policy is not None:
@@ -113,7 +113,7 @@ def _parse_spreadsheet_value(
     maximum_elements: int,
     state: list[int],
 ) -> SpreadsheetValue | object:
-    """Parse one value using the shared nesting-depth and element-count budgets."""
+    """Parse one value using the shared nesting-depth and maximum allowed element counts."""
     if depth > maximum_nesting_depth:
         raise ValueError(
             f"spreadsheet literal exceeds maximum nesting depth {maximum_nesting_depth}"
@@ -176,8 +176,9 @@ def _consume_elements(state: list[int], count: int, maximum_elements: int) -> No
 
 
 def _numeric_scalar(text: str) -> float | None:
-    """Parse a decimal, exponent, infinity, or NaN token. Return ``None`` for an
-    unsupported token.
+    """Parse a decimal, exponent, infinity, or NaN piece of numeric text (token). Return ``None``
+    for an
+        unsupported piece of numeric text (token).
     """
     if not (_NUMBER_PATTERN.fullmatch(text) or _SPECIAL_PATTERN.fullmatch(text)):
         return None
@@ -293,8 +294,8 @@ def _split_top_level(text: str, separator: str) -> list[str]:
 
 
 def _is_quoted(text: str) -> bool:
-    """Check whether quotes enclose all text, with doubled quotes representing literal
-    quote characters.
+    """Check whether quotes enclose all text, with doubled quotes representing literal quote
+    characters.
     """
     if len(text) < 2 or text[0] not in {"'", '"'} or text[-1] != text[0]:
         return False

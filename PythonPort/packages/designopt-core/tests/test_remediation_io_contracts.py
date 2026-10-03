@@ -1,7 +1,7 @@
 """Check spreadsheet literals, field extraction, and workbook model data.
 
-Small controlled inputs verify numeric grammar, field policies, and paired design and
-measure rows.
+Small controlled inputs verify numeric grammar, field policies, and paired design and measure
+rows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -65,7 +65,7 @@ def test_field_missing_and_collision_policies_are_explicit() -> None:
 
 
 def test_headerless_workbook_retains_first_numeric_row(tmp_path: Path) -> None:
-    """An explicit headerless schema retains both paired samples."""
+    """An explicit selection of data without a header row retains both paired samples."""
     workbook = openpyxl.Workbook()
     sheet = workbook.active
     assert sheet is not None

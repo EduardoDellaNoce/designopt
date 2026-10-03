@@ -1,8 +1,8 @@
 """Construct convex hulls and classify points by facets or linear programming.
 
-Facet construction requires points that span the ambient dimension. Linear programming
-tests nonnegative barycentric weights that sum to one. This also supports
-lower-dimensional convex sets.
+A facet is a hull boundary face. Facet construction requires points spanning every coordinate
+direction. Linear programming tests barycentric weights: nonnegative point weights that sum to
+one. This also supports lower-dimensional convex sets.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,9 +36,7 @@ def _local_facet_projections(
     normals: FloatArray,
     hull_extent: FloatArray,
 ) -> tuple[FloatArray, FloatArray]:
-    """Project point differences onto facet normals and estimate local floating-point
-    error.
-    """
+    """Project point differences onto facet normals and estimate local floating-point error."""
 
     projections = np.empty((queries.shape[0], references.shape[0]), dtype=np.float64)
     tolerances = np.empty_like(projections)
@@ -65,7 +63,8 @@ class ConvexPolytope(ImmutableArrayRecord):
     points : array_like
         Finite hull-generator points with shape ``(n_points, n_dimensions)``.
     facets : array_like of int
-        Zero-based vertex indices, one row per facet.
+        Vertex indices starting at zero for the first point, with one row per facet
+        (boundary face).
     equations : array_like
         Outward hyperplane coefficients ``[normal, offset]``. Interior points satisfy
         ``point @ normal + offset <= 0``.
@@ -114,7 +113,7 @@ class ConvexPolytope(ImmutableArrayRecord):
 
     @property
     def dimension(self) -> int:
-        """Return the ambient dimension, which this full-dimensional hull also spans.
+        """Return the coordinate dimension, which this full-dimensional hull also spans.
 
         Returns
         -------
@@ -148,11 +147,11 @@ class ConvexPolytope(ImmutableArrayRecord):
         Parameters
         ----------
         samples : array_like
-            Sample-major query points.
+            Query points stored with one sample per row.
         tolerance : float, optional
-            Nonnegative absolute facet tolerance. If omitted, a facet-wise
-            floating-point tolerance is derived from local hull extent and
-            query-to-facet differences, independent of the coordinate origin.
+            Nonnegative absolute facet tolerance. If omitted, a facet-wise floating-point
+            tolerance is derived from local hull extent and query-to-facet differences,
+            independent of the coordinate origin.
 
         Returns
         -------
@@ -189,31 +188,34 @@ class ConvexPolytope(ImmutableArrayRecord):
         tolerance: float = 1e-9,
         options: Mapping[str, object] | None = None,
     ) -> tuple[BoolArray, FloatArray]:
-        """Test convex-combination feasibility with nonnegative barycentric coordinates.
+        """Test whether nonnegative point weights summing to one can reconstruct each query.
+
+        These barycentric coordinates describe a convex combination of the hull points.
 
         Parameters
         ----------
         samples : array_like
-            Sample-major query points with ``dimension`` columns.
+            Query points stored with one sample per row and ``dimension`` columns.
         tolerance : float, default=1e-9
-            Nonnegative feasibility tolerance passed to the HiGHS solver, bounded below
-            by ``1e-10``.
+            Nonnegative feasibility tolerance passed to the HiGHS solver, bounded below by
+            ``1e-10``.
         options : mapping, optional
-            Additional SciPy ``linprog`` options. A supplied primal-feasibility
-            tolerance is preserved.
+            Dictionary-like keyword/value options for SciPy ``linprog``. A supplied
+            primal-feasibility tolerance (allowed error in satisfying constraints) is
+            preserved.
 
         Returns
         -------
         inside : numpy.ndarray
-            Boolean membership vector, true when a nonnegative barycentric
-            representation was found.
+            Boolean membership vector, true when a nonnegative barycentric representation
+            was found.
         score : numpy.ndarray
-            Categorical values ``-1`` for feasible, ``1`` for infeasible, and NaN when
-            the solver returns another status.
+            Categorical values ``-1`` for feasible, ``1`` for infeasible, and NaN when the
+            solver returns another status.
 
-        A query is inside when it can be represented as a convex combination of
-        ``points``. Scores are ``-1`` for feasible, ``1`` for infeasible, and NaN when
-        the linear solver returns another status.
+        A query is inside when it can be represented as a convex combination of ``points``.
+        Scores are ``-1`` for feasible, ``1`` for infeasible, and NaN when the linear solver
+        returns another status.
         """
 
         return is_in_convex_hull_linear_programming(
@@ -222,27 +224,26 @@ class ConvexPolytope(ImmutableArrayRecord):
 
 
 def convex_hull(points: object) -> ConvexPolytope:
-    """Construct a convex hull whose points span the ambient dimension.
+    """Construct a convex hull whose points span all coordinate directions.
 
-    SciPy Qhull supplies facets and volume. One-dimensional hulls use the endpoint
-    extrema.
+    SciPy Qhull supplies facets and volume. One-dimensional hulls use the endpoint extrema.
 
     Parameters
     ----------
     points : array_like
-        Nonempty finite sample matrix spanning its ambient dimension.
+        Nonempty finite sample matrix spanning all its coordinate directions.
 
     Returns
     -------
     ConvexPolytope
-        Hull facets, outward equations, and measure. One-dimensional input uses the
-        extrema as facets; higher dimensions use SciPy/Qhull.
+        Hull facets, outward equations, and measure. One-dimensional input uses the extrema
+        as facets; higher dimensions use SciPy/Qhull.
 
     Raises
     ------
     ValueError
-        If points are empty, affinely degenerate, or Qhull cannot construct a
-        nondegenerate hull.
+        If points are empty, confined to an affine space with fewer independent directions
+        than coordinate columns, or Qhull cannot construct a nondegenerate hull.
     """
 
     samples = as_samples(points)
@@ -276,8 +277,7 @@ def convex_hull(points: object) -> ConvexPolytope:
 
 
 def compute_convex_hull(points: object) -> tuple[IntArray, float]:
-    """Construct a full-dimensional hull and return its facet indices and geometric
-    measure.
+    """Construct a full-dimensional hull and return its facet indices and geometric measure.
 
     Parameters
     ----------
@@ -287,14 +287,15 @@ def compute_convex_hull(points: object) -> tuple[IntArray, float]:
     Returns
     -------
     facet_indices : numpy.ndarray
-        Zero-based vertex indices, one row per facet.
+        Vertex indices starting at zero for the first point, with one row per facet
+        (boundary face).
     measure : float
         Hull length, area, volume, or hypervolume.
 
     Notes
     -----
-    This entry point returns a tuple.
-    Indices are intentionally zero-based.
+    This entry point returns the facets and the measure as a tuple. Index zero
+    selects the first point.
     """
 
     hull = convex_hull(points)
@@ -309,24 +310,24 @@ def find_facet_reference_point_normal(
 ) -> tuple[FloatArray, FloatArray]:
     """Return a reference point and a unit normal for each indexed facet.
 
-    The normal direction is unspecified until an interior reference determines its
-    orientation.
+    The normal direction is unspecified until an interior reference determines its orientation.
 
     Parameters
     ----------
     facet_vertices : array_like
         Available vertices with ``n_dimensions`` columns.
     facet_indices : array_like of int
-        Zero-based matrix with exactly ``n_dimensions`` vertices per facet.
+        Index matrix starting at zero for the first vertex with exactly ``n_dimensions``
+        vertices per facet.
     face_point_preference : {"center", "vertex"}, default="center"
-        Use each facet centroid or its first indexed vertex as reference point.
+        Use each facet centroid (mean vertex position) or its first indexed vertex as
+        reference point.
 
     Returns
     -------
     reference_points, normals : numpy.ndarray
         One reference point and unit normal per facet. Normal signs are arbitrary; use
-        :func:`find_convex_hull_facet_normal_inside` when inward orientation is
-        required.
+        :func:`find_convex_hull_facet_normal_inside` when inward orientation is required.
     """
 
     vertices = as_samples(facet_vertices)
@@ -379,7 +380,7 @@ def find_convex_hull_facet_normal_inside(
     facet_points, inward_normals : numpy.ndarray
         One reference point and oriented unit normal per facet.
     facet_indices : numpy.ndarray
-        Zero-based hull-facet vertex indices.
+        Hull-facet vertex indices starting at zero for the first vertex.
     measure : float
         Hull measure in the input coordinate units.
     """
@@ -398,12 +399,15 @@ def find_triangulation_facets(
 ) -> tuple[IntArray, BoolArray, IntArray]:
     """Return all simplex facets and the facets on the triangulation boundary.
 
-    A facet belongs to the boundary when it occurs in exactly one simplex.
+    A simplex has one more independent vertex than its dimension, such as three vertices for a
+    triangle. A facet omits one simplex vertex. It belongs to the boundary when it occurs in
+    exactly one simplex.
 
     Parameters
     ----------
     simplex_indices : array_like of int
-        Nonnegative zero-based simplex vertices, one simplex per row.
+        Nonnegative simplex vertex indices starting at zero for the first vertex, one
+        simplex per row.
 
     Returns
     -------
@@ -449,13 +453,13 @@ def is_in_convex_hull_with_facet_normal(
     facet_points, inward_normals : array_like
         Equally shaped matrices with one reference point and inward normal per facet.
     query_points : array_like
-        Sample-major query matrix.
+        Query matrix with one sample per row.
     tolerance : float, optional
         Nonnegative projection tolerance; inferred from local hull geometry and
         query-to-facet differences when omitted.
     compute_variant_score : bool, default=False
-        Use :func:`~designopt.core.evaluation.deficit_to_label_score` instead of the
-        maximum facet deficit.
+        Use :func:`~designopt.core.evaluation.deficit_to_label_score` instead of the maximum
+        facet deficit.
 
     Returns
     -------
@@ -496,15 +500,16 @@ def is_in_convex_hull_linear_programming(
     tolerance: float = 1e-9,
     options: Mapping[str, object] | None = None,
 ) -> tuple[BoolArray, FloatArray]:
-    """Classify points by solving for nonnegative barycentric weights that sum to one.
+    """Classify points by solving for nonnegative point weights, called barycentric weights, that
+    sum to one.
 
-    Such weights express a point as a convex combination, including in lower-dimensional
-    convex sets.
+    Such weights express a point as a convex combination, including in lower-dimensional convex
+    sets.
 
     Parameters
     ----------
     hull_points, query_points : array_like
-        Hull generators and sample-major queries with equal widths.
+        Hull generators and queries stored with one sample per row with equal widths.
     tolerance : float, default=1e-9
         Nonnegative linear-feasibility tolerance.
     options : mapping, optional
@@ -515,9 +520,9 @@ def is_in_convex_hull_linear_programming(
     inside, score : numpy.ndarray
         Membership mask and categorical ``-1``/``1``/NaN solver score.
 
-    Generators may form a segment, plane, or a single point in the ambient space. Facet
-    construction is not required. Solver options are fixed for the operation, and the
-    feasibility tolerance is bounded below by 1e-10.
+    Generators may form a segment, plane, or a single point in the space of the supplied
+    coordinates. Facet construction is not required. Solver options are fixed for the operation,
+    and the feasibility tolerance is bounded below by 1e-10.
     """
 
     generators = as_samples(hull_points, name="hull_points")

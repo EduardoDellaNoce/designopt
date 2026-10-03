@@ -170,9 +170,7 @@ class PlottingTests(unittest.TestCase):
             )
 
     def test_rotation_video_profile(self) -> None:
-        """In the optional slow lane, require FFmpeg and decode the exported MPEG-4
-        frame.
-        """
+        """In the optional slow test group, require FFmpeg and decode the exported MPEG-4 frame."""
 
         figure = plt.figure()
         axes = figure.add_subplot(111, projection="3d")

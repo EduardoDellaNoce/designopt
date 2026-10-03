@@ -1,8 +1,8 @@
 """Construct finite, axis-aligned boxes and classify design points.
 
 Each dimension has an inclusive lower and upper bound. Equal bounds fix that dimension.
-Normalized violations compare distances with side lengths. Scaled arithmetic supports
-finite bounds whose full difference overflows.
+Normalized violations compare distances with side lengths. Scaled arithmetic supports finite
+bounds whose full difference overflows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,13 +32,13 @@ class Box(ImmutableArrayRecord):
     Parameters
     ----------
     lower, upper : array_like
-        Equal-length finite bound vectors. Degenerate dimensions are allowed, but every
-        lower bound must be less than or equal to its upper bound.
+        Equal-length finite bound vectors. Fixed dimensions with equal bounds are allowed,
+        but every lower bound must be less than or equal to its upper bound.
 
     Notes
     -----
-    Bounds are copied into read-only ``float64`` arrays, including after pickle
-    restoration. Equality compares exact bound shape and values.
+    Bounds are copied into read-only ``float64`` arrays, including after saving and restoring
+    with Python pickle. Equality compares exact bound shape and values.
     """
 
     lower: FloatArray
@@ -70,16 +70,16 @@ class Box(ImmutableArrayRecord):
     def lengths(self) -> FloatArray:
         """Return nonnegative side lengths calculated as ``upper - lower``.
 
-        A finite pair of opposite-sign bounds can produce an infinite side length
-        through floating-point overflow.
+        A finite pair of opposite-sign bounds can produce an infinite side length through
+        floating-point overflow.
 
         Returns
         -------
         numpy.ndarray
             One side length per dimension. The returned array is newly allocated and
-            writable. An opposite-sign finite interval wider than float64 can represent
-            has an infinite side length; use :meth:`interpolate` and
-            :meth:`unit_coordinates` for scaled work.
+            writable. An opposite-sign finite interval wider than float64 can represent has
+            an infinite side length; use :meth:`interpolate` and :meth:`unit_coordinates`
+            for scaled work.
         """
 
         with np.errstate(over="ignore"):
@@ -87,16 +87,17 @@ class Box(ImmutableArrayRecord):
 
     @property
     def measure(self) -> float:
-        """Return the box hypervolume, or zero if any dimension is fixed.
+        """Return the box hypervolume (the product of side lengths in any dimension), or zero if
+        any dimension is fixed.
 
-        Sum logarithms of side lengths to avoid overflow or underflow during
-        intermediate products.
+        Sum logarithms of side lengths to avoid overflow or underflow during intermediate
+        products.
 
         Returns
         -------
         float
-            Product of all side lengths, zero when any dimension is fixed, or infinity
-            when the nondegenerate volume exceeds float64 range.
+            Product of all side lengths, zero when any dimension is fixed, or infinity when
+            the nondegenerate volume exceeds float64 range.
         """
 
         if np.any(self.lower == self.upper):
@@ -116,21 +117,20 @@ class Box(ImmutableArrayRecord):
             return float(np.exp(np.sum(log_lengths)))
 
     def classify(self, samples: object) -> tuple[BoolArray, FloatArray]:
-        """Return inclusive membership and each point's largest normalized coordinate
-        violation.
+        """Return inclusive membership and each point's largest normalized coordinate violation.
 
         Parameters
         ----------
         samples : array_like
-            Finite sample-major points with ``dimension`` columns.
+            Finite points stored with one sample per row with ``dimension`` columns.
 
         Returns
         -------
         inside : numpy.ndarray
             Boolean membership vector including points on the boundary.
         score : numpy.ndarray
-            Maximum normalized signed bound violation per sample; values are
-            non-positive inside and positive outside.
+            Maximum normalized signed bound violation per sample; values are non-positive
+            inside and positive outside.
 
         This method delegates to :func:`points_in_box`.
         """
@@ -140,12 +140,13 @@ class Box(ImmutableArrayRecord):
     def interpolate(self, unit_samples: object) -> FloatArray:
         """Map unit coordinates to points between the finite bounds.
 
-        A convex combination avoids explicitly forming a side length that can overflow.
+        A convex combination weights the lower and upper bounds by nonnegative values that sum
+        to one. This avoids explicitly forming a side length that can overflow.
 
         Parameters
         ----------
         unit_samples : array_like
-            Sample-major coordinates in the inclusive interval [0, 1].
+            Coordinates stored with one sample per row in the inclusive interval [0, 1].
 
         Returns
         -------
@@ -173,20 +174,20 @@ class Box(ImmutableArrayRecord):
     def unit_coordinates(self, samples: object) -> FloatArray:
         """Map physical coordinates to normalized box coordinates.
 
-        Scaled differences avoid overflowing wide intervals. A matching fixed coordinate
-        maps to zero; a mismatching coordinate maps to infinity.
+        Scaled differences avoid overflowing wide intervals. A matching fixed coordinate maps to
+        zero; a mismatching coordinate maps to infinity.
 
         Parameters
         ----------
         samples : array_like
-            Finite sample-major coordinates with the box width. Points outside the box
-            may be transformed for validation by a caller.
+            Finite coordinates stored with one sample per row with the box width. Points
+            outside the box may be transformed for validation by a caller.
 
         Returns
         -------
         numpy.ndarray
-            Dimensionless coordinates. Fixed dimensions are zero only when the sample
-            equals the fixed bound, and infinite otherwise.
+            Dimensionless coordinates. Fixed dimensions are zero only when the sample equals
+            the fixed bound, and infinite otherwise.
 
         Half-scaled differences avoid overflow for opposite-sign finite bounds.
         """
@@ -206,8 +207,8 @@ class Box(ImmutableArrayRecord):
         return np.asarray(result, dtype=np.float64)
 
     def grown(self, design_space: Box, growth_rate: float) -> Box:
-        """Expand both sides by fractions of the containing design-space widths, then
-        clip the bounds.
+        """Expand both sides by fractions of the containing design-space widths, then clip the
+        bounds.
 
         Parameters
         ----------
@@ -230,8 +231,7 @@ class Box(ImmutableArrayRecord):
         Returns
         -------
         numpy.ndarray
-            Newly allocated matrix whose first row is ``lower`` and second row is
-            ``upper``.
+            Newly allocated matrix whose first row is ``lower`` and second row is ``upper``.
         """
 
         return np.vstack((self.lower, self.upper))
@@ -255,8 +255,8 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
         Boolean membership vector.
     score : numpy.ndarray
         Maximum signed bound violation per sample, normalized by side length. Scores are
-        non-positive inside and positive outside. Degenerate side lengths use a scale of
-        one.
+        non-positive inside and positive outside. Fixed dimensions with zero side length use
+        a scale of one.
     """
 
     points = as_samples(samples)
@@ -278,13 +278,13 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
 def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, Box]:
     """Return strict and relaxed bounding boxes for included samples.
 
-    The strict box uses included extrema. The relaxed box uses excluded face distances
-    when available.
+    The strict box uses included extrema. The relaxed box uses excluded face distances when
+    available.
 
     Parameters
     ----------
     samples : array_like
-        Nonempty sample-major point matrix.
+        Nonempty point matrix with one sample per row.
     labels : array_like of bool, optional
         Inclusion mask. All samples are included when omitted.
 
@@ -340,8 +340,7 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
 def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
     """Expand a box by fractions of the containing design-space widths.
 
-    Clip the expanded bounds to the containing box so the result stays within the design
-    space.
+    Clip the expanded bounds to the containing box so the result stays within the design space.
 
     Parameters
     ----------
