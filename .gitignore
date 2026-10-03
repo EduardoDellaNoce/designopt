@@ -1,10 +1,10 @@
-# SPECIFIC
-# Results Folders
+# Project-generated files
+# Results folders
 RESULTS/
 # Local JUnit and coverage reports from run_local_quality_checks
 artifacts/
 
-# Python Cache from Python Loading Module
+# Python caches, environments, builds, and generated reports
 __pycache__/
 .pytest_cache/
 .pytest-tmp/
@@ -26,6 +26,6 @@ build/
 dist/
 *.egg-info/
 
-# Cursor / VSCode rules
+# Local Cursor and Visual Studio Code settings
 .cursor/
 .vscode/

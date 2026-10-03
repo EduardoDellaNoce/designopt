@@ -2,9 +2,9 @@
 
 ## Our commitment
 
-Contributors, maintainers, and users are expected to make participation in the
-DesignOpt community respectful, professional, and free from
-harassment regardless of experience, background, identity, or affiliation.
+Contributors, maintainers, and users must treat each other respectfully and
+professionally. Participation must be free from harassment, regardless of
+experience, background, identity, or affiliation.
 
 ## Expected behavior
 
@@ -15,17 +15,18 @@ harassment regardless of experience, background, identity, or affiliation.
 - Keep disagreements focused on the work, never the person.
 
 Harassment, discrimination, threats, sexualized attention, deliberate
-intimidation, doxxing, and sustained disruption are unacceptable in project
-spaces or when representing the project publicly.
+intimidation, and sustained disruption are unacceptable. Publishing another
+person's private information without permission is also unacceptable.
+These rules apply in project spaces and when representing the project publicly.
 
 ## Reporting and enforcement
 
-Report conduct concerns through this fork's confidential issue channel, or ask
-the hosting organization for a private maintainer contact if that option is
-unavailable. Do not expose personal or sensitive information publicly.
+If the fork has a confidential issue channel, report conduct concerns there.
+Otherwise, ask the hosting organization for a private maintainer contact.
+Do not publish personal or sensitive information.
 
-Maintainers will review reports impartially, protect reporter privacy as far as
-possible, and may edit or remove contributions, issue a warning, temporarily
-restrict participation, or permanently exclude a participant in proportion to
-the behavior. A maintainer involved in a report should recuse themselves from
-handling it when another maintainer is available.
+Maintainers will review reports impartially and protect reporter privacy as
+far as possible. Their response will be proportionate to the behavior.
+They may edit or remove contributions, issue warnings, restrict participation
+temporarily, or exclude a participant permanently. If another maintainer is
+available, a maintainer involved in a report should leave its review to them.
