@@ -1,4 +1,7 @@
-"""Static positional-only qualification of public evaluator and mapping adapters.
+"""Check positional-only inputs for public evaluator and mapping adapters with the type checker.
+
+Adapters can use different parameter names because the public protocols require positional
+calls.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,26 +25,26 @@ from designopt.core.arrays import FloatArray
 
 
 class EvaluatorAdapter:
-    """Adapters can name their positional input independently of the protocol."""
+    """Provide an evaluator whose positional parameter name differs from the protocol name."""
 
     def evaluate(self, samples: FloatArray, /) -> DesignEvaluation:
-        """Return performance and no physical constraints for every input row."""
+        """Return one performance value and no physical constraints for each input row."""
         return DesignEvaluation(samples[:, :1], np.empty((len(samples), 0)))
 
 
 class MappingAdapter:
-    """A numeric adapter accepts the public positional design batch."""
+    """Accept a numeric design batch through the public positional-only interface."""
 
     def response(self, samples: FloatArray, /) -> MappingResult:
-        """Use the first column as a scalar measure."""
+        """Return the first input column as one scalar performance measure per row."""
         return MappingResult(samples[:, :1])
 
 
 class FunctionalAdapter:
-    """A functional adapter accepts the separate callable batch type."""
+    """Accept a batch of callable designs through the public positional-only interface."""
 
     def response(self, samples: FunctionalDesignBatch, /) -> MappingResult:
-        """Return a measure for every functional design."""
+        """Return one performance measure for each callable design."""
         return MappingResult(np.ones((len(samples), 1)))
 
 
@@ -52,6 +55,7 @@ batch: FloatArray = np.array([[1.0]])
 evaluator.evaluate(batch)
 mapping.response(batch)
 functional_mapping.response(())
-# Strict warn_unused_ignores fails qualification if either keyword is admitted.
+# If either keyword becomes valid, strict warn_unused_ignores rejects its now-unnecessary
+# suppression.
 evaluator.evaluate(design_sample=batch)  # type: ignore[call-arg]
 mapping.response(design_sample=batch)  # type: ignore[call-arg]

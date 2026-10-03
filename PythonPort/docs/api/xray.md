@@ -1,9 +1,9 @@
-# Xray API
+# X-Ray application programming interface (API)
 
 ## Engine result records
 
-The headless engine belongs to `designopt-sso`; the application consumes these
-typed computation results and validates them before committing session state.
+The engine in `designopt-sso` runs without a display.
+The application validates these typed computation results before applying them to session state.
 
 ::: designopt.sso.xray.XRayProjectionResult
     options:

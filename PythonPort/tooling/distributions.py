@@ -1,4 +1,7 @@
-"""Explicit publishable projects and archive identities for local release tools.
+"""Identify publishable projects and release archives for local release tools.
+
+Project metadata determines release eligibility. Archive names identify each distribution and
+its version.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +21,7 @@ from tooling.workspace import discover_workspace
 
 @dataclass(frozen=True)
 class Distribution:
-    """A supported release project, its Nox target and behavioral test selection."""
+    """Store one release project, its Nox session target, and its behavioral test selection."""
 
     name: str
     project: str
@@ -38,15 +41,20 @@ def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
     Returns
     -------
     tuple of Distribution
-        Buildable projects; development-only workspace members are excluded.
+        Buildable projects. Development-only workspace members are excluded.
+
+    Notes
+    -----
+    Workspace metadata determines which projects declare a build system. The metadata-only
+    umbrella has no runtime test suite.
     """
     result = []
     for project in discover_workspace(workspace):
         if not project.buildable:
             continue
         relative = project.root.relative_to(workspace.resolve()).as_posix()
-        # The metadata-only umbrella owns no runtime suite. Workspace tooling
-        # and composition tests qualify in the workspace lanes, not its install.
+        # The metadata-only umbrella has no runtime suite.
+        # Workspace sessions qualify release tooling and package composition.
         tests = () if project.role == "umbrella" else project.test_roots
         result.append(
             Distribution(
@@ -74,13 +82,18 @@ def artifact_identity(filename: str) -> tuple[str, str, Version]:
     Returns
     -------
     tuple
-        Normalized project name, archive kind (``wheel`` or ``sdist``), and
-        parsed PEP 440 version.
+        Normalized project name, archive kind (``wheel`` or ``sdist``), and version parsed under
+        Python Enhancement Proposal (PEP) 440.
 
     Raises
     ------
     ValueError
         If the filename is malformed, unsupported, or belongs to another project.
+
+    Notes
+    -----
+    Wheel and source-distribution filename parsers enforce archive naming rules. The declared
+    release projects restrict which normalized names are accepted.
     """
     if filename.endswith(".whl"):
         name, version, _, _ = parse_wheel_filename(filename)
@@ -96,10 +109,11 @@ def artifact_identity(filename: str) -> tuple[str, str, Version]:
 
 
 def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -> bool:
-    """Require one wheel and sdist at a matching version for every selected project.
+    """Return whether each selected project has one wheel and one source distribution.
 
-    Projects may use independent versions. Duplicate archive kinds, foreign
-    projects, and within-project version mismatches all fail closed.
+    Each project must have matching archive versions. Projects can use independent versions.
+    Return false for duplicate archive kinds, foreign projects, or version mismatches. Grouping
+    archives by normalized project name prevents unrelated files from completing a pair.
     """
     required_projects = set(projects)
     try:
@@ -119,5 +133,8 @@ def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -
 
 
 def complete_artifact_set(filenames: Iterable[str]) -> bool:
-    """Require exactly one wheel and sdist for every supported release project."""
+    """Return whether all supported projects have one matching wheel and source-distribution pair.
+
+    Use the complete release-project selection when checking archive identities and versions.
+    """
     return matching_artifact_pairs(filenames, (item.name for item in RELEASE_DISTRIBUTIONS))

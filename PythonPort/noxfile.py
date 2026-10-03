@@ -1,4 +1,7 @@
-"""Repeatable quality sessions for the DesignOpt workspace.
+"""Run repeatable local quality sessions for the DesignOpt Python workspace.
+
+Install selected dependency sets from the checked lock before running each specialized
+qualification session.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,7 +33,11 @@ PYTHON_ROOT = Path(__file__).resolve().parent
 
 
 def workspace_installs(distribution: str, workspace: Path = PYTHON_ROOT) -> tuple[str, ...]:
-    """Return a project's transitive local dependencies, including requested extras."""
+    """Return a project and its transitive local dependency requirements, including selected
+    optional extras.
+
+    Traverse workspace metadata so local dependencies are installed in the same environment.
+    """
     from packaging.requirements import Requirement
     from packaging.utils import canonicalize_name
 
@@ -136,7 +143,10 @@ RELEASE_TOOL_COVERAGE_FLOOR = 63
 
 
 def _configure_headless_environment(session: nox.Session) -> Path:
-    """Set plotting and temporary-file policy before any test process starts."""
+    """Set plotting and temporary-directory settings before test processes start.
+
+    Use private writable paths so tests run without a display or shared cache state.
+    """
 
     environment_root = Path(session.create_tmp())
     environment_root.mkdir(parents=True, exist_ok=True)
@@ -153,7 +163,10 @@ def _export_locked(
     selection: Sequence[str],
     label: str = "locked-requirements",
 ) -> Path:
-    """Export a selected, exact dependency subset from the checked lockfile."""
+    """Export an exact selected dependency set from the checked lock file.
+
+    Use uv project, extra, and group selections to keep environment contents explicit.
+    """
 
     requirements = Path(session.create_tmp()) / f"{label}.txt"
     session.run(
@@ -182,14 +195,19 @@ def _sync_locked(
     Parameters
     ----------
     session : nox.Session
-        Active isolated environment receiving the installations.
+        Active isolated environment in which to install dependencies.
     packages : sequence of str
         Workspace-relative distributions installed without resolving dependencies.
     selection : sequence of str, optional
         ``uv export`` arguments choosing packages, extras, and dependency groups.
     additional_selections : sequence of sequences of str, optional
-        Extra locked subsets installed alongside the main selection, such as
-        test tools kept separate from a distribution's runtime requirements.
+        Extra locked subsets installed alongside the main selection, such as test tools kept
+        separate from a distribution's runtime requirements.
+
+    Notes
+    -----
+    Install locked dependency exports first, then install selected local projects without
+    resolving dependencies again.
     """
 
     requirements = _export_locked(session, selection)
@@ -207,20 +225,30 @@ def _sync_locked(
 
 
 def _pytest_arguments(session: nox.Session, label: str) -> tuple[str, ...]:
-    """Return private base-temp and cache arguments for one pytest invocation."""
+    """Return private temporary-directory and cache arguments for one pytest run.
+
+    Keep each run test files separate from other qualification sessions.
+    """
 
     root = Path(session.create_tmp()) / f"pytest-{label}"
     return f"--basetemp={root}", "-o", f"cache_dir={root / 'cache'}"
 
 
 def _artifact_distribution(path: Path) -> str:
-    """Return the normalized distribution name encoded in an artifact filename."""
+    """Return the normalized distribution name encoded in an archive filename.
+
+    Parse wheel or source-distribution naming rules rather than guessing from filename prefixes.
+    """
 
     return artifact_identity(path.name)[0]
 
 
 def _artifact_members(path: Path) -> tuple[str, ...]:
-    """Return safe normalized members, stripping the sdist's generated root."""
+    """Return normalized safe archive member names.
+
+    For a source distribution, remove its generated top-level directory before comparing members
+    with source paths.
+    """
 
     if path.name.endswith(".whl"):
         with zipfile.ZipFile(path) as archive:
@@ -252,7 +280,10 @@ def _artifact_members(path: Path) -> tuple[str, ...]:
 
 
 def _included_source_file(path: Path) -> bool:
-    """Return whether a source file is eligible for a publishable archive."""
+    """Return whether a source file is permitted in a publishable archive.
+
+    Apply the authored-source inclusion policy before deriving expected archive members.
+    """
 
     return not any(
         part in {"__pycache__", ".mpl-cache"} or part.startswith(".") for part in path.parts
@@ -260,7 +291,11 @@ def _included_source_file(path: Path) -> bool:
 
 
 def _expected_tree_members(root: Path, relative_tree: str) -> set[str]:
-    """Return every recursively allowed file below one declared sdist tree."""
+    """Return permitted files recursively within a declared source-distribution tree.
+
+    Apply source inclusion rules to each file so generated or local files do not enter the
+    expected archive.
+    """
 
     tree = root / relative_tree
     if not tree.is_dir():
@@ -273,7 +308,10 @@ def _expected_tree_members(root: Path, relative_tree: str) -> set[str]:
 
 
 def _project_source_root(workspace_root: Path, distribution: str) -> Path:
-    """Return the source project that owns one publishable distribution."""
+    """Return the source project that owns a publishable distribution.
+
+    Use the declared release-project inventory to locate its authored source directory.
+    """
 
     for item in RELEASE_DISTRIBUTIONS:
         if item.name == distribution:
@@ -282,7 +320,10 @@ def _project_source_root(workspace_root: Path, distribution: str) -> Path:
 
 
 def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
-    """Derive the exact recursive sdist member policy from its clean source."""
+    """Return the expected source-distribution members derived from clean source.
+
+    Traverse declared included source trees and apply the authored-file policy recursively.
+    """
 
     project_root = _project_source_root(workspace_root, distribution)
     expected = set(SDIST_METADATA_ALLOWLISTS[distribution])
@@ -297,7 +338,11 @@ def expected_sdist_members(workspace_root: Path, distribution: str) -> set[str]:
 
 
 def expected_wheel_package_members(workspace_root: Path, distribution: str) -> set[str]:
-    """Derive the exact recursive import-package policy from its clean source."""
+    """Return the expected import-package members for a wheel from clean source.
+
+    Derive members from its source packages so archive validation respects distribution
+    boundaries.
+    """
 
     project_root = _project_source_root(workspace_root, distribution)
     metadata = tomllib.loads((project_root / "pyproject.toml").read_text(encoding="utf-8"))
@@ -315,7 +360,10 @@ def expected_wheel_package_members(workspace_root: Path, distribution: str) -> s
 
 
 def _stream_digest(stream: IO[bytes]) -> bytes:
-    """Hash a binary archive/source stream with bounded working memory."""
+    """Return a content hash for a binary archive or source stream.
+
+    Read bounded blocks to limit working memory for large files.
+    """
     digest = hashlib.sha256()
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         digest.update(block)
@@ -323,7 +371,10 @@ def _stream_digest(stream: IO[bytes]) -> bytes:
 
 
 def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -> None:
-    """Enforce exact recursive member and package-boundary policy."""
+    """Reject archive content that violates the recursive member or package-boundary policy.
+
+    Compare retained archives with the expected clean source files and their content digests.
+    """
 
     distribution = _artifact_distribution(path)
     members = _artifact_members(path)
@@ -352,9 +403,10 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
                 if relative == "PKG-INFO" or (
                     relative == ".gitignore" and not (project_root / relative).is_file()
                 ):
-                    # Hatch synthesizes PKG-INFO and may inject the VCS-root
-                    # ignore policy into nested-project sdists. Neither is an
-                    # unchanged member of this project's authored source tree.
+                    # Hatch generates PKG-INFO and can add the version control system (VCS)
+                    # root ignore policy to nested-project source distributions.
+                    # These files are generated archive metadata rather than
+                    # unchanged authored source.
                     continue
                 stream = archive.extractfile(member)
                 if stream is None:
@@ -403,10 +455,11 @@ def validate_artifact_contents(path: Path, workspace_root: Path = PYTHON_ROOT) -
 
 
 def clean_git_export(commit: str, destination: Path, workspace: Path = PYTHON_ROOT) -> Path:
-    """Materialize the committed Python workspace in combined or standalone Git trees.
+    """Export the committed Python workspace from its owning Git repository.
 
-    Only the owning workspace subtree is archived. Export safety is checked
-    before extraction; peer folders and local ignored files never participate.
+    Archive only the workspace subtree in either a combined repository or a standalone
+    repository. Validate archive paths before extraction. Exclude peer folders and ignored local
+    files by exporting committed content.
     """
     context = discover_repository(workspace)
     workspace = context.workspace
@@ -453,16 +506,14 @@ def tests(session: nox.Session) -> None:
     Parameters
     ----------
     session : nox.Session
-        Nox-managed environment into which all workspace distributions and test
-        tools are installed.
+        Nox environment containing all workspace distributions and test tools.
 
     Notes
     -----
-    Pytest discovers package, application, example, and policy tests according
-    to the root ``pyproject.toml`` configuration. Branch coverage is measured
-    and enforced against the thresholds in ``[tool.coverage.report]`` so this
-    session, not only ``run_pre_release_checks.py``, catches a coverage
-    regression.
+    Pytest discovers package, application, example, and policy tests according to the root
+    ``pyproject.toml`` configuration. Measure branch coverage and enforce the thresholds in
+    ``[tool.coverage.report]``. This session therefore detects coverage regressions
+    independently of the pre-release runner.
     """
 
     _configure_headless_environment(session)
@@ -485,10 +536,9 @@ def release_tools(session: nox.Session) -> None:
 
     Notes
     -----
-    The library coverage configuration intentionally measures the import
-    packages only. This separate risk gate prevents root release tooling from
-    hiding behind that aggregate while retaining an evidence-backed floor
-    below the measured 65.4 percent line-plus-branch result.
+    Library coverage measures import packages only. This separate check measures release tooling
+    at the publication boundary. Its coverage floor stays below the measured 65.4 percent
+    combined line and branch result.
     """
 
     _configure_headless_environment(session)
@@ -517,7 +567,11 @@ def release_tools(session: nox.Session) -> None:
 
 @nox.session
 def base_install(session: nox.Session) -> None:
-    """Exercise numerical use and actionable optional-feature errors in a base install."""
+    """Check numerical behavior and optional-feature errors with a base installation.
+
+    Exclude optional dependencies so the checks exercise the declared minimum installation
+    contract.
+    """
     _configure_headless_environment(session)
     requirements = _export_locked(session, ("--package", "designopt-core", "--no-dev"))
     session.install("-r", str(requirements))
@@ -554,7 +608,7 @@ for callback, token in callbacks:
 @nox.session
 @nox.parametrize("target", tuple(PACKAGE_INSTALLS))
 def isolated(session: nox.Session, target: str) -> None:
-    """Test one distribution with only its allowed dependency layer installed.
+    """Test one distribution with only its declared dependency layer installed.
 
     Parameters
     ----------
@@ -565,8 +619,8 @@ def isolated(session: nox.Session, target: str) -> None:
 
     Notes
     -----
-    These sessions verify that each publishable distribution is independently
-    installable using only its declared runtime dependencies.
+    These sessions verify that each publishable distribution is independently installable using
+    only its declared runtime dependencies.
     """
 
     _configure_headless_environment(session)
@@ -596,12 +650,17 @@ def isolated(session: nox.Session, target: str) -> None:
 
 @nox.session(python=["3.12", "3.13", "3.14"])
 def matrix(session: nox.Session) -> None:
-    """Run library and application behavior on every claimed CPython minor.
+    """Run library and application tests on every supported CPython minor version.
 
     Parameters
     ----------
     session : nox.Session
         Version-specific locked environment selected by Nox.
+
+    Notes
+    -----
+    Use a version-specific locked environment so the results qualify the declared Python version
+    range.
     """
 
     _configure_headless_environment(session)
@@ -620,7 +679,11 @@ def matrix(session: nox.Session) -> None:
 
 
 def _dependency_range(session: nox.Session, resolution: str) -> None:
-    """Install one compatible dependency edge and run representative behavior."""
+    """Install one compatible dependency-range endpoint and run representative behavior.
+
+    Resolve either the minimum direct requirements or the newest compatible requirements for the
+    selected environment.
+    """
 
     _configure_headless_environment(session)
     session.install("pytest>=9.0.3,<10", "pytest-cov>=5,<7", "packaging>=24,<27")
@@ -649,12 +712,16 @@ def _dependency_range(session: nox.Session, resolution: str) -> None:
 
 @nox.session(name="dependencies-minimum", python="3.12")
 def dependencies_minimum(session: nox.Session) -> None:
-    """Exercise declared direct dependency minima on the oldest Python.
+    """Test declared direct-dependency minimum versions on the oldest supported Python version.
 
     Parameters
     ----------
     session : nox.Session
         Python 3.12 environment receiving lowest-direct dependencies.
+
+    Notes
+    -----
+    Use minimum compatible direct requirements to check the lower dependency bounds.
     """
 
     _dependency_range(session, "lowest-direct")
@@ -662,12 +729,16 @@ def dependencies_minimum(session: nox.Session) -> None:
 
 @nox.session(name="dependencies-latest", python="3.14")
 def dependencies_latest(session: nox.Session) -> None:
-    """Exercise newest compatible dependencies on the newest claimed Python.
+    """Test newest compatible dependencies on the newest supported Python version.
 
     Parameters
     ----------
     session : nox.Session
         Python 3.14 environment receiving highest-compatible dependencies.
+
+    Notes
+    -----
+    Resolve the newest compatible requirements to check the upper supported environment.
     """
 
     _dependency_range(session, "highest")
@@ -675,12 +746,16 @@ def dependencies_latest(session: nox.Session) -> None:
 
 @nox.session
 def examples(session: nox.Session) -> None:
-    """Run cross-package integration tests from the examples member.
+    """Run integration tests across packages from the examples project.
 
     Parameters
     ----------
     session : nox.Session
         Environment receiving every distribution needed by the examples.
+
+    Notes
+    -----
+    Install the complete distribution set so examples exercise package composition.
     """
 
     _configure_headless_environment(session)
@@ -702,12 +777,16 @@ def examples(session: nox.Session) -> None:
 
 @nox.session
 def lint(session: nox.Session) -> None:
-    """Check style and enforce the declared package dependency directions.
+    """Check source style and declared package dependency directions.
 
     Parameters
     ----------
     session : nox.Session
         Environment in which Ruff and Import Linter are installed and run.
+
+    Notes
+    -----
+    Ruff checks source rules. Import Linter checks the architecture dependency contracts.
     """
 
     _configure_headless_environment(session)
@@ -725,6 +804,10 @@ def types(session: nox.Session) -> None:
     ----------
     session : nox.Session
         Environment containing the workspace distributions and mypy.
+
+    Notes
+    -----
+    Strict type checking checks the public adapter protocols and distribution annotations.
     """
 
     _configure_headless_environment(session)
@@ -734,12 +817,16 @@ def types(session: nox.Session) -> None:
 
 @nox.session
 def security(session: nox.Session) -> None:
-    """Run source, static-analysis, and dependency-advisory security gates.
+    """Run source-policy, static-analysis, and dependency-advisory security checks.
 
     Parameters
     ----------
     session : nox.Session
         Locked environment containing the production distributions and security tools.
+
+    Notes
+    -----
+    Combine repository-specific checks, Bandit analysis, and dependency advisory inspection.
     """
 
     _configure_headless_environment(session)
@@ -778,13 +865,18 @@ def security(session: nox.Session) -> None:
 
 @nox.session
 def docs(session: nox.Session) -> None:
-    """Build the whole-family MkDocs site with warnings treated as failures.
+    """Build the complete DesignOpt documentation site and treat warnings as failures.
 
     Parameters
     ----------
     session : nox.Session
-        Environment containing all importable packages, Material for MkDocs,
-        and the Python mkdocstrings handler.
+        Environment containing all importable packages, Material for MkDocs, and the Python
+        mkdocstrings handler.
+
+    Notes
+    -----
+    Install all documented packages so mkdocstrings resolves maintained public interfaces during
+    the build.
     """
 
     _configure_headless_environment(session)
@@ -798,18 +890,19 @@ def docs(session: nox.Session) -> None:
 
 @nox.session
 def package(session: nox.Session) -> None:
-    """Build and retain wheels/sdists, then test both exact installed artifact sets.
+    """Build wheels and source distributions, retain them, and test each exact installed archive
+    set.
 
     Parameters
     ----------
     session : nox.Session
-        Build environment orchestrating two clean artifact-install environments.
+        Build environment that controls two clean archive-installation environments.
 
     Notes
     -----
-    Supplying each complete artifact set to one installation command ensures
-    that inter-distribution requirements resolve to the exact archives just
-    built. The release runner retains those same tested bytes.
+    Supplying each complete artifact set to one installation command ensures that
+    inter-distribution requirements resolve to the exact archives just built. The release runner
+    retains those same tested bytes.
     """
 
     _configure_headless_environment(session)
@@ -883,11 +976,11 @@ def package(session: nox.Session) -> None:
 
 
 def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None:
-    """Resolve each component wheel independently, without the umbrella installed.
+    """Check each component wheel in a separate environment without the umbrella distribution.
 
-    Use only the selected project's locked runtime dependencies and the freshly
-    built sibling wheels. Public imports must work in that minimal environment.
-    This integration check belongs to the package lane, not the unit suite.
+    Install only its locked runtime dependencies and newly built sibling wheels. Public imports
+    must work with this dependency set. Run this installation check in the package qualification
+    session.
     """
     for index, wheel in enumerate(wheels):
         name = _artifact_distribution(wheel)
@@ -934,7 +1027,10 @@ def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None
 
 
 def _venv_python(venv_root: Path) -> Path:
-    """Return the interpreter path for a cross-platform virtual environment."""
+    """Return the Python interpreter path within a virtual environment.
+
+    Use the platform-specific Scripts or bin directory.
+    """
 
     if os.name == "nt":
         return venv_root / "Scripts" / "python.exe"
@@ -942,7 +1038,10 @@ def _venv_python(venv_root: Path) -> Path:
 
 
 def _venv_script(venv_root: Path, name: str) -> Path:
-    """Return an installed console-script path for a cross-platform environment."""
+    """Return an installed console-script path within a virtual environment.
+
+    Use the platform-specific executable suffix and script directory.
+    """
 
     suffix = ".exe" if os.name == "nt" else ""
     directory = "Scripts" if os.name == "nt" else "bin"
@@ -956,7 +1055,11 @@ def _test_artifact_set(
     locked_requirements: Path,
     build_requirements: Path,
 ) -> None:
-    """Install one exact wheel/sdist set and exercise library and CLI behavior."""
+    """Install one exact wheel or source-distribution archive set and test its behavior.
+
+    Check library imports and command-line interfaces using the installed artifacts rather than
+    editable source.
+    """
 
     environment = (Path(session.create_tmp()) / f"i-{kind}").resolve()
     source_python = _venv_python(Path(session.virtualenv.location))

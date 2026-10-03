@@ -1,4 +1,7 @@
-"""Apply one explicit skip-completeness policy to local pytest invocations.
+"""Reject skipped tests when strict qualification requires complete execution.
+
+Record skips during collection and execution. Convert an otherwise successful incomplete run
+into a failure.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,23 +15,28 @@ import pytest
 
 
 class QualificationSkips:
-    """Record collection/runtime skips and reject incomplete qualification."""
+    """Record skipped tests and reject qualification runs with incomplete test execution."""
 
     def __init__(self) -> None:
         self.skipped: list[str] = []
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        """Retain skipped tests, including unavailable setup prerequisites."""
+        """Record skipped test identifiers, including skips caused by unavailable setup
+        prerequisites.
+        """
         if report.skipped:
             self.skipped.append(report.nodeid)
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
-        """Retain modules skipped before any test could run."""
+        """Record modules skipped during test collection, before their tests can run."""
         if report.skipped:
             self.skipped.append(report.nodeid)
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
-        """Fail incomplete runs without hiding an existing execution error."""
+        """Fail an otherwise successful run when collection or execution skipped tests.
+
+        Preserve an existing execution error so the original failure remains visible.
+        """
         if self.skipped:
             if session.exitstatus in {pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED}:
                 session.exitstatus = pytest.ExitCode.TESTS_FAILED
@@ -36,13 +44,16 @@ class QualificationSkips:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Expose strict skip handling for runner and direct pytest callers."""
+    """Register the command-line option that enables strict skip handling."""
     parser.addoption(
         "--fail-on-skips", action="store_true", help="Fail on runtime or collection skips."
     )
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Use the same policy for explicit strict runs and qualification lanes."""
+    """Enable the skip policy for explicit strict runs or qualification environments.
+
+    Use one plugin so both entry paths apply the same completeness rule.
+    """
     if config.getoption("--fail-on-skips") or os.environ.get("DESIGNOPT_QUALIFICATION") == "1":
         config.pluginmanager.register(QualificationSkips())

@@ -1,4 +1,7 @@
-"""Small behavioral qualification of release ownership and correctness boundaries.
+"""Check release ownership, workspace discovery, and numerical correctness requirements.
+
+Use controlled metadata, file mutations, and process outcomes to verify rejection and cleanup
+behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -46,7 +49,7 @@ def _project(root: Path, name: str, *, buildable: bool = True, dependencies: str
 
 @pytest.mark.parametrize("kind", ["report", "artifact", "sbom", "log"])
 def test_attestation_cannot_overwrite_verified_inputs(tmp_path: Path, kind: str) -> None:
-    """Every evidence category keeps its exact verified bytes after a rejected output."""
+    """Check that each evidence category keeps its exact verified bytes after a rejected output."""
     report, artifacts = _qualified_report(tmp_path)
     destinations = {
         "report": report,
@@ -64,7 +67,7 @@ def test_attestation_cannot_overwrite_verified_inputs(tmp_path: Path, kind: str)
 
 
 def test_attestation_emits_complete_fresh_output(tmp_path: Path) -> None:
-    """Fresh output is reviewable and a second writer cannot replace it."""
+    """Verify that fresh output is reviewable and a second writer cannot replace it."""
     report, _ = _qualified_report(tmp_path / "bundle")
     release = publication.verify_release(report)
     target = tmp_path / "review/attestation.json"
@@ -77,7 +80,7 @@ def test_attestation_emits_complete_fresh_output(tmp_path: Path) -> None:
 
 
 def test_publisher_rejects_linked_distribution_root_escape(tmp_path: Path) -> None:
-    """A linked directory cannot move verified artifact scope outside its report."""
+    """Verify that a linked directory cannot move verified artifact scope outside its report."""
     report, _ = _qualified_report(tmp_path / "bundle")
     original = report.parent / "distributions"
     outside = tmp_path / "outside"
@@ -105,7 +108,7 @@ def test_repository_identity_scopes_cleanliness_to_python_product(
     tmp_path: Path,
     combined: bool,
 ) -> None:
-    """Standalone and combined trees qualify the owning product and detect its edits."""
+    """Verify that standalone and combined trees qualify the owning product and detect its edits."""
     workspace = tmp_path / "PythonPort" if combined else tmp_path
     _project(workspace, "example-product")
     git = ["git", "-c", f"safe.directory={tmp_path.as_posix()}"]
@@ -137,7 +140,7 @@ def test_repository_identity_scopes_cleanliness_to_python_product(
 
 
 def test_workspace_discovery_separates_development_and_public_import_names(tmp_path: Path) -> None:
-    """Build eligibility, normalized names and real import roots drive lane choices."""
+    """Verify that build eligibility, normalized names and real import roots drive lane choices."""
     _project(tmp_path, "Product_Root")
     component = tmp_path / "packages/strange-folder"
     _project(component, "Other.Component")
@@ -155,7 +158,7 @@ def test_workspace_discovery_separates_development_and_public_import_names(tmp_p
 
 
 def test_workspace_dependencies_apply_markers_and_normalized_names(tmp_path: Path) -> None:
-    """An inactive peer marker cannot add a local dependency to an install closure."""
+    """Verify that an inactive peer marker cannot add a local dependency to an install closure."""
     _project(
         tmp_path,
         "Product_Root",
@@ -171,7 +174,9 @@ def test_gate_retains_terminal_nonqualifying_report_after_interruption(
     tmp_path: Path,
     failure: type[BaseException],
 ) -> None:
-    """Cancellation and infrastructure exceptions remain visible without final evidence."""
+    """Verify that cancellation and infrastructure exceptions remain visible without final
+    evidence.
+    """
 
     def interrupted(*_arguments: object, **_options: object) -> qualification.StageResult:
         raise failure("controlled interruption")
@@ -194,7 +199,9 @@ def test_gate_retains_terminal_nonqualifying_report_after_interruption(
 
 
 def test_release_plan_does_not_overwrite_a_concurrent_edit(tmp_path: Path) -> None:
-    """A candidate collaborator's late edit is retained while the stale plan is rejected."""
+    """Verify that a candidate collaborator's late edit is retained while the stale plan is
+    rejected.
+    """
     _project(tmp_path, "designopt")
     (tmp_path / "CITATION.cff").write_text('version: "1.0.0"\n')
     (tmp_path / "uv.lock").write_bytes(b"original lock")
@@ -216,7 +223,9 @@ def test_release_plan_does_not_overwrite_a_concurrent_edit(tmp_path: Path) -> No
 
 @pytest.mark.parametrize("input_kind", ["lock", "peer_metadata", "citation"])
 def test_release_plan_rejects_changed_candidate_inputs(tmp_path: Path, input_kind: str) -> None:
-    """Late changes to every consulted input block replacements and retain the edited bytes."""
+    """Verify that late changes to every consulted input block replacements and retain the edited
+    bytes.
+    """
     _project(tmp_path, "designopt")
     _project(tmp_path / "packages/peer", "peer-product")
     (tmp_path / "CITATION.cff").write_text('version: "1.0.0"\n')
@@ -245,7 +254,7 @@ def test_release_plan_rejects_changed_candidate_inputs(tmp_path: Path, input_kin
 
 
 def test_polynomial_oracle_rejects_fractional_exponents() -> None:
-    """Count and degree alone do not qualify nonintegral monomials."""
+    """Verify that count and degree alone do not qualify nonintegral monomials."""
     bad = performance.enumerate_polynomial(1, 1, enumerator=lambda *_: np.array([[0.0], [0.5]]))
     good = performance.enumerate_polynomial(1, 1, enumerator=lambda *_: np.array([[0], [1]]))
     assert bad["correctness"]["passed"] is False
@@ -253,7 +262,9 @@ def test_polynomial_oracle_rejects_fractional_exponents() -> None:
 
 
 def test_family_oracle_rejects_skipped_fourth_member() -> None:
-    """Hand-computed RGS progression distinguishes a gap after the first three rows."""
+    """Verify that hand-computed restricted growth string (RGS) progression distinguishes a gap
+    after the first three rows.
+    """
     assert performance.family_prefix_starts_correctly(
         [(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (0, 1, 2)],
         3,
@@ -265,7 +276,9 @@ def test_family_oracle_rejects_skipped_fourth_member() -> None:
 
 
 def test_history_oracle_requires_retained_public_populations() -> None:
-    """A genuine small optimizer trace passes and the same result stripped of history fails."""
+    """Verify that a real small optimizer trace passes and the same result stripped of history
+    fails.
+    """
 
     def stripped(
         problem: OptimizationProblem, *, options: DifferentialEvolutionOptions
@@ -277,7 +290,10 @@ def test_history_oracle_requires_retained_public_populations() -> None:
 
 
 def _alive(process_id: int) -> bool:
-    """Query observable OS worker liveness without depending on an elapsed-time threshold."""
+    """Return whether the operating system reports that the worker process is alive.
+
+    Query process state directly without using elapsed time as a liveness requirement.
+    """
     if os.name == "nt":
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.OpenProcess.restype = ctypes.c_void_p
@@ -296,7 +312,9 @@ def _alive(process_id: int) -> bool:
 
 
 def test_stage_rejects_and_cleans_a_surviving_descendant(tmp_path: Path) -> None:
-    """A parent that exits successfully cannot leave its worker running beyond the stage."""
+    """Verify that a parent that exits successfully cannot leave its worker running beyond the
+    stage.
+    """
     pid_file = tmp_path / "child.pid"
     child = "import time; time.sleep(30)"
     parent = (

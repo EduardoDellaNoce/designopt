@@ -1,7 +1,8 @@
-"""Prepare one independently versioned DesignOpt distribution for release.
+"""Prepare release metadata for one independently versioned DesignOpt distribution.
 
-This script edits release metadata and refreshes ``uv.lock``. It deliberately
-does not build artifacts, create Git tags, or upload anything to PyPI.
+Compute metadata changes and generate a dependency lock in an isolated candidate workspace.
+Apply validated bytes with rollback protection. Building, tagging, and uploading use separate
+release steps.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -35,7 +36,7 @@ FAMILY_DISTRIBUTION = "designopt"
 
 @dataclass(frozen=True)
 class Project:
-    """Metadata needed to prepare one publishable workspace project."""
+    """Store the project name, version, and project directory needed for release preparation."""
 
     name: str
     version: str
@@ -44,19 +45,23 @@ class Project:
 
 @dataclass(frozen=True, slots=True)
 class ReleasePlan:
-    """Immutable source bytes consulted by one release preparation transaction.
+    """Store immutable input bytes for one release preparation transaction.
 
     Parameters
     ----------
     inputs : tuple of pairs
-        Every consulted metadata/lock path and its planned bytes (None for an
-        absent lock). Ordinary source changes are never silently overwritten.
+        Every consulted metadata or lock path and its planned bytes. None means the lock did not
+        exist. Reject intervening input changes before writing.
     """
 
     inputs: tuple[tuple[Path, bytes | None], ...]
 
     def validate(self) -> None:
-        """Reject any consulted input whose bytes changed since planning."""
+        """Reject any input whose bytes changed after the release plan was made.
+
+        Compare current file bytes with the recorded inputs to prevent overwriting concurrent
+        changes.
+        """
         for path, expected in self.inputs:
             current = path.read_bytes() if path.is_file() else None
             if current != expected:
@@ -64,7 +69,10 @@ class ReleasePlan:
 
 
 def _release_plan(changes: dict[Path, tuple[str, str]], python_root: Path) -> ReleasePlan:
-    """Snapshot metadata and lock inputs before generating an isolated candidate."""
+    """Capture metadata and lock input bytes before generating an isolated candidate.
+
+    Record missing files as None so later validation also detects newly created inputs.
+    """
     paths = {
         *changes,
         python_root / "uv.lock",
@@ -77,7 +85,7 @@ def _release_plan(changes: dict[Path, tuple[str, str]], python_root: Path) -> Re
 
 
 def discover_projects(python_root: Path) -> dict[str, Project]:
-    """Discover every publishable library and application distribution.
+    """Return publishable umbrella, library, and application projects.
 
     Parameters
     ----------
@@ -87,12 +95,16 @@ def discover_projects(python_root: Path) -> dict[str, Project]:
     Returns
     -------
     dict of str to Project
-        Projects keyed by their normalized PyPI distribution names.
+        Projects keyed by their normalized Python Package Index (PyPI) distribution names.
 
     Raises
     ------
     ValueError
         If project metadata is unreadable, incomplete, or names are duplicated.
+
+    Notes
+    -----
+    Select projects whose workspace metadata declares a build system.
     """
 
     return {
@@ -103,7 +115,7 @@ def discover_projects(python_root: Path) -> dict[str, Project]:
 
 
 def canonical_version(value: str) -> str:
-    """Validate and return one canonical PEP 440 version string.
+    """Return a canonical version under Python Enhancement Proposal (PEP) 440.
 
     Parameters
     ----------
@@ -119,6 +131,11 @@ def canonical_version(value: str) -> str:
     ------
     ValueError
         If the value is invalid or uses a noncanonical spelling.
+
+    Notes
+    -----
+    Parse the version, then compare its canonical representation with the supplied text. Reject
+    alternative spellings rather than rewriting the caller input.
     """
 
     try:
@@ -132,14 +149,15 @@ def canonical_version(value: str) -> str:
 
 
 def replace_project_version(text: str, version: str) -> str:
-    """Replace the version inside the first TOML ``[project]`` table.
+    """Replace the version inside the first Tom's Obvious Minimal Language (TOML) ``[project]``
+    table.
 
     Parameters
     ----------
     text : str
         Complete ``pyproject.toml`` text.
     version : str
-        Canonical PEP 440 version to write.
+        Canonical Python Enhancement Proposal (PEP) 440 version to write.
 
     Returns
     -------
@@ -150,6 +168,11 @@ def replace_project_version(text: str, version: str) -> str:
     ------
     ValueError
         If a uniquely replaceable project version is not present.
+
+    Notes
+    -----
+    Replace the version text in the project table once while preserving surrounding metadata
+    text.
     """
 
     pattern = re.compile(r'(?ms)^(\[project\]\s*.*?)^version\s*=\s*"[^"]+"')
@@ -165,7 +188,7 @@ def update_changelog(
     release_date: date,
     allow_empty: bool,
 ) -> str:
-    """Cut ``Unreleased`` notes into a dated section for a non-development version.
+    """Move ``Unreleased`` notes into a dated section for a non-development version.
 
     Parameters
     ----------
@@ -174,7 +197,7 @@ def update_changelog(
     version : str
         Canonical target version.
     release_date : datetime.date
-        Date written beside a newly cut release heading.
+        Date written beside a new release heading.
     allow_empty : bool
         Whether an empty ``Unreleased`` section may be released.
 
@@ -186,7 +209,13 @@ def update_changelog(
     Raises
     ------
     ValueError
-        If the changelog lacks ``Unreleased`` or release notes are empty.
+        If ``Unreleased`` is missing, required notes are empty, or the new release heading would
+        be duplicated.
+
+    Notes
+    -----
+    Development versions retain the original changelog. A previously prepared release with no
+    new notes retains its existing heading.
     """
 
     if Version(version).is_devrelease:
@@ -221,14 +250,14 @@ def update_changelog(
 
 
 def update_citation(text: str, version: str) -> str:
-    """Replace the cited whole-family version with the library version.
+    """Replace the whole-family citation version with the umbrella distribution version.
 
     Parameters
     ----------
     text : str
         Complete ``CITATION.cff`` text.
     version : str
-        New ``designopt`` library version.
+        New metadata-only ``designopt`` umbrella version.
 
     Returns
     -------
@@ -239,6 +268,11 @@ def update_citation(text: str, version: str) -> str:
     ------
     ValueError
         If no uniquely replaceable quoted version entry exists.
+
+    Notes
+    -----
+    The whole-family citation follows the umbrella release while component versions remain
+    independent.
     """
 
     updated, count = re.subn(
@@ -266,11 +300,11 @@ def prepare_changes(
     python_root : pathlib.Path
         Root of the DesignOpt Python workspace.
     distribution : str
-        Exact PyPI distribution name to prepare.
+        Exact Python Package Index (PyPI) distribution name to prepare.
     version : str
-        Canonical target PEP 440 version.
+        Canonical target Python Enhancement Proposal (PEP) 440 version.
     release_date : datetime.date
-        Date used when cutting a non-development changelog section.
+        Date for the new non-development changelog section.
     allow_empty_changelog : bool, optional
         Permit a release with no pending changelog entries.
 
@@ -283,6 +317,11 @@ def prepare_changes(
     ------
     ValueError
         If the distribution or its required release metadata is invalid.
+
+    Notes
+    -----
+    Update the selected project version and changelog. Update the whole-family citation only for
+    the umbrella distribution. Reject downgrades and inconsistent equal-version edits.
     """
 
     target_version = canonical_version(version)
@@ -346,6 +385,10 @@ def print_changes(changes: dict[Path, tuple[str, str]], python_root: Path) -> No
         Paths mapped to their original and proposed text.
     python_root : pathlib.Path
         Workspace root used to make diff labels concise.
+
+    Notes
+    -----
+    Unified diffs show the proposed metadata edits without writing them.
     """
 
     for path, (old_text, new_text) in changes.items():
@@ -365,7 +408,10 @@ def _release_digest(
     python_root: Path,
     candidate_lock: bytes | None,
 ) -> str:
-    """Return deterministic evidence for candidate metadata and lock bytes."""
+    """Return deterministic evidence hashes for candidate metadata and dependency-lock bytes.
+
+    Sort input paths before hashing so evidence does not depend on mapping insertion order.
+    """
 
     digest = hashlib.sha256()
     for path, (_old_text, new_text) in sorted(changes.items(), key=lambda item: str(item[0])):
@@ -381,7 +427,7 @@ def _release_digest(
 
 
 def _require_executable(name: str) -> str:
-    """Return an executable path or reject the release before any write."""
+    """Return the resolved executable path or reject preparation before writing files."""
 
     executable = shutil.which(name)
     if executable is None:
@@ -390,7 +436,10 @@ def _require_executable(name: str) -> str:
 
 
 def _require_clean_source(python_root: Path) -> None:
-    """Reject a real release preparation unless its repository is clean."""
+    """Reject real release preparation when the owning workspace has uncommitted changes.
+
+    Use scoped repository identity so peer product changes do not alter this workspace check.
+    """
 
     identity = repository_identity(python_root)
     if identity["error"] is not None:
@@ -406,7 +455,10 @@ def _preflight_writable_targets(
     changes: dict[Path, tuple[str, str]],
     lockfile: Path | None,
 ) -> None:
-    """Verify source bytes and same-directory replacement capability before work."""
+    """Check input bytes and same-directory replacement support before release preparation.
+
+    Reject stale or unwritable targets before starting the metadata transaction.
+    """
 
     targets = [*changes, *((lockfile,) if lockfile is not None else ())]
     for path in targets:
@@ -441,7 +493,10 @@ def _preflight_writable_targets(
 
 
 def _candidate_ignore(_directory: str, names: list[str]) -> set[str]:
-    """Exclude local/generated trees when copying an isolated candidate workspace."""
+    """Exclude generated and local directories while copying an isolated candidate workspace.
+
+    Keep caches, environments, and retained artifacts out of lock generation inputs.
+    """
 
     ignored_names = {
         ".coverage",
@@ -469,7 +524,10 @@ def _candidate_ignore(_directory: str, names: list[str]) -> set[str]:
 
 
 def _validate_candidate_metadata(candidate_root: Path) -> None:
-    """Validate canonical project/citation metadata and the generated lock."""
+    """Validate candidate project versions, citation metadata, and the generated dependency lock.
+
+    Use the same canonical metadata rules that local release qualification applies.
+    """
 
     projects = discover_projects(candidate_root)
     for project in projects.values():
@@ -495,7 +553,10 @@ def _candidate_lock_bytes(
     python_root: Path,
     uv_executable: str,
 ) -> bytes:
-    """Generate and check a lock in an isolated candidate copy without real writes."""
+    """Generate and validate a dependency lock in an isolated candidate workspace.
+
+    Apply proposed metadata to the copy so lock generation cannot modify live release inputs.
+    """
 
     with tempfile.TemporaryDirectory(prefix="designopt-prepare-release-") as temporary:
         candidate_root = Path(temporary) / "PythonPort"
@@ -531,7 +592,7 @@ def _candidate_lock_bytes(
 
 
 def _atomic_write(path: Path, content: bytes) -> None:
-    """Atomically replace one file with ``content`` from the same directory.
+    """Replace one file atomically with the supplied bytes.
 
     Parameters
     ----------
@@ -539,6 +600,10 @@ def _atomic_write(path: Path, content: bytes) -> None:
         File to replace.
     content : bytes
         Exact bytes to persist.
+
+    Notes
+    -----
+    Stage the bytes in the target directory before replacing the target file.
     """
 
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -561,6 +626,11 @@ def _restore_files(originals: dict[Path, bytes | None]) -> None:
     ----------
     originals : dict of pathlib.Path to bytes or None
         Original file bytes. ``None`` records that the path did not exist.
+
+    Notes
+    -----
+    Restore existing files from their saved bytes. Remove paths that were absent before the
+    transaction.
     """
 
     restore_errors: list[OSError] = []
@@ -586,30 +656,34 @@ def apply_changes(
     uv_executable: str = "uv",
     candidate_lock_factory: Callable[[dict[Path, tuple[str, str]], Path, str], bytes] | None = None,
 ) -> None:
-    """Commit prevalidated metadata and lock bytes as one rollback-safe unit.
+    """Apply validated metadata and lock bytes as one transaction with rollback protection.
 
     Parameters
     ----------
     changes : dict of pathlib.Path to tuple of str
         Paths mapped to their original and prepared text.
     python_root : pathlib.Path
-        Workspace root in which ``uv lock`` is run.
+        Workspace root whose release metadata is updated.
     lock : bool
-        Whether to regenerate ``uv.lock`` after writing metadata.
+        Whether to include a regenerated ``uv.lock`` in the transaction.
     candidate_lock : bytes or None, optional
-        Already-generated lock bytes from the isolated candidate workspace.
-        When omitted and ``lock`` is true, this function generates them before
-        starting the real transaction.
+        Already-generated lock bytes from the isolated candidate workspace. When omitted and
+        ``lock`` is true, this function generates them before starting the real transaction.
     uv_executable : str, optional
         Executable used only when candidate lock bytes were not supplied.
     candidate_lock_factory : callable or None, optional
-        Injected isolated lock generator. None uses the native candidate
-        generator; it runs inside the preparation ownership lock.
+        Injected isolated lock generator. None selects the native generator. Generate candidate
+        bytes while holding the preparation ownership lock.
 
     Raises
     ------
     RuntimeError
         If preflight, candidate validation, replacement, or rollback fails.
+
+    Notes
+    -----
+    Validate planned inputs and candidate bytes before live replacement. If replacement fails,
+    restore the exact original bytes, including the original lock state.
     """
 
     if not lock and candidate_lock is not None:
@@ -667,6 +741,10 @@ def parser() -> argparse.ArgumentParser:
     -------
     argparse.ArgumentParser
         Parser describing the release-preparation command.
+
+    Notes
+    -----
+    Expose distribution and version selection, preview mode, and dependency-lock controls.
     """
 
     argument_parser = argparse.ArgumentParser(
@@ -707,13 +785,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     Parameters
     ----------
     argv : sequence of str or None, optional
-        Command-line arguments excluding the executable name. ``None`` reads
-        the process command line.
+        Command-line arguments excluding the executable name. ``None`` reads the process command
+        line.
 
     Returns
     -------
     int
         Zero on success and two for invalid metadata or failed lock generation.
+
+    Notes
+    -----
+    Print proposed metadata diffs before applying a requested real transaction. The candidate
+    lock and input snapshot validate the exact bytes that will be written.
     """
 
     arguments = parser().parse_args(argv)

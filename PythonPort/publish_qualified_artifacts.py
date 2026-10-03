@@ -1,4 +1,7 @@
-"""Compatibility CLI for :mod:`tooling.publication`.
+"""Expose the archive verification and publication command-line interface (CLI).
+
+Delegate to tooling.publication so Python callers and command-line runs use the same injected
+execution controls.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,6 +17,6 @@ from tooling.publication import *  # noqa: F403
 if __name__ == "__main__":
     raise SystemExit(_implementation.main())
 
-# Existing Python callers share the implementation module, including injected
-# execution boundaries. CLI entry points remain stable after extraction.
+# Python callers share the implementation module and its injected execution controls.
+# The command-line interface (CLI) continues to use the same entry point.
 sys.modules[__name__] = _implementation

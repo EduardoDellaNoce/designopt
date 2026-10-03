@@ -1,20 +1,23 @@
 # Core numerical controls
 
-Core numerical routines use sample-major inputs and return output axes before
-derivative directions. `gradient` returns `(samples, outputs, dimensions)`;
+Core numerical routines use sample-major inputs: one design per row and one variable per column.
+Returned tensors put output axes before derivative directions.
+`gradient` returns `(samples, outputs, dimensions)`.
 `hessian` adds a second dimension axis and also retains `gradient_values`.
-Known-width empty batches keep these axes. A design with no free dimensions
-has a shaped empty derivative tensor. `gradient_from_function_values` follows
-the same contract: declare empty output width with an `(0, outputs)` matrix
-and design dimensions with an `(0, dimensions)` step matrix.
+Empty batches with known output width retain these axes.
+A design with no free dimensions has an empty derivative tensor with the required shape.
+`gradient_from_function_values` follows the same contract.
+Declare empty output width with an `(0, outputs)` matrix.
+Declare design dimensions with an `(0, dimensions)` step matrix.
 
-The absolute defaults remain unchanged: gradients infer a step from their
-stencil and Hessians use `1e-4`. Floating-point coordinates can make a small
-absolute step disappear or round substantially. Both routines validate the
-realized offsets before calling the function and raise a `step_size` error if
-an offset collapses, overflows, or differs by more than `1e-4` of its requested
-magnitude. This diagnoses representation loss; it does not certify a
-derivative of a noisy or ill-scaled callback.
+Gradients infer the default absolute step from their finite-difference stencil.
+Hessians use the default absolute step `1e-4`.
+A stencil specifies the offset points and weights used to estimate a derivative.
+Floating-point coordinates can make a small absolute step disappear or round substantially.
+Both routines validate actual offsets before calling the function.
+They raise a `step_size` error if an offset collapses, overflows, or differs by more than `1e-4` of its requested magnitude.
+This detects loss from numeric representation.
+It does not certify derivatives from noisy or poorly scaled callbacks.
 
 Use relative steps or nondimensional coordinates when a physical coordinate
 has a large origin:
@@ -72,10 +75,10 @@ from designopt.core.regions import sort_min_distance
 order, segment_distances = sort_min_distance(points, n_initial_points=4)
 ```
 
-The effective start count is clipped to the available rows and the leading
-rows are tried deterministically. The result remains a permutation of all
-input rows; its first segment distance is zero. A budget diagnostic reports
-the effective start count so a caller can reduce it deliberately.
+The effective start count cannot exceed the available row count.
+The method tries the leading rows deterministically.
+The result remains a permutation of all input rows, with first segment distance zero.
+The budget diagnostic reports the effective start count so the caller can choose a smaller count.
 
 Structured scalar grids live in `designopt.core.grid`. One `role` determines
 the callback convention: `"scalar"` returns a scalar channel, `"objective"`

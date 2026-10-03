@@ -19,8 +19,8 @@ uv run python examples/simple_examples/solution_space_sphere.py
 uv run python examples/simple_examples/product_family_design.py
 ```
 
-The validation fraction estimates sampled feasibility; it does not certify
-every design in the returned region. Benchmark modules
+The validation fraction estimates feasibility from tested samples.
+It does not certify every design in the returned region. Benchmark modules
 `visualize_benchmark_functions.py`, `benchmarking_solution_compensation_spaces.py`,
 and `benchmarking_surrogate.py` expose plotting or sweep entry points. Select
 benchmarks, sample counts, and repetition budgets before a large study.
@@ -32,8 +32,8 @@ Repeat scientific comparisons across seeds and report uncertainty.
 `run_constrained_workflows()` returns a `SequentialOptimizationResult` with
 `search_result` and `refinement_result`, plus a separate mixed-integer population
 result. Inspect each phase's status and actual evaluation counts before using
-the final point. Inequality residuals use `c(x) <= 0`; check those residuals and
-bounds independently. Use the [bounded starting recipes](tutorials.md#choose-a-bounded-workflow)
+the final point. Inequality residuals use `c(x) <= 0`.
+Check those residuals and bounds independently. Use the [bounded starting recipes](tutorials.md#choose-a-bounded-workflow)
 for an analytic acceptance check and a deliberately budget-limited outcome.
 
 <!-- example-source: simple_examples/point_optimization.py -->

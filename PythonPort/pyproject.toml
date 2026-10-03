@@ -92,13 +92,11 @@ show_missing = true
 skip_covered = true
 
 [tool.designopt.coverage]
-# coverage.py's [tool.coverage.report] fail_under is a single combined
-# line+branch percentage, so a regression concentrated entirely in branches
-# can hide behind a healthy line-coverage number. run_all_tests.py enforces
-# this second, branch-only floor from the same coverage run whenever
-# --coverage is requested. Both floors are set slightly below the coverage
-# already measured on this workspace so the gate passes today and ratchets
-# upward as tests are added, rather than pinning to an unreachable target.
+# coverage.py's [tool.coverage.report] fail_under combines line and branch coverage.
+# High line coverage can therefore conceal reduced branch coverage.
+# With --coverage, run_all_tests.py checks this separate branch-only floor.
+# Both floors start slightly below coverage already measured in this workspace.
+# This permits the current suite to pass and allows gradual increases as tests improve.
 # Measured on the full suite: 80.5% combined, 66.6% branch-only.
 branch_fail_under = 65.0
 
@@ -162,8 +160,8 @@ module = ["designopt.point.benchmarks"]
 disable_error_code = ["no-any-return"]
 
 [[tool.mypy.overrides]]
-# Third-party runtime dependencies that ship no inline types and no stub
-# package on PyPI (or whose stub package this workspace does not depend on).
+# These dependencies ship no inline types or have no required type-stub package.
+# PyPI means Python Package Index.
 module = [
     "defusedxml.*",
     "scipy.*",
@@ -181,19 +179,17 @@ line-length = 100
 exclude = [".pytest-tmp", "site"]
 
 [tool.ruff.format]
-# The repository stores LF line endings (git core.autocrlf normalizes CRLF
-# checkouts back to LF on commit); pin the formatter to the same convention
-# so `ruff format --check` is stable regardless of a contributor's local
-# autocrlf setting.
+# The repository stores line feed (LF) line endings.
+# Git core.autocrlf converts carriage return plus line feed (CRLF) checkouts to LF on commit.
+# Configure the formatter to use LF so ruff format --check is independent of local autocrlf settings.
 line-ending = "lf"
 
 [tool.ruff.lint]
-# "W" (pycodestyle warnings, including W191 tab-indentation) adds zero new
-# violations on top of the existing selection and is enabled below. "D"
-# (pydocstyle) was evaluated too: with `convention = "numpy"` it raises 1463
-# findings across the workspace (docstring style is instead enforced, more
-# through focused review and the static policy lane), so it is left
-# unselected rather than merged in as a mass unreviewed auto-fix.
+# Enable "W" pycodestyle warnings, including W191 for tab indentation.
+# This selection added no violations in the recorded check.
+# The evaluated "D" pydocstyle selection with convention="numpy" produced 1463 findings.
+# Keep "D" unselected until those findings have been reviewed.
+# Focused review and the static policy lane enforce docstring style.
 select = ["E", "F", "I", "B", "UP", "N", "W", "ANN", "SIM", "RUF"]
 
 [tool.importlinter]

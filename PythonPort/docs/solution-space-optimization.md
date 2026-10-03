@@ -1,26 +1,21 @@
-# Solution-space optimization API
+# Solution-space optimization application programming interface (API)
 
-The `designopt.sso` namespace provides box and component solution-space
-optimization, batch parameter studies, product-family design, and the Box
-X-Ray computation engine. For X-Ray specifically, see [Box X-Ray](xray.md).
+The `designopt.sso` namespace provides box and component solution-space optimization (SSO), batch studies, product-family design, and the Box X-Ray engine.
+See [Box X-Ray](xray.md) for its workflow.
 
 ## Design evaluators
 
-Every optimizer is driven by a `DesignEvaluator`, not a bare system function.
-`MappingEvaluator` wraps a `designopt.core` mapping and a requirement space
-into that protocol. Three further adapters share the same contract:
+Each optimizer consumes the `DesignEvaluator` protocol.
+`MappingEvaluator` adapts a `designopt.core` mapping and requirement space to that protocol. Three further adapters share the same contract:
 
 - `FastForwardEvaluator` substitutes a trained surrogate for the mapping;
-- `MultiFidelityEvaluator` runs a fast evaluator and escalates uncertain
-  samples to an expensive one, using an injected decision callable that
-  receives the design sample and the low-fidelity `DesignEvaluation`, so
-  escalation may depend on the designs
-  themselves and not only on their deficits; `score_threshold_decision`
-  supplies the deficit-only policy, and a single-argument decision callable
-  taking just the evaluation remains accepted;
-- `CompensationEvaluator` splits variables into a fixed A-space and an
-  optimized B-space, running an inner optimization (`scipy_compensation_optimizer`
-  by default) for every A-space sample. Full-design bounds, a full-design
+- `MultiFidelityEvaluator` runs a fast evaluator and sends uncertain samples to an expensive evaluator.
+  An injected decision callable receives the design sample and low-fidelity `DesignEvaluation`.
+  Therefore, escalation can depend on design values as well as deficits.
+  `score_threshold_decision` supplies the deficit-only policy.
+  A single-argument decision callable receiving only the evaluation is also accepted.
+- `CompensationEvaluator` splits variables into fixed A-space variables and optimized B-space variables.
+  For each A-space sample, run an inner optimization, using `scipy_compensation_optimizer` by default. Full-design bounds, a full-design
   `b_space_initial_design`, and an optional full-design `component_index` are
   split by the same mask, and are read back as `a_space_lower_bound`,
   `a_space_upper_bound`, `a_space_initial_design`, and
@@ -86,10 +81,9 @@ composes them into one trimming pass. `postprocess_components` mirrors
 `postprocess_box` for `ComponentOptimizationResult`.
 
 `minimum_padding` and `maximum_padding` count total full-design padding rows.
-Scalars and repeat-last schedules must satisfy minimum <= maximum at every
-resolved index; construction rejects a crossing before sampling or evaluation.
-The maximum is a hard retained/supplemented padding bound. The reported
-`padding_ratio` is used padding divided by evaluated rows plus used padding.
+Scalars and repeat-last schedules must satisfy minimum <= maximum at every resolved index.
+If the schedules cross, construction rejects them before sampling or evaluation.
+The maximum is a hard retained/supplemented padding bound. The reported `padding_ratio` is used padding divided by the sum of evaluated rows and used padding.
 Component result choice compares final full-product viable and nonexcluded
 population counts, separately from the optional history of individual cuts.
 
@@ -161,7 +155,7 @@ update and expansion, and does not implement the trimming lifecycle. Component
 SSO rejects it as an unsupported optimization candidate before evaluation.
 
 Corner enumeration also has native work-budget options: `maximum_candidates`
-can cap the proposed orthants, and `maximum_work_bytes` defaults to 256 MiB.
+can cap the proposed orthants, and `maximum_work_bytes` defaults to 256 mebibytes (MiB).
 The work preflight applies to both scalar and vectorized distance evaluation.
 Use `corners_to_test="away"` when a single orthant proposal is appropriate.
 
@@ -214,8 +208,7 @@ allowance. Exhaustion preserves the safe geometry and reports `WORK_LIMIT`;
 small iteration counters include leanness work.
 
 
-A bounded run can return a truthful partial incumbent with its termination
-reason. See the [execution contracts](contracts.md).
+A bounded run can return a verified partial incumbent with its termination reason. See the [execution contracts](contracts.md).
 
 ## Name-value options
 
@@ -232,13 +225,11 @@ dataclasses directly.
 
 ## Batch analysis and product families
 
-`run_batch(cases, runner, ...)` executes a sequence of `BatchCase` option
-variants against a shared runner (typically `optimize_box` or
-`optimize_components`), resetting the random seed per case so option effects
-are comparable without unrelated sampling variation, and returns a
-`BatchResult` of per-case `BatchRun`/`BatchSsoResult` records.
-`read_batch_cases` parses cases from a CSV or Excel table (`XLSX`/`XLSM`
-requires the `io` extra). `plot_batch_box_metrics`,
+`run_batch(cases, runner, ...)` runs `BatchCase` option variants with a shared runner, typically `optimize_box` or `optimize_components`.
+Reset the random seed for each case to compare option effects without unrelated sampling variation.
+Return a `BatchResult` containing per-case `BatchRun` or `BatchSsoResult` records.
+`read_batch_cases` reads cases from comma-separated values (CSV) or Excel tables.
+Excel workbook formats `XLSX` and `XLSM` require the `io` extra. `plot_batch_box_metrics`,
 `plot_batch_component_metrics`, and `plot_sso_comparison_box_component_metrics`
 visualize the resulting comparisons.
 
@@ -257,10 +248,9 @@ while yielding one independently owned result at a time. Their finite stream
 budgets raise before yielding an item beyond the limit; pass `None` only for a
 trusted, explicitly unbounded traversal.
 
-Common-design search reports `SearchOutcome.FEASIBLE`,
-`CERTIFIED_INFEASIBLE`, or `SEARCH_MISS` on `CommonDesignResult`. A bounded
-search miss is not proof that a common design does not exist and is never
-cached as an infeasible subset or used for monotonic superset pruning. The
+Common-design search records `SearchOutcome.FEASIBLE`, `CERTIFIED_INFEASIBLE`, or `SEARCH_MISS` on `CommonDesignResult`.
+A bounded search miss means no feasible design was found; it does not prove none exists.
+Therefore, never cache a miss as an infeasible subset or use it to prune containing subsets. The
 legacy `feasible` Boolean remains convenient for successful-result checks, but
 callers deciding whether to prune or stop must inspect `outcome`.
 
@@ -271,7 +261,7 @@ its search outcome without certifying an incomplete search as infeasible.
 
 
 Assignment enumeration and exhaustive product-family entry points default to
-reviewable 100,000-scheme/pattern work limits. A trusted caller may pass an
+100,000-scheme and 100,000-pattern work limits. A trusted caller may pass an
 explicit alternative (including the documented unlimited override), but
 should estimate the Bell-number/combinatorial workload before doing so.
 
@@ -283,8 +273,7 @@ bytes, per-member compression ratio, and encryption before workbook parsing.
 Callers coordinating multiple workflows may supply a shared
 `ResourceBudgetPolicy`; readers adapt it to their narrower immutable policy.
 `parse_spreadsheet_value` separately defaults to 1,000,000
-input characters, 32 levels of nesting, and 100,000 produced elements while
-remaining inert (it never calls `eval`). `CompensationEvaluator` caps its
+input characters, 32 levels of nesting, and 100,000 produced elements without executing input expressions; it never calls `eval`. `CompensationEvaluator` caps its
 all-start A-space path expansion at 256 initial points by default. Treat larger
 overrides as trusted-workload configuration rather than as a way to make
 untrusted files safe.

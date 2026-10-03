@@ -1,37 +1,39 @@
 # Standalone Python contracts
 
-The Python product installs and qualifies its own distributions.
+The Python product installs and qualifies its distributions with its own code.
 Native Python dependencies provide its numerical capabilities.
-Optional external result comparison is a separate evidence lane.
+Optional external result comparisons use a separate evidence lane.
 
 ## Arrays, evaluators and unavailable information
 
-Design and response arrays are sample-major: rows are designs, columns are
-variables or requirements. Python indices are zero-based. Normalize accepted
-orientations once at the public boundary. Every collaborator batch must supply
-one associated response row per requested design in each supplied channel;
-validate batches before aggregation. Empty batches retain known output width.
-Evaluation channels with no requirements have zero columns with the same sample
-row count. Mapping channels use `None` for absence; a supplied `(n_samples, 0)`
-matrix is retained and validated, and `(0, n_outputs)` preserves an empty batch's
-known output width. Numeric mapping adapters consume numeric matrices;
-`FunctionalDesignMapping` instead consumes a sequence of tuples of interpolation
-functions. The evaluator and mapping protocols accept their input batch
-positionally, allowing structural collaborators to choose their own parameter
-names without promising interchangeable keyword names.
+Design and response arrays are sample-major: rows represent designs, and columns represent variables or requirements.
+Python indices are zero-based.
+Normalize accepted orientations once at the public boundary.
+For each requested design, each supplied collaborator channel must return one associated response row.
+Validate batches before combining them.
+Empty batches retain their known output width.
+An evaluation channel with no requirements has zero columns and the same sample row count.
+Mapping channels use `None` for absence.
+A supplied `(n_samples, 0)` matrix is retained and validated.
+A `(0, n_outputs)` matrix preserves the known output width of an empty batch.
+Numeric mapping adapters consume numeric matrices.
+`FunctionalDesignMapping` consumes a sequence of tuples of interpolation functions.
+Evaluator and mapping protocols accept the input batch positionally.
+This lets structural collaborators use different parameter names without requiring interchangeable keyword names.
 
 An empty per-row `evaluate_samples` call requires an explicit `output_shape`;
 without one it raises `ValueError` because no output schema has been observed.
 The declared trailing dimensions are preserved; `output_shape=()` represents
 a scalar result and produces one output column.
 
-Deficits at most zero satisfy requirements; positive deficits violate them.
-Negative infinity is the inactive/no-limit signal and is valid in retained
-evaluation evidence. NaN and positive infinity are invalid deficits. Geometric
-weights are normalized only over finite active requirements per sample.
-All-inactive and zero-requirement rows return -1 in every built-in good scorer;
-active zero margins give a default good score of zero. Stable violation norms
-retain absolute weights.
+Deficits at or below zero satisfy requirements.
+Positive deficits violate requirements.
+Negative infinity marks an inactive requirement with no limit and is valid retained evaluation evidence.
+Not-a-number (NaN) values and positive infinity are invalid deficits.
+For each sample, normalize geometric weights over finite active requirements only.
+Every built-in good scorer returns -1 for all-inactive rows and rows with no requirements.
+An active zero margin gives a default good score of zero.
+Stable violation norms retain absolute weights.
 
 `DeficitConversionPolicy` retains measure limits, normalization factors and
 directional weights. `DeficitScoringPolicy` retains ranking weights, good/bad
@@ -43,29 +45,34 @@ When observed data supplies normalization factors, derive them once from a
 chosen reference batch, then reuse the returned factors in an explicit
 conversion policy so predictions and evaluations share a score scale.
 
-Unavailable or unprocessed information remains `None`. Numeric zero means a
-processed value. Fixed-shape regression metrics explicitly use NaN for unknown
-or insufficient adjusted R-squared: the model or caller supplies
-`n_predictors`, and only positive-weight observations supply its sample count.
-Ordinary R-squared remains available when target variance is defined. Weighted
-metrics exclude zero mass before arithmetic, scale selection and MSLE/RMSLE
-domain checks. Maximum error remains an unweighted diagnostic over all rows.
-These documented statistical NaNs are distinct from invalid evaluation NaNs.
+Unavailable or unprocessed information remains `None`.
+Numeric zero is a processed value.
+Fixed-shape regression metrics use NaN when adjusted R-squared is unknown or has insufficient observations.
+The model or caller supplies `n_predictors`.
+Only positive-weight observations contribute to the sample count.
+Ordinary R-squared remains available when target variance is defined.
+Weighted metrics remove zero-weight observations before arithmetic and scale selection.
+They also remove these observations before mean squared logarithmic error (MSLE) and root MSLE (RMSLE) domain checks.
+Maximum error remains an unweighted diagnostic over all rows.
+These statistical NaNs differ from invalid evaluation NaNs.
 
-Callables are runtime collaborators. Mapping serialization supports only the
-native serialization contract of the supplied callable and its data; closures,
-external handles and arbitrary executable code are not universally portable.
-Archive values and provenance explicitly. A saved function reference does not
-prove that later imported code has unchanged behavior.
+Callables are runtime collaborators.
+Mapping serialization follows the supplied callable and data's own serialization contract.
+Closures, external handles, and arbitrary executable code are not universally portable.
+Archive values and provenance explicitly.
+A saved function reference does not prove that later imported code has the same behavior.
 
 ## Outcomes and algorithm contracts
 
-Feasible witnesses, certified infeasibility and search misses are distinct.
-Only certificates justify infeasibility caches or monotone superset pruning.
-An invalid certified intersection makes its supersets invalid. Convergence
-does not establish feasibility: verify returned bounds, constraints, values
-and evaluation evidence together. Preserve an already verified incumbent when
-refinement fails. Report partial completion and actual completed/skipped work.
+A feasible witness is a design that passes the required feasibility checks.
+Certified infeasibility proves that no such design exists.
+A search miss means only that the search found no witness.
+Use infeasibility caches or superset pruning only when a certificate supports them.
+A certified infeasible intersection makes every containing intersection infeasible.
+Convergence does not prove feasibility.
+Verify returned bounds, constraints, values, and evaluation evidence together.
+If refinement fails, preserve an already verified incumbent design.
+Report partial completion and actual completed and skipped work.
 
 Bayesian `success` requires a feasible design meeting the requested objective
 threshold. Separate `useful_completion` identifies a finite feasible incumbent,
@@ -95,14 +102,15 @@ accepted step zero and retains the last
 rejected trial separately. Native solver substitutions can produce different
 trajectories while meeting the same observable problem contract.
 
-GP uncertainty is response uncertainty by default, with explicit latent
-uncertainty available. Acquisition evidence identifies its selected quantity;
-variance and standard-deviation units remain explicit.
-One requested grid point is the midpoint, while one requested palette color
-is the first supplied color. Single-time ODE integration returns the initial
-state without calling the derivative and still validates requested auxiliary
-outputs. Distance operations estimate pooled scale/covariance once per
-operation; singular data requires a diagnostic or explicit fallback.
+Gaussian process (GP) predictions use response uncertainty by default.
+Latent uncertainty is also available explicitly.
+Acquisition evidence identifies the selected uncertainty quantity and its variance or standard-deviation units.
+A one-point grid uses its midpoint.
+A one-color palette uses the first supplied color.
+Single-time ordinary differential equation (ODE) integration returns the initial state without calling the derivative.
+It still validates requested auxiliary outputs.
+Distance operations estimate pooled scale or covariance once per operation.
+Singular data requires a diagnostic or an explicit fallback.
 
 ## Work and resource ownership
 
@@ -116,14 +124,13 @@ separate limits. Equivalent input forms cannot silently reset an operation
 total. Sampling batch limits constrain actual work independently of an objective
 stop condition.
 
-Resource policies use overflow-safe estimates before broad allocation or
-materialization, followed by runtime enforcement while streaming/chunking.
-A `None` unlimited override is valid only where a particular API documents it;
-X-Ray's mandatory absolute caps cannot be disabled. Worksheet text, literal
-nesting and produced-element limits are independently scoped. Retain effective
-options, work counts and termination diagnostics even when large history is
-disabled. Callback-owned allocations are outside an orchestrator's owned memory
-estimate and must be identified.
+Resource policies use overflow-safe estimates before allocating or materializing large collections.
+Streaming and chunk processing also enforce limits during execution.
+Use `None` for an unlimited override only where the application programming interface (API) documents it.
+X-Ray's mandatory absolute caps cannot be disabled.
+Worksheet text, literal nesting, and produced-element limits have separate scopes.
+Retain effective options, work counts, and termination diagnostics even when large history is disabled.
+Identify callback-owned allocations because they are outside the orchestrator's owned-memory estimate.
 
 Public immutable records are owning, read-only snapshots of arrays and nested
 data, including after serialization. Mutable sessions/services are explicit.
@@ -137,10 +144,11 @@ retain their collaborator identity and compare by identity. `DesignEvaluation`
 and `MappingResult` metadata are borrowed opaque model output; their numeric
 arrays remain owned snapshots. Pickling follows the opaque object's native
 serialization behavior and restores the owning array snapshots.
-Figures, axes and output destinations supplied by callers remain borrowed.
-Register cleanup promptly and transfer ownership only after success. Archive
-transactions validate and stage the whole requested hierarchy before replacing
-destinations; handled failures preserve previous bytes.
+Caller-supplied figures, axes, and output destinations remain borrowed.
+Register cleanup promptly.
+Transfer ownership only after success.
+Archive transactions validate and stage the complete requested hierarchy before replacing destinations.
+Handled failures preserve previous bytes.
 `RunArchive` rejects entry while that same instance is active. After exit the
 instance may be reused, and owned handlers, streams and stream locks are
 released even when a resource cleanup operation fails.
@@ -152,12 +160,10 @@ Matplotlib objects, independently versioned packages, and explicit random genera
 Ordinary installation, tests, documentation and release qualification need only this
 checkout and its declared dependencies.
 
-Results distinguish unavailable data, undefined statistics, invalid
-arithmetic, infeasibility, convergence, useful completion and incomplete work.
-Every complete qualification
-binds exact source, options, commands and artifact hashes. Local technical
-qualification does not authorize publication or resolve rights/registry ownership.
-Public destination TODOs are in [the destination register](project-destinations.md).
+Results distinguish unavailable data, undefined statistics, invalid arithmetic, infeasibility, convergence, useful completion, and incomplete work.
+Every complete qualification binds exact source, options, commands, and artifact hashes.
+Local technical qualification does not authorize publication or resolve rights or registry ownership.
+The [destination register](project-destinations.md) lists public destinations that the owner must still select.
 
 ## Small analytic fixture specifications
 

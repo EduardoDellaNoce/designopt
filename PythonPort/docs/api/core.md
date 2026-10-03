@@ -1,4 +1,4 @@
-# Core API
+# Core application programming interface (API)
 
 ## Core
 
@@ -9,9 +9,8 @@
 
 ## Core arrays
 
-Shared array aliases and coercion helpers, importable directly from
-`designopt.core.arrays`. The reusable `snapshot_value` helper is also exported
-from the `designopt.core` package root.
+Import shared array aliases and conversion helpers from `designopt.core.arrays`.
+The `designopt.core` package root also exports the reusable `snapshot_value` helper.
 
 ::: designopt.core.arrays
     options:
@@ -20,10 +19,10 @@ from the `designopt.core` package root.
 
 ## Core protocols
 
-Structural protocols implemented by evaluators and mappings across every
-package. The facade exposes the same protocol definitions as their owning
-modules. Input batches are positional-only; functional-design consumers use
-`FunctionalDesignMapping` rather than the numeric `BottomUpMapping` contract.
+Evaluators and mappings across all packages implement these structural protocols.
+The facade exposes the definitions from their owning modules.
+Input batches are positional-only.
+Functional-design consumers use `FunctionalDesignMapping` rather than the numeric `BottomUpMapping` contract.
 
 ::: designopt.core.protocols
     options:
@@ -92,7 +91,7 @@ Structured grids use one explicit callback role and sample-major channel validat
       show_root_heading: true
       members_order: source
 
-## Core I/O
+## Core input and output (I/O)
 
 Spreadsheet-value parsing, run archiving, console logging, and workbook model
 data, used by the solution-space, surrogate, and X-Ray packages.
@@ -154,19 +153,17 @@ Classification metrics shared by the surrogate and solution-space packages.
 Matplotlib colors, figure export, and geometry-plotting primitives shared
 across the DesignOpt family.
 
-`save_figure`, `save_print_figure`, and `save_gif_video_3d_azimuth_rotation`
-render the whole requested output set before replacing destinations. Existing
-regular files are backed up before replacement; a handled rendering or commit
-failure restores prior bytes and removes newly created destinations. The
-shared `designopt.core.io.staged_output_files` context manager provides the
-same contract for other owned file outputs. It rejects overlapping paths,
-directories and symbolic-link destinations. If filesystem recovery itself
-fails, an exception group identifies retained backups for manual recovery.
-This does not provide process-crash recovery, reader isolation or locks;
-archive hierarchies retain their separate archive transaction protocol.
-Caller-supplied figures remain open, and rotation export restores the original
-camera view. Native `savefig_options` override the basic export defaults,
-including DPI.
+`save_figure`, `save_print_figure`, and `save_gif_video_3d_azimuth_rotation` render the complete requested output set before replacing destinations.
+Existing regular files are backed up first.
+If rendering or commit fails and the failure is handled, restore prior bytes and remove newly created destinations.
+The shared `designopt.core.io.staged_output_files` context manager gives other owned file outputs the same contract.
+It rejects overlapping paths, directories, and symbolic-link destinations.
+If filesystem recovery fails, an exception group identifies retained backups for manual recovery.
+The contract does not provide process-crash recovery, reader isolation, or locks.
+Archive hierarchies use their separate transaction protocol.
+Caller-supplied figures remain open.
+Rotation export restores the original camera view.
+Native `savefig_options` override basic export defaults, including dots per inch (DPI).
 
 Circle, ellipse, sphere and ellipsoid plotters accept `resource_policy`.
 `maximum_samples` limits generated vertices or surface grid cells, and
@@ -181,8 +178,8 @@ and user option payloads; they are not whole-process memory limits.
 
 Paul Tol's nightfall and iridescent intermediate colors follow his
 [Figure 14 and Figure 20 definitions](https://sronpersonalpages.nl/~pault/).
-Palette values have one authoritative hexadecimal representation, converted
-to normalized RGB rows by the public palette function.
+Palette values use one authoritative hexadecimal representation.
+The public palette function converts it to normalized red, green, and blue (RGB) rows.
 
 ::: designopt.core.plotting
     options:

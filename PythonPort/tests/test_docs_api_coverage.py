@@ -1,4 +1,6 @@
-"""Behavioral checks for repository-policy diagnostics on controlled inputs.
+"""Check public-interface documentation discovery with controlled Python source trees.
+
+Verify empty-input rejection and the defining origin of exported aliases.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,13 +16,15 @@ from policy.api_documentation import WorkspaceIndex
 
 
 def test_empty_source_inventory_is_rejected(tmp_path: Path) -> None:
-    """The checker refuses an empty source tree rather than passing vacuously."""
+    """Verify that the checker refuses an empty source tree rather than reporting success without
+    input.
+    """
     with pytest.raises(ValueError, match="zero Python modules"):
         WorkspaceIndex([tmp_path])
 
 
 def test_reexport_tracks_documented_origin(tmp_path: Path) -> None:
-    """An alias can be documented at its defining module."""
+    """Verify that an alias can be documented at its defining module."""
     package = tmp_path / "sample"
     package.mkdir()
     (package / "__init__.py").write_text(

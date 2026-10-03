@@ -1,4 +1,6 @@
-"""Validated project discovery and explicit local qualification selections.
+"""Discover workspace projects and validate their declared metadata.
+
+Use project metadata and source layout to select release, development, and qualification inputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +20,7 @@ from packaging.version import Version
 
 @dataclass(frozen=True, slots=True)
 class WorkspaceProject:
-    """A project's release eligibility, sources, imports and behavioral suites.
+    """Store project metadata, release eligibility, import roots, and behavioral test roots.
 
     Parameters
     ----------
@@ -50,7 +52,12 @@ class WorkspaceProject:
 
 
 def _import_roots(project: Path, *, development: bool) -> tuple[str, ...]:
-    """Find ordinary packages and immediate PEP 420 namespace components."""
+    """Return public import roots from the project source layout.
+
+    Include ordinary packages and immediate namespace components defined by Python Enhancement
+    Proposal (PEP) 420. Development projects use their own directory. Buildable projects use
+    their src directory.
+    """
     source = project if development else project / "src"
     if not source.is_dir():
         return ()
@@ -79,18 +86,24 @@ def discover_workspace(workspace: Path) -> tuple[WorkspaceProject, ...]:
     Parameters
     ----------
     workspace : pathlib.Path
-        Root containing umbrella metadata and established packages/apps/examples.
+        Root containing umbrella metadata and the packages, apps, and examples directories.
 
     Returns
     -------
     tuple of WorkspaceProject
-        Projects in stable path order; release tools explicitly select buildable
-        members, while development and security lanes can retain development ones.
+        Projects in stable path order. Release tools select buildable members. Development and
+        security checks can include development members.
 
     Raises
     ------
     ValueError
         If project metadata is invalid or canonical distribution names collide.
+
+    Notes
+    -----
+    Read each existing project metadata file and derive its role, imports, tests, and
+    dependencies. Reject duplicate normalized distribution names to keep project selection
+    unambiguous.
     """
     root = workspace.resolve()
     locations = [

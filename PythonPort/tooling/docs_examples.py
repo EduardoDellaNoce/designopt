@@ -1,4 +1,6 @@
-"""Build downloadable examples and source snippets from maintained Python files.
+"""Add downloadable example sources and source snippets to the documentation site.
+
+Read the maintained Python files so downloads and displayed snippets use the same source.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,7 +21,11 @@ from tooling.workspace import discover_workspace
 
 
 def _sources(workspace: Path) -> dict[str, Path]:
-    """Discover maintained example modules while excluding their behavioral suites."""
+    """Return maintained example modules keyed by their relative source paths.
+
+    Discover the development examples project from workspace metadata. Exclude test directories
+    and Python bytecode caches.
+    """
     project = next(
         item
         for item in discover_workspace(workspace)
@@ -34,7 +40,10 @@ def _sources(workspace: Path) -> dict[str, Path]:
 
 
 def on_files(files: Files, config: MkDocsConfig) -> Files:
-    """Stage actual example sources as downloads in the generated site."""
+    """Add example source downloads to the generated site file collection.
+
+    Generate one site file for each maintained source under the example-sources directory.
+    """
     workspace = Path(config.config_file_path or "mkdocs.yml").resolve().parent
     for relative, path in _sources(workspace).items():
         files.append(File.generated(config, f"example-sources/{relative}", abs_src_path=str(path)))
@@ -42,7 +51,11 @@ def on_files(files: Files, config: MkDocsConfig) -> Files:
 
 
 def on_page_markdown(markdown: str, page: Page, config: MkDocsConfig, files: Files) -> str:
-    """Expand a source directive into an actual source snippet and local download."""
+    """Replace each example-source directive with a source snippet and a local download link.
+
+    Reject unknown sources or downloads outside the staged directory. Read the staged source to
+    keep both outputs consistent.
+    """
     workspace = Path(config.config_file_path or "mkdocs.yml").resolve().parent
     sources = _sources(workspace)
 

@@ -1,4 +1,7 @@
-"""Record fail-closed algorithmic performance evidence for the Python packages.
+"""Measure numerical workloads and retain performance and correctness evidence.
+
+Qualification requires complete correctness records and results within the declared scaling,
+memory, and time limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,7 +52,7 @@ _TIMING_FLOOR_SECONDS = 0.001
 
 @dataclass(frozen=True, slots=True)
 class _ProbeBudget:
-    """Qualification ceilings and calibration controls for one probe."""
+    """Store one workload's time and memory limits, scaling policy, and calibration controls."""
 
     python_peak_bytes: int
     absolute_wall_seconds: float
@@ -58,15 +61,14 @@ class _ProbeBudget:
     streaming_retained_bytes: int | None = None
 
 
-# The absolute ceilings total 240 seconds, retaining 60 seconds of process and
-# report-writing headroom inside the enclosing 300-second release stage. The
-# large-case ceiling is calibrated again during each run from the small-case
-# timing and declared estimated-work ratio. These deliberately generous limits
-# detect hangs and gross regressions without pretending to be stable
-# microbenchmark thresholds across supported CPython and dependency versions.
+# Absolute time limits total 240 seconds within the 300-second release stage.
+# The remaining 60 seconds cover process management and report writing.
+# For each run, calibrate the large-case limit from the small-case time
+# and the declared estimated-work ratio. These limits detect hangs and large regressions.
+# They are not stable microbenchmark thresholds across CPython and dependency versions.
 @dataclass(frozen=True, slots=True)
 class _ProbeDefinition:
-    """One workload with correctness-producing cases and its budget."""
+    """Pair one measured workload with correctness-producing cases and its qualification budget."""
 
     name: str
     budget: _ProbeBudget
@@ -74,12 +76,18 @@ class _ProbeDefinition:
 
 
 def _budget_for(name: str) -> _ProbeBudget:
-    """Resolve policy from the same registry that selects executed workloads."""
+    """Return the qualification budget for a registered workload.
+
+    Use the execution registry so workload selection and budget selection remain consistent.
+    """
     return next(probe.budget for probe in _probe_definitions() if probe.name == name)
 
 
 def _checksum(*values: np.ndarray) -> str:
-    """Hash array values together with their dtype and shape."""
+    """Return a content hash that includes array values, data type, and shape.
+
+    Include array metadata so differently shaped or typed results have distinct evidence.
+    """
 
     digest = hashlib.sha256()
     for value in values:
@@ -98,7 +106,10 @@ def _correctness(
     checksum_sha256: str,
     conditions_passed: bool,
 ) -> dict[str, Any]:
-    """Create uniform correctness evidence for a measured case."""
+    """Return a standard correctness-evidence record for a measured case.
+
+    Record checks and result identity so timing alone cannot qualify the workload.
+    """
 
     finite_error = math.isfinite(maximum_absolute_error) and maximum_absolute_error >= 0.0
     valid_tolerance = math.isfinite(tolerance) and tolerance >= 0.0
@@ -123,7 +134,10 @@ def _correctness(
 
 
 def _valid_correctness_evidence(value: object) -> bool:
-    """Return whether a correctness record is complete and internally valid."""
+    """Return whether a correctness record has all required fields and valid values.
+
+    Reject incomplete or inconsistent records before interpreting performance measurements.
+    """
 
     if not isinstance(value, dict):
         return False
@@ -158,7 +172,10 @@ def _measure_case(
     label: str,
     function: Callable[[], dict[str, Any]],
 ) -> dict[str, Any]:
-    """Measure one case while retaining failure evidence instead of aborting."""
+    """Measure one workload case and retain either its result evidence or failure details.
+
+    Capture errors in the report so one failed case does not discard other measurements.
+    """
 
     budget = _budget_for(name)
     details: dict[str, Any] = {}
@@ -203,7 +220,11 @@ def _measure_case(
 
 
 def summarize_probe(name: str, cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Qualify paired cases against scaling, memory, wall, and evidence policy."""
+    """Return whether paired workload cases satisfy correctness, scaling, memory, and time
+    requirements.
+
+    Compare the measured cases with the workload budget and calibrated work ratio.
+    """
 
     budget = _budget_for(name)
     if len(cases) != 2:
@@ -328,19 +349,29 @@ def _measure_probe(
     name: str,
     cases: Sequence[tuple[str, Callable[[], dict[str, Any]]]],
 ) -> dict[str, Any]:
-    """Measure and summarize the small and large cases of one probe."""
+    """Measure the small and large cases for one workload and summarize their qualification.
+
+    Paired cases provide scaling evidence while preserving separate correctness records.
+    """
 
     measured = [_measure_case(name, label, function) for label, function in cases]
     return summarize_probe(name, measured)
 
 
 def polynomial_rows_are_distinct(exponents: np.ndarray) -> bool:
-    """Check uniqueness of bounded monomial rows independently of their count."""
+    """Return whether bounded monomial exponent rows are unique.
+
+    Check row uniqueness independently of the expected enumeration count.
+    """
     return bool(len({tuple(row) for row in exponents}) == exponents.shape[0])
 
 
 def family_prefix_starts_correctly(prefix: Sequence[tuple[int, ...]], variants: int) -> bool:
-    """Check the hand-derived beginning of canonical lexicographic RGS order."""
+    """Return whether family assignments start with the manually derived lexicographic prefix.
+
+    Use canonical restricted growth string (RGS) labels so each set partition has one
+    representation.
+    """
     if variants < 3:
         expected = [(0,) * variants]
         if variants == 2:
@@ -359,7 +390,10 @@ def family_prefix_starts_correctly(prefix: Sequence[tuple[int, ...]], variants: 
 def enumerate_polynomial(
     dimensions: int, degree: int, *, enumerator: Callable[..., np.ndarray] = polynomial_exponents
 ) -> dict[str, Any]:
-    """Check a bounded enumerator against count, degree and uniqueness oracles."""
+    """Check bounded monomial enumeration against count, degree, and uniqueness requirements.
+
+    Use the analytic count and exponent invariants as independent correctness evidence.
+    """
     exponents = enumerator(dimensions, degree)
     expected_terms = math.comb(dimensions + degree, degree)
     shape_passed = exponents.shape == (expected_terms, dimensions)
@@ -390,10 +424,12 @@ def enumerate_polynomial(
 def stream_family_assignments(
     variants: int, consume: int, *, enumerator: Callable[..., Any] = iter_assignment_schemes
 ) -> dict[str, Any]:
-    """Qualify RGS order/distinctness with one previous row and a literal prefix.
+    """Measure family assignment streaming and check canonical restricted growth string (RGS)
+    order.
 
-    Strict lexicographic increase certifies uniqueness for the declared RGS
-    order without retaining the consumed prefix in the measured workload.
+    Keep one previous row and compare the initial rows with a manually derived prefix. Strict
+    lexicographic increase establishes uniqueness without retaining all consumed rows. This
+    order check alone does not establish that the stream contains every partition.
     """
     digest = hashlib.sha256()
     before_current, _ = tracemalloc.get_traced_memory()
@@ -446,7 +482,11 @@ def stream_family_assignments(
 def point_history(
     iterations: int, *, optimizer: Callable[..., Any] = differential_evolution
 ) -> dict[str, Any]:
-    """Measure real objective rows while retaining full population histories."""
+    """Measure objective evaluation with full population histories retained.
+
+    Count actual evaluated rows so history retention and objective work remain visible in the
+    evidence.
+    """
     measured_rows = 0
 
     def objective(points: np.ndarray) -> np.ndarray:
@@ -500,7 +540,10 @@ def point_history(
 
 
 def _probe_definitions() -> tuple[_ProbeDefinition, ...]:
-    """Run paired representatives of the highest-risk numerical kernels."""
+    """Return paired workloads for numerical kernels with declared performance risks.
+
+    Each workload supplies its own correctness evidence and qualification budget.
+    """
 
     def evaluate_polynomial(samples_count: int) -> dict[str, Any]:
         dimensions = 8
@@ -622,7 +665,9 @@ def _probe_definitions() -> tuple[_ProbeDefinition, ...]:
         candidates_examined = 0
 
         def criterion(values: np.ndarray) -> np.ndarray:
-            """Count and select candidates for deterministic rejection evidence."""
+            """Count candidate rows and select candidates for deterministic rejection-sampling
+            evidence.
+            """
 
             nonlocal candidates_examined
             candidates_examined += values.shape[0]
@@ -732,7 +777,7 @@ def _probe_definitions() -> tuple[_ProbeDefinition, ...]:
         }
 
     def xray_projection(samples: int) -> dict[str, Any]:
-        """Measure callback work and retained headless projection results."""
+        """Measure projection callback work and retained results without displaying figures."""
         measured_rows = 0
 
         def objective(points: np.ndarray) -> np.ndarray:
@@ -855,12 +900,15 @@ def _probe_definitions() -> tuple[_ProbeDefinition, ...]:
 
 
 def _probes() -> list[dict[str, Any]]:
-    """Measure every registry workload under its own policy."""
+    """Measure each registered workload using its declared qualification policy."""
     return [_measure_probe(probe.name, probe.cases) for probe in _probe_definitions()]
 
 
 def _write_html(path: Path, report: dict[str, Any]) -> None:
-    """Write a portable reviewer view of the machine-readable report."""
+    """Write a Hypertext Markup Language (HTML) view of the performance report.
+
+    Display the retained measurements and failures from the machine-readable report.
+    """
 
     rows: list[str] = []
     for item in report["probes"]:
@@ -915,7 +963,12 @@ def _write_html(path: Path, report: dict[str, Any]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run probes and write JSON plus HTML evidence to the selected directory."""
+    """Run performance workloads and write JavaScript Object Notation (JSON) and Hypertext Markup
+    Language (HTML) reports.
+
+    Use the selected output directory and return qualification failure when any required
+    workload fails.
+    """
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)

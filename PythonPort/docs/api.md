@@ -1,4 +1,4 @@
-# API reference
+# Application programming interface (API) reference
 
 ## Reference by domain
 
@@ -11,11 +11,10 @@
 
 ## Public constants and type aliases
 
-The API contract includes the following bare module attributes. They are
-listed explicitly because the current mkdocstrings renderer creates headings
-for functions and classes but not for module-level constants or PEP 695 type
-aliases. New public bare attributes belong in this documentation table; the standalone
-repository-policy lane discovers exports without a hand-maintained test allowlist.
+The API contract includes the module-level attributes listed below.
+The mkdocstrings renderer creates function and class headings but omits constants and Python Enhancement Proposal (PEP) 695 type aliases.
+Therefore, list public module-level attributes in this table.
+The repository-policy lane discovers exports without a manually maintained test allowlist.
 
 | Public name | Contract |
 | --- | --- |
@@ -23,7 +22,7 @@ repository-policy lane discovers exports without a hand-maintained test allowlis
 | `designopt.core.arrays.FloatArray` | Floating-point NumPy array type alias. |
 | `designopt.core.arrays.IntArray` | `numpy.int64` array type alias. |
 | `designopt.core.io.SpreadsheetValue` | Safe spreadsheet-literal result type alias. |
-| `designopt.core.plotting.SSO_COLORS` | Read-only semantic SSO color mapping. |
+| `designopt.core.plotting.SSO_COLORS` | Read-only semantic color mapping for solution-space optimization (SSO). |
 | `designopt.point.workflow_contracts.SolverCallStyle` | Accepted custom-solver calling-convention literal alias. |
 | `designopt.point.workflow_contracts.SolverFunction` | Normalized custom-solver callback alias. |
 | `designopt.point.workflow_contracts.SolverOptions` | Solver-option mapping alias. |

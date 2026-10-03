@@ -1,4 +1,6 @@
-"""Behavioral checks for supported release archive identities and completeness.
+"""Check release archive identity, pair completeness, and project dependency discovery.
+
+Use controlled filenames and project metadata to test the release-selection rules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,7 +32,7 @@ from tooling.distributions import (
 def test_artifact_identity_normalizes_supported_projects(
     filename: str, expected: tuple[str, str, Version]
 ) -> None:
-    """Wheel and sdist naming conventions yield the supported project identity."""
+    """Verify that wheel and sdist naming conventions yield the supported project identity."""
     assert artifact_identity(filename) == expected
 
 
@@ -39,13 +41,13 @@ def test_artifact_identity_normalizes_supported_projects(
     ["other-1.0-py3-none-any.whl", "designopt-1.0.zip", "designopt-1.0.whl"],
 )
 def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
-    """An archive cannot silently inherit the library's release policy."""
+    """Verify that an archive cannot silently inherit the library's release policy."""
     with pytest.raises(ValueError):
         artifact_identity(filename)
 
 
 def test_release_requires_a_wheel_and_sdist_for_each_project() -> None:
-    """Duplicates, missing pairs, foreign archives and extras fail completeness."""
+    """Verify that duplicates, missing pairs, foreign archives and extras fail completeness."""
     complete = tuple(
         item.name.replace("-", "_") + suffix
         for item in RELEASE_DISTRIBUTIONS
@@ -59,7 +61,7 @@ def test_release_requires_a_wheel_and_sdist_for_each_project() -> None:
 
 
 def test_discovery_and_install_closure_follow_project_dependencies(tmp_path: Path) -> None:
-    """Local selection includes transitive extras without installing sibling consumers."""
+    """Check that selection includes transitive extras without installing sibling consumers."""
     fixtures = {
         ".": ("designopt", '["designopt-point", "designopt-truss"]'),
         "packages/designopt-core": ("designopt-core", "[]"),

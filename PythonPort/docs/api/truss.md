@@ -1,9 +1,10 @@
-# Truss API
+# Truss application programming interface (API)
 
-Application evaluators always return one work-conjugate displacement column,
-`dot(force, displacement) / norm(force)`, followed by mass and element
-stress/buckling channels. The displacement is zero for a zero-load model, so
-loaded and unloaded definitions retain the same schema. Tube/material models
+Application evaluators first return one displacement column: `dot(force, displacement) / norm(force)`.
+This work-conjugate displacement measures movement in the applied load direction.
+Mass and element stress and buckling channels follow it.
+For a zero-load model, the displacement is zero.
+Loaded and unloaded definitions therefore retain the same output layout. Tube/material models
 name their dimensionless stress channels `stress_to_yield_ratio[index]`;
 their upper acceptance limit is one. Movable-node models return physical
 `stress[index]` in force/area units. Use
@@ -41,15 +42,17 @@ validated geometry and sparse assembly indices reusable through
 `analyze_truss(model, geometry=geometry)`. Each solve rebuilds numerical stiffness
 and factorization, so material changes cannot reuse stale numerical state.
 
-`TrussGeometry` derives lengths, directions and assembly maps from coordinates
-and connectivity at construction; callers cannot supply derived fields. When
+`TrussGeometry` derives lengths, directions, and assembly maps from coordinates and connectivity at construction.
+Callers cannot supply those derived fields. When
 supports are known, preparation also qualifies material-independent rigidity.
 Independent supported subsystems use the same column-normalized compatibility
-QR threshold, `eps * max(block.shape)`. Mechanisms and numerically unresolved
+QR factorization threshold, `eps * max(block.shape)`.
+QR factorization separates the compatibility matrix into orthogonal and triangular factors to detect independent constraints. Mechanisms and numerically unresolved
 geometry fail explicitly. High stiffness conditioning alone does not reject a
-verified equilibrium. The condition diagnostic is deterministic: exact inverse
-one-norm for at most 32 free coordinates and evaluated-vector lower estimates
-for larger systems; it does not mutate global random state.
+verified equilibrium. The condition diagnostic is deterministic.
+For at most 32 free coordinates, it uses the exact inverse one-norm.
+For larger systems, it uses lower estimates from evaluated vectors.
+It does not change global random state.
 
 Use `PreparedTrussApplication(definition, work_policy=...)` to retain fixed
 geometry across separate five-property batches. Its `evaluate()` method and
@@ -72,13 +75,12 @@ Sample tubes as radius plus wall fraction: `thickness = radius * wall_fraction`
 with `0 < wall_fraction <= 1`. Thin tube area uses
 `pi * radius * thickness * (2 - thickness/radius)`, avoiding subtraction of
 nearly equal squared radii. Euler calculations avoid unnecessary intermediate
-fourth powers. Invalid or unrepresentable candidate responses raise `ValueError`;
-a search must choose a physically evaluable parameterization or deliberately
-handle that outcome. See the [physical example](../examples/applications.md).
+fourth powers. Invalid or unrepresentable candidate responses raise `ValueError`.
+A search must use a physically evaluable parameterization or handle that outcome explicitly. See the [physical example](../examples/applications.md).
 
-Plotting into borrowed axes is transactional on failure: operation-created
-artists/colorbars are removed and the original limits and axes position are
-restored. Caller-owned artists remain attached.
+If plotting into caller-supplied axes fails, remove artists and colorbars created by that operation.
+Restore the original limits and axes position.
+Caller-owned artists remain attached.
 
 ## Trusses
 

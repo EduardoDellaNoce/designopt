@@ -1,10 +1,11 @@
 # Architecture
 
-Cross-cutting work limits use the immutable `designopt.core.ResourceBudgetPolicy`
-vocabulary. Subsystems adapt only the fields they own into narrow compatibility
-policies; there is no mutable process-wide budget. File readers and work planners
-validate the effective policy before broad allocation, and run archives can
-retain both the policy and exact work estimates as JSON evidence.
+Shared work limits use immutable `designopt.core.ResourceBudgetPolicy` fields.
+Each subsystem adapts only its own fields into a narrowly scoped policy.
+There is no mutable process-wide budget.
+File readers and work planners validate the effective policy before allocating large arrays or buffers.
+Run archives can retain the policy and exact work estimates as JavaScript Object Notation (JSON) evidence.
+Keeping budgets with each operation prevents unrelated operations from changing one another's limits.
 
 ## Workspace layout
 
@@ -18,14 +19,15 @@ X-Ray, and all core extras. Each other wheel owns exactly one import subtree;
 its source archive also includes its own tests and release metadata. Workspace
 docs, policy tooling, examples, and generated artifacts remain outside them.
 
-There is no `designopt/__init__.py`. The shared PEP 420 namespace allows the
-component wheels to coexist without overwriting one another's files.
+The shared namespace follows Python Enhancement Proposal (PEP) 420 and has no `designopt/__init__.py`.
+This lets component wheels coexist without overwriting one another's files.
 
 ## Dependency boundaries
 
-Core owns shared protocols and foundations. Point optimization, surrogates,
-SSO, and truss analysis use core but do not import one another. The app uses
-core and the reusable X-Ray engine from SSO. No library depends on the umbrella.
+Core owns shared protocols and foundations.
+Point optimization, surrogates, solution-space optimization (SSO), and truss analysis depend on core without importing one another.
+The application uses core and the reusable X-Ray engine from SSO.
+No library depends on the umbrella.
 
 ```text
                  +-- point
@@ -36,10 +38,11 @@ core ------------+-- sso -- xray app
 designopt umbrella installs every component above
 ```
 
-Arrows point from a dependency toward its consumer. Import-linter enforces
-these rules, and isolated package sessions install only each project's declared
-local dependency closure. Shared dependency ranges permit compatible independent
-releases; the workspace lock records one tested combination for development.
+Arrows point from a dependency toward its consumer.
+Import-linter checks these rules.
+Isolated package sessions install each project's declared local dependencies, including their dependencies.
+Shared version ranges permit compatible independent releases.
+The workspace lock records one tested development combination.
 
 ## Ownership rules
 
@@ -59,11 +62,9 @@ directory. One command still runs the complete family.
 
 ## Why X-Ray remains an app
 
-The X-Ray frontend is an executable user interface rather than a reusable
-optimization domain. Keeping it under `apps/` lets it have an entry point,
-application-specific dependencies, and an independent release cadence. The
-engine/UI split also permits another frontend later without moving or
-duplicating the underlying computation.
+The X-Ray frontend provides an executable user interface (UI).
+Its `apps/` location lets it own an entry point, application dependencies, and an independent release schedule.
+Separating the engine from the UI lets future frontends reuse the computation without moving or copying it.
 
 ## Version ownership
 

@@ -1,4 +1,7 @@
-"""Enforce repository-specific Python source security invariants locally.
+"""Check Python source for unsafe calls and embedded credentials.
+
+Apply repository-specific syntax rules locally. Other qualification sessions provide dependency
+and static-analysis checks.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -52,7 +55,7 @@ SECRET_NAMES = frozenset(
 
 
 def _call_name(function: ast.expr) -> str:
-    """Return the dotted static name of one call target when it is knowable.
+    """Return the statically known dotted name of a call target.
 
     Parameters
     ----------
@@ -63,6 +66,10 @@ def _call_name(function: ast.expr) -> str:
     -------
     str
         Dotted name, or an empty string for dynamic targets.
+
+    Notes
+    -----
+    Walk name and attribute expressions. Dynamic expressions have no reliable static call name.
     """
 
     if isinstance(function, ast.Name):
@@ -79,12 +86,16 @@ def _assignment_names(target: ast.expr) -> tuple[str, ...]:
     Parameters
     ----------
     target : ast.expr
-        Assignment target, including tuple/list destructuring.
+        Assignment target, including tuple or list unpacking.
 
     Returns
     -------
     tuple of str
         Statically named bindings.
+
+    Notes
+    -----
+    Traverse unpacked targets and retain only statically named bindings.
     """
 
     if isinstance(target, ast.Name):
@@ -100,7 +111,7 @@ def _literal_secret_errors(node: ast.AST, path: Path) -> list[str]:
     Parameters
     ----------
     node : ast.AST
-        Candidate assignment statement.
+        Candidate assignment from the abstract syntax tree (AST).
     path : pathlib.Path
         Source path used in diagnostics.
 
@@ -108,6 +119,11 @@ def _literal_secret_errors(node: ast.AST, path: Path) -> list[str]:
     -------
     list of str
         Credential assignment errors.
+
+    Notes
+    -----
+    Check secret-like variable names and literal assigned values. The syntax check reports
+    embedded credentials without executing the source.
     """
 
     value: ast.expr | None
@@ -141,7 +157,12 @@ def source_security_errors(source: str, path: Path = Path("<memory>")) -> list[s
     Returns
     -------
     list of str
-        Stable human-readable findings; empty when policy passes.
+        Readable findings. Return an empty list when the source passes the policy.
+
+    Notes
+    -----
+    Parse an abstract syntax tree (AST) and inspect call targets and assignments. This source
+    policy checks explicit syntax patterns and does not execute the code.
     """
 
     try:
@@ -167,12 +188,16 @@ def source_security_errors(source: str, path: Path = Path("<memory>")) -> list[s
 
 
 def _source_files() -> Iterable[Path]:
-    """Yield every production and local-qualification Python source in policy scope.
+    """Yield production and local-qualification Python files within the security policy scope.
 
     Yields
     ------
     pathlib.Path
         Unique source files in deterministic order.
+
+    Notes
+    -----
+    Use declared workspace projects and local tooling directories. Exclude duplicate paths.
     """
 
     files = {
@@ -183,7 +208,7 @@ def _source_files() -> Iterable[Path]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Scan the production Python boundary and return a shell-friendly status.
+    """Scan Python files in the declared security scope and return a process status.
 
     Parameters
     ----------
@@ -194,6 +219,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     -------
     int
         Zero when every source passes, otherwise one.
+
+    Notes
+    -----
+    Print findings for each source file and fail when any policy error is present.
     """
 
     argparse.ArgumentParser(description=__doc__).parse_args(argv)

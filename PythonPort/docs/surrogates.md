@@ -1,11 +1,12 @@
-# Surrogate models API
+# Surrogate models application programming interface (API)
 
-The `designopt.surrogate` namespace provides sample-major regression models,
-classification, active learning, uncertainty validation, and plotting.
+The `designopt.surrogate` namespace provides regression, classification, active learning, uncertainty validation, and plotting.
+Sample-major arrays store one design per row and one variable or response per column.
 
 ## Models and capabilities
 
-`PredictionModel` requires `predict`; `TrainableModel` also requires `fit`;
+`PredictionModel` requires `predict`.
+`TrainableModel` also requires `fit`.
 `UpdatingModel` adds `update`. `SurrogateModel` additionally exposes fitted
 `design_samples` and `measures`, as required by active learning and progress
 plots. `RetainedPredictionModel` is the narrower contract for sampling and
@@ -22,8 +23,7 @@ Native families are `LinearSurrogate`, `PolynomialSurrogate`,
 `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
 `cascade_forward_network_surrogate` returns the native cascade model;
 `stepwise_linear_surrogate` returns a stepwise model. Neither offers the generic
-search arguments. The kernel, tree, ensemble, neural-network and SVM regression
-factories return `SklearnRegressorSurrogate` and support `parameter_space`,
+search arguments. The kernel, tree, ensemble, neural-network, and support vector machine (SVM) regression factories return `SklearnRegressorSurrogate` and support `parameter_space`,
 `search_method`, and `search_options`. scikit-learn is a required dependency.
 `gaussian_process_search_surrogate` selects native kernel/basis families using
 cross-validation and records candidate scores and the selected configuration.
@@ -42,12 +42,12 @@ assert np.allclose(model.predict([[0.5]]).mean, [[2.0]])
 ```
 
 Native model prediction uses the configuration retained at the last successful
-fit. Changing pending configuration does not change an existing fitted model;
-a successful refit commits the replacement. GP and nonlinear models expose
+fit. Changing pending configuration does not change an existing fitted model.
+A successful refit commits the replacement.
+Gaussian process (GP) and nonlinear models expose
 `fit_failure_action="fallback" | "error"`, with per-output `used_fallback`,
-`fit_failures`, and `fit_failure_kinds` diagnostics. Numerical or convergence
-failures may select fallback; invalid configuration and malformed nonlinear
-responses raise. Nonlinear responses must contain one finite value per input
+`fit_failures`, and `fit_failure_kinds` diagnostics. Numerical or convergence failures can select fallback.
+Invalid configuration and malformed nonlinear responses raise errors. Nonlinear responses must contain one finite value per input
 row, shaped `(n,)` or `(n, 1)`. Native GP, nonlinear, and cascade models accept
 an optional `optimizer` callable for integration and controlled failure tests.
 It must honor the corresponding SciPy optimizer's arguments/result attributes.
@@ -74,8 +74,7 @@ adapters work directly with the public classifier boundary/training-data plots.
 `train_svm_active` supports continued training and broadcasts scalar requirement
 limits over every measured output. It fills the maximum requested batch from
 ranked distinct candidates when available. `snapshot_policy` uses the shared
-`ActiveLearningSnapshotPolicy`; the default metrics-only policy does not copy
-live models. `retain_candidates=False` omits candidate arrays and `trace_sink`
+`ActiveLearningSnapshotPolicy`; the default metrics-only policy does not copy live models. `retain_candidates=False` omits candidate arrays and `trace_sink`
 receives iteration records as they are produced.
 
 ## Active learning and history
@@ -124,7 +123,7 @@ require quadratic storage; opt into them only when that history is needed.
 
 Learning results expose immutable `effective_options` independently of history
 mode, including the effective evaluation/fit/resource controls, repetition
-policy, and initial RNG state. `work` reports attempted and completed predictor
+policy, and initial random number generator (RNG) state. `work` reports attempted and completed predictor
 rows, proposal/completed rounds, outer fits, and known nested fits. Unreported
 backend nested fitting remains `None`. Completion logs use the actual completed
 round count and a stable termination token.
@@ -189,9 +188,9 @@ with `plt.close(figure)` after use.
 `cross_validate` uses a reproducible default partition seed when no generator is
 supplied. `training_weights` and `diagnostic_weights` are independent: vector
 training weights follow training rows, covariance training weights follow both
-training axes, and diagnostic weights follow held-out/reporting rows. A fold
-needs at least one positive diagnostic weight. `fit_metadata` follows each fold;
-`fit_adapter` supports other fitting interfaces without unsliced row payloads.
+training axes, and diagnostic weights follow held-out/reporting rows. A fold needs at least one positive diagnostic weight.
+`fit_metadata` follows each fold.
+`fit_adapter` supports other fitting interfaces while preserving correctly sliced row payloads.
 The final fit uses all rows and their aligned fitting inputs. Work controls
 preflight known fold/prediction totals. `regression_metrics` normalizes finite
 sample weights without overflow.
@@ -202,7 +201,7 @@ classification errors, or infinity if no error was observed. Uncertainty include
 the threshold itself (`abs(score) <= threshold`). Untested candidate responses remain
 NaN and recorded indices expose coverage. Neither this scan nor
 `validate_uncertainty_threshold` certifies reliability outside evaluated data;
-classification errors need not be monotone in predicted score.
+classification errors need not increase or decrease consistently with predicted score.
 
 Both uncertainty validators accept the shared core `DeficitConversionPolicy`
 and `DeficitScoringPolicy`. Observed-measure normalization is inferred once and
@@ -212,15 +211,15 @@ selects a different observed reference explicitly. The result retains the
 effective frozen policies. Gaussian interval probabilities use tail symmetry
 and stable complements so representable far-tail mass is preserved.
 
-GP prediction limits estimate the two dominant cross-covariance work arrays,
-not total process memory or arbitrary custom-kernel temporaries. Training limits
-remain per covariance matrix. Plot and GIF estimates likewise cover documented
-owned buffers; renderer/encoder/library allocations can add memory. Lower
+GP prediction limits estimate the two main cross-covariance work arrays.
+They do not estimate total process memory or arbitrary custom-kernel temporary arrays.
+Training limits apply per covariance matrix.
+Plot and Graphics Interchange Format (GIF) estimates also cover documented owned buffers.
+Renderers, encoders, and library workspaces can use additional memory. Lower
 resolutions and bounded histories remain useful for large runs.
 
-Core figure export merges native `savefig_options` over defaults. Unsupported
-black-and-white EPS raises explicitly. Renderer, content/layout and EPS metadata
-compatibility options do not promise a different rendering implementation.
+Core figure export merges native `savefig_options` over defaults. Unsupported black-and-white Encapsulated PostScript (EPS) output raises an error.
+Renderer, content, layout, and EPS metadata compatibility options do not promise a different rendering implementation.
 GIF `delaytime` is seconds and `duration` is milliseconds regardless of numeric
 type. Rotation export restores elevation, azimuth, roll, and vertical axis.
 Bundled colormaps load from package resources, validate known names, cache

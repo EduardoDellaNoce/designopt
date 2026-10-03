@@ -1,4 +1,6 @@
-"""Contained retained-file resolution shared by qualification and verification.
+"""Resolve retained files inside their declared evidence directory.
+
+Resolve links before checking containment so verification uses the actual file location.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,6 +32,11 @@ def contained_path(root: Path, candidate: Path, *, require_file: bool = False) -
         If the path escapes the root or is not a required regular file.
     OSError
         If resolution or inspection fails.
+
+    Notes
+    -----
+    Resolve both paths before checking ancestry. This check rejects symbolic links and junctions
+    whose targets escape the owning directory.
     """
     owning_root = root.resolve(strict=True)
     resolved = candidate.resolve(strict=True)

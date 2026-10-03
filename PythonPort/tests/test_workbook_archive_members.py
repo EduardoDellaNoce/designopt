@@ -1,4 +1,7 @@
-"""Behavioral tests for ZIP metadata guards shared by workbook readers.
+"""Check archive metadata limits shared by workbook readers.
+
+Use controlled ZIP entries to test duplicate, encryption, expanded-size, compression, and
+member-count rules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,7 +23,7 @@ def test_archive_metadata_rejects_unsafe_entries(
     limits: WorkbookReadLimits | XRayResourceLimits,
     problem: str,
 ) -> None:
-    """Both workbook policies reject the same invalid archive metadata."""
+    """Verify that both workbook policies reject the same invalid archive metadata."""
     member = ZipInfo("xl/worksheets/sheet1.xml")
     member.file_size = 10
     member.compress_size = 10
@@ -39,7 +42,7 @@ def test_archive_metadata_rejects_unsafe_entries(
 
 
 def test_archive_member_count_is_bounded_before_processing_entries() -> None:
-    """A small explicit member limit rejects an oversized metadata list."""
+    """Verify that a small explicit member limit rejects an oversized metadata list."""
     with pytest.raises(ValueError, match="archive members"):
         validate_archive_members(
             [ZipInfo("a"), ZipInfo("b")], WorkbookReadLimits(maximum_archive_members=1)
@@ -47,7 +50,7 @@ def test_archive_member_count_is_bounded_before_processing_entries() -> None:
 
 
 def test_archive_metadata_allows_empty_and_ordinary_members() -> None:
-    """Zero-byte entries and ordinary uncompressed data remain valid."""
+    """Verify that zero-byte entries and ordinary uncompressed data remain valid."""
     member = ZipInfo("xl/workbook.xml")
     member.file_size = 20
     member.compress_size = 20

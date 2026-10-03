@@ -1,4 +1,4 @@
-# Surrogates API
+# Surrogates application programming interface (API)
 
 ## Surrogates
 
@@ -7,8 +7,8 @@
       show_root_heading: true
       members_order: source
 
-Polynomial basis construction is implemented in its focused owning module and
-re-exported through `designopt.surrogate.models` for compatibility:
+The polynomial module owns basis construction.
+`designopt.surrogate.models` re-exports it for compatibility:
 
 ::: designopt.surrogate.polynomial_models
     options:

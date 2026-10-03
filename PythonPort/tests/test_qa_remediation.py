@@ -1,4 +1,7 @@
-"""Controlled policy, artifact, CLI and enumeration acceptance fixtures.
+"""Check static policy, archive selection, command-line interfaces, and enumeration correctness.
+
+Use controlled source trees and deliberately invalid outputs to test observable rejection
+behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,7 +31,9 @@ from tooling.publication import select_artifacts
 
 
 def test_local_import_does_not_reexport_unrelated_callable(tmp_path: Path) -> None:
-    """A helper-local import cannot satisfy a public API's authored coverage."""
+    """Verify that a helper-local import cannot satisfy a public application programming interface
+    (API)'s authored coverage.
+    """
     package = tmp_path / "src" / "controlled"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(
@@ -46,7 +51,7 @@ def test_local_import_does_not_reexport_unrelated_callable(tmp_path: Path) -> No
 
 
 def test_module_definition_replaces_import_alias(tmp_path: Path) -> None:
-    """The final module binding owns an imported name overwritten by a definition."""
+    """Verify that the final module binding owns an imported name overwritten by a definition."""
     package = tmp_path / "controlled"
     package.mkdir()
     (package / "__init__.py").write_text(
@@ -58,7 +63,7 @@ def test_module_definition_replaces_import_alias(tmp_path: Path) -> None:
 
 
 def test_conditional_module_import_remains_a_reexport(tmp_path: Path) -> None:
-    """Imports executed in module-level try bodies retain their defining origin."""
+    """Verify that imports executed in module-level try bodies retain their defining origin."""
     package = tmp_path / "controlled"
     package.mkdir()
     (package / "__init__.py").write_text(
@@ -71,14 +76,14 @@ def test_conditional_module_import_remains_a_reexport(tmp_path: Path) -> None:
 
 
 def test_documentation_scan_uses_selected_root(tmp_path: Path) -> None:
-    """A broken candidate link is diagnosed without consulting the live checkout."""
+    """Verify that a broken candidate link is diagnosed without consulting the live checkout."""
     (tmp_path / "README.md").write_text("[missing](absent.md)\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"absent\.md"):
         check_python_markdown_local_links_and_anchors_resolve(tmp_path)
 
 
 def test_discovered_owner_includes_new_suite_without_manifest(tmp_path: Path) -> None:
-    """A component's new suite automatically acquires its owning distribution."""
+    """Verify that a component's new suite automatically acquires its owning distribution."""
     project = tmp_path / "packages" / "controlled"
     tests = project / "tests"
     tests.mkdir(parents=True)
@@ -93,7 +98,7 @@ def test_discovered_owner_includes_new_suite_without_manifest(tmp_path: Path) ->
 
 
 def test_artifact_pair_mismatch_is_rejected_per_project() -> None:
-    """Independent project versions are valid, mixed within-project pairs are invalid."""
+    """Check that independent project versions are valid, mixed within-project pairs are invalid."""
     good = (
         "designopt-1.0-py3-none-any.whl",
         "designopt-1.0.tar.gz",
@@ -108,7 +113,7 @@ def test_artifact_pair_mismatch_is_rejected_per_project() -> None:
 
 
 def test_security_default_argv_rejects_unknown_option() -> None:
-    """The actual script entry point reads process arguments and fails unknown options."""
+    """Check that the script entry point reads process arguments and fails unknown options."""
     script = Path(__file__).resolve().parents[1] / "run_security_checks.py"
     result = subprocess.run(
         [sys.executable, str(script), "--invalid-qa-option"],
@@ -127,13 +132,15 @@ def test_security_default_argv_rejects_unknown_option() -> None:
 
 
 def test_polynomial_correctness_rejects_duplicate_rows() -> None:
-    """Plausible bounded output counts cannot hide repeated monomial exponents."""
+    """Verify that plausible bounded output counts cannot hide repeated monomial exponents."""
     assert polynomial_rows_are_distinct(np.array([[0, 0], [1, 0], [0, 1]]))
     assert not polynomial_rows_are_distinct(np.zeros((3, 2), dtype=int))
 
 
 def test_family_prefix_correctness_rejects_repeated_or_skipped_beginning() -> None:
-    """Canonical labels also need the hand-computed initial RGS progression."""
+    """Verify that canonical labels also need the hand-computed initial restricted growth string
+    (RGS) progression.
+    """
     assert family_prefix_starts_correctly([(0, 0, 0), (0, 0, 1), (0, 1, 0)], 3)
     assert not family_prefix_starts_correctly([(0, 0, 0)] * 3, 3)
     assert not family_prefix_starts_correctly([(0, 0, 0), (0, 1, 0), (0, 1, 1)], 3)
@@ -150,7 +157,7 @@ def test_family_prefix_correctness_rejects_repeated_or_skipped_beginning() -> No
 def test_ambiguous_or_replaced_binding_is_not_an_equivalent_api(
     tmp_path: Path, binding: str
 ) -> None:
-    """Documentation of a distinct possible object cannot satisfy the public binding."""
+    """Verify that documentation of a distinct possible object cannot satisfy the public binding."""
     package = tmp_path / "controlled"
     package.mkdir()
     (package / "__init__.py").write_text(binding + "__all__=['solve']\n", encoding="utf-8")
@@ -163,7 +170,9 @@ def test_ambiguous_or_replaced_binding_is_not_an_equivalent_api(
 
 
 def test_matching_conditional_aliases_share_a_documentable_origin(tmp_path: Path) -> None:
-    """Both module branches importing one callable can use its defining API page."""
+    """Verify that both module branches importing one callable can use its defining application
+    programming interface (API) page.
+    """
     package = tmp_path / "controlled"
     package.mkdir()
     (package / "__init__.py").write_text(
@@ -177,7 +186,7 @@ def test_matching_conditional_aliases_share_a_documentable_origin(tmp_path: Path
 
 
 def test_polynomial_probe_rejects_correct_count_with_duplicate_terms() -> None:
-    """Actual qualification evidence fails for a plausible but repeated enumerator."""
+    """Verify that actual qualification evidence fails for a plausible but repeated enumerator."""
     result = enumerate_polynomial(2, 1, enumerator=lambda *_: np.zeros((3, 2), dtype=int))
     assert result["correctness"]["passed"] is False
 
@@ -192,7 +201,9 @@ def test_polynomial_probe_rejects_correct_count_with_duplicate_terms() -> None:
 def test_family_probe_rejects_wrong_stream_with_requested_count(
     rows: list[tuple[int, ...]],
 ) -> None:
-    """A matching count cannot qualify a repeated or incorrectly started RGS stream."""
+    """Verify that a matching count cannot qualify a repeated or incorrectly started restricted
+    growth string (RGS) stream.
+    """
     result = stream_family_assignments(
         3, 3, enumerator=lambda *_args, **_kwargs: iter(SimpleNamespace(groups=row) for row in rows)
     )
@@ -200,6 +211,8 @@ def test_family_probe_rejects_wrong_stream_with_requested_count(
 
 
 def test_enumeration_probes_accept_small_analytic_outputs() -> None:
-    """The direct probes accept the real three monomials and first three RGS labels."""
+    """Verify that the direct probes accept the real three monomials and first three restricted
+    growth string (RGS) labels.
+    """
     assert enumerate_polynomial(2, 1)["correctness"]["passed"] is True
     assert stream_family_assignments(3, 3)["correctness"]["passed"] is True

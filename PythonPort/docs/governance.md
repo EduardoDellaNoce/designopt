@@ -1,8 +1,7 @@
 # Engineering decisions and change governance
 
-This page records the decisions that govern the Python implementation. It is
-normative for new work. Earlier behavior is relevant only where a documented
-contract explicitly promises it.
+This page records the rules for changes to the Python implementation.
+Apply them to new work.
 The [standalone contracts](contracts.md) record selected evaluator, work,
 completion, resource and native-boundary meanings. Ordinary Python installation
 and qualification are self-contained.
@@ -12,9 +11,9 @@ and qualification are self-contained.
 ### Search outcomes
 
 Bounded search has three outcomes: `FEASIBLE`, `CERTIFIED_INFEASIBLE`, and
-`SEARCH_MISS`. Only a mathematical or exhaustive certificate may populate an
-infeasibility cache or prune supersets. The compatibility `feasible` property
-is a success convenience, not a pruning predicate.
+`SEARCH_MISS`. Use an infeasibility cache or prune containing subsets only when a mathematical or exhaustive certificate supports the decision.
+The compatibility `feasible` property simplifies successful-result checks.
+It does not supply evidence for pruning.
 
 ### Empty batches
 
@@ -26,10 +25,8 @@ established without at least one row raise a documented domain error.
 ### Optimizer failures and fallback
 
 Configuration, callback-contract, and data-validation errors propagate.
-Nonconvergence is returned as a structured optimizer outcome. A fallback is
-used only when the public API explicitly selects one and only for the stated
-nonconvergence outcomes; broad exception-based capability detection is not an
-accepted fallback mechanism.
+Nonconvergence is returned as a structured optimizer outcome. Use a fallback only when the public application programming interface (API) explicitly selects it for the stated nonconvergence outcomes.
+Do not infer capabilities by catching broad exceptions and selecting a fallback.
 
 ### Resource budgets
 
@@ -43,9 +40,8 @@ estimates belong in retained run evidence.
 
 ### Immutable records
 
-Frozen public records are value snapshots. NumPy arrays must be owning,
-read-only copies; nested mappings, sequences, and sets must be recursively
-snapshotted. Pickle round trips must restore the same immutability. Mutable
+Frozen public records are value snapshots. NumPy arrays must own read-only copies of their data.
+Recursively snapshot nested mappings, sequences, and sets. Pickle round trips must restore the same immutability. Mutable
 working state belongs in an explicitly mutable service or transaction object,
 not behind a frozen dataclass annotation.
 
@@ -53,17 +49,18 @@ not behind a frozen dataclass annotation.
 
 Archive requests are relative, non-traversing paths resolved within an
 explicit search root. Symlink and junction resolution may not escape that
-root. A multi-file archive or release update is a unit of work: validate and
-stage the complete change and restore byte-identical prior state after a handled
-failure. Replacements are atomic per file; release preparation requires exclusive
-invocation and does not promise crash-atomic multi-file updates. Collisions never overwrite silently.
+root. Treat each multi-file archive or release update as one unit of work.
+Validate and stage the complete change.
+After a handled failure, restore the exact prior bytes.
+Replacements are atomic per file.
+Release preparation requires exclusive invocation and does not guarantee atomic multi-file updates across a crash.
+Never overwrite a collision silently.
 
 ### Public API and release boundary
 
 Only names intentionally exported through reviewed `__all__` lists are public.
-Constants and types are included in the documentation inventory. The current
-qualification evidence is Windows-only; POSIX support is not claimed until its
-matrix runs. Publication remains blocked until package-name ownership,
+Constants and types are included in the documentation inventory. Current qualification evidence covers Windows only.
+Portable Operating System Interface (POSIX) support remains unclaimed until its qualification matrix runs. Publication remains blocked until package-name ownership,
 license/NOTICE interpretation, independent reviewer attestation, and
 repository-owner approval are recorded in the qualified evidence bundle.
 Public destinations have not been selected. The
@@ -131,10 +128,9 @@ optimization, and the export bundle rather than a synthetic workbook alone.
 
 The domain owners repeat the architecture and algorithmic-performance audit at
 least once per calendar quarter, and again after a major dependency upgrade,
-public-contract redesign, or cross-package extraction. The resulting audit date,
-scope, deviations, and accepted budget changes belong in retained engineering
-evidence. A missed quarterly review blocks a public release until the review is
-completed; it does not silently extend the prior evidence window.
+public-contract redesign, or cross-package extraction. Retain the audit date, scope, deviations, and accepted budget changes as engineering evidence.
+If a quarterly review is missed, block public release until the review is complete.
+Do not silently extend the previous evidence period.
 
 The [release guide](releasing.md) is the normative qualification and publication
 policy. Attestation validates assertions and hashes, not authenticated identity.

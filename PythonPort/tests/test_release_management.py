@@ -1,4 +1,7 @@
-"""Tests for independent distribution release preparation and validation.
+"""Check independent distribution release preparation and metadata validation.
+
+Use controlled project files and injected failures to verify candidate isolation, input
+validation, and rollback.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,7 +52,9 @@ def _write_project(root: Path, name: str, version: str, notes: str = "- Pending 
 
 
 def test_development_release_changes_only_the_selected_distribution(tmp_path: Path) -> None:
-    """A development bump leaves other project versions and changelog notes untouched."""
+    """Verify that a development version change leaves other project versions and changelog notes
+    untouched.
+    """
 
     selected = _write_project(tmp_path, "designopt", "1.2.0")
     other = _write_project(tmp_path / "apps" / "designopt-xray", "designopt-xray", "7.0.0")
@@ -68,7 +73,7 @@ def test_development_release_changes_only_the_selected_distribution(tmp_path: Pa
 
 
 def test_final_release_cuts_only_the_selected_changelog(tmp_path: Path) -> None:
-    """A final release moves pending notes below a dated version heading."""
+    """Verify that a final release moves pending notes below a dated version heading."""
 
     _write_project(tmp_path, "designopt", "1.0.0")
     selected = _write_project(
@@ -91,7 +96,7 @@ def test_final_release_cuts_only_the_selected_changelog(tmp_path: Path) -> None:
 
 
 def test_metadata_validation_accepts_independent_versions(tmp_path: Path) -> None:
-    """The quality gate lets the library and application versions differ."""
+    """Verify that the quality gate lets the umbrella and application versions differ."""
 
     _write_project(tmp_path, "designopt", "3.0.0")
     _write_project(tmp_path / "apps" / "designopt-xray", "designopt-xray", "8.1.0rc1")
@@ -108,7 +113,7 @@ def test_metadata_validation_accepts_independent_versions(tmp_path: Path) -> Non
 
 
 def test_release_preparation_rejects_version_downgrade(tmp_path: Path) -> None:
-    """A target older than published metadata is rejected before planning writes."""
+    """Verify that a target older than published metadata is rejected before planning writes."""
 
     _write_project(tmp_path, "designopt", "2.0.0")
     (tmp_path / "CITATION.cff").write_text('version: "2.0.0"\n', encoding="utf-8")
@@ -123,7 +128,7 @@ def test_release_preparation_rejects_version_downgrade(tmp_path: Path) -> None:
 
 
 def test_release_preparation_rejects_duplicate_release_heading(tmp_path: Path) -> None:
-    """Pending notes cannot be cut below an already-existing target heading."""
+    """Verify that pending notes cannot be moved below an existing target heading."""
 
     project = _write_project(tmp_path, "designopt", "1.2.0")
     (project / "CHANGELOG.md").write_text(
@@ -145,7 +150,7 @@ def test_candidate_lock_failure_cannot_change_real_workspace(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Lock generation runs in an isolated copy before any real metadata write."""
+    """Verify that lock generation runs in an isolated copy before any real metadata write."""
 
     project = _write_project(tmp_path, "designopt", "1.2.0")
     (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
@@ -186,7 +191,7 @@ def test_apply_changes_validates_candidate_lock_before_committing(
     tmp_path: Path,
     check_succeeds: bool,
 ) -> None:
-    """Both lock generation and lock checking see only prepared candidate metadata."""
+    """Verify that both lock generation and lock checking see only prepared candidate metadata."""
 
     _write_project(tmp_path, "designopt", "1.2.0")
     (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
@@ -248,7 +253,7 @@ def test_release_preparation_rolls_back_injected_commit_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """An atomic replacement failure restores all transaction inputs exactly."""
+    """Verify that an atomic replacement failure restores all transaction inputs exactly."""
 
     _write_project(tmp_path, "designopt", "1.2.0")
     (tmp_path / "CITATION.cff").write_text('version: "1.2.0"\n', encoding="utf-8")
@@ -291,7 +296,7 @@ def test_real_final_release_requires_clean_source_before_locking(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Dirty final-release preparation fails before candidate generation or writes."""
+    """Verify that dirty final-release preparation fails before candidate generation or writes."""
 
     project = _write_project(tmp_path, "designopt", "1.2.0")
     citation = tmp_path / "CITATION.cff"
@@ -322,7 +327,9 @@ def test_missing_lock_tool_fails_before_writes(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Tool availability is a precondition even for a validated development bump."""
+    """Verify that tool availability is a precondition even for a validated development version
+    change.
+    """
 
     project = _write_project(tmp_path, "designopt", "1.2.0")
     citation = tmp_path / "CITATION.cff"
@@ -348,7 +355,7 @@ def test_dry_run_evidence_is_idempotent_and_read_only(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Identical inputs produce identical evidence without mutating source bytes."""
+    """Verify that identical inputs produce identical evidence without mutating source bytes."""
 
     project = _write_project(tmp_path, "designopt", "1.2.0")
     citation = tmp_path / "CITATION.cff"
@@ -381,7 +388,7 @@ def test_dry_run_evidence_is_idempotent_and_read_only(
 def test_component_release_does_not_change_umbrella_or_siblings(
     tmp_path: Path, component: str
 ) -> None:
-    """A component can advance its version without a coordinated family release."""
+    """Verify that a component can advance its version without a coordinated family release."""
     umbrella = _write_project(tmp_path, "designopt", "1.0.0")
     name = f"designopt-{component}"
     selected = _write_project(tmp_path / "packages" / name, name, "1.0.0")

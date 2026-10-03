@@ -1,4 +1,6 @@
-"""Static repository policy with discoverable inputs and structured diagnostics.
+"""Check local repository policy and return diagnostics with stable identifiers.
+
+Discover current source and project inputs instead of enforcing fixed file or test counts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,7 +23,7 @@ from tooling.workspace import discover_workspace
 
 @dataclass(frozen=True)
 class Diagnostic:
-    """One actionable policy failure, identified independently of its prose."""
+    """Store one policy failure with a stable identifier, path, and readable explanation."""
 
     rule: str
     path: str
@@ -29,7 +31,10 @@ class Diagnostic:
 
 
 def source_license_errors(root: Path, identifier: str) -> list[Diagnostic]:
-    """Check authored source headers against the owning distribution license."""
+    """Return authored-source license errors for each owning distribution.
+
+    Compare source headers with the declared project license in the static-policy session.
+    """
     return [
         Diagnostic("source-license", str(path), f"Missing SPDX identifier {identifier}")
         for path in sorted(root.rglob("*.py"))
@@ -38,7 +43,10 @@ def source_license_errors(root: Path, identifier: str) -> list[Diagnostic]:
 
 
 def metadata_errors(root: Path) -> list[Diagnostic]:
-    """Validate build inputs without fixing package, dependency, or module counts."""
+    """Return invalid build-input diagnostics without requiring fixed inventory counts.
+
+    Discover current projects, dependencies, and import roots from their metadata.
+    """
     errors: list[Diagnostic] = []
     document = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     project = document["project"]
@@ -56,10 +64,9 @@ def metadata_errors(root: Path) -> list[Diagnostic]:
 
 
 def discover_component_owners(root: Path) -> dict[str, tuple[str, ...]]:
-    """Discover suite ownership from live Python projects and their test trees.
+    """Return test ownership from current buildable Python projects and their test directories.
 
-    New suites automatically belong to their buildable project. No maintained
-    suite list participates in qualification.
+    New suites inherit their owning project without a separate suite manifest.
     """
     owners: dict[str, tuple[str, ...]] = {}
     for project in discover_workspace(root):
@@ -82,10 +89,14 @@ def private_distribution_import_errors(root: Path) -> list[Diagnostic]:
     Returns
     -------
     list of Diagnostic
-        Cross-owner private import failures for the local static policy lane.
-        Imports within the same owning distribution remain valid. This is a
-        literal import policy; dynamic lookup and attribute access are outside
-        its scope and behavioral qualification remains independently required.
+        Private imports across distribution boundaries reported by local static policy. Imports
+        within the same distribution remain valid. This rule checks literal imports. Dynamic
+        lookup and attribute access are outside its scope. Independent behavior checks remain
+        necessary.
+
+    Notes
+    -----
+    Derive source ownership from workspace projects and inspect declared import syntax.
     """
     workspace = root.resolve()
     projects = tuple(item for item in discover_workspace(workspace) if item.buildable)
@@ -125,7 +136,10 @@ def private_distribution_import_errors(root: Path) -> list[Diagnostic]:
 
 
 def check_repository(root: Path) -> list[Diagnostic]:
-    """Run local static policy separately from numerical and behavioral tests."""
+    """Return diagnostics from local static-policy checks.
+
+    Run these source and metadata rules separately from numerical and behavioral tests.
+    """
     root = root.resolve()
     errors: list[Diagnostic] = []
     for project in discover_workspace(root):
@@ -152,7 +166,9 @@ def check_repository(root: Path) -> list[Diagnostic]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print JSON diagnostics and return nonzero when static policy fails."""
+    """Print JavaScript Object Notation (JSON) diagnostics and return a nonzero status when policy
+    fails.
+    """
     from dataclasses import asdict
 
     parser = argparse.ArgumentParser(description=__doc__)

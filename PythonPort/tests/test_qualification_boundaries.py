@@ -1,4 +1,7 @@
-"""Behavioral regressions for source and environment qualification boundaries.
+"""Check source identity, private execution storage, and retained evidence boundaries.
+
+Use temporary workspaces and injected stage outputs to test cleanup, relocation, and
+qualification completeness.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,7 +27,7 @@ from tooling.distributions import RELEASE_DISTRIBUTIONS
 
 
 def test_execution_storage_is_exclusive_and_preserves_sibling_runs(tmp_path: Path) -> None:
-    """Concurrent runs receive fresh storage and remove only their owned trees."""
+    """Verify that concurrent runs receive fresh storage and remove only their owned trees."""
     sibling = tmp_path / "sibling"
     sibling.mkdir()
     sentinel = sibling / "retained.txt"
@@ -46,7 +49,7 @@ def test_execution_storage_is_exclusive_and_preserves_sibling_runs(tmp_path: Pat
 
 
 def test_execution_storage_cleans_up_after_cancellation(tmp_path: Path) -> None:
-    """An interrupted gate leaves its chosen parent and existing evidence intact."""
+    """Verify that an interrupted gate leaves its chosen parent and existing evidence intact."""
     with (
         pytest.raises(KeyboardInterrupt),
         checks.qualification_storage(tmp_path, windows=False) as root,
@@ -58,7 +61,7 @@ def test_execution_storage_cleans_up_after_cancellation(tmp_path: Path) -> None:
 
 
 def test_nested_execution_storage_reuses_the_bound_short_parent(tmp_path: Path) -> None:
-    """Nested gates allocate fresh siblings rather than extending a session's TEMP."""
+    """Verify that nested gates allocate fresh siblings rather than extending a session's TEMP."""
     with checks.qualification_storage(tmp_path, windows=False) as outer:
         environment = checks.qualification_environment(
             tmp_path / "evidence",
@@ -80,7 +83,7 @@ def test_nested_execution_storage_reuses_the_bound_short_parent(tmp_path: Path) 
 
 
 def test_standalone_child_environment_discards_ambient_storage_binding(tmp_path: Path) -> None:
-    """An unbound child cannot inherit a scratch redirector from the caller."""
+    """Verify that an unbound child cannot inherit a scratch redirector from the caller."""
     environment = checks.qualification_environment(
         tmp_path / "evidence",
         {
@@ -92,7 +95,7 @@ def test_standalone_child_environment_discards_ambient_storage_binding(tmp_path:
 
 
 def test_explicit_execution_parent_overrides_an_enclosing_binding(tmp_path: Path) -> None:
-    """The requested parent controls storage even inside another qualification run."""
+    """Verify that the requested parent controls storage even inside another qualification run."""
     requested = tmp_path / "requested"
     environment = {
         "DESIGNOPT_QUALIFICATION": "1",
@@ -105,7 +108,7 @@ def test_explicit_execution_parent_overrides_an_enclosing_binding(tmp_path: Path
 
 
 def test_unbound_storage_redirector_does_not_control_default_parent(tmp_path: Path) -> None:
-    """A storage binding takes effect only for an enclosing qualification environment."""
+    """Check that a storage binding takes effect only for an enclosing qualification environment."""
     ambient_parent = tmp_path / "ambient"
     environment = {"DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(ambient_parent)}
     with checks.qualification_storage(source=environment, windows=False) as root:
@@ -115,7 +118,7 @@ def test_unbound_storage_redirector_does_not_control_default_parent(tmp_path: Pa
 
 
 def test_windows_execution_storage_rejects_an_excessively_long_parent(tmp_path: Path) -> None:
-    """A long scratch base is rejected before launching native dependency imports."""
+    """Verify that a long scratch base is rejected before launching native dependency imports."""
     parent = tmp_path / ("long-parent-" * 8)
     with (
         pytest.raises(checks.ExecutionPathError, match="environment-root"),
@@ -128,7 +131,7 @@ def test_windows_execution_storage_rejects_an_excessively_long_parent(tmp_path: 
 def test_gate_routes_nox_and_transient_storage_away_from_retained_evidence(
     tmp_path: Path,
 ) -> None:
-    """A deep evidence path does not lengthen Nox installs or temporary test files."""
+    """Verify that a deep evidence path does not lengthen Nox installs or temporary test files."""
     artifacts = tmp_path / "reports" / "deep" / "candidate"
     scratch = Path(
         os.environ.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
@@ -190,7 +193,7 @@ def test_gate_routes_nox_and_transient_storage_away_from_retained_evidence(
 
 
 def test_qualification_does_not_inherit_test_selection(tmp_path: Path) -> None:
-    """An ambient selector cannot hide a failing controlled test from qualification."""
+    """Verify that an ambient selector cannot hide a failing controlled test from qualification."""
     (tmp_path / "test_controlled.py").write_text(
         "def test_selected(): pass\ndef test_required(): assert False\n", encoding="utf-8"
     )
@@ -221,7 +224,7 @@ def test_qualification_does_not_inherit_test_selection(tmp_path: Path) -> None:
 
 
 def test_publisher_accepts_relocated_evidence(tmp_path: Path) -> None:
-    """Retained reports and their logs remain verifiable after moving the bundle."""
+    """Verify that retained reports and their logs remain verifiable after moving the bundle."""
     from publish_qualified_artifacts import verified_artifacts
 
     report, artifacts = _qualified_report(tmp_path / "original")
@@ -238,7 +241,7 @@ def test_publisher_accepts_relocated_evidence(tmp_path: Path) -> None:
 
 
 def test_source_drift_cannot_qualify(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A clean final commit cannot erase the identity captured at startup."""
+    """Verify that a clean final commit cannot erase the identity captured at startup."""
     report, _ = _qualified_report(tmp_path)
     payload = json.loads(report.read_text(encoding="utf-8"))
     stages = [checks.StageResult(**stage) for stage in payload["stages"]]
@@ -258,7 +261,7 @@ def test_source_drift_cannot_qualify(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_wheel_source_bytes_must_match_export(tmp_path: Path) -> None:
-    """Matching member names cannot conceal changed implementation bytes."""
+    """Verify that matching member names cannot conceal changed implementation bytes."""
     (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
     source = tmp_path / "src" / "designopt"
     source.mkdir(parents=True)
@@ -275,7 +278,7 @@ def test_wheel_source_bytes_must_match_export(tmp_path: Path) -> None:
 def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The real composed graph accepts complete successful evidence from its executor."""
+    """Check that the real composed graph accepts complete successful evidence from its executor."""
     monkeypatch.setattr(
         checks, "_repository_identity", lambda: {"commit": "controlled", "dirty": False}
     )
@@ -318,7 +321,7 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
 
 
 def test_completed_evidence_is_not_overwritten(tmp_path: Path) -> None:
-    """An attempted artifact-root reuse preserves the existing completed report bytes."""
+    """Check that an attempted artifact-root reuse preserves the existing completed report bytes."""
     report = tmp_path / "pre-release-report.json"
     original = b'{"finished_at": "2026-09-07T00:00:00Z", "evidence": "retained"}'
     report.write_bytes(original)

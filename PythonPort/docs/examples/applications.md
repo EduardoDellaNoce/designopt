@@ -1,8 +1,9 @@
 # Physical applications
 
 These source-checkout examples connect design variables to physical responses.
-Follow [installation](../releasing.md#installation-and-registry-status), preserve the
-units documented by each model, and read tutorial 01 for the mapping contract.
+Follow [installation](../releasing.md#installation-and-registry-status).
+Preserve the units documented by each model.
+Read tutorial 01 for the mapping contract.
 
 | Source module under `examples/application_examples/` | Result to inspect |
 | --- | --- |
@@ -18,10 +19,10 @@ uv run python examples/application_examples/engineering_applications.py
 
 The truss and bead examples use no external dataset. The adjacent
 `examples/application_examples/data/XRayInputCarCrash.xlsx` configures the
-X-Ray example. Running `xray_session.py` directly writes its combined and
-per-projection figures, CSV results, and NPZ data under `RESULTS/XRay/` and
-opens the interface with a GUI-capable backend. Importing `run()` evaluates
-headlessly by default:
+X-Ray example. Running `xray_session.py` directly writes combined and per-projection figures, comma-separated values (CSV) results, and compressed NumPy archives (NPZ).
+Outputs go under `RESULTS/XRay/`.
+With a graphical user interface (GUI) backend, it also opens the interface.
+Importing `run()` evaluates without a display by default:
 
 ```python
 from examples.application_examples.xray_session import run
@@ -47,9 +48,8 @@ same path.
 
 The truss module also exposes `run_tube_designs()`: it samples radius in metres
 and a bounded dimensionless wall fraction, then computes thickness as their
-product. This avoids invalid independent radius/thickness draws. Material
-inputs use Pa and kg/m³; stress/yield and buckling ratios have upper acceptance
-limit one. A nonrepresentable available response raises a physical range
+product. This avoids invalid independent radius/thickness draws. Material inputs use pascals (Pa) and kilograms per cubic metre (kg/m³).
+Stress-to-yield and buckling ratios have an upper acceptance limit of one. A nonrepresentable available response raises a physical range
 diagnostic. Application output always begins with one load-direction
 displacement (zero when unloaded), then mass and element stress/buckling data.
 

@@ -1,4 +1,7 @@
-"""Run the complete DesignOpt Python quality gate on the local machine.
+"""Run all required DesignOpt Python qualification stages locally and retain their evidence.
+
+Qualification requires complete stage outcomes, fresh contained outputs, and the exact
+publishable archive set.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,9 +43,9 @@ DEFAULT_ARTIFACT_ROOT = (
 QUALIFICATION_POLICY_VERSION = "5"
 RELEASE_QUALIFICATION_MODE = "release"
 DIAGNOSTIC_MODE = "diagnostic"
-# Reserve native-loader headroom for current dependency wheels: 100 characters
-# plus the observed 114-character DLL suffix and 21-character session suffix
-# leaves 25 characters below the traditional Windows 260-character limit.
+# Reserve path space for dependency dynamic-link libraries (DLLs).
+# A 100-character root, observed 114-character library suffix, and 21-character
+# session suffix leave 25 characters below the Windows 260-character limit.
 WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS = 100
 SAFE_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
@@ -97,7 +100,7 @@ REQUIRED_METADATA_FILES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class StageResult:
-    """Serializable outcome of one local pre-release stage."""
+    """Store one stage outcome, process status, retained log, and declared evidence outputs."""
 
     name: str
     command: tuple[str, ...]
@@ -118,7 +121,7 @@ class StageResult:
 
 @dataclass(frozen=True)
 class _StageDefinition:
-    """Stable manifest entry for one local qualification stage."""
+    """Declare one qualification stage, its command, timeout, and required output paths."""
 
     stage_id: str
     name: str
@@ -129,7 +132,7 @@ class _StageDefinition:
 
 
 class StageExecutor(Protocol):
-    """Injectable process boundary for executing one declared qualification stage."""
+    """Define an injectable executor for one declared qualification stage."""
 
     def __call__(
         self,
@@ -141,16 +144,16 @@ class StageExecutor(Protocol):
         log_file: Path,
         declared_outputs: tuple[str, ...] = (),
     ) -> StageResult:
-        """Return retained stage output and its observable process outcome."""
+        """Execute a stage and return its process outcome and retained evidence locations."""
         ...
 
 
 class ExecutionPathError(ValueError):
-    """Reject execution storage that cannot safely load Windows native libraries."""
+    """Report execution paths that exceed the Windows native-library path budget."""
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Build the command-line parser for the composed local gate."""
+    """Build the command-line parser for local pre-release qualification."""
 
     parser = argparse.ArgumentParser(
         description="Run the complete DesignOpt Python pre-release gate locally.",
@@ -211,32 +214,37 @@ def qualification_storage(
     windows: bool | None = None,
     source: Mapping[str, str] | None = None,
 ) -> Iterator[Path]:
-    """Own a fresh short execution tree and remove it on every exit path.
+    """Create a private execution directory and remove it on every exit path.
 
     Parameters
     ----------
     parent : pathlib.Path or None, optional
-        Parent for an exclusively allocated child directory. ``None`` uses the
-        system temporary directory, or the short parent bound by an enclosing
-        qualification process. Existing sibling runs are never reused or removed.
+        Parent for an exclusively allocated child directory. ``None`` uses the system temporary
+        directory, or the short parent bound by an enclosing qualification process. Keep sibling
+        execution directories separate.
     windows : bool or None, optional
-        Enforce the Windows native-library path budget. ``None`` follows the
-        current platform; callers may select the policy independently for tests.
+        Enforce the Windows native-library path budget. ``None`` follows the current platform;
+        callers may select the policy independently for tests.
     source : mapping of str to str or None, optional
-        Environment containing an enclosing qualification's storage binding.
-        ``None`` reads :data:`os.environ` without changing it.
+        Environment containing an enclosing qualification's storage binding. ``None`` reads
+        :data:`os.environ` without changing it.
 
     Yields
     ------
     pathlib.Path
-        Absolute private root for Nox environments and transient files. On
-        Windows it reserves path space for session names, installed native
-        libraries, and nested artifact-install environments.
+        Absolute private root for Nox environments and transient files. On Windows it reserves
+        path space for session names, installed native libraries, and nested artifact-install
+        environments.
 
     Raises
     ------
     ExecutionPathError
         The allocated Windows root exceeds the native-library path budget.
+
+    Notes
+    -----
+    A temporary-directory context guarantees cleanup after success or failure. A short Windows
+    root reserves space for installed native libraries and nested test environments.
     """
     ambient = os.environ if source is None else source
     if parent is None and ambient.get("DESIGNOPT_QUALIFICATION") == "1":
@@ -261,11 +269,12 @@ def qualification_storage(
 
 
 def qualification_prerequisite_errors() -> list[str]:
-    """Diagnose native filesystem links used by strict containment tests.
+    """Return filesystem-link prerequisite failures, or an empty list when the checks pass.
 
-    Windows probes ordinary directory junctions and hardlinks; POSIX probes
-    directory symbolic links. All paths are temporary and cleaned up. Missing
-    native link support fails qualification rather than skipping containment.
+    On Windows, check directory junctions and hard links. On Portable Operating System Interface
+    (POSIX) systems, check directory symbolic links. Use temporary paths and remove them after
+    inspection. Containment tests require these native links, so missing support fails
+    qualification.
     """
     try:
         with tempfile.TemporaryDirectory(prefix="designopt-link-prerequisite-") as folder:
@@ -318,16 +327,24 @@ def release_metadata_errors(python_root: Path) -> list[str]:
     Returns
     -------
     list of str
-        Human-readable descriptions of invalid versions, inconsistent
-        distribution-local metadata, or missing files. Distribution versions
-        are intentionally independent. ``CITATION.cff`` follows the
-        code-bearing ``designopt`` library version.
+        Descriptions of invalid versions, inconsistent distribution-local metadata, or missing
+        files. Each distribution can use an independent version. ``CITATION.cff`` follows the
+        metadata-only ``designopt`` umbrella version.
+
+    Notes
+    -----
+    Validate canonical version spelling and each distribution changelog. Compare the
+    whole-family citation with the umbrella metadata rather than forcing component versions to
+    match.
     """
 
     errors: list[str] = []
 
     def _toml_project(path: Path) -> tuple[str, str] | None:
-        """Return the project name and version, or ``None`` if either is unreadable."""
+        """Return the project name and version from its metadata file.
+
+        If either field cannot be read as text, return None.
+        """
 
         try:
             project = tomllib.loads(path.read_text(encoding="utf-8"))["project"]
@@ -340,7 +357,10 @@ def release_metadata_errors(python_root: Path) -> list[str]:
         return name, version
 
     def _validate_version(label: str, version: str) -> None:
-        """Append an error when one metadata version is invalid or noncanonical."""
+        """Append an error when a version is invalid or has noncanonical spelling.
+
+        Use Python Enhancement Proposal (PEP) 440 parsing to determine the canonical version.
+        """
 
         try:
             canonical = str(Version(version))
@@ -424,7 +444,7 @@ def release_metadata_errors(python_root: Path) -> list[str]:
 
 
 def _run_metadata_check(python_root: Path) -> int:
-    """Print and return the pass/fail outcome of the release-metadata stage."""
+    """Print release-metadata errors and return whether the metadata stage passes."""
 
     errors = release_metadata_errors(python_root)
     for error in errors:
@@ -436,7 +456,10 @@ def _run_metadata_check(python_root: Path) -> int:
 
 
 def _console_script(name: str) -> str:
-    """Return the console script installed beside the active Python interpreter."""
+    """Return the console-script path beside the active Python interpreter.
+
+    Use the platform-specific Scripts or bin directory.
+    """
 
     suffix = ".exe" if os.name == "nt" else ""
     candidate = Path(sys.executable).with_name(f"{name}{suffix}")
@@ -444,13 +467,11 @@ def _console_script(name: str) -> str:
 
 
 def locked_environment_command() -> tuple[str, ...]:
-    """Return the authoritative active-environment lock consistency check.
+    """Return the command that checks the active environment against the dependency lock.
 
-    ``uv sync --check`` is read-only: it fails when either project metadata
-    would change ``uv.lock`` or the selected environment is not synchronized.
-    The explicit project and active-environment selections prevent an ambient
-    uv setting from redirecting the check away from the interpreter used by
-    the later direct stages.
+    The read-only uv sync --check command rejects stale metadata or an unsynchronized
+    environment. Explicit project and active-environment selections prevent inherited uv
+    settings from redirecting this check.
     """
 
     return (
@@ -475,7 +496,7 @@ def qualification_environment(
     *,
     environment_root: Path | None = None,
 ) -> dict[str, str]:
-    """Bind qualification subprocesses to one sanitized active environment.
+    """Return a subprocess environment bound to the active Python environment.
 
     Parameters
     ----------
@@ -484,17 +505,20 @@ def qualification_environment(
     source : mapping of str to str or None, optional
         Ambient environment to copy. ``None`` uses :data:`os.environ`.
     environment_root : pathlib.Path or None, optional
-        Private execution storage for temporary files and plotting caches.
-        Its parent is bound for nested gates after discarding any ambient
-        storage redirector. ``None`` retains the standalone environment
-        helper's cache defaults without propagating an ambient binding.
+        Private execution storage for temporary files and plotting caches. Bind its parent for
+        nested qualification after removing inherited storage redirection. ``None`` retains the
+        standalone environment helper's cache defaults without propagating an ambient binding.
 
     Returns
     -------
     dict of str to str
-        Subprocess environment whose virtual-environment identity matches
-        :data:`sys.prefix` and whose project/interpreter redirectors have been
-        removed.
+        Subprocess environment whose virtual-environment identity matches :data:`sys.prefix`.
+        Remove inherited project and interpreter redirection settings.
+
+    Notes
+    -----
+    Copy the input environment before applying private cache paths and qualification settings.
+    This isolates subprocess configuration without changing the caller environment.
     """
 
     environment = dict(os.environ if source is None else source)
@@ -523,7 +547,11 @@ def qualification_environment(
 
 
 def _safe_stage_environment(environment: dict[str, str]) -> dict[str, str]:
-    """Return only explicitly non-secret environment fields for evidence."""
+    """Return allowed non-secret environment fields for the evidence report.
+
+    An explicit key selection prevents unrelated environment values from entering retained
+    evidence.
+    """
 
     return {
         key: environment[key] for key in sorted(SAFE_STAGE_ENVIRONMENT_KEYS) if key in environment
@@ -540,7 +568,10 @@ def run_stage(
     declared_outputs: tuple[str, ...] = (),
     process_owner: StageProcessOwner | None = None,
 ) -> StageResult:
-    """Run one bounded gate stage and retain its complete log and concise tail."""
+    """Run one stage with a timeout and retain its complete log and final lines.
+
+    Own the worker process group so a timeout or cancellation also removes child processes.
+    """
 
     print(f"\n--- {name} ---", flush=True)
     started = time.perf_counter()
@@ -597,7 +628,10 @@ def run_stage(
 
 
 def _read_log_tail(log_file: Path, maximum_lines: int = 20) -> tuple[str, ...]:
-    """Return the final nonempty lines from a retained stage log."""
+    """Return the final nonempty lines of the retained stage log.
+
+    Keep the report summary small while preserving the complete log separately.
+    """
 
     try:
         lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -607,20 +641,30 @@ def _read_log_tail(log_file: Path, maximum_lines: int = 20) -> tuple[str, ...]:
 
 
 def _timestamp() -> str:
-    """Return a timezone-aware local timestamp suitable for the JSON report."""
+    """Return a timezone-aware local timestamp for the report.
+
+    Include the local offset so evidence identifies an absolute time.
+    """
 
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def _sha256(path: Path) -> str:
-    """Return the hexadecimal SHA-256 digest of one evidence file."""
+    """Return the file digest from the 256-bit Secure Hash Algorithm (SHA-256).
+
+    Hash bounded blocks so large evidence files do not require complete in-memory copies.
+    """
 
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _atomic_json(path: Path, payload: object) -> None:
-    """Replace a JSON file only after the complete new document is durable."""
+    """Replace the report after writing the complete JavaScript Object Notation (JSON) document.
+
+    Flush staged bytes before the same-directory replacement so readers receive a complete
+    document.
+    """
 
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary: str | None = None
@@ -640,13 +684,19 @@ def _atomic_json(path: Path, payload: object) -> None:
 
 
 def _repository_identity() -> dict[str, str | bool | None]:
-    """Capture the source commit and dirty state without trusting global Git config."""
+    """Return the source commit and scoped dirty state.
+
+    Use the owning Git repository without changing or relying on global safe.directory settings.
+    """
 
     return repository_identity(PYTHON_ROOT)
 
 
 def _tool_versions() -> dict[str, str | None]:
-    """Return installed qualification tool and numerical dependency versions."""
+    """Return installed qualification-tool and numerical-dependency versions.
+
+    Record unavailable metadata explicitly so the report preserves the environment evidence.
+    """
 
     result: dict[str, str | None] = {}
     for distribution in (
@@ -668,7 +718,11 @@ def _tool_versions() -> dict[str, str | None]:
 
 
 def _write_sbom(sbom_file: Path) -> None:
-    """Write a deterministic CycloneDX inventory from the checked uv lock."""
+    """Write a CycloneDX software bill of materials (SBOM) from the checked uv dependency lock.
+
+    Use deterministic dependency records so retained evidence identifies the qualified
+    dependency set.
+    """
 
     lock_file = PYTHON_ROOT / "uv.lock"
     lock_data = tomllib.loads(lock_file.read_text(encoding="utf-8"))
@@ -718,7 +772,10 @@ def _write_provenance(
     artifacts: Sequence[dict[str, str | int]],
     finished_at: str | None,
 ) -> None:
-    """Bind source, invocation, report, and retained artifacts in one statement."""
+    """Write a provenance statement linking source, invocation, report, and retained archives.
+
+    Content digests bind the statement to the exact qualified evidence bytes.
+    """
 
     payload = {
         "_type": "https://in-toto.io/Statement/v1",
@@ -769,20 +826,26 @@ def _write_provenance(
 
 
 def _stage_evidence_declarations(stage: StageResult) -> tuple[str, ...]:
-    """Return the log and output declarations, with logs anchored to their path."""
+    """Return declared log and output paths for a stage.
+
+    Anchor each log declaration to its retained path before checking containment.
+    """
     log = (str(Path(stage.log_file).absolute()),) if stage.log_file is not None else ()
     return (*log, *stage.declared_outputs)
 
 
 @dataclass(frozen=True)
 class _EvidenceSnapshot:
-    """One contained evidence inventory reused for freshness and final reporting."""
+    """Store one contained evidence inventory for freshness checks and final reporting."""
 
     files: dict[str, _EvidenceFingerprint]
     matches: dict[str, tuple[str, ...] | None]
 
     def inventory(self, *, artifacts: bool = False) -> list[dict[str, str | int]]:
-        """Project retained-file or distribution records from the captured bytes."""
+        """Return retained-file or distribution records from captured evidence.
+
+        Reuse the captured content fingerprints rather than reading each file again.
+        """
         return [
             {
                 "file": name.removeprefix("distributions/") if artifacts else name,
@@ -796,7 +859,11 @@ class _EvidenceSnapshot:
     def fresh_files(
         self, stages: Sequence[StageResult], baseline: Mapping[str, _EvidenceFingerprint]
     ) -> list[str]:
-        """Return required evidence that is new or changed since the initial snapshot."""
+        """Return required files that are new or changed since the initial snapshot.
+
+        Compare captured fingerprints so unchanged files cannot satisfy this run evidence
+        requirements.
+        """
         return sorted(
             {
                 name
@@ -811,7 +878,10 @@ class _EvidenceSnapshot:
     def is_complete(
         self, stages: Sequence[StageResult], baseline: Mapping[str, _EvidenceFingerprint]
     ) -> bool:
-        """Require the declared stage contract, contained log, and fresh outputs."""
+        """Return whether a stage has a contained log and all required fresh outputs.
+
+        Check the declared stage contract before accepting retained evidence.
+        """
         for stage in stages:
             if not stage.required:
                 continue
@@ -838,10 +908,11 @@ class _EvidenceSnapshot:
 
 
 def _capture_evidence(report_root: Path, stages: Sequence[StageResult]) -> _EvidenceSnapshot:
-    """Resolve each declaration once and fingerprint each contained file once.
+    """Resolve evidence declarations and capture each contained file fingerprint once.
 
-    A missing declaration has no matches. An escaping or unreadable declaration
-    has invalid matches, so a required glob cannot pass by hiding an unsafe file.
+    A missing declaration has no matches. An escaping or unreadable declaration has invalid
+    matches. This distinction prevents a required glob from passing when an unsafe matching file
+    is hidden.
     """
     root = report_root.resolve()
     files: dict[str, _EvidenceFingerprint] = {}
@@ -879,14 +950,20 @@ def _capture_evidence(report_root: Path, stages: Sequence[StageResult]) -> _Evid
 def retained_evidence_inventory(
     report_root: Path, stages: Sequence[StageResult]
 ) -> list[dict[str, str | int]]:
-    """Return hashes and sizes for contained logs and declared primary evidence."""
+    """Return content hashes and sizes for contained logs and declared primary outputs.
+
+    Capture paths through the shared containment checks before recording their bytes.
+    """
     return _capture_evidence(report_root, stages).inventory()
 
 
 def evidence_snapshot(
     report_root: Path, stages: Sequence[StageResult]
 ) -> dict[str, _EvidenceFingerprint]:
-    """Fingerprint declared evidence before a qualification transaction."""
+    """Capture declared evidence fingerprints before qualification starts.
+
+    Later freshness checks compare this baseline with the stage outputs.
+    """
     return _capture_evidence(report_root, stages).files
 
 
@@ -895,7 +972,10 @@ def required_evidence_is_complete(
     stages: Sequence[StageResult],
     evidence_baseline: Mapping[str, _EvidenceFingerprint],
 ) -> bool:
-    """Return whether every required output is contained and fresh for this run."""
+    """Return whether each required output is contained and fresh for the current run.
+
+    Use the declared stage contract and initial fingerprints to reject stale evidence.
+    """
     return _capture_evidence(report_root, stages).is_complete(stages, evidence_baseline)
 
 
@@ -910,11 +990,17 @@ def write_report(
     initial_source: Mapping[str, str | bool | None] | None = None,
     source_drifted: bool = False,
 ) -> None:
-    """Persist stage evidence, deriving qualification from the complete manifest."""
+    """Write stage outcomes and retained evidence, then derive qualification from the complete
+    stage manifest.
+
+    Accept a release only when required stages and their declared evidence satisfy the
+    qualification contract.
+    """
 
     if finished_at is None:
-        # Progress is intentionally not qualifying evidence. Hash artifacts and
-        # finalize SBOM/provenance only at the transaction's terminal boundary.
+        # Progress alone does not qualify the release.
+        # At transaction completion, hash archives and finalize the software bill
+        # of materials (SBOM) and provenance evidence.
         _atomic_json(
             report_file,
             {
@@ -964,7 +1050,11 @@ def _write_terminal_failure(
     stages: Sequence[StageResult],
     exception: BaseException,
 ) -> None:
-    """Retain terminal failure without depending on inventories or SBOM tooling."""
+    """Write terminal failure evidence without requiring dependency inventories.
+
+    This fallback preserves the failure when inventory or software bill of materials (SBOM)
+    generation cannot complete.
+    """
     previous: dict[str, object] = {}
     if report_file.is_file():
         with suppress(OSError, json.JSONDecodeError):
@@ -1003,7 +1093,11 @@ def _finalize_report(
     initial_source: Mapping[str, str | bool | None] | None,
     source_drifted: bool,
 ) -> None:
-    """Finalize evidence only after normal stage completion."""
+    """Write final qualification evidence after normal stage completion.
+
+    Delay archive hashing and provenance generation until the transaction reaches its final
+    state.
+    """
     snapshot = _capture_evidence(report_file.parent, stages)
     artifacts = snapshot.inventory(artifacts=True)
     repository = _repository_identity()
@@ -1087,7 +1181,10 @@ def _finalize_report(
 
 
 def _nox_command(nox_environment_root: Path, session: str) -> tuple[str, ...]:
-    """Return the argv invoking one isolated Nox session under this gate."""
+    """Return the argument vector for one isolated Nox session.
+
+    Bind the session to this qualification run execution storage.
+    """
 
     return (
         sys.executable,
@@ -1105,7 +1202,10 @@ def is_release_qualified(
     stages: Sequence[StageResult],
     artifacts: Sequence[dict[str, str | int]],
 ) -> bool:
-    """Return whether all mandatory stages and exact publishable archives passed."""
+    """Return whether every required stage passed with the exact publishable archive set.
+
+    Check complete outcomes and evidence rather than relying on a single overall success flag.
+    """
 
     required_stages = tuple(stage for stage in stages if stage.required)
     if (
@@ -1128,21 +1228,26 @@ def stage_commands(
     test_paths: Sequence[str] = (),
     fail_on_skips: bool = True,
 ) -> tuple[_StageDefinition, ...]:
-    """Build the ordered local checks that replace the hosted CI pipeline.
+    """Return the ordered stage definitions for local continuous integration (CI) qualification.
 
     Parameters
     ----------
     artifact_root : pathlib.Path
         Directory receiving retained reports and release evidence.
     environment_root : pathlib.Path or None, optional
-        Private execution directory containing isolated Nox environments.
-        ``None`` uses ``artifact_root / '.nox'`` when inspecting the pure stage
-        specification; the gate supplies its exclusively allocated short root.
+        Private execution directory containing isolated Nox environments. ``None`` uses
+        ``artifact_root / '.nox'`` for stage inspection. During execution, the qualification
+        runner supplies a private short directory.
     test_paths : sequence of str, optional
-        PythonPort-relative paths restricting the final test stage. An empty
-        sequence (the default) runs the complete workspace suite.
+        PythonPort-relative paths restricting the final test stage. An empty sequence (the
+        default) runs the complete workspace suite.
     fail_on_skips : bool, optional
         Forward ``--fail-on-skips`` to the final test stage.
+
+    Notes
+    -----
+    Construct stage definitions without running subprocesses or creating files. The executed
+    stage definitions also determine reporting and publication requirements.
     """
 
     nox_environment_root = artifact_root / ".nox" if environment_root is None else environment_root
@@ -1322,8 +1427,8 @@ def stage_commands(
     )
 
 
-# The executed graph is the authority for reporting and publication policy.
-# Building it is pure: no subprocesses, directories, or evidence are created.
+# Executed stage definitions determine reporting and publication requirements.
+# Constructing definitions starts no processes and creates no files.
 _RELEASE_SPEC = stage_commands(DEFAULT_ARTIFACT_ROOT)
 REQUIRED_STAGE_IDS = tuple(stage.stage_id for stage in _RELEASE_SPEC if stage.required)
 REQUIRED_STAGE_PRIMARY_OUTPUTS: Mapping[str, tuple[str, ...]] = MappingProxyType(
@@ -1337,14 +1442,19 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
     Parameters
     ----------
     argv : sequence of str or None, optional
-        Command-line arguments without the executable name. ``None`` reads
-        arguments from :data:`sys.argv`.
+        Command-line arguments without the executable name. ``None`` reads arguments from
+        :data:`sys.argv`.
 
     Returns
     -------
     int
-        Zero after all stages pass. On failure, the first failing stage's
-        process status is returned after the partial report is saved.
+        Zero after all stages pass. On failure, the first failing stage's process status is
+        returned after the partial report is saved.
+
+    Notes
+    -----
+    Run the same declared stage sequence used to determine release qualification. Save partial
+    evidence before returning a failure status.
     """
 
     options = _parser().parse_args(argv)
@@ -1414,7 +1524,11 @@ def _execute_gate(
     environment_root: Path,
     stage_executor: StageExecutor | None = None,
 ) -> int:
-    """Execute one exclusively owned qualification transaction."""
+    """Run one qualification transaction with exclusive ownership of its evidence directory.
+
+    Retain stage progress, then finalize evidence or write a terminal failure report before
+    releasing ownership.
+    """
 
     execute = run_stage if stage_executor is None else stage_executor
     artifact_root = options.artifact_root.resolve()

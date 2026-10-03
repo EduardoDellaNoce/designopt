@@ -1,4 +1,6 @@
-"""Check local pytest completeness policy on isolated controlled tests.
+"""Check strict test completeness using isolated controlled pytest suites.
+
+Compare ordinary runs with explicit strict mode and qualification-environment activation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,7 +51,7 @@ from tooling.qualification import qualification_environment
 def test_completeness_policy_preserves_test_outcomes(
     tmp_path: Path, source: str, strict: bool, qualification: bool, expected: int
 ) -> None:
-    """Both strict activation routes reject skips while ordinary runs permit them."""
+    """Verify that both strict activation routes reject skips while ordinary runs permit them."""
     controlled = tmp_path / "test_controlled.py"
     controlled.write_text(source, encoding="utf-8")
     config = tmp_path / "pytest.ini"

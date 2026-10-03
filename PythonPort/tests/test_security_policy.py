@@ -1,4 +1,6 @@
-"""Regression tests for the repository-specific Python security policy.
+"""Check repository-specific source security rules with controlled Python text.
+
+Unsafe syntax produces findings without executing the supplied source.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,7 +14,7 @@ import run_security_checks
 
 
 def test_dynamic_execution_and_unsafe_deserialization_are_rejected() -> None:
-    """Known code-execution primitives produce line-addressable findings."""
+    """Verify that known code-execution primitives produce line-addressable findings."""
 
     source = "import pickle\neval('1 + 1')\npickle.loads(payload)\n"
     errors = run_security_checks.source_security_errors(source, Path("unsafe.py"))
@@ -21,7 +23,7 @@ def test_dynamic_execution_and_unsafe_deserialization_are_rejected() -> None:
 
 
 def test_shell_subprocess_and_literal_credentials_are_rejected() -> None:
-    """Shell expansion and embedded credential-like strings fail closed."""
+    """Verify that shell expansion and embedded credential-like strings fail closed."""
 
     source = "import subprocess\napi_key = 'embedded'\nsubprocess.run('tool', shell=True)\n"
     errors = run_security_checks.source_security_errors(source, Path("unsafe.py"))
@@ -30,7 +32,7 @@ def test_shell_subprocess_and_literal_credentials_are_rejected() -> None:
 
 
 def test_environment_credential_lookup_and_argument_lists_are_allowed() -> None:
-    """Runtime credential injection and shell-free argument vectors stay supported."""
+    """Verify that runtime credential injection and shell-free argument vectors stay supported."""
 
     source = (
         "import os\nimport subprocess\n"

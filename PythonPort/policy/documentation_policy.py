@@ -1,4 +1,6 @@
-"""Structural consistency checks for Python-facing documentation.
+"""Check local links, declared options, Python ranges, and text encoding in Python documentation.
+
+Run these source consistency rules in the local static-policy session.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +28,11 @@ _MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 
 
 def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
-    """Return authored Markdown files in the Python workspace."""
+    """Return authored Markdown files from the Python workspace.
+
+    Exclude hidden, environment, artifact, and generated-site directories before checking
+    documentation.
+    """
 
     excluded_parts = {".nox", ".venv", "artifacts", "site"}
     files = tuple(
@@ -41,7 +47,10 @@ def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
 
 
 def _link_target(raw_target: str) -> str:
-    """Remove optional Markdown title syntax from an inline-link target."""
+    """Return the inline-link target without an optional Markdown title.
+
+    Handle angle-bracket targets before removing trailing title text.
+    """
 
     target = raw_target.strip()
     if target.startswith("<") and ">" in target:
@@ -50,7 +59,10 @@ def _link_target(raw_target: str) -> str:
 
 
 def _slug_base(heading: str) -> str:
-    """Return the GitHub/MkDocs-compatible base slug for a heading."""
+    """Return the base heading anchor used by GitHub and MkDocs.
+
+    Remove formatting and punctuation, normalize case, and replace whitespace with hyphens.
+    """
 
     value = _EXPLICIT_ANCHOR.sub("", heading)
     value = _MARKDOWN_LINK.sub(r"\1", value)
@@ -66,7 +78,10 @@ def _slug_base(heading: str) -> str:
 
 
 def _anchors(markdown: Path) -> set[str]:
-    """Return explicit and generated anchors for one Markdown document."""
+    """Return explicit and generated anchors for a Markdown document.
+
+    Count repeated heading names to reproduce numbered duplicate anchors.
+    """
 
     text = markdown.read_text(encoding="utf-8")
     anchors: set[str] = set()
@@ -84,7 +99,11 @@ def _anchors(markdown: Path) -> set[str]:
 
 
 def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PYTHON_ROOT) -> None:
-    """Every Python-doc local file target and Markdown fragment resolves."""
+    """Reject local file links or Markdown fragments that do not resolve.
+
+    Decode link paths and compare fragments with the destination document anchors. Exclude
+    external links.
+    """
 
     errors: list[str] = []
     checked_links = 0
@@ -121,7 +140,10 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
 
 
 def check_documented_extras_exist_in_project_metadata(python_root: Path = PYTHON_ROOT) -> None:
-    """Every ``designopt[...]`` extra used by the docs is declared by the library."""
+    """Reject documented designopt optional extras that the umbrella metadata does not declare.
+
+    Compare referenced extras with the project optional-dependency keys.
+    """
 
     project = tomllib.loads((python_root / "pyproject.toml").read_text(encoding="utf-8"))
     extras = set(project["project"]["optional-dependencies"])
@@ -137,7 +159,10 @@ def check_documented_extras_exist_in_project_metadata(python_root: Path = PYTHON
 
 
 def check_python_project_ranges_agree(python_root: Path = PYTHON_ROOT) -> None:
-    """All publishable workspace projects declare the same Python range."""
+    """Reject differing declared Python version ranges across discovered workspace projects.
+
+    Read requires-python from each project metadata file.
+    """
 
     pyprojects = (project.root / "pyproject.toml" for project in discover_workspace(python_root))
     ranges = {
@@ -149,7 +174,11 @@ def check_python_project_ranges_agree(python_root: Path = PYTHON_ROOT) -> None:
 
 
 def check_python_docs_are_utf8_without_known_mojibake(python_root: Path = PYTHON_ROOT) -> None:
-    """Python documentation contains no known encoding-corruption markers."""
+    """Reject documentation containing known text-encoding corruption markers.
+
+    Read authored Markdown as Unicode Transformation Format, 8-bit (UTF-8), then check the known
+    invalid sequences.
+    """
 
     documents = _python_markdown(python_root)
     offenders = [

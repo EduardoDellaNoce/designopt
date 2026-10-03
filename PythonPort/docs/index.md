@@ -3,8 +3,7 @@
 ## Solve and check a design
 
 Choose [one constrained point or an empirical region](examples/tutorials.md#choose-a-bounded-workflow)
-before selecting a method. Those runnable recipes state bounds, deficit signs,
-budgets, acceptance checks, independent validation, and headless export controls.
+before selecting a method. The runnable recipes specify bounds, deficit signs, budgets, acceptance checks, independent validation, and export controls without a display.
 
 | Your task | A small starting choice |
 | --- | --- |
@@ -36,8 +35,8 @@ print(np.round(result.point, 3))  # [ 1. -2.]
 
 The objective is a sum of squares, so its analytic minimum is zero at
 `[1, -2]`. Checking this answer is stronger than checking termination alone.
-For constrained problems, also evaluate the final physical residuals; a
-budget-limited or infeasible outcome needs inspection before using its design.
+For constrained problems, also evaluate the final physical residuals.
+If the outcome is budget-limited or infeasible, inspect it before using its design.
 
 For a reproducible stochastic search, reuse that problem:
 
@@ -67,9 +66,9 @@ For setup, shape, budget and headless plotting issues, use the
 
 DesignOpt is a Python library for engineering design optimization.
 
-The `designopt` umbrella installs independently versioned core, point,
-surrogate, SSO, truss, and X-Ray distributions. Each component contributes its
-own import subtree to the shared PEP 420 `designopt` namespace.
+The `designopt` umbrella installs independently versioned core, point, surrogate, solution-space optimization (SSO), truss, and X-Ray distributions.
+Each component contributes its import subtree to the shared `designopt` namespace.
+The namespace follows Python Enhancement Proposal (PEP) 420, which lets separate distributions share the parent namespace.
 
 ```python
 from designopt.core.geometry import Box
@@ -86,9 +85,9 @@ were last verified on 2026-08-23. Use the source-checkout installation in the
 assume a name-only `pip install` command identifies this project until a
 release owner records and verifies the published artifact.
 
-The claimed runtime range is CPython 3.12 through 3.14 on Windows. The local
-release gate executes all three minors. Python 3.15+, Linux, and macOS are not
-claimed until metadata and retained qualification evidence are extended.
+The claimed runtime range is CPython 3.12 through 3.14 on Windows.
+The local release gate executes all three minor versions.
+Support for Python 3.15+, Linux, and macOS remains unclaimed until metadata and retained qualification evidence are extended.
 
 ## Recommended starting points
 

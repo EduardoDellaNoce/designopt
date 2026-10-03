@@ -1,4 +1,7 @@
-"""Owned stage process groups and Windows jobs with bounded cleanup.
+"""Start qualification workers and remove their remaining child processes.
+
+Use Windows job objects or Portable Operating System Interface (POSIX) process groups to own the
+complete process lifetime.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,18 +22,18 @@ from typing import Any, Protocol, TextIO, cast
 
 
 class StageProcessOwner(Protocol):
-    """Lifecycle boundary for a stage's immediate process and descendants."""
+    """Define how a stage starts, cleans, and terminates its process and child processes."""
 
     def start(
         self, command: tuple[str, ...], environment: dict[str, str], log_stream: TextIO, /
     ) -> subprocess.Popen[str]:
-        """Start and attach a worker to the owned execution scope."""
+        """Start a worker and attach it to the owned process group or job."""
 
     def finish(self, process: subprocess.Popen[str], /) -> bool:
-        """Clean the scope and report whether descendants survived parent completion."""
+        """Clean the owned processes and return whether child processes survived the parent."""
 
     def terminate(self, process: subprocess.Popen[str], /) -> None:
-        """Terminate every owned worker after timeout or cancellation."""
+        """Terminate all owned processes after a timeout or cancellation."""
 
 
 class _BasicLimits(ctypes.Structure):
@@ -83,7 +86,7 @@ class _Accounting(ctypes.Structure):
 
 
 class ProcessScope:
-    """Own one stage's worker lifetime independently of its parent's wait result.
+    """Own the worker and child processes for one qualification stage.
 
     Parameters
     ----------
@@ -92,10 +95,11 @@ class ProcessScope:
 
     Notes
     -----
-    Windows uses a kill-on-close Job Object and fails closed if assignment is
-    unavailable. POSIX starts a session and always cleans the remaining group,
-    including after the leader has exited. Parent success with live descendants
-    is reported as abandoned work, not a successful completed stage.
+    If child processes remain after the parent succeeds, report the stage as abandoned work. On
+    Windows, a job object terminates its member processes when its handle closes. If the worker
+    cannot join that job, startup fails. On Portable Operating System Interface (POSIX) systems,
+    start a new session and clean its process group. Clean the group even when the group leader
+    has already exited.
     """
 
     def __init__(self, workspace: Path) -> None:
@@ -104,7 +108,10 @@ class ProcessScope:
         self._kernel: Any = None
 
     def _create_job(self) -> None:
-        """Create a Windows job whose closure terminates all member processes."""
+        """Create a Windows job that terminates member processes when its handle closes.
+
+        Configure the native kill-on-close limit before assigning a worker.
+        """
         kernel = cast(Any, ctypes).WinDLL("kernel32", use_last_error=True)
         for name, arguments, result in (
             ("CreateJobObjectW", [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
@@ -139,14 +146,18 @@ class ProcessScope:
     def start(
         self, command: tuple[str, ...], environment: dict[str, str], log_stream: TextIO, /
     ) -> subprocess.Popen[str]:
-        """Start a stage and attach its worker to the owned group or native job."""
+        """Start a worker in the owned process group or Windows job.
+
+        On Windows, delay the real command until its bootstrap process joins the job. This
+        ordering prevents child processes from starting before ownership is established.
+        """
         if os.name == "nt":
             self._create_job()
         try:
             worker = command
             if os.name == "nt":
-                # The bootstrap cannot launch the real worker until assignment
-                # succeeds, closing the start/attach race for native programs.
+                # After the bootstrap joins the job, it can start the real command.
+                # This order prevents workers from starting before job ownership.
                 worker = (
                     sys.executable,
                     "-c",
@@ -186,13 +197,20 @@ class ProcessScope:
             raise
 
     def _close_job(self) -> None:
-        """Release the native job, terminating any remaining owned workers."""
+        """Close the Windows job handle and terminate any remaining member processes.
+
+        The configured kill-on-close limit performs the termination.
+        """
         if self._job is not None:
             self._kernel.CloseHandle(self._job)
             self._job = None
 
     def _group_exists(self, process_id: int) -> bool:
-        """Check whether a POSIX scope remains, independently of its leader."""
+        """Return whether the process group exists after its leader exits.
+
+        On Portable Operating System Interface (POSIX) systems, signal zero checks group
+        existence without sending a termination signal.
+        """
         try:
             cast(Callable[[int, int], None], vars(os)["killpg"])(process_id, 0)
             return True
@@ -200,7 +218,11 @@ class ProcessScope:
             return False
 
     def finish(self, process: subprocess.Popen[str], /) -> bool:
-        """Clean owned workers and diagnose descendants left after the parent exit."""
+        """Remove remaining processes and return whether any survived the parent exit.
+
+        Query the Windows job or check the process group before terminating the remaining
+        members.
+        """
         if os.name == "nt":
             accounting = _Accounting()
             try:
@@ -220,7 +242,11 @@ class ProcessScope:
         return surviving
 
     def terminate(self, process: subprocess.Popen[str], /) -> None:
-        """Boundedly terminate the complete owned scope, even after its leader exits."""
+        """Terminate the owned processes, including children whose parent has exited.
+
+        On Windows, close the job handle. Otherwise, request termination, then force termination
+        after a bounded wait. Wait for a running parent process to exit.
+        """
         if os.name == "nt":
             self._close_job()
         else:

@@ -1,4 +1,6 @@
-"""Static API documentation inventory used by the local policy lane.
+"""Find public application programming interface (API) names missing from documentation.
+
+Inspect source definitions and re-export paths without importing runtime modules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,7 +17,10 @@ PYTHON_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _discover_source_roots(python_root: Path) -> list[Path]:
-    """Return current library and application ``src`` roots containing Python."""
+    """Return existing library and application src directories that contain Python source.
+
+    Discover project roots from the workspace layout rather than a fixed project count.
+    """
 
     candidates = [
         python_root / "src",
@@ -26,7 +31,10 @@ def _discover_source_roots(python_root: Path) -> list[Path]:
 
 
 def _module_dotted_name(src_root: Path, module_path: Path) -> str:
-    """Translate a file below ``src_root`` into its importable dotted name."""
+    """Return the dotted import name for a Python file below its source root.
+
+    Treat package __init__ files as the package name instead of adding an __init__ segment.
+    """
 
     relative = module_path.relative_to(src_root).with_suffix("")
     parts = list(relative.parts)
@@ -38,11 +46,10 @@ def _module_dotted_name(src_root: Path, module_path: Path) -> str:
 def _resolve_relative_module(
     importing_module: str, is_package: bool, level: int, module: str | None
 ) -> str:
-    """Resolve a ``from . import x`` / ``from .pkg import x`` target to a dotted name.
+    """Return the absolute import name for a relative from-import target.
 
-    Mirrors Python's own ``__package__``-based rule: a package's ``__init__``
-    module is its own containing package, while a plain module's containing
-    package is its dotted name minus the last segment.
+    Follow Python __package__ rules. A package __init__ module belongs to its own package. An
+    ordinary module belongs to its dotted parent package.
     """
 
     if level == 0:
@@ -50,7 +57,7 @@ def _resolve_relative_module(
         return module
     parts = importing_module.split(".")
     package_parts = parts if is_package else parts[:-1]
-    # Level 1 means "this package"; each additional level strips one more segment.
+    # Level 1 selects the current package. Each additional level removes one parent-name segment.
     base_parts = package_parts[: len(package_parts) - (level - 1)] if level > 1 else package_parts
     dotted = ".".join(base_parts)
     return f"{dotted}.{module}" if module else dotted
@@ -69,7 +76,7 @@ def _parse_module(path: Path) -> ast.Module:
 
 
 def _bound_names(target: ast.AST) -> set[str]:
-    """Return names assigned by a simple or unpacked module-level target."""
+    """Return names assigned by a simple or unpacked module-level assignment target."""
     if isinstance(target, ast.Name):
         return {target.id}
     if isinstance(target, ast.Tuple | ast.List):
@@ -86,11 +93,11 @@ def _module_bindings(
     is_package: bool,
     known_modules: set[str],
 ) -> dict[str, set[tuple[str, str]]]:
-    """Track surviving module bindings across possible control-flow branches.
+    """Return surviving module bindings across possible control-flow branches.
 
-    Missing optional imports do not prove another origin. Conflicting origins
-    or a possible local replacement cannot be credited as equivalent APIs.
-    Function and class bodies never contribute bindings to module scope.
+    Do not infer a different origin from a missing optional import. Conflicting origins or
+    possible local replacements cannot establish equivalent public interfaces. Exclude bindings
+    inside functions and classes because they are outside module scope.
     """
     state = {name: set(origins) for name, origins in initial.items()}
 
@@ -153,13 +160,15 @@ def _module_bindings(
 
 
 class WorkspaceIndex:
-    """Public ``__all__`` names and the intra-workspace import graph, in one pass."""
+    """Store public exported names and workspace import relationships discovered in one source
+    pass.
+    """
 
     def __init__(self, src_roots: list[Path]) -> None:
         self.public_names: dict[str, list[str]] = {}
-        # Names bound at module level by something other than `def`/`class` (plain
-        # assignments, annotated assignments, and PEP 695 `type` aliases). The
-        # installed mkdocstrings/griffe version does not render a heading for these.
+        # Track module bindings from plain assignments, annotated assignments,
+        # and Python Enhancement Proposal (PEP) 695 type aliases.
+        # The installed mkdocstrings/griffe renderer creates no headings for these bindings.
         self.non_callable_attribute_names: dict[str, set[str]] = {}
         # imported_from[(module, local_name)] = (source_module, source_name)
         self.imported_from: dict[tuple[str, str], tuple[str, str]] = {}
@@ -217,13 +226,16 @@ class WorkspaceIndex:
                 origin = next(iter(origins))
                 if origin[0]:
                     self.imported_from[(dotted, name)] = origin
-        # Build reverse edges from surviving aliases only.
+        # Add reverse import relationships only for aliases that remain bound.
         self.imported_by.clear()
         for local, origin in self.imported_from.items():
             self.imported_by.setdefault(origin, []).append(local)
 
     def _origin(self, module: str, name: str) -> tuple[str, str]:
-        """Follow re-export chains back to the module that actually defines ``name``."""
+        """Return the defining module by following exported aliases.
+
+        Track visited bindings to prevent an import cycle from causing unbounded traversal.
+        """
 
         origin_module, origin_name = module, name
         visited_backward: set[tuple[str, str]] = set()
@@ -235,19 +247,20 @@ class WorkspaceIndex:
         return origin_module, origin_name
 
     def is_renderable(self, module: str, name: str) -> bool:
-        """Whether ``module.name`` is a ``def``/``class`` rather than a bare module attribute."""
+        """Return whether the referenced name resolves to a function or class definition.
+
+        Bare module attributes do not produce headings in the installed documentation renderer.
+        """
 
         origin_module, origin_name = self._origin(module, name)
         return origin_name not in self.non_callable_attribute_names.get(origin_module, set())
 
     def candidate_qualified_names(self, module: str, name: str) -> set[str]:
-        """All dotted paths under which ``module.name`` could legitimately be documented.
+        """Return dotted paths that can document the same underlying public object.
 
-        Follows the intra-workspace import graph in both directions: back to
-        the module that actually defines the object, and forward to every
-        other module that re-exports it (directly or transitively). Any one
-        of these paths being present in the built site counts as coverage,
-        since they all resolve to the same underlying object.
+        Follow imports back to the definition and forward through direct or transitive
+        re-exports. Any rendered path establishes coverage because each path refers to the same
+        definition.
         """
 
         origin_module, origin_name = self._origin(module, name)
@@ -266,7 +279,11 @@ class WorkspaceIndex:
 
 
 def undocumented_names(python_root: Path) -> list[str]:
-    """Return public names absent from the authored API reference pages."""
+    """Return public names absent from the authored application programming interface (API)
+    reference pages.
+
+    Resolve documented paths through the workspace import graph before comparing names.
+    """
     index = WorkspaceIndex(_discover_source_roots(python_root))
     documents = [
         python_root / "docs" / "api.md",

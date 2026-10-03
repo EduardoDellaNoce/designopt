@@ -1,4 +1,7 @@
-"""Verify or publish exact archives retained by local qualification.
+"""Verify retained release evidence and publish its exact qualified archives.
+
+Check file hashes, contained paths, stage outcomes, and release approvals before allowing an
+upload.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -41,7 +44,7 @@ ATTESTATION_SCHEMA = "https://designopt.dev/release-attestation/v1"
 
 @dataclass(frozen=True)
 class VerifiedRelease:
-    """Exact qualified release inputs accepted at the publication boundary."""
+    """Store the verified report, archive paths, file hashes, and protected evidence inputs."""
 
     report: Mapping[str, Any]
     report_path: Path
@@ -53,7 +56,7 @@ class VerifiedRelease:
 
 
 def _parser() -> argparse.ArgumentParser:
-    """Return the command-line contract."""
+    """Build the command-line parser for archive verification and publication."""
 
     parser = argparse.ArgumentParser(
         description="Verify or publish exact release-qualified DesignOpt artifacts."
@@ -88,7 +91,10 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _sha256(path: Path) -> str:
-    """Return the hexadecimal SHA-256 digest of *path*."""
+    """Return the file digest from the 256-bit Secure Hash Algorithm (SHA-256).
+
+    Read bounded blocks so hashing does not load the complete file into memory.
+    """
 
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -98,7 +104,7 @@ def _sha256(path: Path) -> str:
 
 
 def _object(value: object, label: str) -> Mapping[str, Any]:
-    """Return *value* as a mapping or raise a contextual validation error."""
+    """Return a dictionary value or raise a validation error with the supplied context label."""
 
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be an object")
@@ -106,7 +112,11 @@ def _object(value: object, label: str) -> Mapping[str, Any]:
 
 
 def _timestamp(value: object, label: str) -> datetime:
-    """Parse a timezone-aware ISO-8601 timestamp."""
+    """Return a timezone-aware timestamp parsed under International Organization for
+    Standardization (ISO) 8601.
+
+    Reject values without a timezone so release evidence can compare absolute times.
+    """
 
     if not isinstance(value, str):
         raise ValueError(f"{label} must be a timestamp")
@@ -120,7 +130,11 @@ def _timestamp(value: object, label: str) -> datetime:
 
 
 def _safe_name(value: object, label: str) -> str:
-    """Return a safe report-root-relative POSIX path."""
+    """Return a nonempty relative path with Portable Operating System Interface (POSIX) separators.
+
+    Reject absolute paths, parent-directory traversal, and backslash separators before resolving
+    retained evidence.
+    """
 
     if not isinstance(value, str) or not value:
         raise ValueError(f"{label} must be a non-empty path")
@@ -137,7 +151,11 @@ def _verify_file_record(
     label: str,
     directory: Path | None = None,
 ) -> tuple[Path, str]:
-    """Verify one retained file record and return its path and digest."""
+    """Validate a retained file and return its contained path and content digest.
+
+    Compare its size and hash with the report record. Reject links that escape the owning
+    evidence directory.
+    """
 
     record = _object(raw_record, label)
     filename = _safe_name(record.get("file"), f"{label}.file")
@@ -161,7 +179,11 @@ def _verify_file_record(
 
 
 def _verify_stages(report: Mapping[str, Any], root: Path) -> list[Mapping[str, Any]]:
-    """Validate exact required stages and retained log paths."""
+    """Validate required stage outcomes and their retained logs.
+
+    Require the exact qualification stage contract so missing or substituted stages cannot
+    qualify a release.
+    """
 
     raw_stages = report.get("stages")
     if not isinstance(raw_stages, list):
@@ -215,7 +237,10 @@ def _verify_stages(report: Mapping[str, Any], root: Path) -> list[Mapping[str, A
 
 
 def _verify_sbom(path: Path, expected_lock: str) -> None:
-    """Validate retained CycloneDX structure and lock binding."""
+    """Validate the retained software bill of materials (SBOM) and its dependency-lock binding.
+
+    Check CycloneDX structure and dependency records against the release evidence.
+    """
 
     payload = _object(json.loads(path.read_text(encoding="utf-8")), "SBOM")
     if payload.get("bomFormat") != "CycloneDX" or payload.get("specVersion") != "1.5":
@@ -239,7 +264,10 @@ def _verify_provenance(
     stages: Sequence[Mapping[str, Any]],
     artifact_digests: Mapping[str, str],
 ) -> None:
-    """Validate the unsigned in-toto statement against the report."""
+    """Validate the unsigned in-toto provenance statement against the retained report.
+
+    Compare its source, invocation, report, and artifact identities with the qualified release.
+    """
 
     payload = _object(json.loads(path.read_text(encoding="utf-8")), "provenance")
     if (
@@ -304,7 +332,11 @@ def _verify_provenance(
 
 
 def verify_release(report_file: Path) -> VerifiedRelease:
-    """Validate complete retained technical qualification evidence, fail closed."""
+    """Return verified release inputs after checking all retained qualification evidence.
+
+    Reject incomplete reports, unsafe paths, mismatched hashes, or archives outside the declared
+    release contract.
+    """
 
     report_path = report_file.resolve(strict=True)
     root = report_path.parent
@@ -441,8 +473,8 @@ def write_attestation_template(release: VerifiedRelease, destination: Path) -> N
     release : VerifiedRelease
         Verified report and concrete protected input paths.
     destination : pathlib.Path
-        Fresh output path. Existing files and overlap with any protected input
-        or containing input hierarchy are rejected.
+        Fresh output path. Reject existing files and paths that overlap protected inputs or
+        their containing directory hierarchy.
 
     Raises
     ------
@@ -450,6 +482,11 @@ def write_attestation_template(release: VerifiedRelease, destination: Path) -> N
         If output is existing or overlaps protected retained evidence.
     OSError
         If staging or exclusive publication fails.
+
+    Notes
+    -----
+    Stage the complete document before linking it to the destination. Exclusive link creation
+    prevents an existing or concurrently created destination from being overwritten.
     """
     if destination.is_symlink():
         raise ValueError("attestation template destination must be a fresh file")
@@ -469,8 +506,8 @@ def write_attestation_template(release: VerifiedRelease, destination: Path) -> N
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        # A hard link creates the destination exclusively and exposes only
-        # complete staged bytes; a concurrent destination is never replaced.
+        # A hard link exposes the complete staged document at a fresh destination.
+        # If another writer creates the destination first, link creation fails.
         os.link(temporary, target)
     finally:
         if temporary is not None:
@@ -478,13 +515,19 @@ def write_attestation_template(release: VerifiedRelease, destination: Path) -> N
 
 
 def verified_artifacts(report_file: Path) -> tuple[Path, ...]:
-    """Return exact archives after complete fail-closed validation."""
+    """Return exact qualified archive paths after validating all retained release evidence.
+
+    Reuse complete verification so callers cannot bypass report, path, or hash checks.
+    """
 
     return verify_release(report_file).artifacts
 
 
 def attestation_template(release: VerifiedRelease) -> dict[str, object]:
-    """Return a structured template bound to exact verified release bytes."""
+    """Return an approval template bound to the verified report and archive bytes.
+
+    Include content digests so later review applies to this exact release.
+    """
 
     environment = _object(release.report["environment"], "environment")
     source = _object(environment["source"], "source")
@@ -514,7 +557,11 @@ def attestation_template(release: VerifiedRelease) -> dict[str, object]:
 
 
 def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | None) -> None:
-    """Require independent review and separate publication-owner approval."""
+    """Validate independent review and separate publication-owner approval for this release.
+
+    Match both approvals to verified release digests and reject incomplete or unrelated
+    attestations.
+    """
 
     payload = _object(
         json.loads(path.resolve(strict=True).read_text(encoding="utf-8")),
@@ -560,10 +607,11 @@ def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | 
 
 
 def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) -> tuple[Path, ...]:
-    """Select complete wheel/sdist pairs without changing the qualified evidence.
+    """Return complete wheel and source-distribution pairs for the selected project names.
 
-    An empty selection retains the full release. Unknown names or missing pairs
-    fail before any upload can begin.
+    If the selection is empty, retain the full release. Reject unknown names or missing pairs
+    before uploading. Select from verified archives so project selection preserves the qualified
+    evidence.
     """
     requested = set(distributions) or {item.name for item in RELEASE_DISTRIBUTIONS}
     selected = tuple(path for path in artifacts if artifact_identity(path.name)[0] in requested)
@@ -573,7 +621,11 @@ def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) ->
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Verify bytes and publish only with two release-bound approvals."""
+    """Verify retained release evidence and optionally publish its exact archives.
+
+    If publication is requested, require independent review and separate publication-owner
+    approval bound to the same release bytes.
+    """
 
     options = _parser().parse_args(argv)
     if options.publish_url and not options.publish:

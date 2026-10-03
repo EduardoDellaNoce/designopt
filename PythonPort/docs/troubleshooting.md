@@ -1,17 +1,15 @@
 # First-run troubleshooting
 
 Start with the [bounded point and region recipes](examples/tutorials.md#choose-a-bounded-workflow).
-They expose a checked answer, actual work counts, independent region validation
-and an owned headless figure export.
+They provide a checked answer, actual work counts, independent region validation, and figure export without a display.
 
 ## Import or setup failure
 
 Run source examples from `PythonPort` after the
-[source installation](releasing.md#installation-and-registry-status). Example
-modules are development assets under `examples/`, rather than installed runtime
-modules. A missing required dependency means the environment needs repair;
-avoid substituting an unrelated model or assuming that an unverified registry
-name identifies this project.
+[source installation](releasing.md#installation-and-registry-status). Example modules are development assets under `examples/`, rather than installed runtime modules.
+If a required dependency is missing, repair the environment.
+Do not substitute an unrelated model.
+Do not assume that an unverified registry name identifies this project.
 
 ## Shape or real-value diagnostic
 
@@ -31,19 +29,18 @@ with one objective row. Callback-row caps can raise a contextual budget error
 before additional model work; method-native limits can return a structured
 limited outcome. Use [point controls](point-optimization.md) to select them.
 
-For an SSO region, inspect its termination evidence and independently sample
-the returned region. A validation fraction is sample evidence, not a guarantee
-for unsampled designs. See [solution-space controls](solution-space-optimization.md)
+For a solution-space optimization (SSO) region, inspect termination evidence and independently sample the returned region.
+A validation fraction describes the tested samples; it does not guarantee feasibility for unsampled designs. See [solution-space controls](solution-space-optimization.md)
 before increasing sample or iteration budgets.
 
 ## Physical model rejects a candidate
 
 Keep coordinate, force, mass and modulus units consistent with requirements.
 For tubes, sample radius and wall fraction, then set
-`thickness = radius * wall_fraction` with `0 < wall_fraction <= 1`; independent
-radius/thickness bounds may create invalid sections. Stress/yield and buckling
-ratios use upper acceptance limit one; movable-node physical stress uses the
-chosen force/area unit. Use returned measure names to align limits.
+`thickness = radius * wall_fraction` with `0 < wall_fraction <= 1`.
+Independent radius and thickness bounds can create invalid sections.
+Stress-to-yield and buckling ratios use an upper acceptance limit of one.
+Movable-node physical stress uses the chosen force-per-area unit. Use returned measure names to align limits.
 See [the truss example](examples/applications.md) for a bounded parameterization.
 
 ## Headless figure export fails

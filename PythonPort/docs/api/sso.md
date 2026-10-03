@@ -1,10 +1,11 @@
-# Sso API
+# Solution-space optimization (SSO) application programming interface (API)
 
 ## Solution-space optimization
 
-Batch tables use exact `ID` and `ReferenceID` headers. Required IDs are checked
-before string conversion and stripped of surrounding whitespace; numeric IDs use
-decimal text. CSV and XLSX row and cell budgets both include the header. Empty
+Batch tables use the exact `ID` and `ReferenceID` headers.
+Required identifiers (IDs) are checked before string conversion, then stripped of surrounding whitespace.
+Numeric IDs use decimal text.
+Comma-separated values (CSV) and Excel workbook (XLSX) row and cell budgets include the header. Empty
 option cells inherit the fixed run policy. In typed SSO batches, an explicit
 `Inf`/`Infinity` cell selects an unlimited evaluation or trimming-pass cap, where
 the corresponding option supports `None`; a blank cell never resets a fixed cap.
@@ -42,14 +43,14 @@ The policy bounds classified cells, edge grids, full-dimensional design embeddin
 classification masks and estimated rendering buffers before materialization, using
 Python integer products in every one-, two- and three-dimensional path.
 Classification is chunked according to `classification_batch_size` (default
-10,000). The conservative default allocation cap is 256 MiB; callback and
-Matplotlib internal allocations remain outside that estimate.
+10,000). The conservative default allocation cap is 256 mebibytes (MiB).
+Callback and Matplotlib internal allocations remain outside that estimate.
 
-Metric plotters transfer ownership of their complete figure suite only after
-rendering, formatting and saving succeed. Any failure closes figures owned by
-that call, including successful earlier batch views, while preserving caller
-figures and axes. `close_after_saving` closes returned figures after successful
-saves; no plotter calls `show`.
+Metric plotters transfer ownership of the complete figure set after rendering, formatting, and saving succeed.
+If a step fails, close figures owned by that call, including earlier batch views.
+Preserve caller-supplied figures and axes.
+`close_after_saving` closes returned figures after successful saves.
+No plotter calls `show`.
 
 ::: designopt.sso
     options:
@@ -60,8 +61,8 @@ saves; no plotter calls `show`.
 
 ## Product-family design
 
-Commonality and assignment models for grouping boxes and components across a
-product family; not re-exported from the `designopt.sso` package root.
+These models group boxes and components across a product family.
+Import them from their family modules; the `designopt.sso` package root does not re-export them.
 
 `designopt.sso.family.CandidateRegion` and
 `designopt.sso.family.components.CandidateRegion` name the same family input
@@ -73,9 +74,9 @@ queries do not require sampling or trimming methods.
 
 `ScoredFamilyRegionQuery` additionally supplies classification scores for
 ranking. A plain `FamilyRegionQuery` uses its membership mask and bound-based
-scores. Bounds are an outer envelope: family algorithms verify a common design
-against every grouped region, and the envelope alone does not certify that
-arbitrary points lie in the intersection.
+scores. Bounds define an outer envelope.
+Family algorithms verify a common design against every grouped region.
+The envelope alone does not prove that arbitrary points lie in the intersection.
 
 ::: designopt.sso.family.component_regions.CandidateRegion
     options:

@@ -1,4 +1,7 @@
-"""Regression tests for the locally executed DesignOpt quality gates.
+"""Check local test runners and qualification evidence with controlled processes and files.
+
+Inject stage outcomes and archive contents to test failure propagation, freshness, and
+containment.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +48,7 @@ def _artifact_policy_workspace(root: Path) -> Path:
 
 
 def test_exact_recursive_wheel_policy_rejects_nested_tampering(tmp_path: Path) -> None:
-    """Wheel validation compares every package and dist-info member exactly."""
+    """Verify that wheel validation compares every package and dist-info member exactly."""
 
     workspace = _artifact_policy_workspace(tmp_path / "workspace")
     wheel = tmp_path / "designopt-1.0-py3-none-any.whl"
@@ -65,7 +68,7 @@ def test_exact_recursive_wheel_policy_rejects_nested_tampering(tmp_path: Path) -
 
 
 def test_exact_recursive_sdist_policy_rejects_missing_source(tmp_path: Path) -> None:
-    """Sdist validation rejects an archive missing even one nested clean-source file."""
+    """Verify that sdist validation rejects an archive missing even one nested clean-source file."""
 
     workspace = _artifact_policy_workspace(tmp_path / "workspace")
     sdist = tmp_path / "designopt-1.0.tar.gz"
@@ -84,7 +87,7 @@ def test_exact_recursive_sdist_policy_rejects_missing_source(tmp_path: Path) -> 
 def test_pre_release_lock_check_binds_and_sanitizes_the_active_environment(
     tmp_path: Path,
 ) -> None:
-    """Ambient Python and uv redirectors cannot move the authoritative lock check."""
+    """Verify that ambient Python and uv redirectors cannot move the authoritative lock check."""
 
     attacker = tmp_path / "attacker"
     environment = run_pre_release_checks.qualification_environment(
@@ -111,7 +114,7 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
     tmp_path: Path,
     return_code: int,
 ) -> None:
-    """Child tests receive isolated writable state and propagate their failure."""
+    """Verify that child tests receive isolated writable state and propagate their failure."""
 
     observed: dict[str, Any] = {}
 
@@ -151,7 +154,7 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
 
 
 def test_performance_summary_fails_closed_without_valid_correctness_evidence() -> None:
-    """A missing output checksum prevents an otherwise cheap probe qualifying."""
+    """Verify that a missing output checksum prevents an otherwise cheap probe qualifying."""
 
     def case(label: str, work_units: int) -> dict[str, object]:
         """Create one synthetic measured case with an invalid checksum."""
@@ -187,7 +190,7 @@ def test_performance_wall_ceiling_changes_main_qualification(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """An over-budget probe writes failed evidence and makes the runner nonzero."""
+    """Verify that an over-budget probe writes failed evidence and makes the runner nonzero."""
 
     def case(label: str, elapsed: float, work_units: int) -> dict[str, object]:
         """Create one valid synthetic case with controlled elapsed time."""
@@ -226,7 +229,9 @@ def test_risk_module_coverage_ratchets_fail_on_missing_or_low_files(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Configured risk modules cannot disappear or regress behind aggregate coverage."""
+    """Verify that configured risk modules cannot disappear or regress when aggregate coverage is
+    high.
+    """
 
     monkeypatch.setattr(
         run_all_tests,
@@ -258,7 +263,7 @@ def test_local_quality_checks_propagate_test_outcome(
     tmp_path: Path,
     return_code: int,
 ) -> None:
-    """The convenience runner preserves success and nonzero test outcomes."""
+    """Verify that the convenience runner preserves success and nonzero test outcomes."""
     monkeypatch.setattr(run_local_quality_checks, "run_tests", lambda _arguments: return_code)
     assert run_local_quality_checks.main((str(tmp_path),)) == return_code
 
@@ -266,7 +271,7 @@ def test_local_quality_checks_propagate_test_outcome(
 def test_pre_release_gate_stops_at_failure_and_saves_a_partial_report(
     tmp_path: Path,
 ) -> None:
-    """A failed local stage remains diagnosable and prevents later execution."""
+    """Verify that a failed local stage remains diagnosable and prevents later execution."""
     failed = False
 
     def fail_stage(
@@ -314,7 +319,9 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A hung stage is killed as a tree and retains a bounded diagnostic tail."""
+    """Verify that a timed-out stage and its child processes are terminated and retains a bounded
+    diagnostic tail.
+    """
 
     class HungProcess:
         """Minimal process double that never completes before termination."""
@@ -371,7 +378,7 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
 
 
 def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_path: Path) -> None:
-    """Required evidence must be complete and changed after the run baseline."""
+    """Verify that required evidence must be complete and changed after the run baseline."""
 
     log_file = tmp_path / "logs" / "tests-coverage.log"
     stage = run_pre_release_checks.StageResult(
@@ -431,7 +438,7 @@ def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_pa
 def test_pre_release_report_cannot_qualify_when_every_stage_is_skipped(
     tmp_path: Path,
 ) -> None:
-    """An all-skipped diagnostic records every omission and never passes release."""
+    """Verify that an all-skipped diagnostic records every omission and never passes release."""
 
     stage_names = [stage.name for stage in run_pre_release_checks.stage_commands(tmp_path)]
     arguments: list[str] = ["--artifact-root", str(tmp_path)]
@@ -460,7 +467,7 @@ def test_pre_release_report_cannot_qualify_when_every_stage_is_skipped(
 
 
 def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> None:
-    """A caller cannot manufacture qualification from only a passed subset."""
+    """Verify that a caller cannot manufacture qualification from only a passed subset."""
 
     partial_stage = run_pre_release_checks.StageResult(
         name="Release metadata consistency",
@@ -511,7 +518,7 @@ def test_release_qualification_rejects_missing_stage_or_artifact_evidence() -> N
 
 
 def test_invalid_stage_selection_overwrites_stale_qualification(tmp_path: Path) -> None:
-    """A malformed rerun cannot leave an earlier qualified report in place."""
+    """Verify that a malformed rerun cannot leave an earlier qualified report in place."""
 
     report_file = tmp_path / "pre-release-report.json"
     report_file.write_text('{"passed": true}\n', encoding="utf-8")
@@ -528,7 +535,7 @@ def test_invalid_stage_selection_overwrites_stale_qualification(tmp_path: Path) 
 
 
 def test_evidence_globs_require_every_existing_match_to_be_fresh(tmp_path: Path) -> None:
-    """Fresh logs and one fresh archive cannot conceal a stale sibling archive."""
+    """Verify that fresh logs and one fresh archive cannot conceal a stale sibling archive."""
     log = tmp_path / "logs" / "artifacts.log"
     stage = run_pre_release_checks.StageResult(
         name="Artifacts",
@@ -556,7 +563,7 @@ def test_evidence_globs_require_every_existing_match_to_be_fresh(tmp_path: Path)
 
 
 def test_evidence_inventory_excludes_paths_outside_the_report_root(tmp_path: Path) -> None:
-    """An existing external log cannot become contained qualification evidence."""
+    """Verify that an existing external log cannot become contained qualification evidence."""
     root = tmp_path / "report"
     root.mkdir()
     external = tmp_path / "outside.log"
@@ -575,7 +582,7 @@ def test_evidence_inventory_excludes_paths_outside_the_report_root(tmp_path: Pat
 
 
 def test_evidence_inventory_reports_captured_contents_once(tmp_path: Path) -> None:
-    """Overlapping output declarations retain one record with the file's actual bytes."""
+    """Check that overlapping output declarations retain one record with the file's actual bytes."""
     import hashlib
 
     log = tmp_path / "metadata.log"
@@ -599,7 +606,7 @@ def test_evidence_inventory_reports_captured_contents_once(tmp_path: Path) -> No
 
 
 def test_evidence_root_brackets_are_literal_path_characters(tmp_path: Path) -> None:
-    """A legal directory name cannot turn an absolute log path into a glob."""
+    """Verify that a legal directory name cannot turn an absolute log path into a glob."""
     root = tmp_path / "review[local]"
     log = root / "logs" / "metadata.log"
     log.parent.mkdir(parents=True)

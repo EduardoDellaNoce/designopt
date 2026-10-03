@@ -2,11 +2,9 @@
 
 Use the source host's private vulnerability-reporting feature when available.
 Include affected versions, a minimal reproduction, impact, and proposed
-mitigation. Never put exploit details or sensitive data in a public issue. If
-the host exposes no private feature and the checkout/project metadata lists no
-security address, open a public issue containing only a request for a private
-contact channel and wait before sending details. The project does not claim an
-unconfigured security mailbox.
+mitigation. Never put exploit details or sensitive data in a public issue. If no private feature or listed security address exists, open a public issue requesting only a private contact channel.
+Wait for that channel before sending details.
+The project does not claim an unconfigured security mailbox.
 
 ## Executable inputs
 
@@ -18,31 +16,30 @@ untrusted-input contract.
 
 ## Structured-file limits
 
-- The inert spreadsheet-literal parser never calls `eval` and bounds text,
-  nesting, and produced elements.
+- The spreadsheet-literal parser never calls `eval` or executes input expressions.
+  It limits text, nesting, and produced elements.
 - General workbook and batch readers accept `WorkbookReadLimits`, bounding
   bytes, rows, columns, cells, and cell text before broad materialization.
-- X-Ray applies `XRayResourceLimits` to workbook ZIP/XML expansion,
+- X-Ray applies `XRayResourceLimits` to workbook ZIP archive and Extensible Markup Language (XML) expansion,
   worksheets, variables, quantities, projection pairs, and evaluated samples.
   Theme XML uses `defusedxml` from the `io` extra.
-- CSV exports prefix formula-like text so common spreadsheet applications do
+- Comma-separated values (CSV) exports prefix formula-like text so common spreadsheet applications do
   not interpret it as a formula by default.
 - Run archives enforce contained paths, reject collisions, check resolved
   symlink/reparse targets recursively, serialize same-run file commits with a
   per-run cross-process lock, and serialize process-wide console redirection.
 
-These are resource and integrity defenses, not sandboxes. Raising a limit for
-a large workload should be an explicit decision made only after the data and
-expected work are understood.
+These controls protect resources and integrity; they do not sandbox executable code.
+Before explicitly raising a limit, understand the data and expected work.
 
 ## Release evidence
 
-The local pre-release gate records the source identity, exact artifact hashes,
-environment, stage statuses/logs, CycloneDX SBOM, and unsigned provenance. A
+The local pre-release gate records source identity, exact artifact hashes, environment, stage statuses and logs, and unsigned provenance.
+It also records a CycloneDX software bill of materials (SBOM). A
 report with a dirty source tree, a missing/failed/skipped/timed-out required
 stage, stale required output, or changed artifact bytes is not release-qualified.
 The publisher verifies the exact declared-output contract and binds every path
-claimed fresh to the retained SHA-256 inventory. Unsigned provenance
+claimed fresh to the retained Secure Hash Algorithm 256-bit (SHA-256) inventory. Unsigned provenance
 is evidence for independent review, not an identity guarantee or automatic
 authorization to publish.
 
@@ -66,7 +63,6 @@ or dependency graph is free of vulnerabilities.
 
 The custom source scan recognizes literal dotted call spellings; aliases and
 runtime-selected targets are outside that scanner's guarantees. Bandit provides
-a complementary alias-aware analysis. Release attestations bind hashes and
-require distinct reviewer/owner labels, but do not authenticate people or prove
-independence from the implementation author; that remains an external review
-responsibility described in [the release policy](releasing.md).
+a complementary alias-aware analysis. Release attestations bind hashes and require distinct reviewer and owner labels.
+They do not authenticate people or prove independence from the implementation author.
+External review must establish those facts, as described in [the release policy](releasing.md).

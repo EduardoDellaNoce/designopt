@@ -1,4 +1,7 @@
-"""Regression tests for mapping and evaluator composition.
+"""Check surrogate mapping and evaluator composition across packages.
+
+Use linear predictions with analytic deficits to verify metadata retention and prediction-range
+handling.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,10 +28,10 @@ from designopt.surrogate import LinearSurrogate, Prediction
 
 
 class MappingEvaluatorBehaviorTests(unittest.TestCase):
-    """Behavior owned by this package."""
+    """Check surrogate predictions, evaluation deficits, metadata, and extrapolation handling."""
 
     def test_surrogate_mapping_is_an_end_to_end_fast_forward_mapping(self) -> None:
-        """Surrogate predictions retain prediction details through MappingEvaluator."""
+        """Verify that surrogate predictions retain prediction details through MappingEvaluator."""
 
         performance_model = LinearSurrogate().fit(
             np.array([[0.0], [1.0], [2.0]]),
@@ -49,7 +52,9 @@ class MappingEvaluatorBehaviorTests(unittest.TestCase):
         self.assertIsNone(surrogate_output.physical_feasibility_output)
 
     def test_fast_forward_evaluator_marks_extrapolated_good_prediction_bad(self) -> None:
-        """Range validity rejects extrapolation while preserving raw predicted deficits."""
+        """Verify that range validity rejects extrapolation while preserving raw predicted
+        deficits.
+        """
 
         model = LinearSurrogate().fit(
             np.array([[0.0], [1.0], [2.0]]),

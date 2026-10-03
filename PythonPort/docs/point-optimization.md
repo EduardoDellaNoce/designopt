@@ -1,7 +1,7 @@
-# Point optimization API
+# Point optimization application programming interface (API)
 
-The `designopt.point` namespace provides typed, inspectable solver
-implementations and one common `OptimizationResult` contract.
+The `designopt.point` namespace provides typed solvers and a shared `OptimizationResult` contract.
+Results expose the solver's decisions and retained evidence.
 
 ## Problem definition
 
@@ -22,9 +22,9 @@ object arrays are accepted. Finiteness remains specific to each boundary:
 bounds allow infinite endpoints, scalarization targets retain documented NaN
 sentinels, and barriers may signal an excluded point with positive infinity.
 
-Linear and nonlinear residuals are combined automatically. Native GA, DE,
-PSO, sampling, and SciPy differential evolution project integer variables on
-every evaluation. Continuous-only solvers reject integer metadata explicitly.
+Linear and nonlinear residuals are combined automatically.
+Native genetic algorithm (GA), differential evolution (DE), particle swarm optimization (PSO), sampling, and SciPy differential evolution project integer variables before every evaluation.
+Continuous-only solvers reject integer metadata explicitly.
 
 Affine, quadratic, and standard-form program coefficient extraction retains
 its structured probe points, normalized callback outputs, and adapter metadata
@@ -44,7 +44,7 @@ extraction without a domain retains origin/unit probes. `batch_size`,
 `retain_probes=False`, and `resource_policy` control callback batches and owned
 storage before allocation. Offset-independent difference checks reject recovery
 that cannot resolve the callback at floating-point precision; coefficient-form
-LP/QP models remain the precise route when coefficients are already known.
+linear programming (LP) and quadratic programming (QP) models remain the precise route when coefficients are already known.
 
 ## Normalized dispatch
 
@@ -69,33 +69,30 @@ and SLP/SQP/MMA methods require finite box bounds. Choose a compatible SciPy
 local backend for a problem with infinite bounds; unsupported backend bound or
 constraint capabilities are rejected before objective evaluation.
 
-A custom solver callable may also be supplied. The default native contract is
-`solver(problem, *, options=...) -> OptimizationResult`. `call_style="auto"`
-can infer the native contract or the function-based unconstrained/constrained
-forms; `"problem"`, `"unconstrained"`, `"constrained"`, and `"custom"` select
-them explicitly. `solver_arguments` and `solver_keyword_arguments` forward
-backend-specific options without weakening the normalized result contract.
-The unconstrained form refuses to discard constraints from a constrained
-problem.
+A custom solver callable may also be supplied.
+The default native contract is `solver(problem, *, options=...) -> OptimizationResult`.
+`call_style="auto"` infers the native contract or the function-based unconstrained or constrained forms.
+Use `"problem"`, `"unconstrained"`, `"constrained"`, or `"custom"` to select a form explicitly.
+`solver_arguments` and `solver_keyword_arguments` forward backend options while preserving the normalized result contract.
+The unconstrained form rejects a constrained problem because discarding its constraints would change the problem.
 
 ## Extension points
 
-Local methods accept injected gradient, Hessian, line-search, conjugacy-coefficient, and
-convergence functions where applicable. `scipy_minimize` also accepts single-point
+Where supported, local methods accept injected gradient, Hessian, line-search, conjugacy-coefficient, and convergence functions. `scipy_minimize` also accepts single-point
 `gradient` and `hessian` collaborators, forwarded to supporting SciPy methods.
 Adapters retain the native `backend_result` for backend-specific multipliers,
 derivatives and population diagnostics. Set `retain_backend_result=False` to omit
 that potentially expensive record; it does not alter work counters or termination. Population methods accept injected
 population samplers and convergence criteria, with an optional mapping payload.
-SLP/SQP accept derivative, line-search and LP/QP subproblem solvers. MMA accepts
-derivative, convergence and reciprocal-subproblem solvers. Bayesian optimization
+Sequential linear programming (SLP) and sequential quadratic programming (SQP) accept derivative, line-search, and LP or QP subproblem solvers.
+The method of moving asymptotes (MMA) accepts derivative, convergence, and reciprocal-subproblem solvers. Bayesian optimization
 accepts injected samplers, acquisition functions, acquisition optimizers,
 exploration updates and model trainers. SLP, SQP, MMA and penalty options accept
 one `DerivativePolicy` for numerical gradient/Jacobian/Hessian steps and
 `StationarityOptions` for final verification, active-set thresholds and the
 verification LP. Final verification retains the selected analytic providers.
 Modified Newton and trust region expose `hessian_step`; quasi-Newton and SQP
-expose the independent relative BFGS `curvature_tolerance`, defaulting to 1e-12.
+expose the independent relative Broyden–Fletcher–Goldfarb–Shanno (BFGS) `curvature_tolerance`, defaulting to 1e-12.
 
 Python closures and `functools.partial` are preferred when a callback needs
 configuration. Mapping payloads are retained for population callbacks where
@@ -135,10 +132,9 @@ inconsistent data can leave a nonzero residual at a valid optimum.
   The local and pattern wrappers can return the best feasible logged point;
   linear-constraint matrices and integer-variable metadata are accepted by the
   wrappers that support them.
-- `optimization_pattern_search_local_wrapper` is a genuine two-phase
-  orchestration: the native pattern result seeds SLSQP, and both phase results,
-  their histories, and merged evaluation logs remain available on the returned
-  `SequentialOptimizationResult`.
+- `optimization_pattern_search_local_wrapper` runs two phases.
+  The native pattern-search result seeds Sequential Least Squares Programming (SLSQP).
+  The returned `SequentialOptimizationResult` retains both phase results, their histories, and merged evaluation logs.
 - `nonlinear_constraint_violation` implements the positive
   inequality plus weighted squared-equality convention, with default equality
   weight 1 after the caller normalizes each constraint channel. Explicit
@@ -192,10 +188,10 @@ stencils use one-sided differences at endpoints and skip fixed coordinates.
 
 | Solver family | Bounds | General constraints | Integers | Objective | Trace |
 | --- | --- | --- | --- | --- | --- |
-| Native local (descent/CG/BFGS/Newton) | Finite box, projected directions | Explicit merit/penalty policy; final feasibility checked | No | Scalar or scalarized | Accepted iterations and line searches |
-| Trust-region Newton / projected L-BFGS | Finite box | Explicit merit/penalty policy; final feasibility checked | No | Scalar or scalarized | Model agreement / memory pairs and line search |
-| Nelder–Mead / CMA-ES | Finite box; fixed variables removed | Rejected | No | Scalar or scalarized | Simplex operations / sampling distribution and population |
-| Augmented Lagrangian | Finite box | Linear and nonlinear equalities/inequalities | No | Scalar or sum of objective columns | Inner solves, multipliers, penalty, KKT residuals |
+| Native local (descent, conjugate gradient (CG), BFGS, Newton) | Finite box, projected directions | Explicit merit/penalty policy; final feasibility checked | No | Scalar or scalarized | Accepted iterations and line searches |
+| Trust-region Newton / projected limited-memory BFGS (L-BFGS) | Finite box | Explicit merit/penalty policy; final feasibility checked | No | Scalar or scalarized | Model agreement / memory pairs and line search |
+| Nelder–Mead / covariance matrix adaptation evolution strategy (CMA-ES) | Finite box; fixed variables removed | Rejected | No | Scalar or scalarized | Simplex operations / sampling distribution and population |
+| Augmented Lagrangian | Finite box | Linear and nonlinear equalities/inequalities | No | Scalar or sum of objective columns | Inner solves, multipliers, penalty, Karush–Kuhn–Tucker (KKT) residuals |
 | Gauss–Newton / Levenberg–Marquardt | Unbounded | Rejected by problem contract | No | Half sum of squared residuals | Linearizations, residuals, trial acceptance and damping |
 | Native GA/DE/PSO | Finite box | Explicit merit/penalty policy; final feasibility checked | Yes | Scalar or scalarized | Full population per iteration |
 | Pattern search | Finite box | Feasibility-aware | No | Scalar | Poll/accepted iterations |
@@ -209,16 +205,17 @@ stencils use one-sided differences at endpoints and skip fixed coordinates.
 | SciPy minimize | Method-dependent | Method-dependent | No | Scalar | Callback iterations |
 | SciPy differential evolution | Finite box | Supported SciPy constraints | Yes | Scalar | Callback iterations |
 
-`status` describes why a run stopped; `success` uses the solver's documented
-criterion. A finite `point` alone is not a convergence certificate. The original
+`status` describes why a run stopped.
+`success` uses the solver's documented criterion.
+A finite `point` alone does not certify convergence. The original
 local/population methods use objective-change/spread criteria and final feasibility;
 trust-region Newton and projected L-BFGS instead check projected stationarity.
 Augmented Lagrangian checks feasibility, stationarity and complementarity, while
 sampling can return a usable feasible sample when its budget is exhausted.
 `MAX_ITERATIONS`/`MAX_EVALUATIONS` indicate budgets, `STOPPED` a requested stop,
 `INFEASIBLE` an unsuccessful feasibility outcome, and `NUMERICAL_ERROR` a failed
-numerical operation. Inspect constraint residuals and bounds for application
-acceptance; penalized `objective_value` is a merit, not necessarily the physical objective.
+numerical operation. Inspect constraint residuals and bounds before accepting a design for the application.
+A penalized `objective_value` is a merit value that can differ from the physical objective.
 
 Explicit `SamplingOptions.points` must be inside bounds by default. Set
 `outside_points="sweep"` to evaluate outside continuous points without clipping.
@@ -250,9 +247,9 @@ From `PythonPort`, run
 all seven additional methods on problems with known solutions.
 
 Public point exports are loaded on first use, so importing numerical submodules
-does not eagerly import Matplotlib. Contours are new objective evaluations, not
-recorded optimization work. Disable backgrounds for expensive or side-effectful
-models; reduce contour resolution for exploratory plots. For dimensions above
+does not eagerly import Matplotlib. Contours require new objective evaluations beyond the recorded optimization work.
+For expensive models or models with side effects, disable backgrounds.
+For exploratory plots, reduce contour resolution. For dimensions above
 two, unplotted coordinates are held at `initial_point`. A two-coordinate view of a
 higher-dimensional Pareto archive need not be a two-objective Pareto front.
 
@@ -261,8 +258,9 @@ is its compatibility alias. It does not allocate independent figures.
 Constraint boundary styles accept native contour keywords; violation-history
 styles use `ProgressStyleOptions.violation_history` and native line keywords.
 The constrained reference arrow is a geometric displacement, not a derivative.
-Animation controller saves inherit configured frame rate/DPI/writer and restore
-the selected frame; `selected_frames` selects still exports only.
+Animation saves inherit the configured frame rate, dots per inch (DPI), and writer.
+Saving restores the selected frame.
+`selected_frames` selects still-image exports only.
 
 Local and population `history_limit` caps retained iteration records after
 `history_stride` thinning. Local `retain_evaluations`, `retain_line_search`, and
@@ -299,9 +297,9 @@ indefinite Hessians for its convex QP model and uses merit weights strictly abov
 the QP multiplier magnitudes for restoration. Actual objective/residual evaluations
 and the final first-order stationarity check decide the returned convergence signal.
 
-Armijo accepts exact equality with the sufficient-decrease threshold. Failed
-backtracking returns accepted step zero; `last_rejected_trial` separately exposes
-the last evaluated rejected design and value. BFGS safeguards use relative
+Armijo accepts exact equality with the sufficient-decrease threshold.
+If backtracking fails, the accepted step is zero.
+`last_rejected_trial` separately exposes the last evaluated rejected design and value. BFGS safeguards use relative
 curvature, so changing objective units does not introduce a unit-floor rejection.
 Custom line searches must return a finite accepted multiplier within the
 admissible segment (with a 32-epsilon roundoff allowance). An incomplete search
@@ -317,10 +315,10 @@ Custom penalties must return finite arrays matching residual shapes; barriers ma
 also return positive infinity to represent infeasibility. NaN and negative infinity
 are rejected before they enter a merit or history.
 
-Callback-accounted routes count actual objective and independent constraint rows
-and batches, including derivatives, start recovery, nested solves and final
-validation. Separate inequality/equality callbacks count separately; affine matrix
-arithmetic adds no user callback work. Integer starts are projected before any
+Callback-accounted routes count actual objective and independent constraint rows and batches.
+Counts include derivatives, start recovery, nested solves, and final validation.
+Separate inequality and equality callbacks are counted separately.
+Affine matrix arithmetic adds no user callback work. Integer starts are projected before any
 model callback, and wrapper copies preserve linear and integer metadata. Sequential
 results pair the recovered search initial point with its own objective value.
 
@@ -334,10 +332,10 @@ do not change either classification; a failed final feasibility check clears bot
 and never reevaluates known acquisition candidates; set
 `allow_repeated_evaluations=True` for explicitly noisy repeats. Counts include
 actual repeated rows. Predicted improvement records are finite nonnegative scores.
-Public point GP predictions default to response uncertainty, including the
-observation noise variance. Request `uncertainty_kind="latent"` for noise-free
-process uncertainty. EI and PI explicitly request latent uncertainty; their
-iteration evidence names that quantity. Surrogate constraints enforce predicted
+Public point Gaussian process (GP) predictions default to response uncertainty, including observation noise variance.
+For noise-free process uncertainty, request `uncertainty_kind="latent"`.
+Expected improvement (EI) and probability of improvement (PI) request latent uncertainty explicitly.
+Their iteration evidence identifies that quantity. Surrogate constraints enforce predicted
 means during acquisition and actual residuals decide final feasibility. This
 mean policy supplies no probabilistic feasibility certificate.
 Python's compact GP keeps hyperparameter fitting off by default, and its supplied
@@ -350,9 +348,9 @@ needs it. Plotting accepts the smaller structural prediction interface.
 Plotters use retained iteration IDs and each record's pre-step origin under sparse
 history. Landscape contours and line curves use saved `merit_function` context.
 Requesting omitted derivative or line-search evidence raises an explicit error.
-Zero-iteration population views display the static initial population. FPS controls
-encoded GIF/video timing. Later plotting evaluations are outside the completed
-optimizer's evaluation counts. Bayesian DOE points and pre-step models,
+Zero-iteration population views display the static initial population.
+Frames per second (FPS) controls encoded Graphics Interchange Format (GIF) and video timing. Later plotting evaluations are outside the completed
+optimizer's evaluation counts. Bayesian design-of-experiments (DOE) points and pre-step models,
 incumbents and evaluation offsets remain explicit under capped histories; missing
 acquisition evidence raises an error. Frozen plot mappings own nested snapshots
 while opaque Matplotlib collaborators remain borrowed. Native still-frame `dpi`
@@ -378,9 +376,9 @@ The native convex active-set QP scales coordinate movement and affine row units
 before solving KKT systems and feasibility repair. Its final lower-bound check
 uses positive curvature for unrestricted coordinates and finite box support for
 null-space residuals. This supports both bounded semidefinite descent and
-unbounded-coordinate positive-definite optima. PSD validation equilibrates positive
-diagonal units and rejects negative diagonal or incompatible zero-row curvature;
-only matrix roundoff is tolerated. Symmetric averaging preserves representable
+unbounded-coordinate positive-definite optima. Positive semidefinite (PSD) validation balances positive diagonal units.
+It rejects negative diagonal values or incompatible curvature in zero-diagonal rows.
+Only matrix roundoff is tolerated. Symmetric averaging preserves representable
 subnormal coefficients while avoiding overflow in large finite sums. Zero-diagonal
 rows require raw symmetric cancellation; positive diagonal blocks are balanced
 before averaging, so fractional-subnormal coupling cannot hide negative curvature.

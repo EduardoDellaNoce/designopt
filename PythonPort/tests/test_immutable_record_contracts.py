@@ -1,4 +1,7 @@
-"""Mutation and serialization contracts for immutable computational records.
+"""Check that computational records retain independent, read-only array snapshots.
+
+Exercise nested containers, serialization, and explicitly caller-owned payloads to distinguish
+their ownership contracts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,14 +36,18 @@ from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
 
 
 def _objective(points: FloatArray) -> FloatArray:
-    """Return the first design coordinate for pickle-safe problem fixtures."""
+    """Return the first design coordinate from a batch.
+
+    Keep the fixture callable at module scope so optimization problems can be serialized with
+    pickle.
+    """
 
     return points[:, 0]
 
 
 @dataclass(frozen=True, slots=True)
 class _NestedRecord(ImmutableArrayRecord):
-    """Exercise recursive containers and one explicitly opaque field."""
+    """Store nested snapshot containers and one payload that retains caller ownership."""
 
     samples: FloatArray
     payload: object
@@ -66,7 +73,11 @@ def _arrays_in(value: object) -> list[NDArray[Any]]:
 
 
 def _concrete_records() -> tuple[ImmutableArrayRecord, ...]:
-    """Construct one representative of every migrated frozen record family."""
+    """Construct representative immutable records from geometry, mapping, optimization, and family
+    grouping.
+
+    Use small literal arrays to exercise each record family ownership behavior.
+    """
 
     bounds = Bounds(np.array([0.0]), np.array([1.0]))
     assignment = AssignmentScheme((0,))
@@ -116,7 +127,7 @@ def _concrete_records() -> tuple[ImmutableArrayRecord, ...]:
 
 
 def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
-    """Views, lists, mappings, and nested arrays cannot mutate a frozen record."""
+    """Verify that views, lists, mappings, and nested arrays cannot mutate a frozen record."""
 
     source = np.arange(6.0).reshape(3, 2)
     view = source[1:]
@@ -145,7 +156,7 @@ def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
 
 
 def test_all_migrated_records_store_read_only_arrays_after_pickle() -> None:
-    """Concrete arrays remain owning, read-only snapshots after serialization."""
+    """Verify that concrete arrays remain owning, read-only snapshots after serialization."""
 
     records = _concrete_records()
     for record in records:
@@ -163,7 +174,7 @@ def test_all_migrated_records_store_read_only_arrays_after_pickle() -> None:
 
 
 def test_explicitly_opaque_fields_retain_constructor_identity() -> None:
-    """Documented callback and optimizer payloads remain caller-owned objects."""
+    """Verify that documented callback and optimizer payloads remain caller-owned objects."""
 
     callback_data = {"raw": np.array([1.0])}
     grid = DesignSpaceGridData(
@@ -179,7 +190,7 @@ def test_explicitly_opaque_fields_retain_constructor_identity() -> None:
 
 
 def test_native_gp_training_and_prediction_exposure_is_read_only() -> None:
-    """Fitted training state and returned posterior arrays reject external writes."""
+    """Verify that fitted training state and returned posterior arrays reject external writes."""
 
     designs = np.array([[0.0], [1.0], [2.0]])
     measures = np.array([0.0, 1.0, 4.0])

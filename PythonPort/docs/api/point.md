@@ -1,10 +1,10 @@
-# Point API
+# Point application programming interface (API)
 
 ## Public entry points
 
-`designopt.point` provides concise public imports. Implementation modules below
-own the algorithms, options, and history records; examples and internal callers
-can import those definitions directly.
+`designopt.point` provides concise public imports.
+The implementation modules below own algorithms, options, and history records.
+Examples and internal callers can import those definitions directly.
 
 ::: designopt.point
     options:
@@ -18,17 +18,18 @@ Gradient records describe a transition from `starting_point` to `point`.
 `starting_point`. Results use `initial_point` and `initial_objective_value` for
 the initial state. Method overviews explain population and acquisition timing.
 
-Every callback uses sample-major arrays. Constraint matrices have exactly one
-row per requested design, even when empty: `(0, k)` preserves a known width for
-an empty request, while `None` or `[]` denotes an absent constraint channel.
-Nonempty objective evaluations require at least one output column; a constant
-zero objective must return a real zero value explicitly. Logging uses the same
+Every callback uses sample-major arrays: one design per row.
+Constraint matrices have exactly one row per requested design, including empty requests.
+`(0, k)` preserves the known width of an empty request.
+`None` or `[]` denotes an absent constraint channel.
+Nonempty objective evaluations require at least one output column.
+A constant zero objective must return a real zero value explicitly. Logging uses the same
 real-valued validation boundary and preserves scalar and matrix layouts.
 
 Linear and nonlinear constraints retain their own acceptance tolerances when
 composed. `ConstraintValues.feasible()` uses each source's column limits;
 `feasible(tolerance=...)` deliberately applies one explicit global override.
-The fallback for unannotated residuals remains `1e-6`. LP and QP result problems
+The fallback for unannotated residuals remains `1e-6`. Linear programming (LP) and quadratic programming (QP) result problems
 retain their affine constraints and can be inspected or replayed by a generic
 solver. Callback LP/QP recovery uses bounded centered/scaled probes by default,
 holds fixed coordinates fixed, and counts recovery and validation callback work.
@@ -49,10 +50,9 @@ callbacks still require finite values; `NaN` and positive infinity are invalid.
 
 `EvaluationBudget` optionally limits actual objective and constraint callback
 rows across initialization, numerical probes, nested work, preparation, and final
-checks. Whole batches must fit before invocation. Exhaustion raises
-`EvaluationBudgetExceededError` with status `MAX_EVALUATIONS`, actual rows/batches, and
-a captured feasible scalar incumbent when available; absent incumbent evidence
-is `None`. No extra verification calls are spent after exhaustion. Callback
+checks. Whole batches must fit before invocation. If the budget is exhausted, raise `EvaluationBudgetExceededError` with status `MAX_EVALUATIONS` and actual row and batch counts.
+The error also retains a feasible scalar incumbent when one was captured.
+Unavailable incumbent evidence is `None`. No extra verification calls are spent after exhaustion. Callback
 internals and later plotting work are outside the cap. Scoped
 `FeasibleStartOptions` can also limit recovery independently, and reuse the main
 population generator unless a recovery generator is explicitly supplied.

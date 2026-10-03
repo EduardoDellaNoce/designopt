@@ -1,4 +1,6 @@
-"""Tests for fail-closed verification of publishable artifact bytes.
+"""Check verification and publication of the exact retained release bytes.
+
+Mutate controlled evidence and approvals to confirm that invalid inputs prevent uploading.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -47,7 +49,7 @@ def _approved_attestation(
 
 
 def test_verification_accepts_only_exact_qualified_bytes(tmp_path: Path) -> None:
-    """Verification succeeds before tampering and rejects changed archive bytes."""
+    """Verify that verification succeeds before tampering and rejects changed archive bytes."""
 
     report_file, artifacts = _qualified_report(tmp_path)
     assert publish_qualified_artifacts.verified_artifacts(report_file) == artifacts
@@ -71,7 +73,7 @@ def test_publisher_rejects_contradictory_passed_stage_outcomes(
     field: str,
     value: object,
 ) -> None:
-    """A passed label cannot override retained process-failure evidence."""
+    """Verify that a passed label cannot override retained process-failure evidence."""
 
     report_file, _ = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -83,7 +85,7 @@ def test_publisher_rejects_contradictory_passed_stage_outcomes(
 
 
 def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) -> None:
-    """The runner's real report schema is the publisher's accepted release contract."""
+    """Verify that the runner's real report schema is the publisher's accepted release contract."""
 
     report_file, artifacts = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -109,7 +111,7 @@ def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) 
 
 
 def test_stale_runner_evidence_cannot_cross_the_publication_boundary(tmp_path: Path) -> None:
-    """A real runner report cannot qualify files unchanged from its starting snapshot."""
+    """Check that a real runner report cannot qualify files unchanged from its starting snapshot."""
 
     report_file, _ = _qualified_report(tmp_path, stale_evidence=True)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -121,7 +123,7 @@ def test_stale_runner_evidence_cannot_cross_the_publication_boundary(tmp_path: P
 
 
 def test_publisher_rejects_report_without_freshness_binding(tmp_path: Path) -> None:
-    """A self-asserted pass cannot omit the runner's transaction evidence."""
+    """Verify that a self-asserted pass cannot omit the runner's transaction evidence."""
 
     report_file, _ = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -133,7 +135,9 @@ def test_publisher_rejects_report_without_freshness_binding(tmp_path: Path) -> N
 
 
 def test_publisher_rejects_freshness_claim_not_bound_to_every_hash(tmp_path: Path) -> None:
-    """Freshness paths must cover the same artifact and evidence hashes being published."""
+    """Verify that freshness paths must cover the same artifact and evidence hashes being
+    published.
+    """
 
     report_file, _ = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -153,7 +157,7 @@ def test_publisher_rejects_freshness_claim_not_bound_to_every_hash(tmp_path: Pat
     ],
 )
 def test_verification_rejects_tampered_evidence(tmp_path: Path, relative: str) -> None:
-    """SBOM, provenance, and every retained stage log are hash-bound."""
+    """Verify that sBOM, provenance, and every retained stage log are hash-bound."""
 
     report_file, _ = _qualified_report(tmp_path)
     (tmp_path / relative).write_bytes(b"tampered")
@@ -162,7 +166,9 @@ def test_verification_rejects_tampered_evidence(tmp_path: Path, relative: str) -
 
 
 def test_rehashed_sbom_tampering_still_fails_structural_validation(tmp_path: Path) -> None:
-    """Updating a report hash cannot hide an SBOM whose lock binding changed."""
+    """Verify that updating a report hash cannot hide an software bill of materials (SBOM) whose
+    lock binding changed.
+    """
 
     report_file, _ = _qualified_report(tmp_path)
     sbom = tmp_path / "qualification-sbom.cdx.json"
@@ -178,7 +184,7 @@ def test_rehashed_sbom_tampering_still_fails_structural_validation(tmp_path: Pat
 
 
 def test_rehashed_provenance_tampering_still_fails_subject_binding(tmp_path: Path) -> None:
-    """A structurally changed provenance subject cannot be blessed by rehashing it."""
+    """Check that a changed provenance subject still fails after its hash is updated."""
 
     report_file, _ = _qualified_report(tmp_path)
     provenance = tmp_path / "qualification-provenance.intoto.json"
@@ -194,7 +200,7 @@ def test_rehashed_provenance_tampering_still_fails_subject_binding(tmp_path: Pat
 
 
 def test_declared_output_and_safe_environment_contracts_fail_closed(tmp_path: Path) -> None:
-    """Stage records cannot add a secret-shaped field or claim missing evidence."""
+    """Verify that stage records cannot add a secret-shaped field or claim missing evidence."""
 
     report_file, _ = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -222,7 +228,7 @@ def test_publish_requires_a_structured_attestation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """An explicit publish flag alone cannot cross the publication boundary."""
+    """Verify that an explicit publish flag alone cannot cross the publication boundary."""
 
     report_file, _ = _qualified_report(tmp_path)
 
@@ -239,7 +245,7 @@ def test_publication_uses_only_attested_verified_paths(
     tmp_path: Path,
     selection: str | None,
 ) -> None:
-    """Two distinct approvals permit only exact retained archives, without rebuild."""
+    """Verify that two distinct approvals permit only exact retained archives, without rebuild."""
 
     report_file, artifacts = _qualified_report(tmp_path)
     target = "https://index.test"
@@ -283,7 +289,7 @@ def test_publication_rechecks_bytes_after_attestation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A mutation during approval validation is caught before the uploader starts."""
+    """Verify that a mutation during approval validation is caught before the uploader starts."""
 
     report_file, artifacts = _qualified_report(tmp_path)
     attestation = _approved_attestation(report_file, tmp_path / "approval.json")
@@ -315,7 +321,7 @@ def test_publication_rechecks_bytes_after_attestation(
 
 
 def test_attestation_must_remain_bound_and_independent(tmp_path: Path) -> None:
-    """Stale qualification hashes and identical approval identities fail closed."""
+    """Verify that stale qualification hashes and identical approval identities fail closed."""
 
     report_file, _ = _qualified_report(tmp_path)
     path = _approved_attestation(report_file, tmp_path / "approval.json")
@@ -335,7 +341,7 @@ def test_attestation_must_remain_bound_and_independent(tmp_path: Path) -> None:
 
 
 def test_attestation_approvals_must_follow_qualification(tmp_path: Path) -> None:
-    """An approval at the qualification timestamp is not a later human decision."""
+    """Verify that an approval at the qualification timestamp is not a later human decision."""
 
     report_file, _ = _qualified_report(tmp_path)
     path = _approved_attestation(report_file, tmp_path / "approval.json")
@@ -352,7 +358,7 @@ def test_template_is_bound_but_cannot_authorize_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Template generation is verify-only and defaults every decision to denied."""
+    """Verify that template generation is verify-only and defaults every decision to denied."""
 
     report_file, artifacts = _qualified_report(tmp_path)
     template = tmp_path / "attestation-template.json"
@@ -408,7 +414,7 @@ def test_template_is_bound_but_cannot_authorize_publication(
 
 
 def test_select_component_artifacts_leaves_siblings_out() -> None:
-    """Independent publication selects both formats only for the requested project."""
+    """Verify that independent publication selects both formats only for the requested project."""
     point = (Path("designopt_point-1.2-py3-none-any.whl"), Path("designopt_point-1.2.tar.gz"))
     archives = (*point, Path("designopt_core-1.0.tar.gz"))
     assert publish_qualified_artifacts.select_artifacts(archives, ("designopt-point",)) == point
@@ -416,6 +422,6 @@ def test_select_component_artifacts_leaves_siblings_out() -> None:
 
 @pytest.mark.parametrize("names", [("designopt-core",), ("unknown",)])
 def test_selection_rejects_missing_artifact_pairs(names: tuple[str, ...]) -> None:
-    """Incomplete or unknown selections cannot silently upload a partial release."""
+    """Verify that incomplete or unknown selections cannot silently upload a partial release."""
     with pytest.raises(ValueError):
         publish_qualified_artifacts.select_artifacts((Path("designopt_core-1.0.tar.gz"),), names)
