@@ -60,7 +60,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class PatternSearchOptions(ImmutableArrayRecord):
     """Bounded coordinate pattern-search controls.
 
@@ -137,7 +137,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PatternSearchIteration(IterationRecord):
     """One bounded coordinate-poll iteration.
 
@@ -162,7 +162,7 @@ class PatternSearchIteration(IterationRecord):
     accepted: BoolArray
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PatternSearchResult(OptimizationResult):
     """Pattern-search result including final constraint residuals.
 
@@ -216,7 +216,7 @@ def pattern_search(
     initial_point = current.copy()
     mesh_size = options.initial_mesh_size
     history: list[PatternSearchIteration] = []
-    constraint_tolerance = 0.0 if problem.constraints is None else problem.constraints.tolerance
+    constraint_tolerance = None
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
 
@@ -362,7 +362,7 @@ def _improves(
     current_objective_value: float,
     current_constraints: ConstraintValues,
     objective_tolerance: float,
-    constraint_tolerance: float,
+    constraint_tolerance: float | None,
 ) -> bool:
     """Apply feasibility-first pattern-search ordering."""
 

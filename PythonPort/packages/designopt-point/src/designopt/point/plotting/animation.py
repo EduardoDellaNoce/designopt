@@ -11,11 +11,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.animation import AbstractMovieWriter, FuncAnimation
 from matplotlib.artist import Artist
 from matplotlib.figure import Figure
 from matplotlib.widgets import Slider
+
+from designopt.point.problem import _as_real_scalar
 
 from .base import (
     AnimationController,
@@ -142,6 +145,26 @@ def plot_create_gif_video_slider(
             raise ValueError("figure_size_inches must contain two finite positive values.")
         figure.set_size_inches((float(size[0]), float(size[1])))
 
+    policy = configuration.resource_policy
+    policy.require_at_most(int(frame_count), "maximum_samples", "animation frames")
+    if configuration.individual_frames_path is not None or configuration.save_path is not None:
+        size = figure.get_size_inches()
+        effective_dpi = float(configuration.dpi) if configuration.save_path is not None else 0.0
+        if configuration.individual_frames_path is not None:
+            native_dpi = (configuration.frame_save_options or {}).get("dpi", configuration.dpi)
+            if native_dpi is None:
+                native_dpi = plt.rcParams["savefig.dpi"]
+            if isinstance(native_dpi, str) and native_dpi == "figure":
+                native_dpi = figure.dpi
+            frame_dpi = _as_real_scalar(native_dpi, name="frame_save_options dpi")
+            if not np.isfinite(frame_dpi) or frame_dpi <= 0.0:
+                raise ValueError("frame_save_options dpi must be finite and positive or 'figure'")
+            effective_dpi = max(effective_dpi, frame_dpi)
+        pixels = int(np.ceil(size[0] * effective_dpi)) * int(np.ceil(size[1] * effective_dpi))
+        policy.estimate_allocation(
+            pixels, int(frame_count), item_size=4, operation="animation frame bytes"
+        )
+
     interval = 1000.0 / configuration.frames_per_second
     slider: Slider | None = None
     if slider_configuration.enabled and frame_count > 1:
@@ -201,8 +224,10 @@ def plot_create_gif_video_slider(
             filename = configuration.frame_filename.format(frame=frame)
             figure.savefig(
                 folder / filename,
-                dpi=configuration.dpi,
-                **cast(dict[str, Any], dict(configuration.frame_save_options or {})),
+                **cast(
+                    dict[str, Any],
+                    {"dpi": configuration.dpi, **dict(configuration.frame_save_options or {})},
+                ),
             )
         controller.set_frame(initial_frame)
     if configuration.save_path is not None:

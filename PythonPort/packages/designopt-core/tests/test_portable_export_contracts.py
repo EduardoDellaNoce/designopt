@@ -13,7 +13,11 @@ import pytest
 from matplotlib.artist import Artist
 from PIL import Image
 
-from designopt.core.plotting.figures import save_gif_video_3d_azimuth_rotation, save_print_figure
+from designopt.core.plotting.figures import (
+    save_figure,
+    save_gif_video_3d_azimuth_rotation,
+    save_print_figure,
+)
 
 
 @pytest.mark.parametrize(
@@ -55,6 +59,38 @@ class FailingArtist(Artist):
     def draw(self, renderer: object) -> None:
         """Expose an actual native rendering failure for rollback verification."""
         raise RuntimeError("fixture_render_failure")
+
+
+def test_basic_render_failure_preserves_existing_destination(tmp_path: Path) -> None:
+    """The basic exporter has the same prior-output guarantee as print export."""
+    figure = plt.figure()
+    output = tmp_path / "plot.png"
+    output.write_bytes(b"previous-completed-output")
+    try:
+        figure.add_artist(FailingArtist())
+        with pytest.raises(RuntimeError, match="fixture_render_failure"):
+            save_figure(figure, output, formats=("png", "pdf"))
+        assert output.read_bytes() == b"previous-completed-output"
+        assert not output.with_suffix(".pdf").exists()
+    finally:
+        plt.close(figure)
+
+
+def test_invalid_second_print_destination_preserves_existing_output(tmp_path: Path) -> None:
+    """A directory at the PDF path cannot replace prior PNG bytes."""
+    figure = plt.figure(facecolor="blue")
+    output = tmp_path / "plot.png"
+    output.write_bytes(b"previous-completed-output")
+    output.with_suffix(".pdf").mkdir()
+    try:
+        with pytest.raises(ValueError, match="destinations"):
+            save_print_figure(
+                figure, output, print_format=("png", "pdf"), color="red", size=(1.0, 1.0)
+            )
+        assert output.read_bytes() == b"previous-completed-output"
+        np.testing.assert_allclose(figure.get_facecolor(), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
+    finally:
+        plt.close(figure)
 
 
 def test_render_failure_preserves_destination_and_figure(tmp_path: Path) -> None:

@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, as_float_array, as_samples
+from designopt.core.arrays import FloatArray, as_float_array, as_integer_array, as_samples
 
 
 def evaluate_samples(
@@ -18,6 +18,7 @@ def evaluate_samples(
     samples: object,
     *,
     vectorized: bool = True,
+    output_shape: tuple[int, ...] | None = None,
 ) -> FloatArray:
     """Evaluate a callable for a collection of design samples.
 
@@ -32,6 +33,10 @@ def evaluate_samples(
     vectorized : bool, default=True
         Whether to call ``function`` once with all samples. If false, the
         function is called once per row.
+    output_shape : tuple of int, optional
+        Declared trailing output dimensions. An empty tuple declares a scalar
+        output, promoted to one column. Required for an empty per-row batch,
+        whose callable output schema cannot otherwise be discovered.
 
     Returns
     -------
@@ -44,14 +49,29 @@ def evaluate_samples(
     ------
     ValueError
         If the samples are invalid, the function returns a mismatched number
-        of rows, or any returned value is non-finite.
+        of rows, any returned value is non-finite, or an empty per-row batch
+        has no declared output schema.
+    TypeError
+        If the function is not callable or vectorized is not Boolean.
 
     Notes
     -----
     A scalar result is accepted only when exactly one sample is evaluated.
     """
 
+    if not callable(function):
+        raise TypeError("function must be callable")
+    if not isinstance(vectorized, bool):
+        raise TypeError("vectorized must be boolean")
+    declared_shape: tuple[int, ...] | None = None
+    if output_shape is not None:
+        dimensions = as_integer_array(output_shape, name="output_shape", ndim=1, minimum=0)
+        declared_shape = tuple(int(value) for value in dimensions) or (1,)
     points = as_samples(np.atleast_2d(np.asarray(samples)), name="samples")
+    if not vectorized and points.shape[0] == 0:
+        if declared_shape is None:
+            raise ValueError("output_shape is required for an empty per-row batch")
+        return np.empty((0, *declared_shape), dtype=np.float64)
     if vectorized:
         values = as_float_array(function(points), name="function output")
     else:
@@ -69,6 +89,8 @@ def evaluate_samples(
             values = values[:, None]
     elif values.shape[0] != points.shape[0]:
         raise ValueError("function must return one row per input sample")
+    if declared_shape is not None and values.shape[1:] != declared_shape:
+        raise ValueError("function output does not match output_shape")
     if np.any(~np.isfinite(values)):
         raise ValueError("function returned non-finite values")
     return np.asarray(values, dtype=np.float64)

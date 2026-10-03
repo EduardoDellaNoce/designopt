@@ -9,8 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from math import atan2, degrees, hypot
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from matplotlib.animation import FFMpegWriter, FuncAnimation, writers
@@ -22,7 +21,11 @@ from matplotlib.legend import Legend
 from matplotlib.text import Text
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designopt.core.io.outputs import staged_output_files
 from designopt.core.resources import ResourceBudgetPolicy
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 def style_axes(axes: Axes, *, font_size: float = 11.0, grid: bool = True) -> Axes:
@@ -315,12 +318,21 @@ def save_figure(
     transparent : bool, default=False
         Whether to save transparent backgrounds.
     savefig_options : mapping, optional
-        Extra keyword arguments for :meth:`Figure.savefig`.
+        Extra keyword arguments for :meth:`Figure.savefig`, overriding the
+        format, DPI, transparency, and tight bounding-box defaults.
 
     Returns
     -------
     tuple of pathlib.Path
         Created paths in requested order.
+
+    Notes
+    -----
+    All formats render before any destination is replaced. A handled rendering
+    or commit failure preserves prior destination bytes and removes newly
+    created outputs. Recovery failures retain backups as documented by
+    :func:`designopt.core.io.outputs.staged_output_files`. The figure remains
+    caller-owned and is neither closed nor reformatted.
     """
     destination = Path(path)
     supported = {"png", "pdf", "svg", "eps", "jpg", "jpeg", "tif", "tiff"}
@@ -330,20 +342,20 @@ def save_figure(
     if invalid:
         raise ValueError(f"unsupported figure formats: {sorted(invalid)}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    created: list[Path] = []
+    created = tuple(destination.with_suffix(f".{name}") for name in normalized)
+    render_formats = tuple(dict.fromkeys(normalized))
     options = dict(savefig_options or {})
-    for format_name in normalized:
-        output = destination.with_suffix(f".{format_name}")
-        merged = {
-            "format": format_name,
-            "dpi": dpi,
-            "transparent": transparent,
-            "bbox_inches": "tight",
-        }
-        merged.update(options)
-        figure.savefig(output, **cast(dict[str, Any], merged))
-        created.append(output)
-    return tuple(created)
+    with staged_output_files(tuple(dict.fromkeys(created))) as staged:
+        for format_name, temporary in zip(render_formats, staged, strict=True):
+            merged = {
+                "format": format_name,
+                "dpi": dpi,
+                "transparent": transparent,
+                "bbox_inches": "tight",
+            }
+            merged.update(options)
+            figure.savefig(temporary, **cast(dict[str, Any], merged))
+    return created
 
 
 def save_print_figure(
@@ -422,7 +434,10 @@ def save_print_figure(
     DPI, bounding-box and EPS orientation controls affect the exported file.
     EMF serialization is intentionally not created.
     All formats render to temporary files before committing completed outputs.
-    Failed rendering restores the figure properties changed by this operation.
+    Handled rendering or commit failures preserve prior destination bytes and
+    remove newly created outputs. Recovery failures retain backups as described
+    by :func:`designopt.core.io.outputs.staged_output_files`. A failed export
+    restores the figure properties changed by this operation.
     """
 
     normalized_content = content_type.casefold()
@@ -514,8 +529,29 @@ def save_print_figure(
     original_properties = {
         name: getattr(figure, f"get_{name}")() for name in (figure_options or {})
     }
-    created: list[Path] = []
-    staged: list[tuple[Path, Path]] = []
+    render_plans: list[tuple[Path, dict[str, object]]] = []
+    for requested_format in requested:
+        output_format = (
+            "tiff" if requested_format in {"tif", "tif-compressed"} else requested_format
+        )
+        suffix = ".tif" if requested_format in {"tif", "tif-compressed"} else f".{output_format}"
+        output = (
+            destination.with_name(destination.stem + "-compressed").with_suffix(suffix)
+            if requested_format == "tif-compressed"
+            else destination.with_suffix(suffix)
+        )
+        save_options: dict[str, object] = {
+            "format": output_format,
+            "dpi": dpi,
+            "bbox_inches": normalized_bbox if output_format == "eps" else "tight",
+        }
+        if requested_format == "tif-compressed":
+            save_options["pil_kwargs"] = {"compression": "tiff_lzw"}
+        if output_format == "eps" and normalized_orientation != "current":
+            save_options["orientation"] = normalized_orientation
+            save_options["papertype"] = paper_type.casefold()
+        render_plans.append((output, save_options))
+    created = tuple(output for output, _ in render_plans)
     try:
         if size is not None:
             set_figure_size(figure, size, units=units, position=position)
@@ -524,46 +560,15 @@ def save_print_figure(
         figure.set_facecolor(cast(Any, color))
         if figure_options:
             figure.set(**cast(dict[str, Any], dict(figure_options)))
-        for requested_format in requested:
-            output_format = (
-                "tiff" if requested_format in {"tif", "tif-compressed"} else requested_format
-            )
-            suffix = (
-                ".tif" if requested_format in {"tif", "tif-compressed"} else f".{output_format}"
-            )
-            output = (
-                destination.with_name(destination.stem + "-compressed").with_suffix(suffix)
-                if requested_format == "tif-compressed"
-                else destination.with_suffix(suffix)
-            )
-            save_options: dict[str, object] = {
-                "format": output_format,
-                "dpi": dpi,
-                "bbox_inches": normalized_bbox if output_format == "eps" else "tight",
-            }
-            if requested_format == "tif-compressed":
-                save_options["pil_kwargs"] = {"compression": "tiff_lzw"}
-            if output_format == "eps" and normalized_orientation != "current":
-                save_options["orientation"] = normalized_orientation
-                save_options["papertype"] = paper_type.casefold()
-            with NamedTemporaryFile(
-                dir=destination.parent, suffix=suffix, delete=False
-            ) as temporary:
-                temporary_path = Path(temporary.name)
-            staged.append((temporary_path, output))
-            figure.savefig(temporary_path, **cast(dict[str, Any], save_options))
-        for temporary_path, output in staged:
-            temporary_path.replace(output)
-            created.append(output)
+        with staged_output_files(created) as staged:
+            for temporary, (_, save_options) in zip(staged, render_plans, strict=True):
+                figure.savefig(temporary, **cast(dict[str, Any], save_options))
     except BaseException:
         figure.set_size_inches((float(original_size[0]), float(original_size[1])))
         figure.set_facecolor(original_color)
         figure.set(**original_properties)
         raise
-    finally:
-        for temporary_path, _ in staged:
-            temporary_path.unlink(missing_ok=True)
-    return tuple(created)
+    return created
 
 
 def save_gif_video_3d_azimuth_rotation(
@@ -602,6 +607,10 @@ def save_gif_video_3d_azimuth_rotation(
         Positive animation duration and frame rate.
     maximum_frame_count : int, default=10000
         Safety limit applied after rounding ``duration * frames_per_second``.
+    resource_policy : ResourceBudgetPolicy, optional
+        Limits predictable GIF frame storage before capture. The default
+        permits at most 512 MiB of estimated owned frame bytes. Canvas,
+        renderer, encoder, and FFmpeg subprocess allocations are excluded.
     save_gif, save_video : bool
         Select at least one output type.
     gif_writer_options, video_writer_options : mapping or name/value sequence
@@ -622,6 +631,9 @@ def save_gif_video_3d_azimuth_rotation(
     Notes
     -----
     The original axes view is restored even if export fails.
+    Requested media render to staging files before any destination is replaced.
+    Handled rendering or commit failures preserve prior output bytes and remove
+    newly created outputs, using :func:`designopt.core.io.outputs.staged_output_files`.
     """
 
     if not save_gif and not save_video:
@@ -748,69 +760,51 @@ def save_gif_video_3d_azimuth_rotation(
             raise ValueError(f"unsupported video_writer_options: {sorted(video_options)}")
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    created: list[Path] = []
-    staged_outputs: list[tuple[Path, Path]] = []
+    created = tuple(
+        output
+        for output, enabled in (
+            (destination.with_suffix(".gif"), save_gif),
+            (destination.with_suffix(extension) if save_video else destination, save_video),
+        )
+        if enabled
+    )
+    frames: list[Image.Image] = []
     try:
-        if save_gif:
-            from PIL import Image
+        with staged_output_files(created) as staged:
+            if save_gif:
+                from PIL import Image
 
-            frames: list[Image.Image] = []
-            for frame in range(frame_count):
-                update(frame)
-                figure.canvas.draw()
-                canvas = cast(Any, figure.canvas)
-                frames.append(
-                    Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()).convert(
-                        "P", palette=Image.Palette.ADAPTIVE
-                    )
+                for frame in range(frame_count):
+                    update(frame)
+                    figure.canvas.draw()
+                    canvas = cast(Any, figure.canvas)
+                    with Image.fromarray(np.asarray(canvas.buffer_rgba()).copy()) as image:
+                        frames.append(image.convert("P", palette=Image.Palette.ADAPTIVE))
+                frames[0].save(
+                    staged[0],
+                    save_all=True,
+                    append_images=frames[1:],
+                    duration=delay,
+                    loop=int(cast(Any, loop_value)),
+                    **cast(dict[str, Any], pillow_options),
                 )
-            output = destination.with_suffix(".gif")
-            with NamedTemporaryFile(
-                dir=destination.parent, prefix=f".{destination.stem}-", suffix=".gif", delete=False
-            ) as temporary:
-                staged_output = Path(temporary.name)
-            staged_outputs.append((staged_output, output))
-            frames[0].save(
-                staged_output,
-                save_all=True,
-                append_images=frames[1:],
-                duration=delay,
-                loop=int(cast(Any, loop_value)),
-                **cast(dict[str, Any], pillow_options),
-            )
-        if save_video:
-            if not writers.is_available("ffmpeg"):
-                raise RuntimeError(
-                    "video export requires an FFmpeg executable available to Matplotlib"
+            if save_video:
+                writer = FFMpegWriter(
+                    fps=cast(Any, float(frames_per_second)),
+                    codec=codec,
+                    bitrate=bitrate,
+                    metadata=metadata,
+                    extra_args=extra_args,
                 )
-            video_output = destination.with_suffix(extension)
-            with NamedTemporaryFile(
-                dir=destination.parent,
-                prefix=f".{destination.stem}-",
-                suffix=extension,
-                delete=False,
-            ) as temporary:
-                staged_video = Path(temporary.name)
-            staged_outputs.append((staged_video, video_output))
-            writer = FFMpegWriter(
-                fps=cast(Any, float(frames_per_second)),
-                codec=codec,
-                bitrate=bitrate,
-                metadata=metadata,
-                extra_args=extra_args,
-            )
-            animation = FuncAnimation(figure, update, frames=frame_count, blit=False)
-            animation.save(staged_video, writer=writer, dpi=dpi)
-        for staged_output, output in staged_outputs:
-            staged_output.replace(output)
-            created.append(output)
+                animation = FuncAnimation(figure, update, frames=frame_count, blit=False)
+                animation.save(staged[-1], writer=writer, dpi=dpi)
     finally:
-        for staged_output, _ in staged_outputs:
-            staged_output.unlink(missing_ok=True)
+        for frame_image in frames:
+            frame_image.close()
         selected.view_init(
             original_elevation, original_azimuth, roll=original_roll, vertical_axis=vertical_axis
         )
-    return created[0] if len(created) == 1 else tuple(created)
+    return created[0] if len(created) == 1 else created
 
 
 def _option_mapping(

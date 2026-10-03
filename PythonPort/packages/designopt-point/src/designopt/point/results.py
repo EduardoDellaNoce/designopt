@@ -15,6 +15,7 @@ import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.problem import (
+    BoolArray,
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
@@ -67,7 +68,7 @@ class OptimizationStatus(StrEnum):
     STOPPED = "stopped"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class EvaluationCounts(ImmutableArrayRecord):
     """Counts of evaluations performed by a solver.
 
@@ -79,24 +80,26 @@ class EvaluationCounts(ImmutableArrayRecord):
         Number of design rows passed to constraint callbacks. Separate inequality
         and equality callbacks count separately; linear coefficient arithmetic is excluded
         in solvers using callback accounting.
-    gradient : int
-        Number of gradient evaluations reported by the method, including numerical gradients.
-    hessian : int
-        Number of Hessian evaluations reported by the method.
+    gradient : int | None
+        Analytic callback calls or backend-reported gradient evaluations,
+        including numerical gradients. None means unavailable; zero means no work.
+    hessian : int | None
+        Analytic callback calls or backend-reported Hessian evaluations.
+        None means unavailable; zero means no work.
     subproblems : int
         Number of solver subproblems reported by the method.
     """
 
     objective: int = 0
     constraints: int = 0
-    gradient: int = 0
-    hessian: int = 0
+    gradient: int | None = 0
+    hessian: int | None = 0
     subproblems: int = 0
     objective_batches: int | None = None
     constraint_batches: int | None = None
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ObjectiveEvaluation(ImmutableArrayRecord):
     """Detailed evaluation information for a single point.
 
@@ -130,7 +133,7 @@ class ObjectiveEvaluation(ImmutableArrayRecord):
     barrier: float = 0.0
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LineSearchIteration(ImmutableArrayRecord):
     """One objective evaluation made by a line search.
 
@@ -158,7 +161,7 @@ class LineSearchIteration(ImmutableArrayRecord):
     working_interval: tuple[float, float]
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LineSearchResult(ImmutableArrayRecord):
     """Accepted line-search step and its complete evaluation trace.
 
@@ -184,7 +187,7 @@ class LineSearchResult(ImmutableArrayRecord):
         return None
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class IterationRecord(ImmutableArrayRecord):
     """Common point-and-objective trace record.
 
@@ -216,7 +219,7 @@ class StopCallback(Protocol):
         ...
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GradientIteration(IterationRecord):
     """One transition from ``starting_point`` to the accepted ``point``.
 
@@ -247,7 +250,7 @@ class GradientIteration(IterationRecord):
     line_search: LineSearchResult | None = None
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PopulationIteration(IterationRecord):
     """Common trace record for a population optimizer.
 
@@ -266,7 +269,7 @@ class PopulationIteration(IterationRecord):
     population_objectives: FloatArray
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ConstrainedIteration(IterationRecord):
     """Common constrained-optimizer trace record.
 
@@ -279,7 +282,7 @@ class ConstrainedIteration(IterationRecord):
     constraints: ConstraintValues
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class OptimizationResult(ImmutableArrayRecord):
     """Base result shared by every optimizer and generic plotter.
 
@@ -314,6 +317,8 @@ class OptimizationResult(ImmutableArrayRecord):
         Stored constraint log.
     feasibility_result : OptimizationResult | None
         Stored feasibility result.
+    feasibility_options : object | None
+        Effective scoped preparation policy retained when feasible-start recovery ran.
     feasible : bool | None
         Final bound and configured constraint feasibility when verified by the
         callback-accounted route; None means the route did not certify it.
@@ -341,10 +346,11 @@ class OptimizationResult(ImmutableArrayRecord):
     objective_log: object | None = None
     constraint_log: object | None = None
     feasibility_result: OptimizationResult | None = None
+    feasibility_options: object | None = None
     feasible: bool | None = None
     merit_function: Callable[[object], FloatArray] | None = None
     evaluation_options: object | None = None
-    backend_result: object | None = None
+    backend_result: object | None = field(default=None, metadata={"immutable": "opaque"})
 
     @property
     def converged(self) -> bool:
@@ -390,12 +396,12 @@ class OptimizationResult(ImmutableArrayRecord):
         )
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GradientOptimizationResult(OptimizationResult):
     """Result from a first- or second-order local optimizer."""
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SequentialOptimizationResult(OptimizationResult):
     """Result of a search phase followed by a local-refinement phase.
 
@@ -411,7 +417,7 @@ class SequentialOptimizationResult(OptimizationResult):
     refinement_result: OptimizationResult
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PopulationOptimizationResult(OptimizationResult):
     """Result from an optimizer that evolves a population.
 
@@ -433,7 +439,7 @@ class PopulationOptimizationResult(OptimizationResult):
     final_population_objectives: FloatArray
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ConstrainedOptimizationResult(OptimizationResult):
     """Result with final nonlinear-constraint information.
 
@@ -446,7 +452,7 @@ class ConstrainedOptimizationResult(OptimizationResult):
     final_constraints: ConstraintValues
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LinearProgrammingResult(OptimizationResult):
     """Dense simplex result with slacks and phase summaries.
 
@@ -463,3 +469,117 @@ class LinearProgrammingResult(OptimizationResult):
     slack_values: FloatArray
     phase_one_status: OptimizationStatus | None = None
     phase_two_status: OptimizationStatus | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class ParetoIteration(ImmutableArrayRecord):
+    """One multiobjective population and its current nondominated archive.
+
+    Attributes
+    ----------
+    iteration : int
+        Iteration recorded for this iteration.
+    population : FloatArray
+        Designs after environmental selection, shape (n_population, n_variables).
+    population_objectives : FloatArray
+        Raw minimized objective columns for the selected population.
+    population_violations : FloatArray
+        Constraint-violation measure for each selected individual.
+    nondominated : BoolArray
+        Mask of feasible nondominated members of the selected population.
+    pareto_designs : FloatArray
+        Feasible nondominated archive after incorporating this generation.
+    pareto_objectives : FloatArray
+        Objective matrix aligned with pareto_designs, shape (n_archive, n_objectives).
+    """
+
+    iteration: int
+    population: FloatArray
+    population_objectives: FloatArray
+    population_violations: FloatArray
+    nondominated: BoolArray
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+
+
+class ParetoStopCallback(Protocol):
+    """Early-stop callback for a retained Pareto-search generation."""
+
+    def __call__(self, iteration: ParetoIteration, /) -> bool:
+        """Return true to stop after retaining the supplied generation."""
+
+        ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
+    """Nondominated feasible archive returned by a multiobjective solver.
+
+    Attributes
+    ----------
+    problem : OptimizationProblem
+        Stored problem.
+    pareto_designs : FloatArray
+        Stored pareto designs.
+    pareto_objectives : FloatArray
+        Stored pareto objectives.
+    status : OptimizationStatus
+        Termination status reported by the algorithm.
+    success : bool
+        Whether the algorithm satisfied its success criterion.
+    message : str
+        Human-readable termination explanation.
+    n_iterations : int
+        Stored n iterations.
+    counts : EvaluationCounts
+        Objective and constraint evaluation counters.
+    final_population : FloatArray
+        Stored final population.
+    final_population_objectives : FloatArray
+        Stored final population objectives.
+    final_population_constraints : ConstraintValues
+        Stored final population constraints.
+    initial_feasible_design : FloatArray
+        Stored initial feasible design.
+    history : tuple[ParetoIteration, ...]
+        Ordered iteration or evaluation records.
+    objective_log : object | None
+        Stored objective log.
+    constraint_log : object | None
+        Stored constraint log.
+    constraint_violation_feasible : float | None
+        Stored constraint violation feasible.
+    feasibility_result : OptimizationResult | None
+        Stored feasibility result.
+    """
+
+    problem: OptimizationProblem
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+    status: OptimizationStatus
+    success: bool
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    final_population: FloatArray
+    final_population_objectives: FloatArray
+    final_population_constraints: ConstraintValues
+    initial_feasible_design: FloatArray = field(
+        default_factory=lambda: np.empty((0, 0), dtype=np.float64)
+    )
+    history: tuple[ParetoIteration, ...] = field(default_factory=tuple)
+    objective_log: object | None = None
+    constraint_log: object | None = None
+    constraint_violation_feasible: float | None = None
+    feasibility_result: OptimizationResult | None = None
+    feasibility_options: object | None = None
+
+    @property
+    def converged(self) -> bool:
+        """Whether evolutionary archive convergence was established."""
+        return self.status is OptimizationStatus.CONVERGED
+
+    @property
+    def feasible(self) -> bool:
+        """Whether a nonempty archive of feasible designs was returned."""
+        return bool(self.pareto_designs.shape[0])

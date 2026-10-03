@@ -29,23 +29,21 @@ from designopt.core.geometry.ellipsoid import (
 )
 
 if TYPE_CHECKING:
+    from designopt.core.grid import DesignSpaceGridData, compute_design_space_grid_value
     from designopt.core.regions import (
-        DesignSpaceGridData,
         boundary_samples,
         closest_points_with_different_labels,
-        compute_design_space_grid_value,
         grow_positive_label_region,
         region_limit_line_search,
         select_max_distance,
         sort_min_distance,
     )
 
+_GRID_EXPORTS = frozenset({"DesignSpaceGridData", "compute_design_space_grid_value"})
 _REGION_EXPORTS = frozenset(
     {
-        "DesignSpaceGridData",
         "boundary_samples",
         "closest_points_with_different_labels",
-        "compute_design_space_grid_value",
         "grow_positive_label_region",
         "region_limit_line_search",
         "select_max_distance",
@@ -57,9 +55,12 @@ _REGION_EXPORTS = frozenset(
 def __getattr__(name: str) -> object:
     """Load region exports only when a caller requests one."""
 
-    if name not in _REGION_EXPORTS:
+    if name in _GRID_EXPORTS:
+        value = getattr(import_module("designopt.core.grid"), name)
+    elif name in _REGION_EXPORTS:
+        value = getattr(import_module("designopt.core.regions"), name)
+    else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(import_module("designopt.core.regions"), name)
     globals()[name] = value
     return value
 
@@ -67,7 +68,7 @@ def __getattr__(name: str) -> object:
 def __dir__() -> list[str]:
     """Include lazy region exports in interactive module discovery."""
 
-    return sorted(set(globals()) | _REGION_EXPORTS)
+    return sorted(set(globals()) | _REGION_EXPORTS | _GRID_EXPORTS)
 
 
 __all__: list[str] = [

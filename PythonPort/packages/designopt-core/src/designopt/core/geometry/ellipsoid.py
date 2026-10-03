@@ -20,7 +20,7 @@ from designopt.core.arrays import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Ellipsoid(ImmutableArrayRecord):
     """An arbitrarily rotated ellipsoid in any finite dimension.
 

@@ -24,6 +24,7 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.methods.differential_evolution import DifferentialEvolutionIteration
 from designopt.point.methods.genetic_algorithm import GeneticIteration
 from designopt.point.methods.particle_swarm import ParticleSwarmIteration
@@ -41,6 +42,7 @@ from .base import (
     _artist_options,
     _finalize_plot,
     _objective_grid,
+    _plot_contour,
     _population_start,
     _set_design_axis_limits,
     _set_grid,
@@ -211,8 +213,15 @@ def _create_stage_axes(
     show_grid: bool | str,
     use_design_space_as_axis_limits: bool,
     styles: ProgressStyleOptions,
+    resource_policy: ResourceBudgetPolicy,
 ) -> tuple[Figure, tuple[Axes, ...]]:
     """Create, label, and optionally contour every panel of a stage figure."""
+    resource_policy.require_at_most(
+        number_rows * number_columns, "maximum_figures", "population stage panels"
+    )
+    resource_policy.estimate_allocation(
+        number_rows * number_columns, 1500, 1300, item_size=4, operation="population stage buffers"
+    )
     figure, axes_array = plt.subplots(
         number_rows,
         number_columns,
@@ -235,10 +244,13 @@ def _create_stage_axes(
                     first,
                     second,
                     resolution=contour_resolution,
+                    resource_policy=resource_policy,
                     use_design_space_limits=True,
                 )
             x_grid, y_grid, objective_grid = contour_cache[pair]
-            axis.contour(x_grid, y_grid, objective_grid, **_artist_options({}, styles.contour))
+            _plot_contour(
+                axis, x_grid, y_grid, objective_grid, **_artist_options({}, styles.contour)
+            )
         axis.set_xlabel(names[first])
         axis.set_ylabel(names[second])
         if use_design_space_as_axis_limits:
@@ -795,6 +807,10 @@ def _plot_population_stage_progress(
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
     styles = style_options or ProgressStyleOptions()
+    policy = (plot_options or PlotOptions()).resource_policy
+    policy.require_at_most(
+        dimension * (dimension - 1) // 2, "maximum_pairs", "population stage pairs"
+    )
     pairs = tuple(combinations(range(dimension), 2))
     titles = _STAGE_TITLES[stage]
     if stage == "particle_swarm":
@@ -822,6 +838,7 @@ def _plot_population_stage_progress(
         show_grid=show_grid,
         use_design_space_as_axis_limits=use_design_space_as_axis_limits,
         styles=styles,
+        resource_policy=policy,
     )
     if stage == "differential_evolution":
         update = _differential_evolution_stage_update(

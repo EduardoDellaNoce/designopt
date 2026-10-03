@@ -457,13 +457,27 @@ def backtracking_search(
     options = BacktrackingOptions() if options is None else options
     start = _as_real_array(starting_point, name="starting_point").reshape(-1)
     search_direction = _as_real_array(direction, name="direction").reshape(-1)
+    maximum_step = _as_real_scalar(maximum_step, name="maximum_step")
+    if (
+        start.shape != search_direction.shape
+        or not np.all(np.isfinite(start))
+        or not np.all(np.isfinite(search_direction))
+    ):
+        raise ValueError("starting_point and direction must have equal finite dimensions.")
+    supplied_gradient = (
+        None if gradient is None else _as_real_array(gradient, name="gradient").reshape(-1)
+    )
+    if supplied_gradient is not None and (
+        supplied_gradient.shape != start.shape or not np.all(np.isfinite(supplied_gradient))
+    ):
+        raise ValueError("gradient must have the same finite dimension as starting_point.")
     if maximum_step < 0.0 or not np.isfinite(maximum_step):
         raise ValueError("maximum_step must be finite and nonnegative.")
     initial = _as_real_scalar(objective(start), name="objective")
     derivative = (
         finite_difference_gradient(objective, start)
-        if gradient is None
-        else _as_real_array(gradient, name="gradient").reshape(-1)
+        if supplied_gradient is None
+        else supplied_gradient
     )
     directional_derivative = float(derivative @ search_direction)
     initial_record = LineSearchIteration(

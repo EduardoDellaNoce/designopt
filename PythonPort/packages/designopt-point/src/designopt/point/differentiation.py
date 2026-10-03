@@ -40,9 +40,14 @@ def _stencil(
     else:
         step = min(step, -lower / 2.0)
         offsets = np.array([-2.0, -1.0, 0.0])
+    actual = point[index] + offsets * step
+    if not np.all(np.isfinite(actual)) or np.unique(actual).size != 3:
+        raise ValueError("relative_step cannot produce a representable three-point stencil.")
+    actual_offsets = actual - point[index]
+    offsets = actual_offsets / step
     matrix = np.vstack((np.ones(3), offsets, offsets**2))
     return (
-        offsets * step,
+        actual_offsets,
         np.linalg.solve(matrix, np.array([0.0, 1.0, 0.0])) / step,
         np.linalg.solve(matrix, np.array([0.0, 0.0, 2.0])) / step / step,
     )
@@ -81,7 +86,7 @@ def finite_difference_gradient(
     if relative_step <= 0.0 or not np.isfinite(relative_step):
         raise ValueError("relative_step must be finite and positive.")
     jacobian = finite_difference_jacobian(
-        lambda value: np.atleast_1d(function(value)),
+        lambda value: np.atleast_1d(_finite_scalar(function(value))),
         evaluation_point,
         relative_step=relative_step,
         bounds=bounds,
@@ -123,10 +128,15 @@ def finite_difference_jacobian(
         raise ValueError("relative_step must be finite and positive.")
     if not np.all(np.isfinite(evaluation_point)):
         raise ValueError("point must contain finite values.")
-    initial = _as_real_array(function(evaluation_point), name="function").reshape(-1)
+    _validate_domain(evaluation_point, bounds)
+    stencils = [
+        _stencil(evaluation_point, index, relative_step, bounds)
+        for index in range(evaluation_point.size)
+    ]
+    initial = _finite_vector(function(evaluation_point))
     jacobian = np.empty((initial.size, evaluation_point.size), dtype=np.float64)
     for index in range(evaluation_point.size):
-        offsets, weights, _ = _stencil(evaluation_point, index, relative_step, bounds)
+        offsets, weights, _ = stencils[index]
         jacobian[:, index] = 0.0
         for offset, weight in zip(offsets, weights, strict=True):
             if weight != 0.0:
@@ -135,7 +145,7 @@ def finite_difference_jacobian(
                 if bounds is not None:
                     trial = bounds.clip(trial)[0]
                 jacobian[:, index] += weight * (
-                    _as_real_array(function(trial), name="function").reshape(-1) - initial
+                    _finite_vector(function(trial), initial.size) - initial
                 )
     return jacobian
 
@@ -174,20 +184,20 @@ def finite_difference_hessian(
         raise ValueError("relative_step must be finite and positive.")
     if not np.all(np.isfinite(evaluation_point)):
         raise ValueError("point must contain finite values.")
+    _validate_domain(evaluation_point, bounds)
     stencils = [
         _stencil(evaluation_point, i, relative_step, bounds) for i in range(evaluation_point.size)
     ]
     hessian = np.zeros((evaluation_point.size, evaluation_point.size))
-    center_value = _as_real_scalar(function(evaluation_point), name="function")
+    center_value = _finite_scalar(function(evaluation_point))
     for i, (offsets, first, second) in enumerate(stencils):
         for offset, weight in zip(offsets, second, strict=True):
             if weight != 0.0 and offset != 0.0:
                 trial = evaluation_point.copy()
                 trial[i] += offset
                 hessian[i, i] += weight * (
-                    _as_real_scalar(
+                    _finite_scalar(
                         function(trial if bounds is None else bounds.clip(trial)[0]),
-                        name="function",
                     )
                     - center_value
                 )
@@ -203,15 +213,36 @@ def finite_difference_hessian(
                             weight
                             * other_weight
                             * (
-                                _as_real_scalar(
+                                _finite_scalar(
                                     function(trial if bounds is None else bounds.clip(trial)[0]),
-                                    name="function",
                                 )
                                 - center_value
                             )
                         )
             hessian[j, i] = hessian[i, j]
     return hessian
+
+
+def _validate_domain(point: FloatArray, bounds: Bounds | None) -> None:
+    """Reject incompatible derivative domains before callback evaluation."""
+    if bounds is not None and (
+        bounds.dimension != point.size or not np.all(bounds.contains(point))
+    ):
+        raise ValueError("bounds must match point dimensions and contain point.")
+
+
+def _finite_vector(value: object, width: int | None = None) -> FloatArray:
+    """Require finite callback outputs with a stable flattened output width."""
+    values = _as_real_array(value, name="function").reshape(-1)
+    if not np.all(np.isfinite(values)) or (width is not None and values.size != width):
+        raise ValueError("function must return finite outputs with a stable width.")
+    return values
+
+
+def _finite_scalar(value: object) -> float:
+    """Require exactly one finite scalar callback output for scalar derivatives."""
+    values = _finite_vector(value, 1)
+    return float(values[0])
 
 
 def bfgs_inverse_update(

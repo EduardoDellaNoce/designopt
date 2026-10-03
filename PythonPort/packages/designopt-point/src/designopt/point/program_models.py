@@ -19,7 +19,15 @@ from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.coefficients import (
     ProgramCoefficients,
 )
-from designopt.point.problem import Bounds, FloatArray, _as_real_array, _normalize_real_fields
+from designopt.point.problem import (
+    Bounds,
+    FloatArray,
+    LinearConstraints,
+    OptimizationProblem,
+    _as_real_array,
+    _normalize_real_fields,
+    as_points,
+)
 
 
 def _matrix(value: object | None, columns: int, name: str) -> FloatArray:
@@ -27,7 +35,7 @@ def _matrix(value: object | None, columns: int, name: str) -> FloatArray:
     if value is None:
         return np.empty((0, columns), dtype=np.float64)
     array = _as_real_array(value, name=name)
-    if array.size == 0:
+    if array.ndim == 1 and array.size == 0:
         return np.empty((0, columns), dtype=np.float64)
     if array.ndim == 1:
         array = array.reshape(1, -1)
@@ -68,7 +76,7 @@ def _symmetric_part(matrix: FloatArray) -> FloatArray:
     return symmetric
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class LinearProgram(ImmutableArrayRecord):
     """A bounded linear program ``linear @ x + constant``.
 
@@ -147,7 +155,7 @@ class LinearProgram(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class QuadraticProgram(ImmutableArrayRecord):
     """A bounded quadratic program ``x.T @ quadratic @ x + linear @ x + constant``.
 
@@ -313,3 +321,66 @@ def _constraints(
     ):
         raise RuntimeError("program constraint arrays were not normalized.")
     return inequality_matrix, inequality_rhs, equality_matrix, equality_rhs
+
+
+def typed_program_to_problem(
+    program: LinearProgram | QuadraticProgram,
+    *,
+    initial_design: object | None = None,
+    name: str | None = None,
+    tolerance: float = 1e-6,
+) -> OptimizationProblem:
+    """Expose a coefficient program through the equivalent callable problem contract.
+
+    Parameters
+    ----------
+    program : LinearProgram | QuadraticProgram
+        Objective coefficients, affine constraints, and design bounds.
+    initial_design : object | None
+        One point or sample-major population within the bounds. Omitted, clip
+        the zero vector to the bounds. Affine feasibility is not required for a start.
+    name : str | None
+        Optional descriptive problem name.
+    tolerance : float
+        Finite nonnegative affine acceptance tolerance; default ``1e-6``.
+
+    Returns
+    -------
+    OptimizationProblem
+        Equivalent objective and :class:`LinearConstraints`, suitable for
+        replay, feasibility inspection, and generic optimization adapters.
+
+    Raises
+    ------
+    ValueError
+        Initial point shape, bounds, or tolerance contract is invalid.
+    """
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Evaluate the coefficient objective once for each sample-major design row."""
+        samples = as_points(points, dimension=program.bounds.dimension)
+        values = samples @ program.linear + program.constant
+        if isinstance(program, QuadraticProgram):
+            values += np.einsum("ni,ij,nj->n", samples, program.quadratic, samples)
+        return values
+
+    inequality, rhs, equality, equality_rhs = _constraints(program)
+    initial = (
+        program.bounds.clip(np.zeros(program.bounds.dimension))
+        if initial_design is None
+        else as_points(initial_design, dimension=program.bounds.dimension)
+    )
+    return OptimizationProblem(
+        objective=objective,
+        initial_design=initial,
+        bounds=program.bounds,
+        linear_constraints=LinearConstraints(
+            program.bounds.dimension,
+            inequality,
+            rhs,
+            equality,
+            equality_rhs,
+            tolerance,
+        ),
+        name=name,
+    )

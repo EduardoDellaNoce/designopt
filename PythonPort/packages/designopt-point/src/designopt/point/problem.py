@@ -68,7 +68,7 @@ def _constraint_matrix(value: object | None, dimension: int, name: str) -> Float
     if value is None:
         return np.empty((0, dimension), dtype=np.float64)
     matrix = _as_real_array(value, name=name)
-    if matrix.size == 0:
+    if matrix.ndim == 1 and matrix.size == 0:
         return np.empty((0, dimension), dtype=np.float64)
     if matrix.ndim == 1:
         matrix = matrix.reshape(1, -1)
@@ -151,7 +151,7 @@ def as_points(value: object, *, dimension: int | None = None, name: str = "point
     return points
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Bounds(ImmutableArrayRecord):
     """Closed lower and upper bounds for a design vector.
 
@@ -288,7 +288,7 @@ class Bounds(ImmutableArrayRecord):
         return np.maximum(result, 0.0)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ConstraintValues(ImmutableArrayRecord):
     """Sample-major inequality and equality residuals.
 
@@ -298,10 +298,15 @@ class ConstraintValues(ImmutableArrayRecord):
         Inequality values or coefficients; nonpositive values are feasible.
     equality : FloatArray
         Equality values or coefficients; zero values are feasible.
+    inequality_tolerance, equality_tolerance : FloatArray | float | None
+        Optional finite nonnegative acceptance limits, one per residual column.
+        A scalar broadcasts. Omitted limits use ``1e-6`` in :meth:`feasible`.
     """
 
     inequality: FloatArray
     equality: FloatArray
+    inequality_tolerance: FloatArray | float | None = None
+    equality_tolerance: FloatArray | float | None = None
 
     @classmethod
     def empty(cls, sample_count: int) -> ConstraintValues:
@@ -340,6 +345,21 @@ class ConstraintValues(ImmutableArrayRecord):
             raise ValueError("constraint residuals must be finite.")
         object.__setattr__(self, "inequality", inequality)
         object.__setattr__(self, "equality", equality)
+        for name, residuals in (
+            ("inequality_tolerance", inequality),
+            ("equality_tolerance", equality),
+        ):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            tolerance = _as_real_array(value, name=name).reshape(-1)
+            if tolerance.size == 1:
+                tolerance = np.full(residuals.shape[1], tolerance[0])
+            if tolerance.shape != (residuals.shape[1],):
+                raise ValueError(f"{name} must contain one value per constraint column.")
+            if np.any(tolerance < 0.0) or not np.all(np.isfinite(tolerance)):
+                raise ValueError(f"{name} must contain finite nonnegative values.")
+            object.__setattr__(self, name, tolerance)
         ImmutableArrayRecord.__post_init__(self)
 
     @property
@@ -355,14 +375,15 @@ class ConstraintValues(ImmutableArrayRecord):
 
         return int(self.inequality.shape[0])
 
-    def feasible(self, tolerance: float = 1e-6) -> BoolArray:
+    def feasible(self, tolerance: float | None = None) -> BoolArray:
         """Return feasibility flags under the standard residual convention.
 
         Parameters
         ----------
-        tolerance : float
+        tolerance : float | None
             Maximum inequality residual and maximum absolute equality residual
-            accepted as feasible.
+            accepted as feasible. An explicit value overrides source tolerances.
+            Omitted, use each column's source tolerance, or ``1e-6`` when absent.
 
         Returns
         -------
@@ -372,19 +393,30 @@ class ConstraintValues(ImmutableArrayRecord):
 
         """
 
-        tolerance = _as_real_scalar(tolerance, name="tolerance")
-        inequality_ok = np.all(self.inequality <= tolerance, axis=1)
-        equality_ok = np.all(np.abs(self.equality) <= tolerance, axis=1)
+        if tolerance is not None:
+            tolerance = _as_real_scalar(tolerance, name="tolerance")
+            if tolerance < 0.0 or not np.isfinite(tolerance):
+                raise ValueError("tolerance must be finite and nonnegative.")
+        inequality_limit = self.inequality_tolerance if tolerance is None else tolerance
+        equality_limit = self.equality_tolerance if tolerance is None else tolerance
+        inequality_ok = np.all(
+            self.inequality <= (1e-6 if inequality_limit is None else inequality_limit), axis=1
+        )
+        equality_ok = np.all(
+            np.abs(self.equality) <= (1e-6 if equality_limit is None else equality_limit), axis=1
+        )
         return inequality_ok & equality_ok
 
-    def violation(self, tolerance: float = 0.0) -> FloatArray:
+    def violation(self, tolerance: float | None = 0.0) -> FloatArray:
         """Return a nonnegative aggregate violation for each sample.
 
         Parameters
         ----------
-        tolerance : float
+        tolerance : float | None
             Residual allowance subtracted before positive inequality and
-            absolute-equality excesses are accumulated.
+            absolute-equality excesses are accumulated. Default zero retains
+            raw aggregate violation. None uses each column's source tolerance,
+            falling back to ``1e-6`` when source evidence is absent.
 
         Returns
         -------
@@ -393,13 +425,28 @@ class ConstraintValues(ImmutableArrayRecord):
 
         """
 
-        tolerance = _as_real_scalar(tolerance, name="tolerance")
-        inequality = np.sum(np.maximum(self.inequality - tolerance, 0.0), axis=1)
-        equality = np.sum(np.maximum(np.abs(self.equality) - tolerance, 0.0), axis=1)
+        if tolerance is not None:
+            tolerance = _as_real_scalar(tolerance, name="tolerance")
+            if tolerance < 0.0 or not np.isfinite(tolerance):
+                raise ValueError("tolerance must be finite and nonnegative.")
+        inequality_limit = self.inequality_tolerance if tolerance is None else tolerance
+        equality_limit = self.equality_tolerance if tolerance is None else tolerance
+        inequality = np.sum(
+            np.maximum(
+                self.inequality - (1e-6 if inequality_limit is None else inequality_limit), 0.0
+            ),
+            axis=1,
+        )
+        equality = np.sum(
+            np.maximum(
+                np.abs(self.equality) - (1e-6 if equality_limit is None else equality_limit), 0.0
+            ),
+            axis=1,
+        )
         return np.asarray(inequality + equality, dtype=np.float64)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class LinearConstraints(ImmutableArrayRecord):
     """Linear residuals ``A @ x - b <= 0`` and ``Aeq @ x - beq == 0``.
 
@@ -473,7 +520,12 @@ class LinearConstraints(ImmutableArrayRecord):
         equality_rhs = np.asarray(self.equality_rhs, dtype=np.float64)
         inequality = samples @ inequality_matrix.T - inequality_rhs
         equality = samples @ equality_matrix.T - equality_rhs
-        return ConstraintValues(inequality=inequality, equality=equality)
+        return ConstraintValues(
+            inequality=inequality,
+            equality=equality,
+            inequality_tolerance=self.tolerance,
+            equality_tolerance=self.tolerance,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -536,6 +588,8 @@ class NonlinearConstraints:
 
         samples = as_points(points)
         sample_count = samples.shape[0]
+        if isinstance(self.combined, _CombinedConstraints):
+            return self.combined.evaluate(samples)
         if self.combined is not None:
             inequality_raw, equality_raw = self.combined(samples)
         else:
@@ -555,15 +609,28 @@ class NonlinearConstraints:
         equality = _normalize_constraint_output(
             equality_raw, sample_count=sample_count, name="equality"
         )
-        return ConstraintValues(inequality=inequality, equality=equality)
+        return ConstraintValues(
+            inequality=inequality,
+            equality=equality,
+            inequality_tolerance=self.tolerance,
+            equality_tolerance=self.tolerance,
+        )
 
 
 def _normalize_constraint_output(
-    value: FloatArray | float, *, sample_count: int, name: str
+    value: object | None, *, sample_count: int, name: str
 ) -> FloatArray:
-    """Normalize a constraint callback result to one row per input sample."""
+    """Normalize finite real residuals, retaining known width for empty batches.
+
+    ``None`` and the one-dimensional empty shorthand denote an absent channel.
+    Supplied matrices must have one row per requested sample, including empty
+    matrices. Scalars are accepted only for one sample; vectors describe one
+    column per sample or, for one sample, multiple constraint columns.
+    """
+    if value is None:
+        return np.empty((sample_count, 0), dtype=np.float64)
     array = _as_real_array(value, name=name)
-    if array.size == 0:
+    if array.ndim == 1 and array.size == 0:
         return np.empty((sample_count, 0), dtype=np.float64)
     if array.ndim == 0:
         if sample_count != 1:
@@ -581,6 +648,38 @@ def _normalize_constraint_output(
     if not np.all(np.isfinite(array)):
         raise ValueError(f"{name} constraint returned non-finite values.")
     return array
+
+
+def normalize_constraint_matrix(
+    values: object | None, sample_count: int, *, name: str = "constraint"
+) -> FloatArray:
+    """Normalize a callback residual channel to a finite sample-major matrix.
+
+    Parameters
+    ----------
+    values : object | None
+        Scalar, vector, or matrix residual output. ``None`` and ``[]`` are absent
+        channels; a matrix keeps its declared width even when there are no rows.
+    sample_count : int
+        Number of requested samples. Supplied matrices must have this row count.
+    name : str
+        Owning channel named in diagnostics.
+
+    Returns
+    -------
+    ndarray of shape (sample_count, n_constraints)
+        Finite real residuals with validated orientation.
+
+    Raises
+    ------
+    ValueError
+        Output rank, row count, or real finite value contract is violated.
+    """
+    if isinstance(sample_count, bool) or not isinstance(sample_count, (int, np.integer)):
+        raise TypeError("sample_count must be a nonnegative integer.")
+    if sample_count < 0:
+        raise ValueError("sample_count must be a nonnegative integer.")
+    return _normalize_constraint_output(values, sample_count=sample_count, name=name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -601,8 +700,71 @@ class _CombinedConstraints:
             np.hstack((linear.equality, nonlinear.equality)),
         )
 
+    def evaluate(self, points: FloatArray) -> ConstraintValues:
+        """Concatenate residual evidence without weakening either source tolerance."""
+        linear = self.linear.evaluate(points)
+        nonlinear = (
+            ConstraintValues.empty(points.shape[0])
+            if self.nonlinear is None
+            else self.nonlinear.evaluate(points)
+        )
+        return ConstraintValues(
+            np.hstack((linear.inequality, nonlinear.inequality)),
+            np.hstack((linear.equality, nonlinear.equality)),
+            np.concatenate(
+                (
+                    np.full(linear.inequality.shape[1], self.linear.tolerance),
+                    np.asarray(nonlinear.inequality_tolerance)
+                    if nonlinear.inequality_tolerance is not None
+                    else np.full(nonlinear.inequality.shape[1], 1e-6),
+                )
+            ),
+            np.concatenate(
+                (
+                    np.full(linear.equality.shape[1], self.linear.tolerance),
+                    np.asarray(nonlinear.equality_tolerance)
+                    if nonlinear.equality_tolerance is not None
+                    else np.full(nonlinear.equality.shape[1], 1e-6),
+                )
+            ),
+        )
+
 
 @dataclass(frozen=True, slots=True)
+class EvaluationBudget:
+    """Optional hard limits on actual objective and constraint callback rows.
+
+    Parameters
+    ----------
+    objective : int | None
+        Maximum design rows sent to objective callbacks, or unlimited when None.
+    constraints : int | None
+        Maximum rows sent to constraint callbacks, counted separately per
+        independent callback. Linear arithmetic is excluded. None is unlimited.
+
+    Notes
+    -----
+    Whole callback batches are reserved before invocation. A batch that does
+    not fit raises ``EvaluationBudgetExceededError`` without partial evaluation.
+    Callback-accounted solvers include initialization, probes, nested work,
+    and final checks. Collaborator-internal work and later plot evaluations
+    are outside this boundary. Defaults preserve unlimited work.
+    """
+
+    objective: int | None = None
+    constraints: int | None = None
+
+    def __post_init__(self) -> None:
+        """Require optional nonnegative integer row caps."""
+        for name in ("objective", "constraints"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0
+            ):
+                raise ValueError(f"evaluation_budget {name} must be a nonnegative integer or None.")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class OptimizationProblem(ImmutableArrayRecord):
     """A bounded callable optimization problem.
 
@@ -622,6 +784,8 @@ class OptimizationProblem(ImmutableArrayRecord):
         Stored integer variables.
     name : str | None
         Stored name.
+    evaluation_budget : EvaluationBudget | None
+        Optional hard cap on callback rows for the complete accounted invocation.
     """
 
     objective: ObjectiveFunction
@@ -631,8 +795,13 @@ class OptimizationProblem(ImmutableArrayRecord):
     linear_constraints: LinearConstraints | None = None
     integer_variables: IntArray | None = None
     name: str | None = None
+    evaluation_budget: EvaluationBudget | None = None
 
     def __post_init__(self) -> None:
+        if self.evaluation_budget is not None and not isinstance(
+            self.evaluation_budget, EvaluationBudget
+        ):
+            raise TypeError("evaluation_budget must be EvaluationBudget or None.")
         initial = as_points(
             self.initial_design, dimension=self.bounds.dimension, name="initial_design"
         )
@@ -743,6 +912,7 @@ class OptimizationProblem(ImmutableArrayRecord):
         linear_constraints: LinearConstraints | None = None,
         integer_variables: object | None = None,
         name: str | None = None,
+        evaluation_budget: EvaluationBudget | None = None,
     ) -> OptimizationProblem:
         """Construct a problem from separate lower and upper vectors.
 
@@ -764,6 +934,8 @@ class OptimizationProblem(ImmutableArrayRecord):
             Unique zero-based indices of variables rounded by :meth:`project`.
         name : str | None
             Name used in validation error messages or plot labels.
+        evaluation_budget : EvaluationBudget | None
+            Optional actual callback row caps for accounted solver invocations.
 
         Returns
         -------
@@ -783,4 +955,5 @@ class OptimizationProblem(ImmutableArrayRecord):
                 None if integer_variables is None else np.asarray(integer_variables)
             ),
             name=name,
+            evaluation_budget=evaluation_budget,
         )

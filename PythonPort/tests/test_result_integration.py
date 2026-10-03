@@ -7,44 +7,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from designopt.core import DesignEvaluation
 from designopt.core.geometry import Box
-from designopt.point.results import IterationRecord, LineSearchIteration
 from designopt.sso.models import DesignLabels
 from designopt.surrogate import ActiveLearningResult, LinearSurrogate
 from designopt.truss import TrussResult
-
-
-def test_iteration_record_copies_and_freezes_array_payloads() -> None:
-    """A frozen record must not retain a writable alias to caller-owned data."""
-
-    source = np.array([1.0, 2.0])
-    record = IterationRecord(iteration=1, point=source, objective_value=3.0)
-
-    source[0] = 99.0
-    np.testing.assert_array_equal(record.point, [1.0, 2.0])
-    assert not record.point.flags.writeable
-    with pytest.raises(ValueError, match="read-only"):
-        record.point[0] = 4.0
-
-
-def test_line_search_trace_point_is_read_only() -> None:
-    """Nested line-search traces expose stable snapshots rather than live arrays."""
-
-    record = LineSearchIteration(
-        iteration=1,
-        search_type="sectioning",
-        step_size=0.5,
-        point=np.array([0.5]),
-        objective=0.25,
-        working_interval=(0.0, 1.0),
-    )
-
-    assert not record.point.flags.writeable
-    with pytest.raises(ValueError, match="read-only"):
-        record.point[:] = 0.0
 
 
 def test_solution_space_value_objects_copy_and_freeze_arrays() -> None:

@@ -13,14 +13,14 @@ import numpy as np
 from designopt.core.arrays import (
     BoolArray,
     FloatArray,
+    ImmutableArrayRecord,
     as_samples,
     as_vector,
-    read_only_array,
 )
 
 
-@dataclass(frozen=True, slots=True)
-class Box:
+@dataclass(frozen=True, slots=True, eq=False)
+class Box(ImmutableArrayRecord):
     """A finite axis-aligned box with inclusive boundaries.
 
     Parameters
@@ -31,7 +31,8 @@ class Box:
 
     Notes
     -----
-    Bounds are copied into read-only ``float64`` arrays.
+    Bounds are copied into read-only ``float64`` arrays, including after
+    pickle restoration. Equality compares exact bound shape and values.
     """
 
     lower: FloatArray
@@ -43,8 +44,9 @@ class Box:
         upper = as_vector(self.upper, name="upper", size=lower.size)
         if np.any(lower > upper):
             raise ValueError("box lower bounds must not exceed upper bounds")
-        object.__setattr__(self, "lower", read_only_array(lower, dtype=np.float64))
-        object.__setattr__(self, "upper", read_only_array(upper, dtype=np.float64))
+        object.__setattr__(self, "lower", lower)
+        object.__setattr__(self, "upper", upper)
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def dimension(self) -> int:
@@ -81,10 +83,24 @@ class Box:
         Returns
         -------
         float
-            Product of all side lengths.
+            Product of all side lengths, zero when any dimension is fixed,
+            or infinity when the nondegenerate volume exceeds float64 range.
         """
 
-        return float(np.prod(self.lengths))
+        if np.any(self.lower == self.upper):
+            return 0.0
+        # Log lengths remain representable when opposite-sign width does not.
+        with np.errstate(over="ignore", under="ignore", divide="ignore"):
+            lengths = self.lengths
+            product = float(np.prod(lengths))
+            if np.isfinite(product) and product > 0.0:
+                return product
+            log_lengths = np.log(lengths)
+            extreme = ~np.isfinite(lengths)
+            log_lengths[extreme] = np.log(
+                self.upper[extreme] / 2.0 - self.lower[extreme] / 2.0
+            ) + np.log(2.0)
+            return float(np.exp(np.sum(log_lengths)))
 
     def classify(self, samples: object) -> tuple[BoolArray, FloatArray]:
         """Return inclusive membership and maximum normalized violation score.
@@ -322,8 +338,16 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
         raise ValueError("growth_rate must be a nonnegative finite scalar")
     if np.any(box.lower < design_space.lower) or np.any(box.upper > design_space.upper):
         raise ValueError("box must lie within design_space")
-    growth = growth_rate * design_space.lengths
-    return Box(
-        np.maximum(box.lower - growth, design_space.lower),
-        np.minimum(box.upper + growth, design_space.upper),
-    )
+    if growth_rate == 0.0:
+        return Box(box.lower, box.upper)
+    if growth_rate >= 1.0:
+        return Box(design_space.lower, design_space.upper)
+    with np.errstate(over="ignore", invalid="ignore"):
+        growth = growth_rate * design_space.lengths
+        extreme = ~np.isfinite(design_space.lengths)
+        growth[extreme] = (
+            growth_rate * design_space.upper[extreme] - growth_rate * design_space.lower[extreme]
+        )
+        lower = np.maximum(box.lower - growth, design_space.lower)
+        upper = np.minimum(box.upper + growth, design_space.upper)
+    return Box(lower, upper)

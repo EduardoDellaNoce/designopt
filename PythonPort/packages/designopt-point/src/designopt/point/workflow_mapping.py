@@ -13,14 +13,15 @@ import numpy as np
 
 from designopt.core.arrays import as_float_array
 from designopt.core.evaluation import ScoreFunction, ScoreOptions, deficit_to_label_score
-from designopt.point.methods.pareto_search import MultiobjectiveOptimizationResult
 from designopt.point.problem import (
     Bounds,
+    EvaluationBudget,
     FloatArray,
     NonlinearConstraints,
     OptimizationProblem,
     as_points,
 )
+from designopt.point.results import MultiobjectiveOptimizationResult
 from designopt.point.workflow_contracts import (
     DeficitEvaluator,
     MappedOptimizationResult,
@@ -48,6 +49,7 @@ def optimize_quantities_of_interest(
     options: SolverOptions | None = None,
     response_retention: Literal["none", "metrics", "all"] = "metrics",
     maximum_response_records: int | None = None,
+    evaluation_budget: EvaluationBudget | None = None,
 ) -> MappedOptimizationResult:
     """Optimize arbitrary quantities derived from one cached bottom-up response.
 
@@ -81,6 +83,9 @@ def optimize_quantities_of_interest(
     maximum_response_records : int or None
         Optional hard cap on retained records in ``all`` mode; keep the newest
         records when full. Actual evaluated rows are always counted.
+    evaluation_budget : EvaluationBudget | None
+        Optional solver callback row caps, including cache hits. Uncached model
+        rows are reported separately in ``number_of_evaluations``.
 
     Returns
     -------
@@ -119,6 +124,7 @@ def optimize_quantities_of_interest(
         initial_design=initial[:, ~fixed],
         bounds=Bounds(bounds.lower[~fixed], bounds.upper[~fixed]),
         constraints=constraints,
+        evaluation_budget=evaluation_budget,
     )
     optimization = solve(free_problem, solver, options=options)
     if isinstance(optimization, MultiobjectiveOptimizationResult):
@@ -152,6 +158,7 @@ def optimize_performance_score(
     options: SolverOptions | None = None,
     response_retention: Literal["none", "metrics", "all"] = "metrics",
     maximum_response_records: int | None = None,
+    evaluation_budget: EvaluationBudget | None = None,
 ) -> MappedOptimizationResult:
     """Minimize performance-deficit score subject to physical feasibility.
 
@@ -188,6 +195,8 @@ def optimize_performance_score(
         Response retention, independent of solver history and evaluation counts.
     maximum_response_records : int or None
         Optional bound on retained records in ``all`` mode.
+    evaluation_budget : EvaluationBudget | None
+        Optional complete solver callback row caps, including cached requests.
 
     Returns
     -------
@@ -262,7 +271,8 @@ def optimize_performance_score(
 
         """
         weights = _weights(physical_feasibility_weight, physical.shape[1])
-        return physical * weights
+        # Inactivity remains in ResponseRecord; solvers require finite residuals.
+        return np.where(np.isneginf(physical), -1.0, physical * weights)
 
     return optimize_quantities_of_interest(
         EvaluatorMapping(),
@@ -276,6 +286,7 @@ def optimize_performance_score(
         options=options,
         response_retention=response_retention,
         maximum_response_records=maximum_response_records,
+        evaluation_budget=evaluation_budget,
     )
 
 
@@ -471,8 +482,8 @@ def _workflow_inputs(
         raise TypeError("fixed_variables must be one boolean per design variable.")
     if np.all(fixed):
         raise ValueError("at least one design variable must remain free.")
-    lower_values = np.asarray(lower, dtype=np.float64).reshape(-1)
-    upper_values = np.asarray(upper, dtype=np.float64).reshape(-1)
+    lower_values = as_float_array(lower, name="lower").reshape(-1)
+    upper_values = as_float_array(upper, name="upper").reshape(-1)
     free_count = int(np.count_nonzero(~fixed))
     if lower_values.size == dimension and upper_values.size == dimension:
         bounds = Bounds(lower_values, upper_values)
@@ -502,7 +513,7 @@ def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
 
 def _weights(value: object, size: int) -> FloatArray:
     """Broadcast and validate nonnegative objective aggregation weights."""
-    weights = np.asarray(value, dtype=np.float64).reshape(-1)
+    weights = as_float_array(value, name="weight").reshape(-1)
     if weights.size == 1:
         weights = np.full(size, weights[0])
     if weights.size != size or np.any(weights <= 0.0) or not np.all(np.isfinite(weights)):

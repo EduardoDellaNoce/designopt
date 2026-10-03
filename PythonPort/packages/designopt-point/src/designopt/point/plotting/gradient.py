@@ -33,6 +33,7 @@ from .base import (
     _gradient_iterations,
     _label_spatial_axis,
     _objective_grid,
+    _plot_contour,
     _plot_objective,
     _plot_spatial_line,
     _set_grid,
@@ -128,10 +129,12 @@ def plot_point_gradient_progress(
             0,
             1,
             resolution=contour_resolution,
+            resource_policy=(plot_options or PlotOptions()).resource_policy,
             use_design_space_limits=contour_use_design_space_limits,
         )
         for axis in axes:
-            axis.contour(
+            _plot_contour(
+                axis,
                 x_grid,
                 y_grid,
                 objective_grid,
@@ -384,6 +387,7 @@ def plot_point_line_search_progress(
         raise IndexError("iteration is outside the gradient history.") from error
     if step.line_search is None or not step.line_search.iterations:
         raise ValueError("selected iteration has no line-search trace.")
+    line_search = step.line_search
     if (
         isinstance(objective_value_along_line_discretization, bool)
         or not isinstance(objective_value_along_line_discretization, (int, np.integer))
@@ -391,14 +395,26 @@ def plot_point_line_search_progress(
     ):
         raise ValueError("objective_value_along_line_discretization must be an integer >= 2.")
     styles = style_options or ProgressStyleOptions()
-    trace = step.line_search.iterations
+    trace = line_search.iterations
     step_sizes = np.asarray([item.step_size for item in trace], dtype=np.float64)
     objectives = np.asarray(
         [np.nan if item.objective is None else item.objective for item in trace],
         dtype=np.float64,
     )
+    maximum_step = max(float(np.max(step_sizes)), float(line_search.step_size), 0.0)
+    policy = (plot_options or PlotOptions()).resource_policy
+    curve_count = (
+        int(objective_value_along_line_discretization) if plot_objective_value_along_line else 0
+    )
+    policy.require_at_most(max(len(trace), curve_count), "maximum_samples", "line display samples")
+    policy.require_at_most(curve_count, "maximum_evaluations", "line-curve evaluations")
+    policy.require_at_most(
+        (curve_count * (result.problem.bounds.dimension + 2) + len(trace) * 4) * 8
+        + 640 * 480 * 4 * 2,
+        "maximum_memory_estimate_bytes",
+        "line display buffers",
+    )
     figure, axis = plt.subplots()
-    maximum_step = max(float(np.max(step_sizes)), float(step.line_search.step_size), 0.0)
     if plot_objective_value_along_line:
         current_design = np.asarray(step.starting_point, dtype=np.float64).reshape(-1)
         line_steps = np.linspace(0.0, maximum_step, objective_value_along_line_discretization)
@@ -420,11 +436,12 @@ def plot_point_line_search_progress(
         [item.search_type.casefold().startswith("bracket") for item in trace], dtype=bool
     )
     sectioning = ~bracketing
-    if sectioning.size:
-        sectioning[-1] = False
-    bracketing[-1] = False
     accepted = np.zeros(len(trace), dtype=bool)
-    accepted[-1] = True
+    matches = np.flatnonzero(np.isclose(step_sizes, line_search.step_size, rtol=1e-12, atol=1e-14))
+    if matches.size:
+        accepted[matches[-1]] = True
+    sectioning[accepted] = False
+    bracketing[accepted] = False
     bracketing_artist = axis.scatter(
         step_sizes[bracketing],
         objectives[bracketing],
@@ -444,8 +461,8 @@ def plot_point_line_search_progress(
         ),
     )
     accepted_artist = axis.scatter(
-        step_sizes[accepted],
-        objectives[accepted],
+        step_sizes[accepted] if np.any(accepted) else [line_search.step_size],
+        objectives[accepted] if np.any(accepted) else [step.objective_value],
         label="Accepted",
         **_artist_options(
             {"marker": "o", "s": 100.0, "color": "yellow", "edgecolor": "black"},
@@ -456,7 +473,7 @@ def plot_point_line_search_progress(
         axis.axvline(value, color="black", linestyle="--", linewidth=0.8) for value in step_sizes
     ]
     accepted_line = axis.axvline(
-        step.line_search.step_size,
+        line_search.step_size,
         color="tab:red",
         linestyle="--",
         linewidth=2.0,
@@ -501,6 +518,8 @@ def plot_point_line_search_progress(
         )
         accepted_artist.set_offsets(
             np.column_stack((step_sizes[accepted & visible], objectives[accepted & visible]))
+            if np.any(accepted) or frame != len(trace) - 1
+            else np.array([[line_search.step_size, step.objective_value]])
         )
         for index, line in enumerate(evaluation_lines):
             line.set_visible(index <= frame)

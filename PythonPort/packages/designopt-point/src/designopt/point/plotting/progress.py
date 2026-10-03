@@ -38,6 +38,7 @@ from .base import (
     _finalize_plot,
     _history_renderer,
     _objective_grid,
+    _plot_contour,
     _plot_history,
     _population_iterations,
     _set_design_axis_limits,
@@ -230,6 +231,9 @@ def plot_objective_value_progress_nd(
     if not np.isfinite(arrow_scale) or arrow_scale < 0.0:
         raise ValueError("arrow_scale must be finite and nonnegative.")
     styles = style_options or ProgressStyleOptions()
+    policy = (plot_options or PlotOptions()).resource_policy
+    pair_count = dimension * (dimension - 1) // 2 if selected_pairs is None else len(selected_pairs)
+    policy.require_at_most(pair_count, "maximum_pairs", "progress coordinate pairs")
     pairs = (
         tuple(combinations(range(dimension), 2))
         if selected_pairs is None
@@ -254,6 +258,10 @@ def plot_objective_value_progress_nd(
             raise ValueError("panel_budget must be a positive integer.")
         pairs = pairs[: panel_budget - 1]
     panel_count = len(pairs) + 1
+    policy.require_at_most(panel_count, "maximum_figures", "progress panels")
+    policy.estimate_allocation(
+        panel_count, 1800, 1500, item_size=4, operation="progress figure buffers"
+    )
     figure, axes_array = plt.subplots(
         1,
         panel_count,
@@ -274,9 +282,11 @@ def plot_objective_value_progress_nd(
                 first,
                 second,
                 resolution=contour_resolution,
+                resource_policy=(plot_options or PlotOptions()).resource_policy,
                 use_design_space_limits=contour_use_design_space_limits,
             )
-            axis.contour(
+            _plot_contour(
+                axis,
                 x_grid,
                 y_grid,
                 values,
@@ -523,11 +533,13 @@ def plot_constraint_optimization_progress(
             0,
             1,
             resolution=contour_resolution,
+            resource_policy=(plot_options or PlotOptions()).resource_policy,
             use_design_space_limits=contour_use_design_space_limits,
             evaluate_objective=show_contour,
         )
     if show_contour:
-        spatial_axis.contour(
+        _plot_contour(
+            spatial_axis,
             x_grid,
             y_grid,
             objective_grid,
@@ -538,7 +550,8 @@ def plot_constraint_optimization_progress(
         points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
         inequality, equality = _constraint_grids(result, points, None)
         for index in range(inequality.shape[1]):
-            spatial_axis.contour(
+            _plot_contour(
+                spatial_axis,
                 x_grid,
                 y_grid,
                 inequality[:, index].reshape(x_grid.shape),
@@ -549,7 +562,8 @@ def plot_constraint_optimization_progress(
                 ),
             )
         for index in range(equality.shape[1]):
-            spatial_axis.contour(
+            _plot_contour(
+                spatial_axis,
                 x_grid,
                 y_grid,
                 equality[:, index].reshape(x_grid.shape),

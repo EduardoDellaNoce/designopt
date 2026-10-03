@@ -6,58 +6,17 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
 from designopt.core.arrays import ImmutableArrayRecord
-from designopt.point.methods.augmented_lagrangian import AugmentedLagrangianOptions
-from designopt.point.methods.bayesian_optimization import BayesianOptions
-from designopt.point.methods.covariance_matrix_adaptation import CovarianceMatrixAdaptationOptions
-from designopt.point.methods.differential_evolution import DifferentialEvolutionOptions
-from designopt.point.methods.gauss_newton import GaussNewtonOptions
-from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions
-from designopt.point.methods.levenberg_marquardt import LevenbergMarquardtOptions
-from designopt.point.methods.limited_memory_bfgs import LimitedMemoryBFGSOptions
-from designopt.point.methods.method_of_moving_asymptotes import MmaOptions
-from designopt.point.methods.modified_newton import ModifiedNewtonOptions
-from designopt.point.methods.nelder_mead import NelderMeadOptions
-from designopt.point.methods.pareto_search import (
-    MultiobjectiveOptimizationResult,
-    ParetoSearchOptions,
-)
-from designopt.point.methods.particle_swarm import ParticleSwarmOptions
-from designopt.point.methods.pattern_search import PatternSearchOptions
-from designopt.point.methods.sampling_optimization import SamplingOptions
-from designopt.point.methods.sequential_linear_programming import SlpOptions
-from designopt.point.methods.sequential_quadratic_programming import SqpOptions
-from designopt.point.methods.trust_region import TrustRegionOptions
-from designopt.point.options import LocalOptions
 from designopt.point.problem import FloatArray
-from designopt.point.results import OptimizationResult
+from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
-type SolverOptions = (
-    LocalOptions
-    | ModifiedNewtonOptions
-    | GeneticAlgorithmOptions
-    | DifferentialEvolutionOptions
-    | ParticleSwarmOptions
-    | SamplingOptions
-    | BayesianOptions
-    | SlpOptions
-    | SqpOptions
-    | MmaOptions
-    | PatternSearchOptions
-    | ParetoSearchOptions
-    | AugmentedLagrangianOptions
-    | TrustRegionOptions
-    | LimitedMemoryBFGSOptions
-    | NelderMeadOptions
-    | CovarianceMatrixAdaptationOptions
-    | GaussNewtonOptions
-    | LevenbergMarquardtOptions
-    | Mapping[str, object]
-)
+# Bundled registrations validate their own option dataclass. Custom callables
+# may accept any caller-owned options without a closed union of every backend.
+type SolverOptions = object
 type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
 type SolverFunction = Callable[..., SolverResult]
 type SolverCallStyle = Literal["auto", "problem", "unconstrained", "constrained", "custom"]
@@ -125,7 +84,7 @@ class _MeasureResponse(Protocol):
     metadata: object | None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ResponseRecord(ImmutableArrayRecord):
     """One mapped design evaluation retained by a high-level workflow.
 
@@ -147,7 +106,7 @@ class ResponseRecord(ImmutableArrayRecord):
     metadata: object | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class MappedOptimizationResult(ImmutableArrayRecord):
     """Optimization result plus reconstructed design and mapping history.
 

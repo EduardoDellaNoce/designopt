@@ -41,12 +41,11 @@ from designopt.point.problem import (
     Bounds,
     FloatArray,
     IntArray,
-    OptimizationProblem,
     _as_real_array,
     _as_real_scalar,
     _normalize_real_fields,
 )
-from designopt.point.program_models import _matrix, _rhs
+from designopt.point.program_models import LinearProgram, _matrix, _rhs, typed_program_to_problem
 from designopt.point.results import (
     EvaluationCounts,
     IterationRecord,
@@ -55,7 +54,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SimplexOptions(ImmutableArrayRecord):
     """Dense two-phase simplex controls.
 
@@ -79,7 +78,7 @@ class SimplexOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SimplexIteration(IterationRecord):
     """One post-pivot simplex tableau.
 
@@ -422,15 +421,20 @@ def _dense_two_phase_simplex(
         if failure is not None:
             status, message = OptimizationStatus.NUMERICAL_ERROR, failure
 
-    def objective_callback(points: FloatArray) -> FloatArray:
-        """Evaluate the original affine objective at sample-major points."""
-        return np.asarray(points @ linear + constant, dtype=np.float64)
-
-    problem = OptimizationProblem(
-        objective=objective_callback,
-        initial_design=bounds.lower,
+    program = LinearProgram(
+        linear=linear,
+        constant=constant,
         bounds=bounds,
+        inequality_matrix=inequality_matrix,
+        inequality_rhs=inequality_rhs,
+        equality_matrix=equality_matrix,
+        equality_rhs=equality_rhs,
+    )
+    problem = typed_program_to_problem(
+        program,
         name="dense_two_phase_simplex",
+        initial_design=bounds.lower,
+        tolerance=options.tolerance,
     )
     return LinearProgrammingResult(
         problem=problem,

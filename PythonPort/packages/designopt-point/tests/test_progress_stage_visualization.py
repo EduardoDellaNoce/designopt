@@ -18,15 +18,12 @@ from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.quiver import Quiver
 from PIL import Image
 from point_plot_assertions import assert_xy_data
+from point_stage_fixtures import bayesian_stage_result, population_stage_result
 
 from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
 from designopt.point.methods.differential_evolution import (
     DifferentialEvolutionIteration,
-    DifferentialEvolutionOptions,
-    differential_evolution,
 )
-from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
-from designopt.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
 from designopt.point.plotting import (
     AnimationController,
     PlotOptions,
@@ -54,42 +51,18 @@ def _quadratic_problem(dimension: int) -> OptimizationProblem:
 
 
 def _differential_evolution_result(dimension: int = 2) -> PopulationOptimizationResult:
-    """Run a short reproducible differential-evolution optimization."""
-
-    return differential_evolution(
-        _quadratic_problem(dimension),
-        options=DifferentialEvolutionOptions(
-            max_iterations=2,
-            population_size=6,
-            generator=np.random.default_rng(21),
-        ),
-    )
+    """Create a literal differential evolution stage trace."""
+    return population_stage_result("differential_evolution", dimension)
 
 
 def _genetic_algorithm_result(dimension: int = 2) -> PopulationOptimizationResult:
-    """Run a short reproducible genetic-algorithm optimization."""
-
-    return genetic_algorithm(
-        _quadratic_problem(dimension),
-        options=GeneticAlgorithmOptions(
-            max_iterations=2,
-            population_size=6,
-            generator=np.random.default_rng(22),
-        ),
-    )
+    """Create a literal genetic algorithm stage trace."""
+    return population_stage_result("genetic_algorithm", dimension)
 
 
 def _particle_swarm_result(dimension: int = 2) -> PopulationOptimizationResult:
-    """Run a short reproducible particle-swarm optimization."""
-
-    return particle_swarm(
-        _quadratic_problem(dimension),
-        options=ParticleSwarmOptions(
-            max_iterations=2,
-            population_size=6,
-            generator=np.random.default_rng(23),
-        ),
-    )
+    """Create a literal particle swarm stage trace."""
+    return population_stage_result("particle_swarm", dimension)
 
 
 def _close_new_figures(original: set[int]) -> None:
@@ -618,8 +591,8 @@ class BayesianProgressTest(unittest.TestCase):
         self.addCleanup(_close_new_figures, set(plt.get_fignums()))
 
     @staticmethod
-    def _result() -> object:
-        """Run a short reproducible one-dimensional Bayesian optimization."""
+    def _solver_result() -> object:
+        """Run the selected solver-to-renderer integration fixture."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: np.sum((points - 0.25) ** 2, axis=1),
@@ -637,10 +610,15 @@ class BayesianProgressTest(unittest.TestCase):
             ),
         )
 
+    @staticmethod
+    def _result() -> object:
+        """Create the literal Bayesian trace for renderer-only tests."""
+        return bayesian_stage_result()
+
     def test_iteration_records_retain_their_refit_surrogates(self) -> None:
         """Every iteration and the initial design keep a usable surrogate."""
 
-        result = self._result()
+        result = self._solver_result()
         self.assertIsNotNone(result.initial_surrogate)
         self.assertTrue(all(item.surrogate is not None for item in result.history))
         grid = np.linspace(-1.0, 1.0, 5).reshape(-1, 1)

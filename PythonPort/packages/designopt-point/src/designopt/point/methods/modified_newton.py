@@ -57,6 +57,7 @@ from designopt.point.methods._gradient import (
     _normalize_if_requested,
     _project_direction,
     _single_initial_point,
+    _validated_line_search,
 )
 from designopt.point.options import LocalOptions
 from designopt.point.problem import (
@@ -74,7 +75,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ModifiedNewtonOptions(LocalOptions):
     """Modified-Newton controls.
 
@@ -101,7 +102,7 @@ class ModifiedNewtonOptions(LocalOptions):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class NewtonIteration(GradientIteration):
     """Gradient iteration carrying a Hessian matrix.
 
@@ -171,7 +172,9 @@ def modified_newton(
             evaluator.scalar, current, options.gradient_step, gradient_function, problem.bounds
         )
         hessian = _as_real_array(
-            finite_difference_hessian(evaluator.scalar, current, bounds=problem.bounds)
+            finite_difference_hessian(
+                evaluator.scalar, current, relative_step=options.hessian_step, bounds=problem.bounds
+            )
             if hessian_function is None
             else hessian_function(evaluator.scalar, current.copy()),
             name="hessian_function",
@@ -205,6 +208,7 @@ def modified_newton(
             if line_search is None
             else line_search(evaluator.scalar, current, direction, maximum_step)
         )
+        search = _validated_line_search(search, maximum_step)
         next_point = problem.bounds.clip(current + search.step_size * direction)[0]
         next_values, records = evaluator.evaluate(next_point)
         next_value = float(next_values[0])
@@ -252,9 +256,7 @@ def modified_newton(
             message = "Objective change is within tolerance."
             break
     if problem.constraints is not None:
-        feasible = bool(
-            problem.constraints.evaluate(current).feasible(problem.constraints.tolerance)[0]
-        )
+        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
         evaluator.constraint_evaluations += 1
         if status is OptimizationStatus.CONVERGED and not feasible:
             status = OptimizationStatus.INFEASIBLE

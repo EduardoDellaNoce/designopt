@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields
+from types import NotImplementedType
 from typing import Any, SupportsIndex, cast
 
 import numpy as np
@@ -30,6 +31,7 @@ __all__ = [
     "as_vector",
     "expand_row",
     "read_only_array",
+    "snapshot_value",
 ]
 
 type FloatArray = NDArray[np.float64]
@@ -43,7 +45,7 @@ class _FrozenMapping(Mapping[object, object]):
     __slots__ = ("_data",)
 
     def __init__(self, value: Mapping[object, object]) -> None:
-        self._data = {key: _immutable_array_value(item) for key, item in value.items()}
+        self._data = {key: snapshot_value(item) for key, item in value.items()}
 
     def __getitem__(self, key: object) -> object:
         return self._data[key]
@@ -69,10 +71,25 @@ class _FrozenMapping(Mapping[object, object]):
 def _immutable_values_equal(left: object, right: object) -> bool:
     """Compare recursively frozen values without ambiguous array truth values."""
 
+    if callable(left) or callable(right):
+        return left is right
     if isinstance(left, np.ndarray) or isinstance(right, np.ndarray):
-        return bool(np.array_equal(cast(Any, left), cast(Any, right)))
+        if not isinstance(left, np.ndarray) or not isinstance(right, np.ndarray):
+            return False
+        if left.shape != right.shape:
+            return False
+        if left.dtype.hasobject or right.dtype.hasobject:
+            return all(
+                _immutable_values_equal(left_item, right_item)
+                for left_item, right_item in zip(left.flat, right.flat, strict=True)
+            )
+        if left.dtype.kind in "fc" and right.dtype.kind in "fc":
+            return bool(np.array_equal(left, right, equal_nan=True))
+        return bool(np.array_equal(left, right))
     if isinstance(left, Mapping) and isinstance(right, Mapping):
-        return _FrozenMapping(left) == right
+        return left.keys() == right.keys() and all(
+            _immutable_values_equal(left[key], right[key]) for key in left
+        )
     if (
         isinstance(left, Sequence)
         and isinstance(right, Sequence)
@@ -83,25 +100,58 @@ def _immutable_values_equal(left: object, right: object) -> bool:
             _immutable_values_equal(left_item, right_item)
             for left_item, right_item in zip(left, right, strict=True)
         )
+    if (
+        isinstance(left, (float, np.floating))
+        and isinstance(right, (float, np.floating))
+        and np.isnan(left)
+        and np.isnan(right)
+    ):
+        return True
     try:
         return bool(left == right)
     except (TypeError, ValueError):
         return False
 
 
-def _immutable_array_value(value: object) -> object:
-    """Recursively snapshot mutable array-bearing container values."""
+def snapshot_value(value: object) -> object:
+    """Create an owning immutable snapshot of supported container values.
+
+    Parameters
+    ----------
+    value : object
+        An array, mapping, sequence, set, bytearray, or opaque scalar/object.
+
+    Returns
+    -------
+    object
+        Arrays become owning read-only copies, mappings become read-only
+        mappings, sequences become tuples, sets become frozensets, and
+        bytearrays become bytes. Nested supported containers are copied
+        recursively. Other objects, including callbacks, retain their identity.
+
+    Notes
+    -----
+    This is defensive snapshotting rather than a tamper-proof boundary.
+    Cyclic containers are unsupported. Pickled record restoration reapplies
+    this function through :class:`ImmutableArrayRecord`.
+    """
 
     if isinstance(value, np.ndarray):
+        if value.dtype.hasobject:
+            result = np.array(value, copy=True)
+            for index in np.ndindex(result.shape):
+                result[index] = snapshot_value(result[index])
+            result.setflags(write=False)
+            return result
         return read_only_array(value)
     if isinstance(value, Mapping):
         return _FrozenMapping(value)
     if isinstance(value, (set, frozenset)):
-        return frozenset(_immutable_array_value(item) for item in value)
+        return frozenset(snapshot_value(item) for item in value)
     if isinstance(value, bytearray):
         return bytes(value)
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return tuple(_immutable_array_value(item) for item in value)
+        return tuple(snapshot_value(item) for item in value)
     return value
 
 
@@ -128,7 +178,10 @@ class ImmutableArrayRecord:
     read-only copies, mappings expose only the :class:`~collections.abc.Mapping`
     interface, and mutable sequences become tuples. A field may explicitly
     retain opaque callback metadata by declaring dataclass field metadata
-    ``{"immutable": "opaque"}``.
+    ``{"immutable": "opaque"}``. Dataclasses use ``eq=False`` to inherit
+    exact recursive value equality from this mixin. Array shape and content
+    matter, corresponding NaNs compare as unavailable markers, opaque fields
+    compare by identity, and records are unhashable.
     """
 
     __slots__ = ()
@@ -142,8 +195,41 @@ class ImmutableArrayRecord:
             object.__setattr__(
                 self,
                 record_field.name,
-                _immutable_array_value(getattr(self, record_field.name)),
+                snapshot_value(getattr(self, record_field.name)),
             )
+
+    def __eq__(self, other: object) -> bool | NotImplementedType:
+        """Compare the same record type by exact field values.
+
+        Parameters
+        ----------
+        other : object
+            Record to compare with this snapshot.
+
+        Returns
+        -------
+        bool or NotImplemented
+            Exact recursive equality for the same concrete record type.
+            Fields excluded from dataclass comparison are ignored; opaque
+            collaborators compare by identity and corresponding NaNs compare
+            as unavailable markers. No numerical tolerance is used.
+        """
+
+        if type(self) is not type(other):
+            return NotImplemented
+        for record_field in fields(cast(Any, self)):
+            if not record_field.compare:
+                continue
+            left = getattr(self, record_field.name)
+            right = getattr(other, record_field.name)
+            if record_field.metadata.get("immutable") == "opaque":
+                if left is not right:
+                    return False
+            elif not _immutable_values_equal(left, right):
+                return False
+        return True
+
+    __hash__ = None  # type: ignore[assignment]
 
     def __reduce_ex__(
         self,

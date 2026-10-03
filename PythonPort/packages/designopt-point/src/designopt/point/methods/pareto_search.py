@@ -33,8 +33,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Protocol
+from dataclasses import dataclass
 
 import numpy as np
 from numpy.random import Generator, default_rng
@@ -44,7 +43,6 @@ from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point._accounting import account_evaluations
 from designopt.point.options import _validate_integer
 from designopt.point.problem import (
-    BoolArray,
     ConstraintValues,
     FloatArray,
     OptimizationProblem,
@@ -54,13 +52,15 @@ from designopt.point.problem import (
 )
 from designopt.point.results import (
     EvaluationCounts,
-    OptimizationResult,
+    MultiobjectiveOptimizationResult,
     OptimizationStatus,
+    ParetoIteration,
+    ParetoStopCallback,
     _retain_history,
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ParetoSearchOptions(ImmutableArrayRecord):
     """Bounded nondominated population-search controls.
 
@@ -139,119 +139,6 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class ParetoIteration(ImmutableArrayRecord):
-    """One multiobjective population and its current nondominated archive.
-
-    Attributes
-    ----------
-    iteration : int
-        Iteration recorded for this iteration.
-    population : FloatArray
-        Designs after environmental selection, shape (n_population, n_variables).
-    population_objectives : FloatArray
-        Raw minimized objective columns for the selected population.
-    population_violations : FloatArray
-        Constraint-violation measure for each selected individual.
-    nondominated : BoolArray
-        Mask of feasible nondominated members of the selected population.
-    pareto_designs : FloatArray
-        Feasible nondominated archive after incorporating this generation.
-    pareto_objectives : FloatArray
-        Objective matrix aligned with pareto_designs, shape (n_archive, n_objectives).
-    """
-
-    iteration: int
-    population: FloatArray
-    population_objectives: FloatArray
-    population_violations: FloatArray
-    nondominated: BoolArray
-    pareto_designs: FloatArray
-    pareto_objectives: FloatArray
-
-
-class ParetoStopCallback(Protocol):
-    """Early-stop callback for a retained Pareto-search generation."""
-
-    def __call__(self, iteration: ParetoIteration, /) -> bool:
-        """Return true to stop after retaining the supplied generation."""
-
-        ...
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
-    """Nondominated feasible archive returned by a multiobjective solver.
-
-    Attributes
-    ----------
-    problem : OptimizationProblem
-        Stored problem.
-    pareto_designs : FloatArray
-        Stored pareto designs.
-    pareto_objectives : FloatArray
-        Stored pareto objectives.
-    status : OptimizationStatus
-        Termination status reported by the algorithm.
-    success : bool
-        Whether the algorithm satisfied its success criterion.
-    message : str
-        Human-readable termination explanation.
-    n_iterations : int
-        Stored n iterations.
-    counts : EvaluationCounts
-        Objective and constraint evaluation counters.
-    final_population : FloatArray
-        Stored final population.
-    final_population_objectives : FloatArray
-        Stored final population objectives.
-    final_population_constraints : ConstraintValues
-        Stored final population constraints.
-    initial_feasible_design : FloatArray
-        Stored initial feasible design.
-    history : tuple[ParetoIteration, ...]
-        Ordered iteration or evaluation records.
-    objective_log : object | None
-        Stored objective log.
-    constraint_log : object | None
-        Stored constraint log.
-    constraint_violation_feasible : float | None
-        Stored constraint violation feasible.
-    feasibility_result : OptimizationResult | None
-        Stored feasibility result.
-    """
-
-    problem: OptimizationProblem
-    pareto_designs: FloatArray
-    pareto_objectives: FloatArray
-    status: OptimizationStatus
-    success: bool
-    message: str
-    n_iterations: int
-    counts: EvaluationCounts
-    final_population: FloatArray
-    final_population_objectives: FloatArray
-    final_population_constraints: ConstraintValues
-    initial_feasible_design: FloatArray = field(
-        default_factory=lambda: np.empty((0, 0), dtype=np.float64)
-    )
-    history: tuple[ParetoIteration, ...] = field(default_factory=tuple)
-    objective_log: object | None = None
-    constraint_log: object | None = None
-    constraint_violation_feasible: float | None = None
-    feasibility_result: OptimizationResult | None = None
-
-    @property
-    def converged(self) -> bool:
-        """Whether evolutionary archive convergence was established."""
-        return self.status is OptimizationStatus.CONVERGED
-
-    @property
-    def feasible(self) -> bool:
-        """Whether a nonempty archive of feasible designs was returned."""
-        return bool(self.pareto_designs.shape[0])
 
 
 @account_evaluations
@@ -337,6 +224,8 @@ def pareto_search(
         combined_constraints = ConstraintValues(
             np.vstack((constraints.inequality, offspring_constraints.inequality)),
             np.vstack((constraints.equality, offspring_constraints.equality)),
+            inequality_tolerance=constraints.inequality_tolerance,
+            equality_tolerance=constraints.equality_tolerance,
         )
         combined_ranks, combined_crowding = _constrained_ranking(
             combined_objectives,
@@ -351,6 +240,8 @@ def pareto_search(
         constraints = ConstraintValues(
             combined_constraints.inequality[selected],
             combined_constraints.equality[selected],
+            inequality_tolerance=constraints.inequality_tolerance,
+            equality_tolerance=constraints.equality_tolerance,
         )
         previous_front = archive_objectives.copy()
         archive_designs, archive_objectives = _update_archive(
@@ -394,7 +285,7 @@ def pareto_search(
             break
 
     success = archive_designs.shape[0] > 0 and status is not OptimizationStatus.STOPPED
-    if archive_designs.shape[0] == 0:
+    if archive_designs.shape[0] == 0 and status is not OptimizationStatus.STOPPED:
         status = OptimizationStatus.INFEASIBLE
         message = "No feasible point was found; the Pareto archive is empty."
     return MultiobjectiveOptimizationResult(
@@ -491,9 +382,9 @@ def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> Cons
     )
 
 
-def _constraint_tolerance(problem: OptimizationProblem) -> float:
+def _constraint_tolerance(problem: OptimizationProblem) -> float | None:
     """Resolve the scalar feasibility tolerance from solver options."""
-    return 0.0 if problem.constraints is None else problem.constraints.tolerance
+    return None
 
 
 def _offspring(
@@ -538,7 +429,7 @@ def _tournament(ranks: np.ndarray, crowding: FloatArray, generator: Generator) -
 def _constrained_ranking(
     objectives: FloatArray,
     constraints: ConstraintValues,
-    constraint_tolerance: float,
+    constraint_tolerance: float | None,
     front_tolerance: float,
 ) -> tuple[np.ndarray, FloatArray]:
     """Rank feasible points by dominance and infeasible points by violation."""
@@ -608,7 +499,7 @@ def _update_archive(
     new_designs: FloatArray,
     new_objectives: FloatArray,
     new_constraints: ConstraintValues,
-    constraint_tolerance: float,
+    constraint_tolerance: float | None,
     front_tolerance: float,
     archive_size_limit: int | None = None,
 ) -> tuple[FloatArray, FloatArray]:

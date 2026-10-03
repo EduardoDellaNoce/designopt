@@ -16,24 +16,14 @@ from matplotlib.patches import Polygon
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.core.arrays import FloatArray, IntArray, as_samples, as_vector
+from designopt.core.arrays import FloatArray, IntArray, as_integer_array, as_samples, as_vector
 from designopt.core.geometry.ellipsoid import Ellipsoid, ellipsoid_3d
+from designopt.core.resources import ResourceBudgetPolicy
 
 
 def _indices(value: object, dimension: int) -> IntArray:
     """Coerce hull indices to a matrix with one vertex per dimension."""
-    raw = np.asarray(value)
-    if (
-        raw.dtype == np.bool_
-        or np.iscomplexobj(raw)
-        or not np.issubdtype(raw.dtype, np.number)
-        or np.any(~np.isfinite(raw))
-        or np.any(raw < 0)
-        or np.any(raw >= 2**63)
-        or np.any(raw != np.trunc(raw))
-    ):
-        raise ValueError("hull indices must contain nonnegative integers")
-    indices = np.asarray(raw, dtype=np.int64)
+    indices = as_integer_array(value, name="hull_indices", minimum=0)
     if indices.ndim == 1:
         indices = indices[:, None]
     if indices.ndim != 2 or indices.shape[1] != dimension:
@@ -155,6 +145,7 @@ def plot_circle_2d(
     radius: float,
     *,
     number_points: int = 1_000,
+    resource_policy: ResourceBudgetPolicy | None = None,
     **patch_options: object,
 ) -> Polygon:
     """Plot a circle using an exact, caller-controlled number of vertices.
@@ -169,6 +160,9 @@ def plot_circle_2d(
         Positive finite radius.
     number_points : int, default=1000
         Polygon vertex count.
+    resource_policy : ResourceBudgetPolicy, optional
+        Limits generated vertices and estimated owned NumPy bytes before
+        allocation; forwarded to :func:`plot_ellipse_2d`.
     **patch_options : object
         Polygon properties.
 
@@ -191,6 +185,7 @@ def plot_circle_2d(
         radius,
         0.0,
         number_points=number_points,
+        resource_policy=resource_policy,
         **options,
     )
 
@@ -203,6 +198,7 @@ def plot_ellipse_2d(
     *,
     rotation_angle: float | None = None,
     number_points: int = 1_000,
+    resource_policy: ResourceBudgetPolicy | None = None,
     **patch_options: object,
 ) -> Polygon:
     """Plot a counterclockwise-rotated ellipse and return its polygon patch.
@@ -221,6 +217,11 @@ def plot_ellipse_2d(
         Compatibility alias for ``theta``.
     number_points : int, default=1000
         Exact generated vertex count, including coincident first/last points.
+    resource_policy : ResourceBudgetPolicy, optional
+        Limits vertex count with ``maximum_samples`` and a conservative
+        estimate of owned NumPy arrays with ``maximum_memory_estimate_bytes``.
+        Matplotlib artist and renderer allocations are excluded. Pass an
+        explicitly larger policy for trusted high-resolution work.
     **patch_options : object
         Polygon properties. Aliases such as ``FaceColor`` map to Matplotlib names.
 
@@ -266,6 +267,9 @@ def plot_ellipse_2d(
         number_points = _number_points(number_points, minimum=3)
     if np.any(axes_value <= 0) or not np.isfinite(theta):
         raise ValueError("semi axes must be positive and theta finite")
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(number_points, "maximum_samples", "ellipse vertices")
+    policy.estimate_allocation(number_points, copies=12, operation="ellipse vertices")
     angle = np.linspace(0.0, 2.0 * np.pi, number_points)
     local = np.column_stack((axes_value[0] * np.cos(angle), axes_value[1] * np.sin(angle)))
     cosine, sine = np.cos(theta), np.sin(theta)
@@ -295,6 +299,7 @@ def plot_ellipsoid_3d(
     rotation_angle: object | None = None,
     number_points: int = 100,
     resolution: int | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
     **surface_options: object,
 ) -> object:
     """Plot a rotated ellipsoid as an exact ``N``-by-``N`` surface.
@@ -315,6 +320,11 @@ def plot_ellipsoid_3d(
         Exact azimuth and polar grid size.
     resolution : int, optional
         Deprecated compatibility alias for ``number_points``.
+    resource_policy : ResourceBudgetPolicy, optional
+        Limits ``number_points ** 2`` grid samples and a conservative estimate
+        of owned NumPy grids before allocation. Matplotlib artist, renderer,
+        and user surface-option allocations are excluded. Explicitly larger
+        policies permit trusted high-resolution work.
     **surface_options : object
         Surface properties forwarded to :meth:`Axes3D.plot_surface`.
 
@@ -366,6 +376,9 @@ def plot_ellipsoid_3d(
         count = _number_points(resolution, minimum=4, name="resolution")
     else:
         count = _number_points(number_points, minimum=2)
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(count * count, "maximum_samples", "ellipsoid grid samples")
+    policy.estimate_allocation(20 * count * count + 2 * count, operation="ellipsoid surface grid")
     raw_axes = np.asarray(semi_axes)
     axes_value = np.full(3, float(raw_axes), dtype=np.float64) if raw_axes.ndim == 0 else semi_axes
     geometry = ellipsoid_3d(
@@ -406,6 +419,7 @@ def plot_sphere_3d(
     *,
     number_points: int = 100,
     resolution: int | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
     **surface_options: object,
 ) -> object:
     """Plot a sphere as a Matplotlib 3-D surface.
@@ -420,6 +434,9 @@ def plot_sphere_3d(
         Positive finite sphere radius.
     number_points, resolution : int, optional
         Surface grid size and compatibility alias.
+    resource_policy : ResourceBudgetPolicy, optional
+        Grid-sample and owned-array limits forwarded to
+        :func:`plot_ellipsoid_3d`.
     **surface_options : object
         Options forwarded to :func:`plot_ellipsoid_3d`.
 
@@ -439,6 +456,7 @@ def plot_sphere_3d(
         np.full(3, radius, dtype=np.float64),
         number_points=number_points,
         resolution=resolution,
+        resource_policy=resource_policy,
         **options,
     )
 

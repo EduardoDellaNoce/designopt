@@ -44,11 +44,15 @@ from designopt.point.options import _validate_integer
 from designopt.point.problem import (
     BoolArray,
     FloatArray,
-    OptimizationProblem,
     _as_real_array,
     _normalize_real_fields,
 )
-from designopt.point.program_models import QuadraticProgram, _constraints, _symmetric_part
+from designopt.point.program_models import (
+    QuadraticProgram,
+    _constraints,
+    _symmetric_part,
+    typed_program_to_problem,
+)
 from designopt.point.results import (
     EvaluationCounts,
     IterationRecord,
@@ -57,7 +61,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ActiveSetOptions(ImmutableArrayRecord):
     """Active-set quadratic programming controls.
 
@@ -95,7 +99,7 @@ class ActiveSetOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class QuadraticProgrammingResult(OptimizationResult):
     """Active-set QP result with final multipliers.
 
@@ -112,6 +116,14 @@ class QuadraticProgrammingResult(OptimizationResult):
     inequality_multipliers: FloatArray
     equality_multipliers: FloatArray
     active_inequalities: BoolArray
+
+
+class _FeasibilityError(Exception):
+    """Carry mathematical or numerical QP repair failure independently of input errors."""
+
+    def __init__(self, status: OptimizationStatus, message: str) -> None:
+        self.status = status
+        super().__init__(message)
 
 
 def solve_quadratic_program(
@@ -147,7 +159,36 @@ def solve_quadratic_program(
     initial = _as_real_array(initial_design, name="initial_design").reshape(-1)
     if initial.size != dimension or not np.all(np.isfinite(initial)):
         raise ValueError("initial_design has incompatible dimension.")
-    initial = _repair_feasible_start(program, initial, options.tolerance)
+    try:
+        initial = _repair_feasible_start(program, initial, options.tolerance)
+    except _FeasibilityError as error:
+        candidate = np.clip(initial, program.bounds.lower, program.bounds.upper)
+        objective = float(
+            candidate @ program.quadratic @ candidate
+            + program.linear @ candidate
+            + program.constant
+        )
+        return QuadraticProgrammingResult(
+            problem=typed_program_to_problem(
+                program,
+                name="quadratic_program",
+                initial_design=candidate,
+                tolerance=options.tolerance,
+            ),
+            point=candidate,
+            objective_value=objective,
+            initial_point=candidate,
+            initial_objective_value=objective,
+            status=error.status,
+            success=False,
+            message=str(error),
+            n_iterations=0,
+            counts=EvaluationCounts(),
+            history=(),
+            inequality_multipliers=np.zeros(program_inequality.shape[0] + 2 * dimension),
+            equality_multipliers=np.zeros(equality_matrix.shape[0]),
+            active_inequalities=np.zeros(program_inequality.shape[0] + 2 * dimension, dtype=bool),
+        )
     inequality_matrix = np.vstack(
         (
             program_inequality,
@@ -285,32 +326,8 @@ def solve_quadratic_program(
         + program.constant
     )
 
-    def objective_callback(points: FloatArray) -> FloatArray:
-        """Evaluate the quadratic objective for the solver.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design points to evaluate.
-
-        Returns
-        -------
-        ndarray of shape (n_samples,)
-            Quadratic objective value for every sample-major point.
-
-        """
-        return np.asarray(
-            np.einsum("ij,jk,ik->i", points, program.quadratic, points)
-            + points @ program.linear
-            + program.constant,
-            dtype=np.float64,
-        )
-
-    problem = OptimizationProblem(
-        objective=objective_callback,
-        initial_design=initial,
-        bounds=program.bounds,
-        name="quadratic_program",
+    problem = typed_program_to_problem(
+        program, name="quadratic_program", initial_design=initial, tolerance=options.tolerance
     )
     return QuadraticProgrammingResult(
         problem=problem,
@@ -453,7 +470,9 @@ def _repair_feasible_start(
     if np.any(inequality_rhs[zero_inequalities] < 0.0) or np.any(
         equality_rhs[zero_equalities] != 0.0
     ):
-        raise ValueError("quadratic program is infeasible; a constant constraint is violated.")
+        raise _FeasibilityError(
+            OptimizationStatus.INFEASIBLE, "quadratic program has a violated constant constraint."
+        )
     scaled_inequality = inequality_matrix * coordinate_scale
     scaled_equality = equality_matrix * coordinate_scale
     inequality_scale = (
@@ -488,5 +507,10 @@ def _repair_feasible_start(
         method="highs",
     )
     if not feasibility.success or feasibility.x is None:
-        raise ValueError("quadratic program is infeasible; no feasible active-set start exists.")
+        status = (
+            OptimizationStatus.INFEASIBLE
+            if feasibility.status == 2
+            else OptimizationStatus.NUMERICAL_ERROR
+        )
+        raise _FeasibilityError(status, "quadratic program feasibility repair failed.")
     return np.asarray(clipped + coordinate_scale * feasibility.x, dtype=np.float64)

@@ -16,6 +16,7 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.collections import PolyCollection
 from matplotlib.colors import to_rgba
+from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -37,6 +38,7 @@ from designopt.point.plotting import (
     plot_point_optimization_results,
     plot_population_progress,
 )
+from designopt.point.plotting.base import _plot_contour
 from designopt.point.problem import (
     ConstraintValues,
     NonlinearConstraints,
@@ -235,6 +237,30 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         for number in set(plt.get_fignums()) - self.original_figures:
             plt.close(number)
 
+    def test_contour_helper_retains_identifier_geometry_and_style(self) -> None:
+        """Tagged and untagged contours retain analytic level geometry and styling."""
+
+        coordinates = np.linspace(-1.0, 1.0, 5)
+        x_grid, y_grid = np.meshgrid(coordinates, coordinates)
+        for identifier in ("linear-boundary", None):
+            with self.subTest(identifier=identifier):
+                _, axis = plt.subplots()
+                contour = _plot_contour(
+                    axis,
+                    x_grid,
+                    y_grid,
+                    x_grid + y_grid - 0.5,
+                    levels=[0.0],
+                    colors="purple",
+                    linewidths=1.75,
+                    gid=identifier,
+                )
+                self.assertEqual(contour.get_gid(), identifier)
+                vertices = contour_vertices((axis,), identifier)
+                assert_allclose(np.sum(vertices, axis=1), 0.5, atol=1e-12)
+                assert_allclose(contour.get_edgecolors(), [to_rgba("purple")], atol=1e-12)
+                assert_allclose(contour.get_linewidths(), [1.75], atol=1e-12)
+
     def test_common_animator_controls_frames_slider_geometry_and_exports(self) -> None:
         """Selected frames export and the slider initializes at the final frame."""
 
@@ -333,7 +359,8 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             line_type="stairs",
             subplot_structure="vertical",
             style_options=ProgressStyleOptions(
-                inequality_constraint={"gid": "inequality"}, equality_constraint={"gid": "equality"}
+                inequality_constraint={"gid": "inequality", "colors": "purple", "linewidths": 1.75},
+                equality_constraint={"gid": "equality", "colors": "orange", "linewidths": 2.5},
             ),
         )
         self.assertGreater(called, 0)
@@ -342,6 +369,20 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         )
         assert_allclose(contour_vertices(constrained.axes, "inequality")[:, 0], 0.25, atol=1e-12)
         assert_allclose(contour_vertices(constrained.axes, "equality")[:, 1], -0.25, atol=1e-12)
+        for identifier, color, width in (
+            ("inequality", "purple", 1.75),
+            ("equality", "orange", 2.5),
+        ):
+            contours = [
+                artist
+                for axis in constrained.axes
+                for artist in axis.collections
+                if isinstance(artist, QuadContourSet) and artist.get_gid() == identifier
+            ]
+            self.assertTrue(contours)
+            for contour in contours:
+                assert_allclose(contour.get_edgecolors(), [to_rgba(color)], atol=1e-12)
+                assert_allclose(contour.get_linewidths(), [width], atol=1e-12)
         self.assertFalse(any(isinstance(axis, Axes3D) for axis in constrained.axes))
         positions = [axis.get_subplotspec() for axis in constrained.axes]
         self.assertTrue(
@@ -571,8 +612,8 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             path={"gid": "trajectory"},
             objective_line={"gid": "objective"},
             violation_history={"gid": "violation"},
-            inequality_constraint={"gid": "inequality"},
-            equality_constraint={"gid": "equality"},
+            inequality_constraint={"gid": "inequality", "colors": "purple", "linewidths": 1.75},
+            equality_constraint={"gid": "equality", "colors": "orange", "linewidths": 2.5},
         )
         static = plot_constraint_optimization_progress(
             result,
@@ -590,6 +631,20 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         equality_vertices = contour_vertices(static.axes, "equality")
         assert_allclose(np.sum(inequality_vertices, axis=1), 0.75, atol=1e-12)
         assert_allclose(equality_vertices[:, 0] - equality_vertices[:, 1], 0.0, atol=1e-12)
+        for identifier, color, width in (
+            ("inequality", "purple", 1.75),
+            ("equality", "orange", 2.5),
+        ):
+            contours = [
+                artist
+                for axis in static.axes
+                for artist in axis.collections
+                if isinstance(artist, QuadContourSet) and artist.get_gid() == identifier
+            ]
+            self.assertTrue(contours)
+            for contour in contours:
+                assert_allclose(contour.get_edgecolors(), [to_rgba(color)], atol=1e-12)
+                assert_allclose(contour.get_linewidths(), [width], atol=1e-12)
 
         animated = plot_constraint_optimization_progress(
             result,

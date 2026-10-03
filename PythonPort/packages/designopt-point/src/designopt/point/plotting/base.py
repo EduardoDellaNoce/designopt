@@ -24,12 +24,16 @@ from matplotlib.animation import AbstractMovieWriter, FuncAnimation, writers
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.container import StemContainer
+from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.widgets import Slider
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.differentiation import finite_difference_gradient
+from designopt.point.problem import _as_real_scalar, normalize_constraint_matrix
 from designopt.point.results import (
     GradientIteration,
     OptimizationResult,
@@ -109,8 +113,8 @@ class SliderOptions:
             raise ValueError("string initial_frame must be 'first' or 'last'.")
 
 
-@dataclass(frozen=True, slots=True)
-class AnimationOptions:
+@dataclass(frozen=True, slots=True, eq=False)
+class AnimationOptions(ImmutableArrayRecord):
     """Animation, frame-export, writer, slider, and pacing policy.
 
     Attributes
@@ -134,7 +138,8 @@ class AnimationOptions:
         ``{frame...}`` replacement field.
     frame_save_options : Mapping[str, object] | None
         Keyword options forwarded to ``Figure.savefig`` for individual frame
-        exports.
+        exports. Native ``dpi`` overrides the typed ``dpi`` default. Ordinary
+        containers are snapshotted; opaque Matplotlib collaborators are borrowed.
     writer : str | AbstractMovieWriter | None
         Matplotlib animation writer name or writer instance; defaults to
         ``"pillow"`` for GIF output when unset.
@@ -145,6 +150,8 @@ class AnimationOptions:
     pause_between_frames : bool
         Whether playback pauses for ``frames_per_second``-derived intervals
         between frames when stepping interactively.
+    resource_policy : ResourceBudgetPolicy
+        Frame count and owned frame-buffer limits, checked before updates/export.
     """
 
     frames_per_second: float = 5.0
@@ -154,12 +161,15 @@ class AnimationOptions:
     selected_frames: tuple[int, ...] | None = None
     frame_filename: str = "frame_{frame:04d}.png"
     frame_save_options: Mapping[str, object] | None = None
-    writer: str | AbstractMovieWriter | None = None
+    writer: str | AbstractMovieWriter | None = field(default=None, metadata={"immutable": "opaque"})
     writer_options: Mapping[str, object] | None = None
     dpi: int = 100
     pause_between_frames: bool = False
+    resource_policy: ResourceBudgetPolicy = field(default_factory=ResourceBudgetPolicy)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.resource_policy, ResourceBudgetPolicy):
+            raise TypeError("resource_policy must be ResourceBudgetPolicy")
         rate = float(self.frames_per_second)
         if not np.isfinite(rate) or rate <= 0.0:
             raise ValueError("frames_per_second must be finite and positive.")
@@ -179,10 +189,11 @@ class AnimationOptions:
             for frame in self.selected_frames:
                 if isinstance(frame, bool) or not isinstance(frame, (int, np.integer)):
                     raise TypeError("selected_frames must contain integers.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
-class ProgressStyleOptions:
+@dataclass(frozen=True, slots=True, eq=False)
+class ProgressStyleOptions(ImmutableArrayRecord):
     """Algorithm-specific Matplotlib artist option mappings.
 
     Behavioral choices remain typed function parameters.  These mappings
@@ -320,6 +331,7 @@ class ProgressStyleOptions:
             value = getattr(self, field_name)
             if value is not None and not isinstance(value, Mapping):
                 raise TypeError(f"{field_name} must be a mapping when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,8 +350,8 @@ class PlotResult:
     axes: tuple[Axes, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class PlotOptions:
+@dataclass(frozen=True, slots=True, eq=False)
+class PlotOptions(ImmutableArrayRecord):
     """Reusable high-level figure styling and export policy.
 
     Matplotlib keyword mappings hold the option bundles and keep figure, line, axes,
@@ -380,6 +392,8 @@ class PlotOptions:
         Font size, in points, applied to axis tick labels and axis labels.
     title_font_size : float
         Font size, in points, applied to the axes title.
+    resource_policy : ResourceBudgetPolicy
+        Sample, pair, panel and owned-memory limits checked before plot work.
     """
 
     save_path: str | Path | None = None
@@ -396,8 +410,11 @@ class PlotOptions:
     show_grid: bool | str = True
     axis_font_size: float = 12.0
     title_font_size: float = 14.0
+    resource_policy: ResourceBudgetPolicy = field(default_factory=ResourceBudgetPolicy)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.resource_policy, ResourceBudgetPolicy):
+            raise TypeError("resource_policy must be ResourceBudgetPolicy")
         if not isinstance(self.close_after_saving, bool):
             raise TypeError("close_after_saving must be a boolean.")
         if not isinstance(self.show_grid, (bool, str)):
@@ -426,6 +443,7 @@ class PlotOptions:
             value = float(getattr(self, name))
             if value <= 0.0 or not np.isfinite(value):
                 raise ValueError(f"{name} must be finite and positive.")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 @dataclass(slots=True)
@@ -556,6 +574,11 @@ class AnimationController:
             raise ValueError("frames_per_second must be finite and positive.")
         if isinstance(dpi, bool) or not isinstance(dpi, (int, np.integer)) or dpi < 1:
             raise ValueError("dpi must be a positive integer.")
+        size = self.figure.get_size_inches()
+        pixels = int(np.ceil(size[0] * dpi)) * int(np.ceil(size[1] * dpi))
+        self.configuration.resource_policy.estimate_allocation(
+            pixels, self.frame_count, item_size=4, operation="animation frame bytes"
+        )
         target.parent.mkdir(parents=True, exist_ok=True)
         effective_writer: str | AbstractMovieWriter | None = writer
         if effective_writer is None and target.suffix.casefold() == ".gif":
@@ -619,6 +642,38 @@ def _artist_options(
     if overrides is not None:
         options.update(overrides)
     return cast(dict[str, Any], options)
+
+
+def _plot_contour(
+    axis: Axes,
+    x_grid: np.ndarray,
+    y_grid: np.ndarray,
+    values: np.ndarray,
+    **options: object,
+) -> QuadContourSet:
+    """Draw contour lines while retaining their caller-supplied artist identifier.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes receiving the contour collection.
+    x_grid, y_grid, values : numpy.ndarray
+        Coordinate grids and the corresponding scalar values.
+    **options : object
+        Matplotlib contour options, including an optional ``gid``. The
+        identifier is applied to the returned collection because Matplotlib
+        3.8 does not consume it as a contour keyword.
+
+    Returns
+    -------
+    QuadContourSet
+        Contour collection with its geometry, styles, and identifier retained.
+
+    """
+    identifier = cast(str | None, options.pop("gid", None))
+    contour = axis.contour(x_grid, y_grid, values, **cast(dict[str, Any], options))
+    contour.set_gid(identifier)
+    return contour
 
 
 def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, ...]:
@@ -701,12 +756,21 @@ def _objective_grid(
     resolution: int,
     use_design_space_limits: bool,
     evaluate_objective: bool = True,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate a scalar objective on a two-dimensional Cartesian grid."""
     if isinstance(resolution, bool) or not isinstance(resolution, (int, np.integer)):
         raise TypeError("contour_resolution must be an integer.")
     if resolution < 2:
         raise ValueError("contour_resolution must be at least two.")
+    policy = resource_policy or ResourceBudgetPolicy()
+    count = int(resolution) ** 2
+    policy.require_at_most(count, "maximum_samples", "objective contour samples")
+    if evaluate_objective:
+        policy.require_at_most(count, "maximum_evaluations", "objective contour evaluations")
+    policy.estimate_allocation(
+        count, result.problem.bounds.dimension + 3, copies=2, operation="objective contour grid"
+    )
     x_limits = _design_limits(result, first, use_design_space_limits=use_design_space_limits)
     y_limits = _design_limits(result, second, use_design_space_limits=use_design_space_limits)
     x_values = np.clip(
@@ -841,14 +905,7 @@ def _constraint_grids(
 
 def _constraint_matrix(value: object, rows: int, name: str) -> np.ndarray:
     """Concatenate one constraint kind into a sample-by-constraint matrix."""
-    array = np.asarray(value, dtype=np.float64)
-    if array.size == 0:
-        return np.empty((rows, 0), dtype=np.float64)
-    if array.ndim == 1:
-        array = array.reshape(-1, 1)
-    if array.ndim != 2 or array.shape[0] != rows or np.any(~np.isfinite(array)):
-        raise ValueError(f"{name} must be finite with one row per grid point.")
-    return array
+    return normalize_constraint_matrix(value, rows, name=name)
 
 
 def _objective_gradient(result: OptimizationResult, point: np.ndarray) -> np.ndarray:
@@ -951,6 +1008,26 @@ def _finalize_plot(
         return result
     if options.figure_options is not None:
         result.figure.set(**dict(options.figure_options))
+    width, height = result.figure.get_size_inches()
+    requested_dpi = (options.save_options or {}).get("dpi")
+    if requested_dpi is None:
+        requested_dpi = plt.rcParams["savefig.dpi"]
+    effective_dpi = (
+        result.figure.dpi
+        if isinstance(requested_dpi, str) and requested_dpi == "figure"
+        else requested_dpi
+    )
+    dpi = _as_real_scalar(effective_dpi, name="dpi")
+    if not np.isfinite(dpi) or dpi <= 0.0:
+        raise ValueError("dpi must be finite and positive")
+    options.resource_policy.estimate_allocation(
+        int(np.ceil(width * dpi)),
+        int(np.ceil(height * dpi)),
+        4,
+        item_size=1,
+        copies=2,
+        operation="static figure buffers",
+    )
     grid_mode = options.show_grid.casefold() if isinstance(options.show_grid, str) else None
     for axis in result.axes:
         if options.axes_options is not None:

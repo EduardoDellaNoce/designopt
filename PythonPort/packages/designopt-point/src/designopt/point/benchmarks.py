@@ -17,12 +17,12 @@ from types import MappingProxyType
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
     """Validate a finite sample-major benchmark input and optional width."""
-    points = np.asarray(value, dtype=np.float64)
+    points = as_float_array(value, name="points")
     if points.ndim == 1:
         points = points[None, :]
     if points.ndim != 2 or not np.all(np.isfinite(points)):
@@ -985,13 +985,13 @@ def langermann(
             raise ValueError("coefficients are required unless number_peaks is five")
         coefficient_values = np.array([1.0, 2.0, 5.0, 2.0, 3.0])
     else:
-        coefficient_values = np.asarray(coefficients, dtype=np.float64).reshape(-1)
+        coefficient_values = as_float_array(coefficients, name="coefficients").reshape(-1)
     if centers is None:
         if number_peaks != 5 or samples.shape[1] != 2:
             raise ValueError("centers are required unless using the canonical five-by-two case")
         center_values = np.array([[3.0, 5.0], [5.0, 2.0], [2.0, 1.0], [1.0, 4.0], [7.0, 9.0]])
     else:
-        center_values = np.asarray(centers, dtype=np.float64)
+        center_values = as_float_array(centers, name="centers")
     if coefficient_values.shape != (number_peaks,):
         raise ValueError("coefficients must contain one value per peak")
     if center_values.shape != (number_peaks, samples.shape[1]):
@@ -1112,7 +1112,7 @@ def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> Float
             raise ValueError("targets are required unless the input has four dimensions")
         target_values = np.array([8.0, 18.0, 44.0, 114.0])
     else:
-        target_values = np.asarray(targets, dtype=np.float64).reshape(-1)
+        target_values = as_float_array(targets, name="targets").reshape(-1)
     if target_values.shape != (dimensions,) or np.any(~np.isfinite(target_values)):
         raise ValueError("targets must be finite with one value per dimension")
     powers = np.arange(1.0, dimensions + 1.0)
@@ -1175,7 +1175,7 @@ def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> Flo
         voltage in volts.
     """
 
-    samples = np.asarray(points, dtype=np.float64)
+    samples = as_float_array(points, name="points")
     if samples.ndim == 1:
         samples = samples[None, :]
     if samples.ndim != 2 or not np.all(np.isfinite(samples)):
@@ -1266,7 +1266,7 @@ def colville_dixon_price(points: FloatArray) -> FloatArray:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class BenchmarkDefinition(ImmutableArrayRecord):
     """Metadata describing one entry of the benchmark registry.
 
@@ -1303,8 +1303,12 @@ class BenchmarkDefinition(ImmutableArrayRecord):
     compensation_is_a_space: tuple[bool, ...]
 
     def __post_init__(self) -> None:
-        lower = np.atleast_1d(np.asarray(self.design_space_lower_bound, dtype=np.float64))
-        upper = np.atleast_1d(np.asarray(self.design_space_upper_bound, dtype=np.float64))
+        lower = np.atleast_1d(
+            as_float_array(self.design_space_lower_bound, name="design_space_lower_bound")
+        )
+        upper = np.atleast_1d(
+            as_float_array(self.design_space_upper_bound, name="design_space_upper_bound")
+        )
         if lower.shape != upper.shape:
             raise ValueError("design space lower/upper bounds must share a shape")
         if len(self.compensation_is_a_space) != lower.shape[0]:
@@ -1314,12 +1318,16 @@ class BenchmarkDefinition(ImmutableArrayRecord):
         object.__setattr__(
             self,
             "desired_output_lower_limit",
-            np.atleast_1d(np.asarray(self.desired_output_lower_limit, dtype=np.float64)),
+            np.atleast_1d(
+                as_float_array(self.desired_output_lower_limit, name="desired_output_lower_limit")
+            ),
         )
         object.__setattr__(
             self,
             "desired_output_upper_limit",
-            np.atleast_1d(np.asarray(self.desired_output_upper_limit, dtype=np.float64)),
+            np.atleast_1d(
+                as_float_array(self.desired_output_upper_limit, name="desired_output_upper_limit")
+            ),
         )
 
         ImmutableArrayRecord.__post_init__(self)
@@ -1339,10 +1347,10 @@ def _def(
     return BenchmarkDefinition(
         display_name=display_name,
         function=function,
-        design_space_lower_bound=np.asarray(lower, dtype=np.float64),
-        design_space_upper_bound=np.asarray(upper, dtype=np.float64),
-        desired_output_lower_limit=np.asarray(output_lower, dtype=np.float64),
-        desired_output_upper_limit=np.asarray(output_upper, dtype=np.float64),
+        design_space_lower_bound=as_float_array(lower, name="lower"),
+        design_space_upper_bound=as_float_array(upper, name="upper"),
+        desired_output_lower_limit=as_float_array(output_lower, name="output_lower"),
+        desired_output_upper_limit=as_float_array(output_upper, name="output_upper"),
         compensation_is_a_space=compensation_is_a_space,
     )
 

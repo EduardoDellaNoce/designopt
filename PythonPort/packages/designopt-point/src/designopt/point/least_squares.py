@@ -33,7 +33,7 @@ type ResidualFunction = Callable[[FloatArray], FloatArray]
 type JacobianFunction = Callable[[FloatArray], FloatArray]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class LeastSquaresProblem(ImmutableArrayRecord):
     """Unconstrained residual minimization with one finite starting design.
 
@@ -102,7 +102,7 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class LeastSquaresOptions(ImmutableArrayRecord):
     """Shared controls for residual-based local methods.
 
@@ -136,7 +136,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LeastSquaresResult(OptimizationResult):
     """Standard scalar result retaining the residual problem and final residuals.
 

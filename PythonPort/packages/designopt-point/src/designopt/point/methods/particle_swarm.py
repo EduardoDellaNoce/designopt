@@ -70,7 +70,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ParticleSwarmOptions(PopulationOptions):
     """Particle swarm controls.
 
@@ -129,7 +129,7 @@ class ParticleSwarmOptions(PopulationOptions):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ParticleSwarmIteration(PopulationIteration):
     """Particle-swarm velocity and personal-best trace.
 

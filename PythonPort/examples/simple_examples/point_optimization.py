@@ -17,12 +17,14 @@ import numpy as np
 from numpy.random import default_rng
 from numpy.typing import NDArray
 
+from designopt.core.arrays import as_samples
 from designopt.point.benchmarks import rosenbrock
 from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions
 from designopt.point.methods.pattern_search import PatternSearchOptions
 from designopt.point.methods.quasi_newton import quasi_newton
 from designopt.point.options import LocalOptions
 from designopt.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
+from designopt.point.results import OptimizationResult, SequentialOptimizationResult
 from designopt.point.workflow_wrappers import (
     optimization_genetic_algorithm_wrapper,
     optimization_pattern_search_local_wrapper,
@@ -59,7 +61,7 @@ def himmelblau(points: FloatArray) -> FloatArray:
         If ``points`` is not a two-column matrix.
     """
 
-    samples = np.asarray(points, dtype=np.float64)
+    samples = as_samples(points, name="points")
     if samples.ndim != 2 or samples.shape[1] != 2:
         raise ValueError("points must be a sample-major matrix with two columns")
     x_coordinate, y_coordinate = samples.T
@@ -91,7 +93,7 @@ def weighted_paraboloid(points: FloatArray) -> FloatArray:
         If ``points`` is not a matrix with two or four columns.
     """
 
-    samples = np.asarray(points, dtype=np.float64)
+    samples = as_samples(points, name="points")
     if samples.ndim != 2 or samples.shape[1] not in {2, 4}:
         raise ValueError("points must have two or four columns")
     center = np.array([1.5, 2.0, 3.0, 4.0])[: samples.shape[1]]
@@ -172,15 +174,13 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     )
 
 
-def run() -> tuple[FloatArray, float]:
+def run() -> OptimizationResult:
     """Minimize a bounded Rosenbrock problem with quasi-Newton search.
 
     Returns
     -------
-    x : ndarray of shape (2,)
-        Final design selected by the optimizer.
-    fun : float
-        Objective value at ``point``.
+    OptimizationResult
+        Final design, objective, termination, counts and retained iterations.
 
     Notes
     -----
@@ -195,10 +195,10 @@ def run() -> tuple[FloatArray, float]:
     )
     result = quasi_newton(problem, options=LocalOptions(max_iterations=100))
     print(result.status.value, result.point, result.objective_value, result.counts.objective)
-    return result.point, result.objective_value
+    return result
 
 
-def run_constrained_workflows() -> tuple[FloatArray, FloatArray]:
+def run_constrained_workflows() -> tuple[SequentialOptimizationResult, OptimizationResult]:
     """Run compact hybrid and mixed-integer optimization demonstrations.
 
     A constrained quadratic bowl is first searched by pattern search and then
@@ -207,10 +207,10 @@ def run_constrained_workflows() -> tuple[FloatArray, FloatArray]:
 
     Returns
     -------
-    hybrid_design : ndarray of shape (2,)
-        Final design after pattern search and local constrained refinement.
-    mixed_integer_design : ndarray of shape (2,)
-        Final genetic-algorithm design; its first entry is integral.
+    hybrid : SequentialOptimizationResult
+        Both search and refinement outcomes, logs and counts.
+    population : OptimizationResult
+        Genetic-algorithm outcome; the first design coordinate is integral.
 
     Notes
     -----
@@ -260,7 +260,7 @@ def run_constrained_workflows() -> tuple[FloatArray, FloatArray]:
         hybrid.refinement_result.status.value,
     )
     print("mixed integer", population.point, population.objective_value)
-    return hybrid.point, population.point
+    return hybrid, population
 
 
 if __name__ == "__main__":

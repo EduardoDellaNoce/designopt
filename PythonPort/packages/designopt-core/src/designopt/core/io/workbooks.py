@@ -6,10 +6,11 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+import posixpath
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, fields
 from importlib import import_module
-from itertools import islice
 from numbers import Integral, Real
 from pathlib import Path
 from typing import Protocol, cast
@@ -17,7 +18,7 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.resources import ResourceBudgetPolicy
 
 
@@ -125,7 +126,7 @@ class WorkbookReadLimits:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class WorkbookModelData(ImmutableArrayRecord):
     """Numeric design and measure matrices loaded from an Excel workbook.
 
@@ -145,8 +146,8 @@ class WorkbookModelData(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Coerce sample matrices and validate their column-name counts."""
-        design = np.asarray(self.design_samples, dtype=np.float64)
-        measure = np.asarray(self.measure_samples, dtype=np.float64)
+        design = as_float_array(self.design_samples, name="design_samples", ndim=2)
+        measure = as_float_array(self.measure_samples, name="measure_samples", ndim=2)
         if design.ndim != 2 or measure.ndim != 2:
             raise ValueError("workbook samples must be two-dimensional")
         if design.shape[0] != measure.shape[0]:
@@ -228,8 +229,7 @@ def read_workbook_model_data(
             f"workbook is {path.stat().st_size:,} bytes; the configured limit is "
             f"{resource_limits.maximum_file_bytes:,} bytes"
         )
-    if path.is_file():
-        _validate_workbook_archive(path, resource_limits)
+    worksheet_info = preflight_workbook_worksheets(path, resource_limits) if path.is_file() else ()
     try:
         openpyxl = import_module("openpyxl")
     except ImportError as error:
@@ -252,15 +252,24 @@ def read_workbook_model_data(
             )
         if len(worksheets) == 2:
             design, design_names = _read_numeric_sheet(
-                worksheets[0], has_header=has_header, limits=resource_limits
+                worksheets[0],
+                has_header=has_header,
+                limits=resource_limits,
+                info=worksheet_info[0] if worksheet_info else None,
             )
             measure, measure_names = _read_numeric_sheet(
-                worksheets[1], has_header=has_header, limits=resource_limits
+                worksheets[1],
+                has_header=has_header,
+                limits=resource_limits,
+                info=worksheet_info[1] if worksheet_info else None,
             )
             return WorkbookModelData(design, measure, design_names, measure_names)
 
         complete, names = _read_numeric_sheet(
-            worksheets[0], has_header=has_header, limits=resource_limits
+            worksheets[0],
+            has_header=has_header,
+            limits=resource_limits,
+            info=worksheet_info[0] if worksheet_info else None,
         )
         if selected_columns and max(selected_columns) >= complete.shape[1]:
             raise ValueError("quantity_columns contains an index outside the workbook column range")
@@ -280,15 +289,33 @@ def read_workbook_model_data(
         workbook.close()
 
 
-def _validate_workbook_archive(path: Path, limits: WorkbookReadLimits) -> None:
-    """Reject encrypted, oversized, or suspicious XLSX ZIP metadata."""
+def validate_workbook_archive(path: Path, limits: WorkbookReadLimits) -> None:
+    """Validate XLSX ZIP metadata without loading worksheet cells.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Existing workbook container.
+    limits : WorkbookReadLimits
+        Member, expanded-byte and compression-ratio limits.
+
+    Returns
+    -------
+    None
+        Return after all members satisfy the policy.
+
+    Raises
+    ------
+    ValueError
+        If the ZIP is unreadable or any archive member violates the policy.
+    """
 
     try:
         with ZipFile(path) as archive:
             members = archive.infolist()
     except (BadZipFile, OSError) as error:
         raise ValueError(f"workbook is not a readable XLSX ZIP archive: {path}") from error
-    _validate_archive_members(members, limits)
+    validate_archive_members(members, limits)
 
 
 class _ArchiveLimits(Protocol):
@@ -310,11 +337,30 @@ class _ArchiveLimits(Protocol):
         ...
 
 
-def _validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits) -> None:
+def validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits) -> None:
     """Reject duplicate, encrypted, oversized, or overcompressed ZIP entries.
 
-    Consumers call this before loading workbook data, then perform their own
-    schema-specific XML and worksheet validation.
+    Parameters
+    ----------
+    members : sequence of zipfile.ZipInfo
+        Container member metadata to validate before loading cell data.
+    limits : archive-limit policy
+        Member count, expanded bytes and per-member compression ratio limits.
+
+    Returns
+    -------
+    None
+        Return after all entries satisfy the limits.
+
+    Raises
+    ------
+    ValueError
+        If duplicate, encrypted, oversized or overcompressed entries occur.
+
+    Notes
+    -----
+    Worksheet coordinate/XML validation is separate; use
+    :func:`preflight_workbook_worksheets` for a complete workbook preflight.
     """
     if len(members) > limits.maximum_archive_members:
         raise ValueError(
@@ -347,6 +393,305 @@ def _validate_archive_members(members: Sequence[ZipInfo], limits: _ArchiveLimits
             )
 
 
+@dataclass(frozen=True, slots=True)
+class WorksheetXMLInfo:
+    """Validated worksheet extent and formula cache diagnostics.
+
+    Parameters
+    ----------
+    title : str
+        Workbook-visible worksheet name.
+    archive_member : str
+        XML member path in the XLSX archive.
+    maximum_row, maximum_column : int
+        Header-inclusive extent from declared dimensions and actual coordinates.
+    uncached_formula_coordinates : frozenset[str]
+        Cell coordinates containing formulas without a nonempty cached value.
+        Consumers decide which formulas require numeric cached results.
+    formula_coordinates : frozenset[str], optional
+        Every formula cell, including cells with cached values. Schema consumers
+        validate cached result types when a field requires real numeric data.
+    """
+
+    title: str
+    archive_member: str
+    maximum_row: int
+    maximum_column: int
+    uncached_formula_coordinates: frozenset[str]
+    formula_coordinates: frozenset[str] = frozenset()
+
+
+def _xml_coordinate(value: str, limits: WorkbookReadLimits) -> tuple[int, int]:
+    """Decode a bounded XLSX coordinate without allocating a coordinate grid.
+
+    Parameters
+    ----------
+    value : str
+        Unqualified letter-column/positive-row coordinate, such as ``B12``.
+    limits : WorkbookReadLimits
+        Hard row and column limits, enforced while decoding to avoid creating
+        arbitrarily large integers from malicious coordinate attributes.
+
+    Returns
+    -------
+    tuple of int
+        One-based row and column positions.
+
+    Raises
+    ------
+    ValueError
+        If the syntax is invalid or the coordinate exceeds its budget.
+    """
+    match = re.fullmatch(r"([A-Za-z]+)([1-9][0-9]*)", value)
+    if match is None:
+        raise ValueError("worksheet contains an invalid cell coordinate")
+    row_text = match.group(2)
+    if len(row_text) > len(str(limits.maximum_rows)):
+        raise ValueError("worksheet exceeds maximum_rows")
+    row = int(row_text)
+    if row > limits.maximum_rows:
+        raise ValueError("worksheet exceeds maximum_rows")
+    column = 0
+    for character in match.group(1).upper():
+        column = 26 * column + ord(character) - ord("A") + 1
+        if column > limits.maximum_columns:
+            raise ValueError("worksheet exceeds maximum_columns")
+    return row, column
+
+
+def _xml_cell_coordinate(row: int, column: int) -> str:
+    """Encode a validated implicit cell position as an XLSX coordinate."""
+    letters: list[str] = []
+    while column:
+        column, remainder = divmod(column - 1, 26)
+        letters.append(chr(ord("A") + remainder))
+    return "".join(reversed(letters)) + str(row)
+
+
+def _check_sheet_extent(rows: int, columns: int, limits: WorkbookReadLimits) -> None:
+    """Reject worksheet coordinate extents beyond header-inclusive budgets."""
+    if rows > limits.maximum_rows:
+        raise ValueError("worksheet exceeds maximum_rows")
+    if columns > limits.maximum_columns:
+        raise ValueError("worksheet exceeds maximum_columns")
+    if rows * columns > limits.maximum_cells:
+        raise ValueError("worksheet exceeds maximum_cells")
+
+
+def preflight_workbook_worksheets(
+    filename: str | Path, limits: WorkbookReadLimits | ResourceBudgetPolicy
+) -> tuple[WorksheetXMLInfo, ...]:
+    """Validate archive and worksheet coordinates before OpenPyXL materializes cells.
+
+    Parameters
+    ----------
+    filename : path_like
+        Existing XLSX/XLSM ZIP container.
+    limits : WorkbookReadLimits or ResourceBudgetPolicy
+        File, archive, row, column, cell and text limits. Row and cell budgets
+        include headers and empty cells in the rectangular worksheet extent.
+
+    Returns
+    -------
+    tuple of WorksheetXMLInfo
+        Worksheet metadata in workbook order. Actual coordinates expand missing
+        or understated dimension metadata; no worksheet values are materialized.
+
+    Raises
+    ------
+    ValueError
+        If archive/XML metadata are invalid or a configured limit is exceeded.
+    ImportError
+        If the optional safe XML parser from ``designopt-core[io]`` is absent.
+    """
+    policy = (
+        WorkbookReadLimits.from_policy(limits)
+        if isinstance(limits, ResourceBudgetPolicy)
+        else limits
+    )
+    if not isinstance(policy, WorkbookReadLimits):
+        raise TypeError("limits must be WorkbookReadLimits or ResourceBudgetPolicy")
+    path = Path(filename)
+    if path.stat().st_size > policy.maximum_file_bytes:
+        raise ValueError("workbook exceeds maximum_file_bytes")
+    validate_workbook_archive(path, policy)
+    try:
+        from defusedxml.common import DefusedXmlException
+        from defusedxml.ElementTree import ParseError, iterparse, parse
+    except ImportError as error:
+        raise ImportError("safe workbook XML parsing requires 'designopt-core[io]'") from error
+    result: list[WorksheetXMLInfo] = []
+    try:
+        with ZipFile(path) as archive:
+            with archive.open("xl/_rels/workbook.xml.rels") as stream:
+                relations = {
+                    node.attrib["Id"]: (node.attrib.get("Target", ""), node.attrib.get("Type", ""))
+                    for node in parse(stream).getroot()
+                    if node.attrib.get("TargetMode") != "External"
+                }
+            with archive.open("xl/workbook.xml") as stream:
+                workbook_xml = parse(stream).getroot()
+            sheets = [
+                node for node in workbook_xml.iter() if node.tag.rsplit("}", 1)[-1] == "sheet"
+            ]
+            for sheet in sheets:
+                identifier = sheet.attrib.get(
+                    "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", ""
+                )
+                target, relationship_type = relations.get(identifier, ("", ""))
+                if relationship_type and not relationship_type.endswith("/worksheet"):
+                    continue
+                member = posixpath.normpath(
+                    target.lstrip("/") if target.startswith("/") else posixpath.join("xl", target)
+                )
+                if not member.startswith("xl/") or member not in archive.namelist():
+                    raise ValueError("worksheet relationship does not name contained XML")
+                rows = columns = row_index = column_index = produced = 0
+                uncached: set[str] = set()
+                formulas: set[str] = set()
+                with archive.open(member) as stream:
+                    for event, node in iterparse(stream, events=("start", "end")):
+                        tag = node.tag.rsplit("}", 1)[-1]
+                        if event == "start" and tag == "dimension":
+                            reference = node.attrib.get("ref", "")
+                            if reference:
+                                end_row, end_column = _xml_coordinate(
+                                    reference.split(":")[-1], policy
+                                )
+                                rows, columns = max(rows, end_row), max(columns, end_column)
+                                _check_sheet_extent(rows, columns, policy)
+                        elif event == "start" and tag == "row":
+                            try:
+                                row_index = int(node.attrib.get("r", row_index + 1))
+                            except ValueError as error:
+                                raise ValueError(
+                                    "worksheet contains an invalid row coordinate"
+                                ) from error
+                            if row_index < 1:
+                                raise ValueError("worksheet contains an invalid row coordinate")
+                            column_index = 0
+                            rows = max(rows, row_index)
+                            _check_sheet_extent(rows, columns, policy)
+                        elif event == "end" and tag == "c":
+                            coordinate = node.attrib.get("r")
+                            if coordinate is not None:
+                                cell_row, column_index = _xml_coordinate(coordinate, policy)
+                            else:
+                                cell_row, column_index = row_index, column_index + 1
+                                if cell_row < 1:
+                                    raise ValueError("worksheet contains a cell outside a row")
+                                coordinate = _xml_cell_coordinate(cell_row, column_index)
+                            rows, columns = max(rows, cell_row), max(columns, column_index)
+                            produced += 1
+                            _check_sheet_extent(rows, columns, policy)
+                            if produced > policy.maximum_cells:
+                                raise ValueError("worksheet exceeds maximum_cells")
+                            children = {child.tag.rsplit("}", 1)[-1]: child for child in node}
+                            if "f" in children:
+                                formulas.add(coordinate.upper())
+                            cached = children.get("v")
+                            cached_text = "" if cached is None else (cached.text or "").strip()
+                            if "f" in children and cached_text and node.attrib.get("t", "n") == "n":
+                                try:
+                                    cached_numeric = float(cached_text)
+                                except ValueError:
+                                    cached_numeric = np.nan
+                                if not np.isfinite(cached_numeric):
+                                    location = coordinate or "implicit coordinate"
+                                    raise ValueError(
+                                        f"worksheet formula at {location} requires "
+                                        "a finite numeric cache; recalculate and save the workbook"
+                                    )
+                            if "f" in children and (
+                                "v" not in children or not (children["v"].text or "").strip()
+                            ):
+                                uncached.add(coordinate.upper())
+                            node.clear()
+                        elif event == "end" and tag == "t":
+                            if (
+                                node.text is not None
+                                and len(node.text) > policy.maximum_cell_text_length
+                            ):
+                                raise ValueError("workbook cell exceeds maximum_cell_text_length")
+                        elif event == "end" and tag == "row":
+                            node.clear()
+                result.append(
+                    WorksheetXMLInfo(
+                        sheet.attrib.get("name", ""),
+                        member,
+                        rows,
+                        columns,
+                        frozenset(uncached),
+                        frozenset(formulas),
+                    )
+                )
+    except (KeyError, ParseError, DefusedXmlException) as error:
+        raise ValueError("workbook contains invalid or missing XML metadata") from error
+    return tuple(result)
+
+
+def iter_bounded_worksheet_rows(
+    worksheet: _Worksheet,
+    *,
+    limits: WorkbookReadLimits,
+    values_only: bool = True,
+    info: WorksheetXMLInfo | None = None,
+) -> Iterable[tuple[object, ...]]:
+    """Yield worksheet rows while bounding produced row, column and cell counts.
+
+    Parameters
+    ----------
+    worksheet : worksheet-like
+        OpenPyXL worksheet or collaborator exposing ``iter_rows``.
+    limits : WorkbookReadLimits
+        Header-inclusive materialization and text budgets.
+    values_only : bool, optional
+        False preserves styled OpenPyXL cells; True yields resolved values.
+    info : WorksheetXMLInfo or None, optional
+        Preflight metadata. Read-only dimensions are reset to avoid truncation
+        by understated metadata, and the validated column extent is requested.
+
+    Yields
+    ------
+    tuple of object
+        One bounded row. An excess row is rejected before it is retained.
+
+    Raises
+    ------
+    ValueError
+        If a declared extent, produced extent or cell text exceeds a limit.
+    """
+    if info is not None:
+        _check_sheet_extent(info.maximum_row, info.maximum_column, limits)
+        reset = getattr(worksheet, "reset_dimensions", None)
+        if callable(reset):
+            reset()
+    else:
+        declared_rows = getattr(worksheet, "max_row", None)
+        declared_columns = getattr(worksheet, "max_column", None)
+        _check_sheet_extent(
+            declared_rows if isinstance(declared_rows, int) else 0,
+            declared_columns if isinstance(declared_columns, int) else 0,
+            limits,
+        )
+    kwargs: dict[str, object] = {"values_only": values_only}
+    if info is not None and info.maximum_column:
+        kwargs["max_col"] = info.maximum_column
+    iterator = cast(Callable[..., Iterable[Sequence[object]]], worksheet.iter_rows)(**kwargs)
+    width = cells = 0
+    for index, row in enumerate(iterator, start=1):
+        width = max(width, len(row))
+        cells += len(row)
+        _check_sheet_extent(index, width, limits)
+        if cells > limits.maximum_cells:
+            raise ValueError("worksheet exceeds maximum_cells")
+        for cell in row:
+            value = cell if values_only else getattr(cell, "value", None)
+            if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
+                raise ValueError("workbook cell exceeds maximum_cell_text_length")
+        yield tuple(row)
+
+
 def _validate_quantity_columns(value: object) -> tuple[int, ...]:
     """Validate unique nonnegative zero-based measure-column indices."""
     if isinstance(value, bool):
@@ -376,42 +721,33 @@ def _read_numeric_sheet(
     *,
     has_header: bool,
     limits: WorkbookReadLimits,
+    info: WorksheetXMLInfo | None = None,
 ) -> tuple[FloatArray, tuple[str, ...]]:
     """Read one worksheet into a rectangular numeric matrix and column names.
 
-    Trailing completely blank rows are removed. Short rows are padded with
-    blank cells, which become NaN.
+    Parameters
+    ----------
+    worksheet : worksheet-like
+        Read-only worksheet or row-iterator collaborator.
+    has_header : bool
+        Treat the first row as names rather than numeric samples.
+    limits : WorkbookReadLimits
+        Header-inclusive row, column, cell and cell-text budgets.
+    info : WorksheetXMLInfo or None
+        Validated coordinate extent used to recover absent/understated metadata.
+
+    Returns
+    -------
+    data, names : tuple
+        Numeric sample-major matrix and one name per column. Trailing wholly
+        blank rows are removed; short rows are padded with NaN cells.
+
+    Raises
+    ------
+    ValueError
+        If declared or produced worksheet data exceed the resource policy.
     """
-    declared_rows = getattr(worksheet, "max_row", None)
-    declared_columns = getattr(worksheet, "max_column", None)
-    if isinstance(declared_rows, int) and declared_rows > limits.maximum_rows:
-        raise ValueError(
-            f"worksheet declares {declared_rows:,} rows; the configured limit is "
-            f"{limits.maximum_rows:,}"
-        )
-    if isinstance(declared_columns, int) and declared_columns > limits.maximum_columns:
-        raise ValueError(
-            f"worksheet declares {declared_columns:,} columns; the configured limit is "
-            f"{limits.maximum_columns:,}"
-        )
-    if (
-        isinstance(declared_rows, int)
-        and isinstance(declared_columns, int)
-        and declared_rows * declared_columns > limits.maximum_cells
-    ):
-        raise ValueError(
-            f"worksheet declares {declared_rows * declared_columns:,} cells; the configured "
-            f"limit is {limits.maximum_cells:,}"
-        )
-    rows: list[tuple[object, ...]] = []
-    width = 0
-    for row in islice(worksheet.iter_rows(values_only=True), limits.maximum_rows + 1):
-        width = max(width, len(row))
-        if width > limits.maximum_columns or (len(rows) + 1) * width > limits.maximum_cells:
-            raise ValueError("worksheet exceeds configured column or cell limits")
-        rows.append(tuple(row))
-    if len(rows) > limits.maximum_rows:
-        raise ValueError(f"worksheet exceeds the configured {limits.maximum_rows:,}-row limit")
+    rows = list(iter_bounded_worksheet_rows(worksheet, limits=limits, info=info))
     while rows and all(value is None for value in rows[-1]):
         rows.pop()
     if not rows:

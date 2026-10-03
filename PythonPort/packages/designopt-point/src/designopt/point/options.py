@@ -14,7 +14,7 @@ from numpy.random import Generator
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.point.evaluation import EvaluationOptions
 from designopt.point.line_search import GoldenSectionOptions
-from designopt.point.problem import _normalize_real_fields
+from designopt.point.problem import EvaluationBudget, _normalize_real_fields
 from designopt.point.results import StopCallback
 
 
@@ -28,7 +28,53 @@ def _validate_integer(value: object, name: str, minimum: int) -> None:
         raise ValueError(f"{name} must be {qualifier}.")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
+class FeasibleStartOptions(ImmutableArrayRecord):
+    """Scoped recovery controls used before a wrapper's main solver.
+
+    Parameters
+    ----------
+    continuous_max_iterations : int
+        SLSQP recovery iterations; default 200. Its ftol remains the constraint
+        tolerance floored at ``1e-12``.
+    integer_max_iterations : int
+        Differential-evolution recovery iterations; default 50.
+    integer_population_size : int
+        Differential-evolution population multiplier per variable; default 8.
+    integer_polish : bool
+        Enable differential-evolution local polishing; default False.
+    generator : numpy.random.Generator | None
+        Explicit recovery generator. Omitted, use the main population solver's
+        generator when available. The same generator advances through both phases.
+    evaluation_budget : EvaluationBudget | None
+        Independent recovery callback row caps. The enclosing problem's caps
+        also apply to the entire workflow, including recovery and final checks.
+    """
+
+    continuous_max_iterations: int = 200
+    integer_max_iterations: int = 50
+    integer_population_size: int = 8
+    integer_polish: bool = False
+    generator: Generator | None = None
+    evaluation_budget: EvaluationBudget | None = None
+
+    def __post_init__(self) -> None:
+        """Validate recovery work and randomness before model evaluation."""
+        _validate_integer(self.continuous_max_iterations, "continuous_max_iterations", 0)
+        _validate_integer(self.integer_max_iterations, "integer_max_iterations", 0)
+        _validate_integer(self.integer_population_size, "integer_population_size", 1)
+        if not isinstance(self.integer_polish, bool):
+            raise TypeError("integer_polish must be a boolean.")
+        if self.generator is not None and not isinstance(self.generator, Generator):
+            raise TypeError("generator must be numpy.random.Generator or None.")
+        if self.evaluation_budget is not None and not isinstance(
+            self.evaluation_budget, EvaluationBudget
+        ):
+            raise TypeError("evaluation_budget must be EvaluationBudget or None.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class LocalOptions(ImmutableArrayRecord):
     """Shared controls for local derivative-based methods.
 
@@ -53,6 +99,11 @@ class LocalOptions(ImmutableArrayRecord):
         Absolute objective-change convergence tolerance.
     gradient_step : float
         Finite-difference step size used when estimating gradients numerically.
+    hessian_step : float
+        Positive Hessian finite-difference step; default cube root of float64 eps.
+    curvature_tolerance : float
+        Finite nonnegative curvature threshold used by quasi-Newton updates;
+        default ``1e-12``.
     normalize_direction : bool
         Whether the search direction is rescaled to unit norm before the line search.
     line_search : GoldenSectionOptions
@@ -68,6 +119,8 @@ class LocalOptions(ImmutableArrayRecord):
     max_iterations: int = 100
     objective_tolerance: float = 1e-6
     gradient_step: float = np.sqrt(np.finfo(np.float64).eps)
+    hessian_step: float = np.cbrt(np.finfo(np.float64).eps)
+    curvature_tolerance: float = 1e-12
     retain_evaluations: bool = True
     retain_line_search: bool = True
     retain_derivatives: bool = True
@@ -86,6 +139,10 @@ class LocalOptions(ImmutableArrayRecord):
             raise ValueError("objective_tolerance must be finite and nonnegative.")
         if self.gradient_step <= 0.0 or not np.isfinite(self.gradient_step):
             raise ValueError("gradient_step must be finite and positive.")
+        if self.hessian_step <= 0.0 or not np.isfinite(self.hessian_step):
+            raise ValueError("hessian_step must be finite and positive.")
+        if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
+            raise ValueError("curvature_tolerance must be finite and nonnegative.")
         if not isinstance(self.line_search, GoldenSectionOptions):
             raise TypeError("line_search must be GoldenSectionOptions.")
         if not isinstance(self.evaluation, EvaluationOptions):
@@ -100,7 +157,7 @@ class LocalOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class PopulationOptions(ImmutableArrayRecord):
     """Shared controls for population methods.
 

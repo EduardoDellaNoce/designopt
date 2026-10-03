@@ -12,21 +12,88 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_samples
-from designopt.point.problem import _as_real_array, _as_real_scalar
+from designopt.core.resources import ResourceBudgetPolicy
+from designopt.point.problem import Bounds, _as_real_array, _as_real_scalar
 
 BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 
-@dataclass(frozen=True, slots=True)
-class FunctionEvaluation:
-    """Adapter return carrying numerical values and evaluator-specific metadata."""
+@dataclass(frozen=True, slots=True, eq=False)
+class CoefficientProbeOptions(ImmutableArrayRecord):
+    """Physical domain and resource policy for polynomial recovery.
+
+    Parameters
+    ----------
+    bounds : Bounds | None
+        Callback domain. Finite intervals use midpoint and half-width probes;
+        fixed variables remain fixed with zero recovered coefficients.
+    center, scale : FloatArray | None
+        Optional original-coordinate center and per-variable nonnegative probe
+        scale. Both must fit bounds. Omission retains origin/unit low-level probes.
+    batch_size : int
+        Maximum callback rows per probe batch.
+    retain_probes : bool
+        Retain physical probe coordinates and outputs in coefficient evidence.
+    resource_policy : ResourceBudgetPolicy
+        Preallocation limits for variables, callback rows and owned memory.
+    """
+
+    bounds: Bounds | None = None
+    center: FloatArray | None = None
+    scale: FloatArray | None = None
+    batch_size: int = 256
+    retain_probes: bool = True
+    resource_policy: ResourceBudgetPolicy = field(default_factory=ResourceBudgetPolicy)
+
+    def __post_init__(self) -> None:
+        """Validate policy values before any callback or probe allocation."""
+        _validate_dimension(self.batch_size)
+        if not isinstance(self.retain_probes, bool):
+            raise TypeError("retain_probes must be boolean")
+        if self.bounds is not None and not isinstance(self.bounds, Bounds):
+            raise TypeError("bounds must be Bounds or None")
+        if not isinstance(self.resource_policy, ResourceBudgetPolicy):
+            raise TypeError("resource_policy must be ResourceBudgetPolicy")
+        for name in ("center", "scale"):
+            value = getattr(self, name)
+            if value is not None:
+                values = _as_real_array(value, name=name)
+                if values.ndim != 1 or not np.all(np.isfinite(values)):
+                    raise ValueError(f"{name} must be a finite vector")
+                if name == "scale" and np.any(values < 0):
+                    raise ValueError("scale must be nonnegative")
+                object.__setattr__(self, name, values)
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class FunctionEvaluation(ImmutableArrayRecord):
+    """Own adapter values and retain evaluator-specific metadata.
+
+    Parameters
+    ----------
+    values : object
+        Numerical output structure copied into immutable owned storage.
+    metadata : object | None
+        Opaque evaluator evidence retained by identity when supplied.
+    """
 
     values: object
-    metadata: object | None = None
+    metadata: object | None = field(default=None, metadata={"immutable": "opaque"})
+
+    def __post_init__(self) -> None:
+        """Own numeric values while preserving tuple output-group semantics."""
+        values = (
+            tuple(_as_real_array(value, name="values") for value in self.values)
+            if isinstance(self.values, tuple)
+            else _as_real_array(self.values, name="values")
+        )
+        object.__setattr__(self, "values", values)
+        ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CoefficientEvaluation(ImmutableArrayRecord):
     """Structured probe points, normalized callback outputs, and metadata."""
 
@@ -43,7 +110,7 @@ class CoefficientEvaluation(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class AffineCoefficients(ImmutableArrayRecord):
     """Coefficients for ``f(x) = linear @ x + constant``.
 
@@ -71,7 +138,7 @@ class AffineCoefficients(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class QuadraticCoefficients(AffineCoefficients):
     """Coefficients for ``f(x) = x.T @ quadratic @ x + linear @ x + constant``.
 
@@ -89,7 +156,7 @@ class QuadraticCoefficients(AffineCoefficients):
         AffineCoefficients.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ProgramCoefficients(ImmutableArrayRecord):
     """Standard-form LP/QP coefficients.
 
@@ -163,8 +230,9 @@ def extract_affine_coefficients(
     n_dimension: int,
     *,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
+    probe_options: CoefficientProbeOptions | None = None,
 ) -> AffineCoefficients | tuple[AffineCoefficients, ...]:
-    """Recover exact affine coefficients from origin and unit-vector evaluations.
+    """Recover affine coefficients from centered/scaled physical-domain probes.
 
     Parameters
     ----------
@@ -174,6 +242,11 @@ def extract_affine_coefficients(
         Positive number of design variables.
     evaluation_adapter : FunctionEvaluationAdapter | None
         Optional adapter used to evaluate callbacks at structured samples.
+    probe_options : CoefficientProbeOptions | None
+        Domain, center/scale, chunk size, evidence retention and resource policy.
+        Coefficients are returned in original coordinates. Fixed coordinates
+        remain fixed and receive zero coefficients because their independent
+        coefficients cannot be identified within the restricted domain.
 
     Returns
     -------
@@ -185,15 +258,14 @@ def extract_affine_coefficients(
     _validate_dimension(n_dimension)
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
         return AffineCoefficients(np.empty((0, n_dimension)), np.empty(0))
-    points = np.vstack((np.zeros((1, n_dimension)), np.eye(n_dimension)))
-    outputs, evaluation = _evaluate_outputs_with_trace(function, points, evaluation_adapter)
+    controls = probe_options or CoefficientProbeOptions()
+    center, scale, free = _probe_geometry(n_dimension, controls)
+    descriptors: list[tuple[tuple[int, float], ...]] = [()] + [((index, 1.0),) for index in free]
+    outputs, evaluation = _probe_outputs(
+        function, descriptors, center, scale, controls, evaluation_adapter
+    )
     result = tuple(
-        AffineCoefficients(
-            (values[1:] - values[0]).T,
-            values[0].copy(),
-            evaluation=evaluation,
-        )
-        for values in outputs
+        _affine_from_values(values, center, scale, free, evaluation) for values in outputs
     )
     return result[0] if len(result) == 1 else result
 
@@ -203,6 +275,7 @@ def extract_quadratic_coefficients(
     n_dimension: int,
     *,
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
+    probe_options: CoefficientProbeOptions | None = None,
 ) -> QuadraticCoefficients | tuple[QuadraticCoefficients, ...]:
     """Recover exact symmetric quadratic, linear, and constant coefficients.
 
@@ -214,6 +287,11 @@ def extract_quadratic_coefficients(
         Positive number of design variables.
     evaluation_adapter : FunctionEvaluationAdapter | None
         Optional adapter used to evaluate callbacks at structured samples.
+    probe_options : CoefficientProbeOptions | None
+        Domain, center/scale, chunk size, evidence retention and resource policy.
+        Coefficients are returned in original coordinates. Fixed coordinates
+        remain fixed and receive zero coefficients because their independent
+        coefficients cannot be identified within the restricted domain.
 
     Returns
     -------
@@ -229,26 +307,29 @@ def extract_quadratic_coefficients(
             np.empty(0),
             np.empty((0, n_dimension, n_dimension)),
         )
-    points: list[FloatArray] = [np.zeros(n_dimension)]
-    for dimension in range(n_dimension):
-        positive = np.zeros(n_dimension)
-        positive[dimension] = 1.0
-        points.extend((positive, -positive))
+    controls = probe_options or CoefficientProbeOptions()
+    center, scale, free = _probe_geometry(n_dimension, controls)
+    count = 1 + 2 * len(free) + len(free) * (len(free) - 1) // 2
+    _probe_preflight(count, n_dimension, controls)
+    descriptors: list[tuple[tuple[int, float], ...]] = [()]
+    for dimension in free:
+        descriptors.extend((((dimension, 1.0),), ((dimension, -1.0),)))
     pairs: list[tuple[int, int]] = []
-    for first in range(n_dimension - 1):
-        for second in range(first + 1, n_dimension):
-            point = np.zeros(n_dimension)
-            point[[first, second]] = 1.0
-            points.append(point)
+    for first in range(len(free) - 1):
+        for second in range(first + 1, len(free)):
+            descriptors.append(((free[first], 1.0), (free[second], 1.0)))
             pairs.append((first, second))
-    evaluation_points = np.asarray(points)
-    outputs, evaluation = _evaluate_outputs_with_trace(
-        function,
-        evaluation_points,
-        evaluation_adapter,
+    outputs, evaluation = _probe_outputs(
+        function, descriptors, center, scale, controls, evaluation_adapter
     )
     result = tuple(
-        _quadratic_coefficients_from_values(values, n_dimension, pairs, evaluation)
+        _transform_quadratic(
+            _quadratic_coefficients_from_values(values, len(free), pairs),
+            center,
+            scale,
+            free,
+            evaluation,
+        )
         for values in outputs
     )
     return result[0] if len(result) == 1 else result
@@ -281,6 +362,166 @@ def _quadratic_coefficients_from_values(
     return QuadraticCoefficients(linear, constant, quadratic, evaluation=evaluation)
 
 
+def _probe_geometry(
+    dimension: int, options: CoefficientProbeOptions
+) -> tuple[FloatArray, FloatArray, list[int]]:
+    """Resolve bounded original coordinates and movable variable indices."""
+    policy = options.resource_policy
+    policy.require_at_most(dimension, "maximum_variables", "coefficient variables")
+    bounds = options.bounds
+    if bounds is not None and bounds.dimension != dimension:
+        raise ValueError("bounds must match n_dimension")
+    center = np.zeros(dimension)
+    scale = np.ones(dimension)
+    if bounds is not None:
+        for index, (lower, upper) in enumerate(zip(bounds.lower, bounds.upper, strict=True)):
+            if np.isfinite(lower) and np.isfinite(upper):
+                center[index] = lower / 2.0 + upper / 2.0
+                scale[index] = upper / 2.0 - lower / 2.0
+            elif np.isfinite(lower):
+                center[index] = lower + 1.0
+            elif np.isfinite(upper):
+                center[index] = upper - 1.0
+    if options.center is not None:
+        if options.center.size != dimension:
+            raise ValueError("center must match n_dimension")
+        center = options.center.copy()
+    if options.scale is not None:
+        if options.scale.size != dimension:
+            raise ValueError("scale must match n_dimension")
+        scale = options.scale.copy()
+    elif bounds is not None and options.center is not None:
+        scale = np.minimum(center - bounds.lower, bounds.upper - center)
+        scale[~np.isfinite(scale)] = 1.0
+    if not np.all(np.isfinite(center)) or not np.all(np.isfinite(scale)):
+        raise ValueError("coefficient probe geometry must be finite")
+    if bounds is not None and (
+        not np.all(bounds.contains(center - scale)) or not np.all(bounds.contains(center + scale))
+    ):
+        raise ValueError("center and scale probes must remain inside bounds")
+    free = np.flatnonzero(scale > 0.0).tolist()
+    if any(center[index] + scale[index] == center[index] for index in free):
+        raise ValueError("scale cannot produce representable coefficient probes")
+    return center, scale, free
+
+
+def _probe_preflight(count: int, dimension: int, options: CoefficientProbeOptions) -> None:
+    """Guard callback rows and physical coordinate storage before allocation."""
+    policy = options.resource_policy
+    policy.require_at_most(count, "maximum_evaluations", "coefficient probe evaluations")
+    rows = count if options.retain_probes else min(count, options.batch_size)
+    policy.estimate_allocation(rows, dimension, copies=3, operation="coefficient coordinates")
+    policy.estimate_allocation(dimension, dimension, copies=2, operation="coefficient matrices")
+
+
+def _probe_outputs(
+    function: BatchedFunction | Sequence[BatchedFunction],
+    descriptors: Sequence[tuple[tuple[int, float], ...]],
+    center: FloatArray,
+    scale: FloatArray,
+    options: CoefficientProbeOptions,
+    adapter: FunctionEvaluationAdapter | None,
+) -> tuple[tuple[FloatArray, ...], CoefficientEvaluation | None]:
+    """Evaluate sparse probe descriptions in bounded sample-major chunks."""
+    count = len(descriptors)
+    _probe_preflight(count, center.size, options)
+    options.resource_policy.require_at_most(
+        count * (len(function) if isinstance(function, Sequence) else 1),
+        "maximum_evaluations",
+        "coefficient callback rows",
+    )
+    parts: list[list[FloatArray]] | None = None
+    traces: list[CoefficientEvaluation] = []
+    for start in range(0, count, options.batch_size):
+        chunk = descriptors[start : start + options.batch_size]
+        points = np.tile(center, (len(chunk), 1))
+        for row, descriptor in enumerate(chunk):
+            for coordinate, factor in descriptor:
+                points[row, coordinate] += factor * scale[coordinate]
+        outputs, trace = _evaluate_outputs_with_trace(function, points, adapter)
+        if parts is None:
+            width = sum(value.shape[1] for value in outputs)
+            coordinate_rows = count if options.retain_probes else min(count, options.batch_size)
+            estimate = 8 * (
+                count * max(width, 1) * 3
+                + center.size**2 * max(width, 1) * 3
+                + coordinate_rows * center.size * 3
+            )
+            options.resource_policy.require_at_most(
+                estimate, "maximum_memory_estimate_bytes", "coefficient outputs and model"
+            )
+            parts = [[] for _ in outputs]
+        if len(parts) != len(outputs):
+            raise ValueError("function output groups must remain stable between probe batches")
+        for values, part in zip(outputs, parts, strict=True):
+            if part and part[0].shape[1] != values.shape[1]:
+                raise ValueError("function output widths must remain stable between probe batches")
+            part.append(values)
+        if options.retain_probes:
+            traces.append(trace)
+    assert parts is not None
+    combined = tuple(np.vstack(part) for part in parts)
+    evaluation = None
+    if traces:
+        evaluation = CoefficientEvaluation(
+            np.vstack([trace.points for trace in traces]),
+            combined,
+            traces[0].metadata if len(traces) == 1 else tuple(trace.metadata for trace in traces),
+        )
+    return combined, evaluation
+
+
+def _affine_from_values(
+    values: FloatArray,
+    center: FloatArray,
+    scale: FloatArray,
+    free: list[int],
+    evaluation: CoefficientEvaluation | None,
+) -> AffineCoefficients:
+    """Convert affine differences to original coordinates without offset scaling."""
+    linear = np.zeros((values.shape[1], center.size))
+    linear[:, free] = (values[1:] - values[0]).T / scale[free]
+    if (
+        free
+        and np.any(np.spacing(np.abs(values[0])) > float(np.max(scale[free])))
+        and not np.any(linear)
+    ):
+        raise ValueError(
+            "coefficient recovery is unresolved at the callback's floating-point resolution"
+        )
+    return AffineCoefficients(linear, values[0] - linear @ center, evaluation=evaluation)
+
+
+def _transform_quadratic(
+    model: QuadraticCoefficients,
+    center: FloatArray,
+    scale: FloatArray,
+    free: list[int],
+    evaluation: CoefficientEvaluation | None,
+) -> QuadraticCoefficients:
+    """Transform a centered/scaled polynomial back to original coordinates."""
+    if (
+        free
+        and np.any(np.spacing(np.abs(model.constant)) > float(np.max(scale[free])))
+        and not np.any(model.linear)
+        and not np.any(model.quadratic)
+    ):
+        raise ValueError(
+            "coefficient recovery is unresolved at the callback's floating-point resolution"
+        )
+    quadratic = np.zeros((model.constant.size, center.size, center.size))
+    linear = np.zeros((model.constant.size, center.size))
+    if free:
+        indices = np.asarray(free)
+        quadratic[:, indices[:, None], indices] = (
+            model.quadratic / scale[indices, None] / scale[indices]
+        )
+        linear[:, indices] = model.linear / scale[indices]
+    original_linear = linear - 2.0 * np.einsum("oij,j->oi", quadratic, center)
+    constant = model.constant - linear @ center + np.einsum("i,oij,j->o", center, quadratic, center)
+    return QuadraticCoefficients(original_linear, constant, quadratic, evaluation=evaluation)
+
+
 def extract_program_coefficients(
     objective: BatchedFunction,
     inequality_constraints: BatchedFunction | Sequence[BatchedFunction] | None,
@@ -293,6 +534,7 @@ def extract_program_coefficients(
     constraint_evaluation_adapter: FunctionEvaluationAdapter | None = None,
     validate: bool = True,
     tolerance: float = 1e-8,
+    probe_options: CoefficientProbeOptions | None = None,
 ) -> ProgramCoefficients:
     """Recover and validate standard-form linear or quadratic program data.
 
@@ -331,7 +573,10 @@ def extract_program_coefficients(
         independent validation points.
     tolerance : float
         Nonnegative relative and absolute tolerance used by the validation
-        comparisons.
+        comparisons. Objective differences are checked separately from offsets.
+    probe_options : CoefficientProbeOptions | None
+        Domain, centered/scaled probes, chunking, evidence and resource policy
+        applied to extraction and independent validation alike.
 
     Returns
     -------
@@ -341,12 +586,29 @@ def extract_program_coefficients(
     """
 
     _validate_dimension(n_dimension)
+    probe_options = probe_options or CoefficientProbeOptions()
     mode = programming.casefold()
     if mode not in {"linear", "quadratic"}:
         raise ValueError("programming must be 'linear' or 'quadratic'")
     tolerance = _as_real_scalar(tolerance, name="tolerance")
     if not np.isfinite(tolerance) or tolerance < 0.0:
         raise ValueError("tolerance must be nonnegative and finite")
+    _, _, free = _probe_geometry(n_dimension, probe_options)
+    affine_rows = 1 + len(free)
+    objective_rows = (
+        affine_rows if mode == "linear" else 1 + 2 * len(free) + len(free) * (len(free) - 1) // 2
+    )
+    constraint_calls = sum(
+        0 if function is None else len(function) if isinstance(function, Sequence) else 1
+        for function in (inequality_constraints, equality_constraints)
+    )
+    probe_options.resource_policy.require_at_most(
+        objective_rows
+        + affine_rows * constraint_calls
+        + (4 * (1 + constraint_calls) if validate else 0),
+        "maximum_evaluations",
+        "program coefficient recovery and validation rows",
+    )
     objective_adapter = (
         evaluation_adapter if objective_evaluation_adapter is None else objective_evaluation_adapter
     )
@@ -360,6 +622,7 @@ def extract_program_coefficients(
             objective,
             n_dimension,
             evaluation_adapter=objective_adapter,
+            probe_options=probe_options,
         )
         if isinstance(objective_coefficients, tuple):
             raise ValueError("objective must provide exactly one output group")
@@ -374,6 +637,7 @@ def extract_program_coefficients(
             objective,
             n_dimension,
             evaluation_adapter=objective_adapter,
+            probe_options=probe_options,
         )
         if isinstance(objective_quadratic, tuple):
             raise ValueError("objective must provide exactly one output group")
@@ -387,11 +651,13 @@ def extract_program_coefficients(
         inequality_constraints,
         n_dimension,
         constraint_adapter,
+        probe_options,
     )
     equality, equality_constant, equality_evaluation = _constraint_coefficients(
         equality_constraints,
         n_dimension,
         constraint_adapter,
+        probe_options,
     )
     result = ProgramCoefficients(
         quadratic,
@@ -414,6 +680,7 @@ def extract_program_coefficients(
             objective_adapter,
             constraint_adapter,
             tolerance,
+            probe_options,
         )
     return result
 
@@ -422,6 +689,7 @@ def _constraint_coefficients(
     function: BatchedFunction | Sequence[BatchedFunction] | None,
     n_dimension: int,
     adapter: FunctionEvaluationAdapter | None,
+    probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray, CoefficientEvaluation | None]:
     """Extract and vertically stack coefficients from constraint callbacks."""
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
@@ -430,6 +698,7 @@ def _constraint_coefficients(
         function,
         n_dimension,
         evaluation_adapter=adapter,
+        probe_options=probe_options,
     )
     if isinstance(coefficients, tuple):
         linear = np.vstack([entry.linear for entry in coefficients])
@@ -446,11 +715,17 @@ def _validate_program_model(
     objective_adapter: FunctionEvaluationAdapter | None,
     constraint_adapter: FunctionEvaluationAdapter | None,
     tolerance: float,
+    probe_options: CoefficientProbeOptions,
 ) -> None:
     """Check extracted coefficients against callback values at validation points."""
     n_dimension = coefficients.linear.size
     base = np.linspace(-0.73, 0.91, n_dimension)
-    points = np.vstack((base, -0.41 * base + 0.19, 1.37 * base - 0.23))
+    center, scale, _ = _probe_geometry(n_dimension, probe_options)
+    _probe_preflight(4, n_dimension, probe_options)
+    points = (
+        center
+        + np.vstack((np.zeros(n_dimension), base, -0.41 * base + 0.19, 0.67 * base - 0.23)) * scale
+    )
     objective_values = _evaluate_outputs(objective, points, objective_adapter)
     if len(objective_values) != 1 or objective_values[0].shape[1] != 1:
         raise ValueError("objective must contain one scalar output")
@@ -462,7 +737,19 @@ def _validate_program_model(
             coefficients.quadratic,
             points,
         )
-    if not np.allclose(objective_values[0][:, 0], predicted, rtol=tolerance, atol=tolerance):
+    actual = objective_values[0][:, 0]
+    differences = actual - actual[0]
+    expected_differences = (points - points[0]) @ coefficients.linear
+    if coefficients.quadratic is not None:
+        expected_differences += 0.5 * np.einsum(
+            "ni,ij,nj->n", points - points[0], coefficients.quadratic, points + points[0]
+        )
+    if not np.allclose(actual, predicted, rtol=tolerance, atol=tolerance) or not np.allclose(
+        differences,
+        expected_differences,
+        rtol=tolerance,
+        atol=tolerance * max(1.0, float(np.max(np.abs(differences)))),
+    ):
         raise ValueError("objective is not of the requested polynomial degree")
     for function, matrix, bound, name in (
         (

@@ -15,7 +15,6 @@ from designopt.point._accounting import account_evaluations
 from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
 from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
 from designopt.point.methods.pareto_search import (
-    MultiobjectiveOptimizationResult,
     ParetoSearchOptions,
     pareto_search,
 )
@@ -24,6 +23,7 @@ from designopt.point.methods.pattern_search import (
     PatternSearchResult,
     pattern_search,
 )
+from designopt.point.options import FeasibleStartOptions
 from designopt.point.problem import (
     ConstraintValues,
     FloatArray,
@@ -37,6 +37,7 @@ from designopt.point.problem import (
 from designopt.point.results import (
     ConstrainedOptimizationResult,
     EvaluationCounts,
+    MultiobjectiveOptimizationResult,
     OptimizationResult,
     SequentialOptimizationResult,
 )
@@ -56,6 +57,7 @@ def optimization_constrained_local_wrapper(
     log_evaluations: bool = False,
     log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
+    feasible_start: FeasibleStartOptions | None = None,
     return_best_feasible: bool = True,
     inequality_matrix: object | None = None,
     inequality_rhs: object | None = None,
@@ -82,6 +84,9 @@ def optimization_constrained_local_wrapper(
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
+    feasible_start : FeasibleStartOptions | None
+        Scoped recovery settings and independent budget; omitted uses defaults.
+        The main population generator is reused when recovery has no generator.
     return_best_feasible : bool
         Return the best feasible history point when termination is unsuccessful.
     inequality_matrix : object | None
@@ -118,6 +123,7 @@ def optimization_constrained_local_wrapper(
         log_evaluations=log_evaluations,
         log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
+        feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
     )
 
@@ -129,6 +135,7 @@ def optimization_genetic_algorithm_wrapper(
     log_evaluations: bool = False,
     log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
+    feasible_start: FeasibleStartOptions | None = None,
     inequality_matrix: object | None = None,
     inequality_rhs: object | None = None,
     equality_matrix: object | None = None,
@@ -151,6 +158,9 @@ def optimization_genetic_algorithm_wrapper(
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
+    feasible_start : FeasibleStartOptions | None
+        Scoped recovery settings and independent budget; omitted uses defaults.
+        The main population generator is reused when recovery has no generator.
     inequality_matrix : object | None
         Inequality coefficient matrix with one constraint per row.
     inequality_rhs : object | None
@@ -184,7 +194,9 @@ def optimization_genetic_algorithm_wrapper(
         log_evaluations=log_evaluations,
         log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
+        feasible_start=feasible_start,
         return_best_feasible=False,
+        recovery_generator=None if options is None else options.generator,
     )
 
 
@@ -195,6 +207,7 @@ def optimization_pattern_search_wrapper(
     log_evaluations: bool = False,
     log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
+    feasible_start: FeasibleStartOptions | None = None,
     return_best_feasible: bool = True,
     inequality_matrix: object | None = None,
     inequality_rhs: object | None = None,
@@ -222,6 +235,9 @@ def optimization_pattern_search_wrapper(
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
+    feasible_start : FeasibleStartOptions | None
+        Scoped recovery settings and independent budget; omitted uses defaults.
+        The main population generator is reused when recovery has no generator.
     return_best_feasible : bool
         Return the best feasible history point when termination is unsuccessful.
     inequality_matrix : object | None
@@ -254,6 +270,7 @@ def optimization_pattern_search_wrapper(
         log_evaluations=log_evaluations,
         log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
+        feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
     )
 
@@ -267,6 +284,7 @@ def optimization_pattern_search_local_wrapper(
     log_evaluations: bool = False,
     log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
+    feasible_start: FeasibleStartOptions | None = None,
     return_best_feasible: bool = True,
 ) -> SequentialOptimizationResult:
     """Run pattern search and refine its result with constrained SLSQP.
@@ -289,6 +307,9 @@ def optimization_pattern_search_local_wrapper(
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
+    feasible_start : FeasibleStartOptions | None
+        Scoped recovery settings and independent budget; omitted uses defaults.
+        The main population generator is reused when recovery has no generator.
     return_best_feasible : bool
         Return the best feasible history point when termination is unsuccessful.
 
@@ -306,6 +327,7 @@ def optimization_pattern_search_local_wrapper(
         log_evaluations=log_evaluations,
         log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
+        feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
     )
     refinement_problem = _problem_with_initial(problem, search.point)
@@ -315,6 +337,7 @@ def optimization_pattern_search_local_wrapper(
         log_evaluations=log_evaluations,
         log_history_limit=log_history_limit,
         find_feasible_initial_point=find_feasible_initial_point,
+        feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
     )
     return SequentialOptimizationResult(
@@ -328,8 +351,8 @@ def optimization_pattern_search_local_wrapper(
         counts=EvaluationCounts(
             objective=search.counts.objective + refinement.counts.objective,
             constraints=search.counts.constraints + refinement.counts.constraints,
-            gradient=search.counts.gradient + refinement.counts.gradient,
-            hessian=search.counts.hessian + refinement.counts.hessian,
+            gradient=_sum_available_counts(search.counts.gradient, refinement.counts.gradient),
+            hessian=_sum_available_counts(search.counts.hessian, refinement.counts.hessian),
             subproblems=search.counts.subproblems + refinement.counts.subproblems,
         ),
         initial_point=search.initial_point.copy(),
@@ -354,6 +377,7 @@ def optimization_pareto_search_wrapper(
     log_evaluations: bool = False,
     log_history_limit: int | None = None,
     find_feasible_initial_point: bool = True,
+    feasible_start: FeasibleStartOptions | None = None,
     inequality_matrix: object | None = None,
     inequality_rhs: object | None = None,
     equality_matrix: object | None = None,
@@ -381,6 +405,9 @@ def optimization_pareto_search_wrapper(
         Evaluation counters include discarded records.
     find_feasible_initial_point : bool
         Whether to repair an infeasible initial design before optimization.
+    feasible_start : FeasibleStartOptions | None
+        Scoped recovery settings and independent budget; omitted uses defaults.
+        The main population generator is reused when recovery has no generator.
     inequality_matrix : object | None
         Inequality coefficient matrix with one constraint per row.
     inequality_rhs : object | None
@@ -416,6 +443,8 @@ def optimization_pareto_search_wrapper(
         prepared, feasibility = _find_feasible_initial(
             prepared,
             all_initial_points_must_be_feasible=True,
+            options=feasible_start,
+            generator=None if options is None else options.generator,
         )
     result = pareto_search(prepared, options=options)
     return replace(
@@ -516,6 +545,7 @@ def _with_wrapper_metadata(
             else np.asarray(integer_variables)
         ),
         name=problem.name,
+        evaluation_budget=problem.evaluation_budget,
     )
 
 
@@ -530,6 +560,7 @@ def _problem_with_initial(problem: OptimizationProblem, initial: object) -> Opti
         linear_constraints=problem.linear_constraints,
         integer_variables=problem.integer_variables,
         name=problem.name,
+        evaluation_budget=problem.evaluation_budget,
     )
 
 
@@ -566,6 +597,7 @@ def _logged_problem(
         linear_constraints=problem.linear_constraints,
         integer_variables=problem.integer_variables,
         name=problem.name,
+        evaluation_budget=problem.evaluation_budget,
     )
     return logged, objective_logger, constraint_logger
 
@@ -574,14 +606,27 @@ def _find_feasible_initial(
     problem: OptimizationProblem,
     *,
     all_initial_points_must_be_feasible: bool = False,
+    options: FeasibleStartOptions | None = None,
+    generator: np.random.Generator | None = None,
 ) -> tuple[OptimizationProblem, OptimizationResult | None]:
     """Minimize aggregate violation when a start exceeds the configured tolerance."""
 
+    controls = FeasibleStartOptions() if options is None else options
+    if not isinstance(controls, FeasibleStartOptions):
+        raise TypeError("feasible_start must be FeasibleStartOptions or None.")
+    effective_generator = controls.generator if controls.generator is not None else generator
+    controls = replace(controls, generator=effective_generator)
     if problem.constraints is None:
         return problem, None
-    tolerance = problem.constraints.tolerance
     initial_values = problem.constraints.evaluate(problem.initial_design)
-    feasible_indices = np.flatnonzero(initial_values.feasible(tolerance))
+    acceptance_limits = np.concatenate(
+        (
+            np.asarray(initial_values.inequality_tolerance).reshape(-1),
+            np.asarray(initial_values.equality_tolerance).reshape(-1),
+        )
+    )
+    tolerance = float(np.min(acceptance_limits)) if acceptance_limits.size else 1e-6
+    feasible_indices = np.flatnonzero(initial_values.feasible())
     if all_initial_points_must_be_feasible and feasible_indices.size == len(problem.initial_design):
         return problem, None
     if not all_initial_points_must_be_feasible and feasible_indices.size:
@@ -609,7 +654,7 @@ def _find_feasible_initial(
         equality = np.sum(values.equality**2, axis=1)
         return np.asarray(inequality + equality, dtype=np.float64)
 
-    initial_violation = initial_values.violation(tolerance)
+    initial_violation = initial_values.violation()
     best_initial = int(np.argmin(initial_violation))
     feasibility_problem = OptimizationProblem(
         objective=violation,
@@ -617,18 +662,29 @@ def _find_feasible_initial(
         bounds=problem.bounds,
         integer_variables=problem.integer_variables,
         name="initial_feasibility",
+        evaluation_budget=controls.evaluation_budget,
     )
     if problem.has_integer_variables:
         feasibility = scipy_differential_evolution(
             feasibility_problem,
-            options={"maxiter": 50, "popsize": 8, "polish": False},
+            options={
+                "maxiter": controls.integer_max_iterations,
+                "popsize": controls.integer_population_size,
+                "polish": controls.integer_polish,
+            },
+            seed=effective_generator,
         )
     else:
         feasibility = scipy_minimize(
             feasibility_problem,
             method="SLSQP",
-            options={"maxiter": 200, "ftol": max(tolerance, 1e-12), "disp": False},
+            options={
+                "maxiter": controls.continuous_max_iterations,
+                "ftol": max(tolerance, 1e-12),
+                "disp": False,
+            },
         )
+    feasibility = replace(feasibility, feasibility_options=controls)
     return _problem_with_initial(problem, feasibility.point), feasibility
 
 
@@ -641,6 +697,8 @@ def _run_scalar_wrapper(
     log_history_limit: int | None,
     find_feasible_initial_point: bool,
     return_best_feasible: bool,
+    feasible_start: FeasibleStartOptions | None = None,
+    recovery_generator: np.random.Generator | None = None,
 ) -> OptimizationResult:
     """Apply common logging, feasible-start, and best-feasible wrapper behavior."""
 
@@ -650,12 +708,16 @@ def _run_scalar_wrapper(
         or not isinstance(return_best_feasible, bool)
     ):
         raise TypeError("wrapper policy options must be booleans.")
+    if feasible_start is not None and not isinstance(feasible_start, FeasibleStartOptions):
+        raise TypeError("feasible_start must be FeasibleStartOptions or None.")
     prepared, objective_logger, constraint_logger = _logged_problem(
         problem, enabled=log_evaluations, history_limit=log_history_limit
     )
     feasibility: OptimizationResult | None = None
     if find_feasible_initial_point:
-        prepared, feasibility = _find_feasible_initial(prepared)
+        prepared, feasibility = _find_feasible_initial(
+            prepared, options=feasible_start, generator=recovery_generator
+        )
     result = solver(prepared)
     result = replace(
         result,
@@ -663,6 +725,7 @@ def _run_scalar_wrapper(
         objective_log=None if objective_logger is None else objective_logger.history,
         constraint_log=None if constraint_logger is None else constraint_logger.history,
         feasibility_result=feasibility,
+        feasibility_options=None if feasibility is None else feasibility.feasibility_options,
     )
     return _return_best_feasible(problem, result) if return_best_feasible else result
 
@@ -690,7 +753,7 @@ def _return_best_feasible(
     feasible = (
         np.ones(samples.shape[0], dtype=bool)
         if problem.constraints is None
-        else problem.constraints.evaluate(samples).feasible(problem.constraints.tolerance)
+        else problem.constraints.evaluate(samples).feasible()
     )
     feasible &= problem.bounds.contains(samples)
     if not np.any(feasible):
@@ -699,9 +762,7 @@ def _return_best_feasible(
     best = int(indices[np.argmin(objectives[feasible])])
     if objectives[best] >= result.objective_value and (
         problem.constraints is None
-        or bool(
-            problem.constraints.evaluate(result.point).feasible(problem.constraints.tolerance)[0]
-        )
+        or bool(problem.constraints.evaluate(result.point).feasible()[0])
     ):
         return result
     selected = replace(
@@ -718,3 +779,8 @@ def _return_best_feasible(
         )
         return replace(selected, final_constraints=residuals)
     return selected
+
+
+def _sum_available_counts(left: int | None, right: int | None) -> int | None:
+    """Combine sequential work counts while preserving unavailable evidence."""
+    return None if left is None or right is None else left + right

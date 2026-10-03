@@ -37,15 +37,19 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.numdiff import DerivativePolicy
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods._constrained import (
+    GradientFunction,
+    JacobianFunction,
+    StationarityOptions,
     _constrained_result,
     _required_constraints,
     _single_initial,
@@ -70,12 +74,18 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class PenaltyOptions(ImmutableArrayRecord):
     """Outer penalty/barrier method controls.
 
     Attributes
     ----------
+    derivative_policy : DerivativePolicy
+        Bound-aware numerical gradient, Jacobian and Hessian relative steps.
+        Supplied analytic providers remain in use during final verification.
+    stationarity : StationarityOptions
+        Final verification, active-set and descent-LP settings; verification
+        remains enabled by default.
     initial_penalty_factor : float
         Starting weight applied to the constraint-violation penalty term.
     history_stride : int
@@ -102,9 +112,15 @@ class PenaltyOptions(ImmutableArrayRecord):
     tolerance: float = 1e-6
     update: Callable[[float, float, int], float] | None = None
     stop_callback: StopCallback | None = None
+    derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
+    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
 
     def __post_init__(self) -> None:
         _normalize_real_fields(self)
+        if not isinstance(self.derivative_policy, DerivativePolicy):
+            raise TypeError("derivative_policy must be DerivativePolicy")
+        if not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions")
         _validate_integer(self.history_stride, "history_stride", 1)
         if self.history_limit is not None:
             _validate_integer(self.history_limit, "history_limit", 1)
@@ -121,6 +137,19 @@ class PenaltyOptions(ImmutableArrayRecord):
 
 
 BaseOptimizer = Callable[[OptimizationProblem], OptimizationResult]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class PenaltyIteration(ConstrainedIteration):
+    """Outer penalty step retaining the inner optimizer's termination evidence.
+
+    Attributes
+    ----------
+    inner_result : OptimizationResult
+        Validated inner result used to select the accepted outer candidate.
+    """
+
+    inner_result: OptimizationResult
 
 
 def penalty_factor_update(initial_penalty: float, current_penalty: float, iteration: int) -> float:
@@ -155,7 +184,7 @@ def penalty_factor_update(initial_penalty: float, current_penalty: float, iterat
 def _penalized_values(
     points: FloatArray,
     *,
-    problem: OptimizationProblem,
+    objective_evaluator: ObjectiveEvaluator,
     constraints: NonlinearConstraints,
     factor: float,
     barrier: bool,
@@ -163,7 +192,7 @@ def _penalized_values(
     """Evaluate one fixed-factor penalty or barrier subproblem."""
 
     samples = _as_real_array(points, name="points")
-    base = _as_real_array(problem.objective(samples), name="objective").reshape(-1)
+    base = objective_evaluator.evaluate(samples)[0]
     residuals = constraints.evaluate(samples)
     if barrier:
         inequality = np.full(residuals.inequality.shape, np.inf)
@@ -186,6 +215,8 @@ def penalty_barrier(
     base_optimizer: BaseOptimizer = differential_evolution,
     options: PenaltyOptions | None = None,
     barrier: bool = False,
+    gradient_function: GradientFunction | None = None,
+    jacobian_function: JacobianFunction | None = None,
 ) -> ConstrainedOptimizationResult:
     """Repeatedly solve penalized subproblems while updating the penalty factor.
 
@@ -206,6 +237,11 @@ def penalty_barrier(
         injected backend declaring ``supports_infinite_objective=True``; native
         finite-objective backends are rejected before evaluating the model.
 
+    gradient_function : GradientFunction | None
+        Optional scalar objective-gradient provider for final stationarity.
+    jacobian_function : JacobianFunction | None
+        Optional constraint-Jacobian provider for final stationarity.
+
     Returns
     -------
     ConstrainedOptimizationResult
@@ -222,18 +258,20 @@ def penalty_barrier(
         )
     constraints = _required_constraints(problem)
     original_evaluator = ObjectiveEvaluator(problem)
+    objective_evaluator = ObjectiveEvaluator(replace(problem, constraints=None))
     initial = _single_initial(problem)
     initial_objective_value = original_evaluator.scalar(initial)
     current, current_objective_value = initial.copy(), initial_objective_value
     current_constraints = constraints.evaluate(current)
     factor = options.initial_penalty_factor
     history: list[ConstrainedIteration] = []
+    gradient_unavailable = hessian_unavailable = False
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum outer iterations reached."
     for iteration in range(1, options.max_iterations + 1):
         penalized = partial(
             _penalized_values,
-            problem=problem,
+            objective_evaluator=objective_evaluator,
             constraints=constraints,
             factor=factor,
             barrier=barrier,
@@ -247,28 +285,47 @@ def penalty_barrier(
         )
         original_evaluator.subproblem_evaluations += 1
         subresult = base_optimizer(subproblem)
-        original_evaluator.gradient_evaluations += subresult.counts.gradient
-        original_evaluator.hessian_evaluations += subresult.counts.hessian
-        candidate = subresult.point.copy()
+        if not isinstance(subresult, OptimizationResult):
+            raise TypeError("base_optimizer must return OptimizationResult")
+        if subresult.counts.gradient is None:
+            gradient_unavailable = True
+        else:
+            original_evaluator.gradient_evaluations += subresult.counts.gradient
+        if subresult.counts.hessian is None:
+            hessian_unavailable = True
+        else:
+            original_evaluator.hessian_evaluations += subresult.counts.hessian
+        candidate = _as_real_array(subresult.point, name="base_optimizer point")
+        if (
+            candidate.shape != current.shape
+            or not np.all(np.isfinite(candidate))
+            or not np.all(problem.bounds.contains(candidate))
+        ):
+            raise ValueError("base_optimizer point must be a finite in-bounds design vector")
         next_objective_value = original_evaluator.scalar(candidate)
         next_constraints = constraints.evaluate(candidate)
         history.append(
-            ConstrainedIteration(
+            PenaltyIteration(
                 iteration=iteration,
                 point=candidate.copy(),
                 objective_value=next_objective_value,
                 constraints=next_constraints,
+                inner_result=subresult,
             )
         )
         converged = abs(
             next_objective_value - current_objective_value
-        ) <= options.tolerance and bool(next_constraints.feasible(constraints.tolerance)[0])
+        ) <= options.tolerance and bool(next_constraints.feasible()[0])
         current, current_objective_value, current_constraints = (
             candidate,
             next_objective_value,
             next_constraints,
         )
         _retain_history(history, options.history_stride, options.history_limit)
+        if subresult.status in (OptimizationStatus.STOPPED, OptimizationStatus.NUMERICAL_ERROR):
+            status = subresult.status
+            message = "Inner optimizer requested stop or reported numerical failure."
+            break
         if options.stop_callback is not None and options.stop_callback(history[-1]):
             status = OptimizationStatus.STOPPED
             message = "Stopped by callback."
@@ -283,7 +340,7 @@ def penalty_barrier(
             status = OptimizationStatus.CONVERGED
             message = "Outer objective and feasibility tolerances are satisfied."
             break
-    return _constrained_result(
+    result = _constrained_result(
         problem,
         current,
         current_objective_value,
@@ -293,4 +350,16 @@ def penalty_barrier(
         status,
         message,
         original_evaluator,
+        gradient_function=gradient_function,
+        jacobian_function=jacobian_function,
+        derivative_policy=options.derivative_policy,
+        stationarity=options.stationarity,
+    )
+    return replace(
+        result,
+        counts=replace(
+            result.counts,
+            gradient=None if gradient_unavailable else result.counts.gradient,
+            hessian=None if hessian_unavailable else result.counts.hessian,
+        ),
     )

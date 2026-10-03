@@ -33,6 +33,7 @@ from .base import (
     _finalize_plot,
     _finite_limits,
     _objective_grid,
+    _plot_contour,
     _population_iterations,
     _population_start,
     _set_design_axis_limits,
@@ -77,7 +78,9 @@ def plot_population(result: PopulationOptimizationResult) -> PlotResult:
         axes[0].scatter(result.final_population[:, 0], result.final_population[:, 1], label="final")
     axes[0].legend()
     axes[0].grid(True)
-    axes[1].plot(result.objective_history, marker="o")
+    axes[1].plot(
+        [0, *[item.iteration for item in result.history]], result.objective_history, marker="o"
+    )
     axes[1].set_xlabel("Iteration")
     axes[1].set_ylabel("Best objective")
     axes[1].grid(True)
@@ -114,8 +117,14 @@ def animate_population(
         raise ValueError("population animation requires recorded iterations.")
     figure, axis = plt.subplots()
     scatter = axis.scatter([], [])
-    axis.set_xlim(*_finite_limits(result.problem.bounds.lower[0], result.problem.bounds.upper[0]))
-    axis.set_ylim(*_finite_limits(result.problem.bounds.lower[1], result.problem.bounds.upper[1]))
+    observed = np.vstack((result.initial_population, *[item.population for item in frames]))
+    for coordinate, setter in ((0, axis.set_xlim), (1, axis.set_ylim)):
+        low, high = _finite_limits(
+            float(np.min(observed[:, coordinate])), float(np.max(observed[:, coordinate]))
+        )
+        lower = result.problem.bounds.lower[coordinate]
+        upper = result.problem.bounds.upper[coordinate]
+        setter(lower if np.isfinite(lower) else low, upper if np.isfinite(upper) else high)
     axis.grid(True)
 
     def update(frame: int) -> tuple[PathCollection]:
@@ -252,6 +261,13 @@ def plot_population_progress(
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
     styles = style_options or ProgressStyleOptions()
+    policy = (plot_options or PlotOptions()).resource_policy
+    policy.require_at_most(
+        dimension * (dimension - 1), "maximum_pairs", "population coordinate pairs"
+    )
+    policy.estimate_allocation(
+        dimension * (dimension - 1), 1500, 1300, item_size=4, operation="population figure buffers"
+    )
     pairs = tuple(
         (row, column) for row in range(dimension) for column in range(dimension) if row != column
     )
@@ -271,9 +287,11 @@ def plot_population_progress(
                 column,
                 row,
                 resolution=contour_resolution,
+                resource_policy=(plot_options or PlotOptions()).resource_policy,
                 use_design_space_limits=True,
             )
-            axis.contour(
+            _plot_contour(
+                axis,
                 x_grid,
                 y_grid,
                 objective_grid,

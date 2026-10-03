@@ -29,6 +29,7 @@ type MappingMetadata = object
 type SystemFunction = Callable[..., object]
 type Interpolator = Callable[[object], object]
 type InterpolatorFactory = Callable[..., Interpolator]
+type FunctionalDesignBatch = Sequence[tuple[Callable[[object], FloatArray], ...]]
 
 
 def _default_interpolator_factory(
@@ -68,7 +69,7 @@ def _default_interpolator_factory(
     return cast(Interpolator, PchipInterpolator(x, y, **options))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class MappingResult(ImmutableArrayRecord):
     """Measures and optional metadata returned by a bottom-up mapping.
 
@@ -134,13 +135,13 @@ class MappingResult(ImmutableArrayRecord):
 class BottomUpMapping(Protocol):
     """Structural protocol for mappings from designs to system measures."""
 
-    def response(self, design_sample: FloatArray) -> MappingResult:
+    def response(self, design_sample: FloatArray, /) -> MappingResult:
         """Evaluate a sample-major design array.
 
         Parameters
         ----------
         design_sample : numpy.ndarray
-            Design matrix of shape ``(n_samples, n_dimensions)``.
+            Positional-only design matrix of shape ``(n_samples, n_dimensions)``.
 
         Returns
         -------
@@ -149,18 +150,19 @@ class BottomUpMapping(Protocol):
         """
 
 
-@dataclass(frozen=True, slots=True)
-class CallableMappingOutput:
+@dataclass(frozen=True, slots=True, eq=False)
+class CallableMappingOutput(ImmutableArrayRecord):
     """Additional outputs from separate system and feasibility calls.
 
     Parameters
     ----------
     system_output, physical_feasibility_output : object or None
-        Uninterpreted auxiliary values returned by the corresponding callback.
+        Borrowed opaque auxiliary values returned by the corresponding
+        callback. Each value is compared by identity.
     """
 
-    system_output: object | None
-    physical_feasibility_output: object | None
+    system_output: object | None = field(metadata={"immutable": "opaque"})
+    physical_feasibility_output: object | None = field(metadata={"immutable": "opaque"})
 
 
 @dataclass(slots=True)
@@ -282,12 +284,12 @@ def _coerce_mapping_result(value: object, n_sample: int) -> MappingResult:
     elif isinstance(value, tuple):
         if len(value) == 2:
             result = MappingResult(
-                _coerce_measure(value[0], n_sample, "performance"),
+                _coerce_optional_measure(value[0], n_sample, "performance"),
                 _coerce_optional_measure(value[1], n_sample, "physical_feasibility"),
             )
         elif len(value) == 3:
             result = MappingResult(
-                _coerce_measure(value[0], n_sample, "performance"),
+                _coerce_optional_measure(value[0], n_sample, "performance"),
                 _coerce_optional_measure(value[1], n_sample, "physical_feasibility"),
                 value[2],
             )
@@ -317,10 +319,7 @@ def _repeat_default(value: object | None, n_sample: int, name: str) -> FloatArra
     """Repeat a finite default row for every sample, preserving absent defaults."""
     if value is None or np.asarray(value).size == 0:
         return None
-    unconverted = np.asarray(value)
-    if np.iscomplexobj(unconverted):
-        raise ValueError(f"{name} must contain real values")
-    row = np.asarray(unconverted, dtype=np.float64).reshape(1, -1)
+    row = as_float_array(value, name=name).reshape(1, -1)
     if np.any(~np.isfinite(row)):
         raise ValueError(f"{name} must contain only finite values")
     return np.repeat(row, n_sample, axis=0)
@@ -369,21 +368,15 @@ def _validate_parameter_mode(value: object, name: str) -> str:
 
 
 def _coerce_optional_measure(value: object, n_sample: int, name: str) -> FloatArray | None:
-    """Coerce a measure while treating ``None`` and empty arrays as absent."""
+    """Normalize a supplied channel, preserving known empty matrix axes."""
     if value is None:
         return None
-    array = np.asarray(value)
-    if array.size == 0:
-        return None
-    return _coerce_measure(array, n_sample, name)
+    return _coerce_measure(value, n_sample, name)
 
 
 def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
     """Coerce a finite callback measure to a sample-major matrix."""
-    unconverted = np.asarray(value)
-    if np.iscomplexobj(unconverted):
-        raise ValueError(f"{name} must contain real values")
-    array = np.asarray(unconverted, dtype=np.float64)
+    array = as_float_array(value, name=name)
     if array.ndim == 0:
         if n_sample != 1:
             raise ValueError(f"{name} scalar is only valid for one design sample")
@@ -404,7 +397,7 @@ def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
 class Predictor(Protocol):
     """Minimal predictive-model protocol used by :class:`SurrogateMapping`."""
 
-    def predict(self, design_sample: FloatArray) -> object:
+    def predict(self, design_sample: FloatArray, /) -> object:
         """Predict measures for a sample-major design array.
 
         Parameters
@@ -423,18 +416,19 @@ class Predictor(Protocol):
         """
 
 
-@dataclass(frozen=True, slots=True)
-class SurrogateMappingOutput:
+@dataclass(frozen=True, slots=True, eq=False)
+class SurrogateMappingOutput(ImmutableArrayRecord):
     """Prediction details returned by performance and feasibility models.
 
     Parameters
     ----------
     performance_output, physical_feasibility_output : object or None
-        Original model results retained alongside their coerced mean arrays.
+        Borrowed opaque model results retained alongside their coerced mean
+        arrays. Each result is compared by identity.
     """
 
-    performance_output: object | None
-    physical_feasibility_output: object | None
+    performance_output: object | None = field(metadata={"immutable": "opaque"})
+    physical_feasibility_output: object | None = field(metadata={"immutable": "opaque"})
 
 
 @dataclass(slots=True)
@@ -502,7 +496,7 @@ class SurrogateMapping:
         return _repeat_default(default, samples.shape[0], f"default_{name}"), None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class FixedVariableDesignData(ImmutableArrayRecord):
     """Full-design data transformed to the free-variable representation.
 
@@ -612,7 +606,8 @@ class FixedVariableMapping:
             Result returned by the underlying mapping after fixed columns have
             been reconstructed.
         """
-        return self.mapping.response(self.expand(design_sample))
+        expanded = self.expand(design_sample)
+        return _coerce_mapping_result(self.mapping.response(expanded), expanded.shape[0])
 
     def reduce_bounds(self, lower: object, upper: object) -> tuple[FloatArray, FloatArray]:
         """Remove fixed entries from full-design bounds.
@@ -736,7 +731,7 @@ def _index_vector(value: object, name: str) -> IntArray:
     return array.reshape(-1)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ContinuousMappingSetup(ImmutableArrayRecord):
     """Continuous mapping and design data expanded over free interpolation nodes.
 
@@ -753,10 +748,29 @@ class ContinuousMappingSetup(ImmutableArrayRecord):
         Component groups expanded into zero-based nodal-value indices.
     """
 
-    mapping: ContinuousVariableMapping
+    mapping: ContinuousVariableMapping = field(metadata={"immutable": "opaque"})
     functional_bounds: FloatArray
     initial_design: FloatArray
     component_indices: tuple[IntArray, ...]
+
+
+class FunctionalDesignMapping(Protocol):
+    """Consumer of callable functional designs rather than numeric matrices."""
+
+    def response(self, design_sample: FunctionalDesignBatch, /) -> MappingResult:
+        """Evaluate one tuple of interpolation functions per design.
+
+        Parameters
+        ----------
+        design_sample : sequence of tuples of callables
+            Positional-only batch. Each tuple contains one real-valued
+            interpolation function per functional variable.
+
+        Returns
+        -------
+        MappingResult
+            One measure row per functional design in each supplied channel.
+        """
 
 
 @dataclass(slots=True)
@@ -765,7 +779,7 @@ class ContinuousVariableMapping:
 
     Parameters
     ----------
-    system_function : BottomUpMapping or callable
+    system_function : FunctionalDesignMapping or callable
         Consumer of a sequence containing one tuple of interpolation functions
         per design sample.
     parameter_points : tuple of array_like
@@ -780,7 +794,7 @@ class ContinuousVariableMapping:
         default.
     """
 
-    system_function: BottomUpMapping | Callable[[object], object]
+    system_function: FunctionalDesignMapping | Callable[[FunctionalDesignBatch], object]
     parameter_points: tuple[FloatArray, ...]
     fixed_points: tuple[tuple[FloatArray, FloatArray], ...] | None = None
     interpolator_factory: InterpolatorFactory = _default_interpolator_factory
@@ -892,9 +906,7 @@ class ContinuousVariableMapping:
             functional_samples.append(tuple(functions))
         raw: object
         if hasattr(self.system_function, "response"):
-            raw = cast(BottomUpMapping, self.system_function).response(
-                cast(FloatArray, functional_samples)
-            )
+            raw = cast(FunctionalDesignMapping, self.system_function).response(functional_samples)
         else:
             raw = self.system_function(functional_samples)
         return _coerce_mapping_result(raw, samples.shape[0])
@@ -902,7 +914,7 @@ class ContinuousVariableMapping:
     @classmethod
     def from_design_spaces(
         cls,
-        system_function: BottomUpMapping | Callable[[object], object],
+        system_function: FunctionalDesignMapping | Callable[[FunctionalDesignBatch], object],
         base_variable_bounds: object,
         functional_bounds: object,
         initial_design: object,

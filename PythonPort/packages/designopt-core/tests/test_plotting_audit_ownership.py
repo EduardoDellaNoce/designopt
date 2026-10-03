@@ -1,0 +1,80 @@
+"""Behavioral regressions for core figure export, formatting and palette ownership.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from pathlib import Path
+
+import pytest
+from matplotlib import pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from numpy.testing import assert_allclose
+
+from designopt.core.plotting import (
+    format_figure_text,
+    save_figure,
+    save_gif_video_3d_azimuth_rotation,
+    save_print_figure,
+    style_axes,
+)
+from designopt.core.plotting.colors import colormap_viridis
+
+
+def test_unsupported_monochrome_export_raises_before_writing(tmp_path: Path) -> None:
+    """An unsupported monochrome request cannot silently produce colored EPS."""
+    figure = Figure()
+    figure.subplots().plot([0, 1], color="red")
+    with pytest.raises(ValueError, match="eps-b&w"):
+        save_print_figure(figure, tmp_path / "plot", print_format=["eps-b&w"])
+    assert not list(tmp_path.iterdir())
+
+
+def test_axes_grid_disable_and_minimum_tick_sizes_are_honored() -> None:
+    """Formatting disables grids and preserves larger existing tick text."""
+    figure = Figure()
+    axis = figure.subplots()
+    axis.grid(True)
+    style_axes(axis, grid=False)
+    assert not any(line.get_visible() for line in axis.get_xgridlines())
+    axis.tick_params(labelsize=20)
+    format_figure_text(figure, axes_font_size=11, use_minimum_font_size=True)
+    assert all(label.get_fontsize() >= 20 for label in axis.get_xticklabels())
+
+
+def test_export_savefig_overrides_and_rotation_restore_camera(tmp_path: Path) -> None:
+    """Native savefig options override defaults and rotation leaves the camera intact."""
+    figure = Figure(figsize=(2, 2))
+    FigureCanvasAgg(figure)
+    axis = figure.add_subplot(projection="3d")
+    axis.plot([0, 1], [0, 1], [0, 1])
+    axis.view_init(15, 25, roll=30, vertical_axis="x")
+    projection = axis.get_proj().copy()
+    save_figure(
+        figure,
+        tmp_path / "static",
+        formats=["png"],
+        savefig_options={"bbox_inches": None, "dpi": 60},
+    )
+    image = plt.imread(tmp_path / "static.png")
+    assert image.shape[:2] == (120, 120)
+    save_gif_video_3d_azimuth_rotation(
+        figure,
+        tmp_path / "rotating",
+        duration=1,
+        frames_per_second=1,
+        save_video=False,
+        gif_writer_options={"delaytime": 1.0},
+    )
+    assert_allclose(axis.get_proj(), projection, atol=1e-12)
+
+
+def test_packaged_palette_returns_independent_data_and_rejects_paths() -> None:
+    """Cache reuse cannot leak mutations or interpret names as paths."""
+    original = colormap_viridis()
+    changed = colormap_viridis()
+    changed[:] = 0
+    assert_allclose(colormap_viridis(), original, atol=1e-12)
+    with pytest.raises(ValueError, match="colormap"):
+        colormap_viridis("../viridis")

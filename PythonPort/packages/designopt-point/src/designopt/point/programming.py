@@ -7,11 +7,13 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 
 import numpy as np
 
 from designopt.point.coefficients import (
     AffineCoefficients,
+    CoefficientProbeOptions,
     QuadraticCoefficients,
     extract_affine_coefficients,
     extract_quadratic_coefficients,
@@ -22,8 +24,7 @@ from designopt.point.methods.active_set import (
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
-from designopt.point.methods.linear_program import solve_linear_program
-from designopt.point.methods.simplex import SimplexOptions
+from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
 from designopt.point.problem import Bounds, FloatArray, _as_real_array, _as_real_scalar
 from designopt.point.program_models import LinearProgram, QuadraticProgram
 from designopt.point.results import (
@@ -40,9 +41,10 @@ def optimization_linear_programming(
     *,
     objective_options: Mapping[str, object] | None = None,
     constraint_options: Mapping[str, object] | None = None,
-    options: SimplexOptions | None = None,
+    options: LPBackendOptions | None = None,
     validate_model: bool = True,
     validation_tolerance: float = 1e-8,
+    probe_options: CoefficientProbeOptions | None = None,
 ) -> LinearProgrammingResult:
     """Recover an affine callback problem and solve it with SciPy HiGHS.
 
@@ -62,13 +64,16 @@ def optimization_linear_programming(
         Keyword arguments forwarded whenever the objective callback is probed.
     constraint_options : Mapping[str, object] | None
         Keyword arguments forwarded whenever the constraint callback is probed.
-    options : SimplexOptions | None
-        The max_iterations budget is forwarded to HiGHS. Pivot tolerance and
-        tableau controls apply only to the separate native simplex API.
+    options : LPBackendOptions | None
+        HiGHS backend method, iteration cap, and validated backend controls.
     validate_model : bool
         Re-evaluate callbacks at independent points and reject non-affine behavior.
     validation_tolerance : float
         Relative and absolute tolerance for callback-versus-coefficient comparisons.
+
+    probe_options : CoefficientProbeOptions | None
+        Centered/scaled callback probes. Omitted, use the supplied design bounds;
+        finite intervals and fixed coordinates stay within the declared domain.
 
     Returns
     -------
@@ -85,15 +90,27 @@ def optimization_linear_programming(
     )
     if initial.size != bounds.dimension:
         raise ValueError("initial_design and bounds have incompatible dimensions.")
+    if not bool(bounds.contains(initial)[0]):
+        raise ValueError("initial_design must lie inside the supplied bounds.")
+    probes = CoefficientProbeOptions(bounds=bounds) if probe_options is None else probe_options
+    if not isinstance(probes, CoefficientProbeOptions):
+        raise TypeError("probe_options must be CoefficientProbeOptions or None.")
+    if probes.bounds is None:
+        probes = replace(probes, bounds=bounds)
+    rows = {"objective": 0, "constraints": 0}
+    batches = {"objective": 0, "constraints": 0}
+    objective_function = _count_callback(objective_function, "objective", rows, batches)
+    if constraint_function is not None:
+        constraint_function = _count_callback(constraint_function, "constraints", rows, batches)
     objective_kwargs = {} if objective_options is None else dict(objective_options)
     constraint_kwargs = {} if constraint_options is None else dict(constraint_options)
     linear, constant = _extract_affine_callback(
-        objective_function, bounds.dimension, objective_kwargs
+        objective_function, bounds.dimension, objective_kwargs, probes
     )
     if linear.shape[0] != 1:
         raise ValueError("objective_function must return one scalar per sample.")
     inequality, inequality_constant, equality, equality_constant = _extract_constraints(
-        constraint_function, bounds.dimension, constraint_kwargs
+        constraint_function, bounds.dimension, constraint_kwargs, probes
     )
     program = LinearProgram(
         linear=linear[0],
@@ -112,8 +129,9 @@ def optimization_linear_programming(
             objective_kwargs,
             constraint_kwargs,
             validation_tolerance,
+            probes,
         )
-    return solve_linear_program(program, options=options)
+    return _add_callback_counts(solve_linear_program(program, options=options), rows, batches)
 
 
 def optimization_quadratic_programming(
@@ -128,6 +146,7 @@ def optimization_quadratic_programming(
     options: ActiveSetOptions | None = None,
     validate_model: bool = True,
     validation_tolerance: float = 1e-8,
+    probe_options: CoefficientProbeOptions | None = None,
 ) -> QuadraticProgrammingResult:
     """Recover a quadratic callback problem and solve it by active set.
 
@@ -157,6 +176,9 @@ def optimization_quadratic_programming(
     validation_tolerance : float
         Relative and absolute tolerance for callback-versus-coefficient comparisons.
 
+    probe_options : CoefficientProbeOptions | None
+        Centered/scaled callback probes within the supplied design bounds.
+
     Returns
     -------
     QuadraticProgrammingResult
@@ -172,15 +194,27 @@ def optimization_quadratic_programming(
     )
     if initial.size != bounds.dimension:
         raise ValueError("initial_design and bounds have incompatible dimensions.")
+    if not bool(bounds.contains(initial)[0]):
+        raise ValueError("initial_design must lie inside the supplied bounds.")
+    probes = CoefficientProbeOptions(bounds=bounds) if probe_options is None else probe_options
+    if not isinstance(probes, CoefficientProbeOptions):
+        raise TypeError("probe_options must be CoefficientProbeOptions or None.")
+    if probes.bounds is None:
+        probes = replace(probes, bounds=bounds)
+    rows = {"objective": 0, "constraints": 0}
+    batches = {"objective": 0, "constraints": 0}
+    objective_function = _count_callback(objective_function, "objective", rows, batches)
+    if constraint_function is not None:
+        constraint_function = _count_callback(constraint_function, "constraints", rows, batches)
     objective_kwargs = {} if objective_options is None else dict(objective_options)
     constraint_kwargs = {} if constraint_options is None else dict(constraint_options)
     quadratic, linear, constant = _extract_quadratic_callback(
-        objective_function, bounds.dimension, objective_kwargs
+        objective_function, bounds.dimension, objective_kwargs, probes
     )
     if quadratic.shape[0] != 1:
         raise ValueError("objective_function must return one scalar per sample.")
     inequality, inequality_constant, equality, equality_constant = _extract_constraints(
-        constraint_function, bounds.dimension, constraint_kwargs
+        constraint_function, bounds.dimension, constraint_kwargs, probes
     )
     program = QuadraticProgram(
         quadratic=quadratic[0],
@@ -200,8 +234,11 @@ def optimization_quadratic_programming(
             objective_kwargs,
             constraint_kwargs,
             validation_tolerance,
+            probes,
         )
-    return solve_quadratic_program(program, initial, options=options)
+    return _add_callback_counts(
+        solve_quadratic_program(program, initial, options=options), rows, batches
+    )
 
 
 def _callback_matrix(
@@ -227,22 +264,32 @@ def _callback_matrix(
 
 
 def _extract_affine_callback(
-    function: Callable[..., object], dimension: int, options: Mapping[str, object]
+    function: Callable[..., object],
+    dimension: int,
+    options: Mapping[str, object],
+    probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray]:
     """Extract affine coefficients from one callback, preserving empty input."""
     model = extract_affine_coefficients(
-        lambda points: _callback_matrix(function, points, options), dimension
+        lambda points: _callback_matrix(function, points, options),
+        dimension,
+        probe_options=probe_options,
     )
     assert isinstance(model, AffineCoefficients)
     return model.linear, model.constant
 
 
 def _extract_quadratic_callback(
-    function: Callable[..., object], dimension: int, options: Mapping[str, object]
+    function: Callable[..., object],
+    dimension: int,
+    options: Mapping[str, object],
+    probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray, FloatArray]:
     """Extract quadratic coefficients from one callback, preserving empties."""
     model = extract_quadratic_coefficients(
-        lambda points: _callback_matrix(function, points, options), dimension
+        lambda points: _callback_matrix(function, points, options),
+        dimension,
+        probe_options=probe_options,
     )
     assert isinstance(model, QuadraticCoefficients)
     return model.quadratic, model.linear, model.constant
@@ -252,6 +299,7 @@ def _extract_constraints(
     function: Callable[..., object] | None,
     dimension: int,
     options: Mapping[str, object],
+    probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
     """Extract linear or quadratic coefficients for each constraint group."""
     if function is None:
@@ -259,47 +307,27 @@ def _extract_constraints(
         empty_vector = np.empty(0, dtype=np.float64)
         return empty_matrix, empty_vector, empty_matrix.copy(), empty_vector.copy()
 
-    def inequality(points: FloatArray, **kwargs: object) -> FloatArray:
-        """Evaluate the locally assembled inequality constraints.
+    widths: tuple[int, int] | None = None
 
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design points to evaluate.
-        **kwargs : object
-            Additional keyword arguments forwarded to the wrapped callback.
+    def combined(points: FloatArray, **kwargs: object) -> FloatArray:
+        """Recover both affine channels from one batch without duplicate callback work."""
+        nonlocal widths
+        inequality, equality, _ = evaluate_optimization_constraint(function, points, **kwargs)
+        observed_widths = inequality.shape[1], equality.shape[1]
+        if widths is not None and widths != observed_widths:
+            raise ValueError("constraint_function must keep inequality/equality output widths.")
+        widths = observed_widths
+        return np.hstack((inequality, equality))
 
-        Returns
-        -------
-        ndarray of shape (n_samples, n_inequalities)
-            Inequality portion of the normalized callback output.
-
-        """
-        return evaluate_optimization_constraint(function, points, **kwargs)[0]
-
-    def equality(points: FloatArray, **kwargs: object) -> FloatArray:
-        """Evaluate the locally assembled equality constraints.
-
-        Parameters
-        ----------
-        points : FloatArray
-            Sample-major design points to evaluate.
-        **kwargs : object
-            Additional keyword arguments forwarded to the wrapped callback.
-
-        Returns
-        -------
-        ndarray of shape (n_samples, n_equalities)
-            Equality portion of the normalized callback output.
-
-        """
-        return evaluate_optimization_constraint(function, points, **kwargs)[1]
-
-    inequality_linear, inequality_constant = _extract_affine_callback(
-        inequality, dimension, options
+    linear, constant = _extract_affine_callback(combined, dimension, options, probe_options)
+    assert widths is not None
+    inequality_width = widths[0]
+    return (
+        linear[:inequality_width],
+        constant[:inequality_width],
+        linear[inequality_width:],
+        constant[inequality_width:],
     )
-    equality_linear, equality_constant = _extract_affine_callback(equality, dimension, options)
-    return inequality_linear, inequality_constant, equality_linear, equality_constant
 
 
 def _validate_callback_program(
@@ -309,6 +337,7 @@ def _validate_callback_program(
     objective_options: Mapping[str, object],
     constraint_options: Mapping[str, object],
     tolerance: float,
+    probe_options: CoefficientProbeOptions,
 ) -> None:
     """Compare coefficient-model and callback values at representative points."""
     tolerance = _as_real_scalar(tolerance, name="validation_tolerance")
@@ -316,7 +345,21 @@ def _validate_callback_program(
         raise ValueError("validation_tolerance must be finite and nonnegative.")
     dimension = program.bounds.dimension
     base = np.linspace(-0.73, 0.91, dimension)
-    points = np.vstack((base, -0.41 * base + 0.19, 1.37 * base - 0.23))
+    finite_interval = np.isfinite(program.bounds.lower) & np.isfinite(program.bounds.upper)
+    center = program.bounds.clip(np.zeros(dimension))[0]
+    center[finite_interval] = (
+        0.5 * program.bounds.lower[finite_interval] + 0.5 * program.bounds.upper[finite_interval]
+    )
+    scale = np.ones(dimension)
+    scale[finite_interval] = (
+        0.5 * program.bounds.upper[finite_interval] - 0.5 * program.bounds.lower[finite_interval]
+    )
+    if probe_options.center is not None:
+        center = np.asarray(probe_options.center)
+    if probe_options.scale is not None:
+        scale = np.asarray(probe_options.scale)
+    normalized = np.vstack((base, -0.41 * base + 0.19, 0.57 * base - 0.23))
+    points = program.bounds.clip(center + normalized * scale)
     actual = _callback_matrix(objective, points, objective_options)[:, 0]
     predicted = points @ program.linear + program.constant
     if isinstance(program, QuadraticProgram):
@@ -338,3 +381,38 @@ def _validate_callback_program(
         raise ValueError("inequality constraints are not affine.")
     if not np.allclose(equality, expected_equality, rtol=tolerance, atol=tolerance):
         raise ValueError("equality constraints are not affine.")
+
+
+def _count_callback(
+    callback: Callable[..., object],
+    channel: str,
+    rows: dict[str, int],
+    batches: dict[str, int],
+) -> Callable[..., object]:
+    """Count actual callback rows/batches across recovery and independent validation."""
+
+    def evaluate(points: FloatArray, **kwargs: object) -> object:
+        """Invoke one model batch while retaining its actual work units."""
+        rows[channel] += points.shape[0]
+        batches[channel] += 1
+        return callback(points, **kwargs)
+
+    return evaluate
+
+
+def _add_callback_counts[T: LinearProgrammingResult | QuadraticProgrammingResult](
+    result: T,
+    rows: dict[str, int],
+    batches: dict[str, int],
+) -> T:
+    """Include recovery work without conflating coefficient arithmetic with model work."""
+    return replace(
+        result,
+        counts=replace(
+            result.counts,
+            objective=result.counts.objective + rows["objective"],
+            constraints=result.counts.constraints + rows["constraints"],
+            objective_batches=(result.counts.objective_batches or 0) + batches["objective"],
+            constraint_batches=(result.counts.constraint_batches or 0) + batches["constraints"],
+        ),
+    )

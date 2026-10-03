@@ -88,7 +88,7 @@ def evaluate_optimization_constraint(
     return inequality, equality, single_output
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ScalarizationOptions(ImmutableArrayRecord):
     """Weights and target values for reducing vector objectives.
 
@@ -98,15 +98,16 @@ class ScalarizationOptions(ImmutableArrayRecord):
         Per-objective weights applied to each term; broadcasts a scalar or
         defaults to one when omitted.
     normalization : FloatArray | None
-        Per-objective divisors used to scale lower/upper violation terms;
+        Positive finite per-objective divisors used to scale lower/upper violation terms;
         derived from ``nominal``/``lower``/``upper`` when omitted.
     nominal : FloatArray | None
         Per-objective target values; the nominal term penalizes deviation
         from these targets.
     lower : FloatArray | None
-        Per-variable lower bounds.
+        Per-objective lower target values; NaN or -infinity disables a target.
     upper : FloatArray | None
-        Per-variable upper bounds.
+        Per-objective upper target values; NaN or +infinity disables a target.
+        Every finite paired lower/upper target must be ordered.
     """
 
     weights: FloatArray | None = None
@@ -126,8 +127,8 @@ class ScalarizationOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be a nonempty scalar or vector.")
             if name in ("weights", "normalization") and not np.all(np.isfinite(array)):
                 raise ValueError(f"{name} must contain only finite values.")
-            if name == "normalization" and np.any(array == 0.0):
-                raise ValueError("normalization factors must be nonzero.")
+            if name == "normalization" and np.any(array <= 0.0):
+                raise ValueError("normalization factors must be positive.")
             if name == "nominal" and np.any(np.isinf(array)):
                 raise ValueError("nominal must contain finite values or NaN sentinels.")
             if name == "lower" and np.any(np.isposinf(array)):
@@ -135,10 +136,18 @@ class ScalarizationOptions(ImmutableArrayRecord):
             if name == "upper" and np.any(np.isneginf(array)):
                 raise ValueError("upper must not contain negative infinity.")
             object.__setattr__(self, name, array)
+        if self.lower is not None and self.upper is not None:
+            try:
+                lower, upper = np.broadcast_arrays(self.lower, self.upper)
+            except ValueError as error:
+                raise ValueError("lower and upper target widths are incompatible.") from error
+            paired = np.isfinite(lower) & np.isfinite(upper)
+            if np.any(lower[paired] > upper[paired]):
+                raise ValueError("lower targets must not exceed upper targets.")
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class EvaluationOptions(ImmutableArrayRecord):
     """Policies for converting raw objective and constraint values to a merit value.
 
@@ -149,9 +158,10 @@ class EvaluationOptions(ImmutableArrayRecord):
         per sample, used in place of the default linear-weighted sum when
         the objective returns more than one column.
     penalty_constant : float
-        Weight blending the penalty/barrier terms into the merit value; zero
-        disables penalty-based constraint handling (default sums only the
-        Lagrangian and merit-weight terms).
+        Nonnegative factor ``c``. For ``c > 0``, merit adds ``c * barrier``
+        and ``(inequality_penalty + equality_penalty) / c``. Thus increasing
+        ``c`` strengthens barriers and weakens penalties. Zero disables both,
+        while Lagrange and merit-weight terms still apply. Default is zero.
     inequality_penalty : PenaltyFunction | None
         Custom penalty applied to inequality residuals, used in place of the
         default squared-violation penalty.
@@ -173,6 +183,15 @@ class EvaluationOptions(ImmutableArrayRecord):
     equality_merit_weight : FloatArray | float
         Per-constraint (or scalar) weight applied to the absolute value of
         each equality residual in an augmented-Lagrangian merit term.
+
+    Notes
+    -----
+    The merit is the scalar base objective plus ``sum(lambda_i * g)`` and
+    ``sum(lambda_e * h)``, plus ``sum(w_i * max(g, 0))`` and
+    ``sum(w_e * abs(h))``, and the penalty/barrier terms described above.
+    The scalarizer applies only when the objective has more than one column;
+    a single objective column passes through unchanged. Target limits belong
+    to :class:`ScalarizationOptions` and describe output targets, not design bounds.
     """
 
     scalarizer: Scalarizer | None = None
@@ -321,14 +340,21 @@ def objective_base_terms(
     base = _as_real_array(values, name="values")
     if base.ndim == 1:
         base = base.reshape(-1, 1)
+    if base.ndim != 2 or not np.all(np.isfinite(base)):
+        raise ValueError("values must be a finite sample-major objective matrix.")
+    if base.shape[0] and base.shape[1] == 0:
+        raise ValueError("objective must contain at least one column.")
     objective_count = base.shape[1]
     weights = _vector_option(options.weights, objective_count, 1.0)
     normalization = _normalization_factors(options, objective_count)
-    if np.any(normalization == 0.0):
-        raise ValueError("normalization factors must be nonzero.")
+    if np.any(normalization <= 0.0) or not np.all(np.isfinite(normalization)):
+        raise ValueError("normalization factors must be positive finite values.")
     nominal = _vector_option(options.nominal, objective_count, np.nan)
     lower = _vector_option(options.lower, objective_count, np.nan)
     upper = _vector_option(options.upper, objective_count, np.nan)
+    paired = np.isfinite(lower) & np.isfinite(upper)
+    if np.any(lower[paired] > upper[paired]):
+        raise ValueError("lower targets must not exceed upper targets.")
     raw = weights * base
     nominal_term = weights * np.abs(base - nominal)
     lower_term = weights * np.maximum(lower - base, 0.0) / normalization
@@ -509,6 +535,8 @@ class ObjectiveEvaluator:
                 raise ValueError("objective returned an incompatible vector.")
         if base.ndim != 2 or base.shape[0] != samples.shape[0]:
             raise ValueError("objective must return one row per sample.")
+        if samples.shape[0] and base.shape[1] == 0:
+            raise ValueError("objective must contain at least one column.")
         if not np.all(np.isfinite(base)):
             raise ValueError("objective returned non-finite values.")
         self.objective_evaluations += samples.shape[0]
@@ -587,6 +615,8 @@ class ObjectiveEvaluator:
                 constraints=ConstraintValues(
                     constraints.inequality[index : index + 1],
                     constraints.equality[index : index + 1],
+                    constraints.inequality_tolerance,
+                    constraints.equality_tolerance,
                 ),
                 inequality_penalty=float(inequality_penalty[index]),
                 equality_penalty=float(equality_penalty[index]),

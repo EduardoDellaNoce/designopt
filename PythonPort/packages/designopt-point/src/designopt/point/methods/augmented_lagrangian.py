@@ -76,7 +76,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class AugmentedLagrangianOptions(ImmutableArrayRecord):
     """Controls for multiplier updates and inner box minimization.
 
@@ -147,7 +147,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class AugmentedLagrangianIteration(ConstrainedIteration):
     """One outer solve, with original objective and updated KKT residuals.
 
@@ -222,7 +222,9 @@ def augmented_lagrangian(
     history: list[AugmentedLagrangianIteration] = []
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum outer iterations reached."
-    gradient_evaluations = hessian_evaluations = completed_iterations = 0
+    gradient_evaluations: int | None = 0
+    hessian_evaluations: int | None = 0
+    completed_iterations = 0
 
     for iteration in range(1, controls.max_iterations + 1):
         # Freeze this subproblem's parameters: multiplier updates happen after it.
@@ -292,8 +294,16 @@ def augmented_lagrangian(
         history.append(record)
         _retain_history(history, controls.history_stride)
         completed_iterations = iteration
-        gradient_evaluations += inner_result.counts.gradient + 1
-        hessian_evaluations += inner_result.counts.hessian
+        gradient_evaluations = (
+            None
+            if gradient_evaluations is None or inner_result.counts.gradient is None
+            else gradient_evaluations + inner_result.counts.gradient + 1
+        )
+        hessian_evaluations = (
+            None
+            if hessian_evaluations is None or inner_result.counts.hessian is None
+            else hessian_evaluations + inner_result.counts.hessian
+        )
         current_point, current_value = candidate.copy(), candidate_value
         inequality_multipliers, equality_multipliers = (
             next_inequality_multipliers,

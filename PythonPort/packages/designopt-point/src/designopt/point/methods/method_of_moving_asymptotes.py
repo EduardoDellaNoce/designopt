@@ -39,19 +39,21 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 
 import numpy as np
 from scipy.optimize import minimize
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.numdiff import DerivativePolicy
 from designopt.point._accounting import account_evaluations
 from designopt.point.evaluation import ObjectiveEvaluator
 from designopt.point.methods._constrained import (
     ConstraintConvergence,
     GradientFunction,
     JacobianFunction,
+    StationarityOptions,
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
@@ -78,12 +80,18 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class MmaOptions(ImmutableArrayRecord):
     """Method of Moving Asymptotes controls.
 
     Attributes
     ----------
+    derivative_policy : DerivativePolicy
+        Bound-aware numerical gradient, Jacobian and Hessian relative steps.
+        Supplied analytic providers remain in use during final verification.
+    stationarity : StationarityOptions
+        Final verification, active-set and descent-LP settings; verification
+        remains enabled by default.
     history_stride : int
         Retain first, latest, and each stride-th completed iteration.
     history_limit : int | None
@@ -111,6 +119,8 @@ class MmaOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
+    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
     history_stride: int = 1
     history_limit: int | None = None
     max_iterations: int = 1000
@@ -124,6 +134,10 @@ class MmaOptions(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         _normalize_real_fields(self)
+        if not isinstance(self.derivative_policy, DerivativePolicy):
+            raise TypeError("derivative_policy must be DerivativePolicy")
+        if not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions")
         _validate_integer(self.history_stride, "history_stride", 1)
         if self.history_limit is not None:
             _validate_integer(self.history_limit, "history_limit", 1)
@@ -216,9 +230,11 @@ def method_of_moving_asymptotes(
     for iteration in range(1, options.max_iterations + 1):
         evaluator.gradient_evaluations += 1
         objective_gradient = _objective_gradient(
-            evaluator.scalar, current, gradient_function, problem.bounds
+            evaluator.scalar, current, gradient_function, problem.bounds, options.derivative_policy
         )
-        inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
+        inequality_jacobian, equality_jacobian = _jacobians(
+            problem, current, jacobian_function, options.derivative_policy
+        )
         values = np.concatenate(
             ([current_objective_value], current_constraints.inequality.reshape(-1))
         )
@@ -368,6 +384,10 @@ def method_of_moving_asymptotes(
         status,
         message,
         evaluator,
+        gradient_function=gradient_function,
+        jacobian_function=jacobian_function,
+        derivative_policy=options.derivative_policy,
+        stationarity=options.stationarity,
     )
 
 

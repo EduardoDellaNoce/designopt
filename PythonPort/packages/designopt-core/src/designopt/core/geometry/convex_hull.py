@@ -48,7 +48,7 @@ def _local_facet_projections(
     return projections, tolerances
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ConvexPolytope(ImmutableArrayRecord):
     """A full-dimensional convex hull with outward facet equations.
 
@@ -398,12 +398,9 @@ def find_triangulation_facets(
         Sorted unique vertex indices belonging to free-boundary facets.
     """
 
-    simplices_raw = np.asarray(simplex_indices)
-    if simplices_raw.ndim != 2 or simplices_raw.shape[1] < 2:
+    simplices = as_integer_array(simplex_indices, name="simplex_indices", ndim=2, minimum=0)
+    if simplices.shape[1] < 2:
         raise ValueError("simplex_indices must be a matrix with at least two columns")
-    simplices = np.asarray(simplices_raw, dtype=np.int64)
-    if not np.array_equal(simplices, simplices_raw) or np.any(simplices < 0):
-        raise ValueError("simplex_indices must contain nonnegative integers")
     facet_rows = np.asarray(
         [
             tuple(sorted(simplex[index] for index in selection))

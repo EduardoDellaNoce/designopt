@@ -15,8 +15,11 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.point.methods.pareto_search import MultiobjectiveOptimizationResult
-from designopt.point.results import GradientIteration, OptimizationResult
+from designopt.point.results import (
+    GradientIteration,
+    MultiobjectiveOptimizationResult,
+    OptimizationResult,
+)
 
 from .base import (
     HistoryRenderer,
@@ -32,6 +35,7 @@ from .base import (
     _history_renderer,
     _objective_gradient,
     _objective_grid,
+    _plot_contour,
     _plot_contour_and_path,
     _plot_history,
     _set_design_axis_limits,
@@ -111,6 +115,12 @@ def plot_gradients(result: OptimizationResult) -> PlotResult:
     """
 
     gradient_steps = [item for item in result.history if isinstance(item, GradientIteration)]
+    if not gradient_steps or any(
+        item.gradient.shape != (result.problem.bounds.dimension,)
+        or not np.all(np.isfinite(item.gradient))
+        for item in gradient_steps
+    ):
+        raise ValueError("gradient evidence is unavailable; enable retain_derivatives.")
     figure, axes_array = plt.subplots(1, 2, figsize=(10.0, 4.0))
     axes = tuple(np.asarray(axes_array).reshape(-1))
     axes[0].plot(
@@ -252,8 +262,25 @@ def plot_point_optimization_results(
 
     """
 
+    dimension = result.problem.bounds.dimension
+    policy = (plot_options or PlotOptions()).resource_policy
+    policy.require_at_most(dimension, "maximum_variables", "result display variables")
+    history_rows = len(result.history) + 1
+    policy.require_at_most(history_rows, "maximum_samples", "result display history")
+    panel_count = 2 + 2 * int(make_normalized_design_variable_plots)
+    panel_count += 2 * dimension * int(make_individual_design_variable_plots)
+    has_constraints = show_constraints and (
+        constraints is not None or result.problem.constraints is not None
+    )
+    panel_count += int(dimension == 2 and (show_contour or has_constraints))
+    panel_count += int(dimension == 2 and show_surface)
+    policy.require_at_most(panel_count, "maximum_figures", "result display panels")
+    policy.require_at_most(
+        history_rows * dimension * 8 * 4 + panel_count * 500 * 400 * 4 * 2,
+        "maximum_memory_estimate_bytes",
+        "result display buffers",
+    )
     history = result.point_history
-    dimension = history.shape[1]
     names = _variable_names(dimension, design_variable_names)
     renderer = _history_renderer(line_type)
     normalized_structure = subplot_structure.casefold()
@@ -262,9 +289,6 @@ def plot_point_optimization_results(
     if not np.isfinite(gradient_arrow_scale) or gradient_arrow_scale < 0.0:
         raise ValueError("gradient_arrow_scale must be finite and nonnegative.")
     styles = style_options or ProgressStyleOptions()
-    has_constraints = show_constraints and (
-        constraints is not None or result.problem.constraints is not None
-    )
     panels: list[tuple[str, int | None]] = [("design_history", None), ("objective_history", None)]
     if make_normalized_design_variable_plots:
         panels.extend((("normalized", None), ("normalized_error", None)))
@@ -306,6 +330,7 @@ def plot_point_optimization_results(
             0,
             1,
             resolution=contour_resolution,
+            resource_policy=(plot_options or PlotOptions()).resource_policy,
             use_design_space_limits=contour_use_design_space_limits,
             evaluate_objective=show_contour or show_surface,
         )
@@ -365,7 +390,8 @@ def plot_point_optimization_results(
             assert contour_data is not None
             x_grid, y_grid, objective_grid = contour_data
             if show_contour:
-                contour = axis.contour(
+                contour = _plot_contour(
+                    axis,
                     x_grid,
                     y_grid,
                     objective_grid,
@@ -377,7 +403,8 @@ def plot_point_optimization_results(
                 grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
                 inequality, equality = _constraint_grids(result, grid_points, constraints)
                 for index in range(inequality.shape[1]):
-                    axis.contour(
+                    _plot_contour(
+                        axis,
                         x_grid,
                         y_grid,
                         inequality[:, index].reshape(x_grid.shape),
@@ -388,7 +415,8 @@ def plot_point_optimization_results(
                         ),
                     )
                 for index in range(equality.shape[1]):
-                    axis.contour(
+                    _plot_contour(
+                        axis,
                         x_grid,
                         y_grid,
                         equality[:, index].reshape(x_grid.shape),
@@ -523,6 +551,10 @@ def plot_point_optimization_contour_2d(
     if not np.isfinite(axis_font_size) or axis_font_size <= 0.0:
         raise ValueError("axis_font_size must be finite and positive.")
     count = max(2, int(np.ceil(1.0 / grid_relative_step_size)) + 1)
+    policy = (plot_options or PlotOptions()).resource_policy
+    policy.require_at_most(count * count, "maximum_samples", "objective contour samples")
+    policy.require_at_most(count * count, "maximum_evaluations", "objective contour evaluations")
+    policy.estimate_allocation(count * count, 5, copies=2, operation="objective contour grid")
     x_values = np.linspace(bounds.lower[0], bounds.upper[0], count)
     y_values = np.linspace(bounds.lower[1], bounds.upper[1], count)
     x_grid, y_grid = np.meshgrid(x_values, y_values)
@@ -533,7 +565,8 @@ def plot_point_optimization_contour_2d(
     created = plt.figure() if figure is None else figure
     existing_axes = tuple(axis for axis in created.axes if not isinstance(axis, Axes3D))
     axis = existing_axes[0] if existing_axes else created.add_subplot(111)
-    contour = axis.contour(
+    contour = _plot_contour(
+        axis,
         x_grid,
         y_grid,
         values.reshape(x_grid.shape),

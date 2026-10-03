@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 
@@ -15,7 +16,13 @@ from designopt.point.differentiation import (
 )
 from designopt.point.line_search import golden_section_search
 from designopt.point.options import LocalOptions
-from designopt.point.problem import Bounds, FloatArray, OptimizationProblem, _as_real_array
+from designopt.point.problem import (
+    Bounds,
+    FloatArray,
+    OptimizationProblem,
+    _as_real_array,
+    _as_real_scalar,
+)
 from designopt.point.results import (
     LineSearchResult,
 )
@@ -29,6 +36,21 @@ GradientFunction = Callable[[Callable[[FloatArray], float], FloatArray, float], 
 
 
 ConvergenceFunction = Callable[[float, float, int], bool]
+
+
+def _validated_line_search(result: LineSearchResult, maximum_step: float) -> LineSearchResult:
+    """Require an accepted finite multiplier in the admissible line segment.
+
+    An incomplete search may return a usable accepted point. Rejected trials
+    remain in its trace and do not establish an accepted multiplier.
+    """
+    if not isinstance(result, LineSearchResult):
+        raise TypeError("line_search must return LineSearchResult.")
+    step = _as_real_scalar(result.step_size, name="line_search step_size")
+    allowance = 32.0 * np.finfo(np.float64).eps * max(1.0, maximum_step)
+    if not np.isfinite(step) or step < -allowance or step > maximum_step + allowance:
+        raise ValueError("line_search step_size must lie in [0, maximum_step].")
+    return replace(result, step_size=float(np.clip(step, 0.0, maximum_step)))
 
 
 def _default_line_search(

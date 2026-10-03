@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 import numpy as np
 
-from designopt.core.plotting.colors import colormap_cmocean, colormap_viridis
+from designopt.core.plotting.colors import color_palette_tol, colormap_cmocean, colormap_viridis
 
 
 def test_single_color_selects_first_authored_palette_endpoint() -> None:
@@ -26,3 +26,17 @@ def test_spline_channels_are_finite_and_valid_rgb() -> None:
     colors = colormap_cmocean("topo", 1001, interpolation_options="spline")
     assert np.all(np.isfinite(colors))
     assert np.all((colors >= 0.0) & (colors <= 1.0))
+
+
+def test_nightfall_and_iridescent_match_authored_intermediate_colors() -> None:
+    """Four RGB rows follow Tol's independent Figure 14 and Figure 20 definitions."""
+    np.testing.assert_allclose(
+        color_palette_tol([9, 12], "nightfall"),
+        np.asarray([[240, 230, 178], [253, 154, 68]]) / 255.0,
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        color_palette_tol([9, 14], "iridescent"),
+        np.asarray([[155, 210, 225], [136, 165, 221]]) / 255.0,
+        atol=1e-12,
+    )

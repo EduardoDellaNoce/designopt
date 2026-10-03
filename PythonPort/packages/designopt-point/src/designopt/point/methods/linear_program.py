@@ -25,12 +25,16 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Literal
+
 import numpy as np
 from scipy.optimize import linprog
 
-from designopt.point.methods.simplex import SimplexOptions
-from designopt.point.problem import OptimizationProblem
-from designopt.point.program_models import LinearProgram, _constraints
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.point.options import _validate_integer
+from designopt.point.program_models import LinearProgram, _constraints, typed_program_to_problem
 from designopt.point.results import (
     EvaluationCounts,
     LinearProgrammingResult,
@@ -38,8 +42,77 @@ from designopt.point.results import (
 )
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class LPBackendOptions(ImmutableArrayRecord):
+    """SciPy HiGHS method and validated native backend options.
+
+    Parameters
+    ----------
+    max_iterations : int | None
+        Nonnegative backend iteration limit, default 100. None retains the
+        backend native iteration limit.
+    method : {'highs', 'highs-ds', 'highs-ipm'}
+        Automatic HiGHS selection, dual simplex or interior point.
+    backend_options : Mapping[str, object]
+        Native presolve/display booleans, positive time/feasibility/optimality
+        tolerances, or a documented simplex dual-edge strategy. ``maxiter`` is
+        owned by max_iterations and cannot be duplicated here.
+    """
+
+    max_iterations: int | None = 100
+    method: Literal["highs", "highs-ds", "highs-ipm"] = "highs"
+    backend_options: Mapping[str, object] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Reject unsupported backend configuration before solving."""
+        if self.max_iterations is not None:
+            _validate_integer(self.max_iterations, "max_iterations", 0)
+        if self.method not in {"highs", "highs-ds", "highs-ipm"}:
+            raise ValueError("method must select a HiGHS backend")
+        if not isinstance(self.backend_options, Mapping):
+            raise TypeError("backend_options must be a mapping")
+        booleans = {"presolve", "disp"}
+        positive = {
+            "time_limit",
+            "dual_feasibility_tolerance",
+            "primal_feasibility_tolerance",
+            "ipm_optimality_tolerance",
+        }
+        for name, value in self.backend_options.items():
+            if name in booleans:
+                if not isinstance(value, bool):
+                    raise TypeError(f"{name} must be boolean")
+            elif name in positive:
+                if (
+                    isinstance(value, (bool, np.bool_))
+                    or not isinstance(value, (int, float, np.integer, np.floating))
+                    or not np.isfinite(value)
+                    or value <= 0
+                ):
+                    raise ValueError(f"{name} must be finite and positive")
+            elif name == "simplex_dual_edge_weight_strategy":
+                if value not in {None, "dantzig", "devex", "steepest", "steepest-devex"}:
+                    raise ValueError("simplex_dual_edge_weight_strategy is unsupported")
+            else:
+                raise ValueError(f"unsupported backend_options key {name!r}")
+        ImmutableArrayRecord.__post_init__(self)
+
+    def as_scipy_options(self) -> dict[str, object]:
+        """Build the owned native settings for a HiGHS invocation.
+
+        Returns
+        -------
+        dict[str, object]
+            Backend settings and the explicit iteration cap when supplied.
+        """
+        result = dict(self.backend_options)
+        if self.max_iterations is not None:
+            result["maxiter"] = self.max_iterations
+        return result
+
+
 def solve_linear_program(
-    program: LinearProgram, *, options: SimplexOptions | None = None
+    program: LinearProgram, *, options: LPBackendOptions | None = None
 ) -> LinearProgrammingResult:
     """Solve a coefficient-form LP and return normalized explicit termination.
 
@@ -47,9 +120,8 @@ def solve_linear_program(
     ----------
     program : LinearProgram
         Validated coefficient-form objective, affine constraints, and bounds.
-    options : SimplexOptions | None
-        The max_iterations budget is forwarded to HiGHS. Pivot tolerance and
-        tableau controls apply only to the separate native simplex API.
+    options : LPBackendOptions | None
+        Scoped backend selection, iteration budget and native HiGHS options.
 
     Returns
     -------
@@ -59,7 +131,9 @@ def solve_linear_program(
 
     """
 
-    options = SimplexOptions() if options is None else options
+    options = LPBackendOptions() if options is None else options
+    if not isinstance(options, LPBackendOptions):
+        raise TypeError("options must be LPBackendOptions")
     inequality_matrix, inequality_rhs, equality_matrix, equality_rhs = _constraints(program)
     bounds = list(zip(program.bounds.lower, program.bounds.upper, strict=True))
     scipy_result = linprog(
@@ -69,8 +143,8 @@ def solve_linear_program(
         A_eq=equality_matrix if equality_matrix.size else None,
         b_eq=equality_rhs if equality_rhs.size else None,
         bounds=bounds,
-        method="highs",
-        options={"maxiter": options.max_iterations},
+        method=options.method,
+        options=options.as_scipy_options(),
     )
     status_map = {
         0: OptimizationStatus.OPTIMAL,
@@ -94,12 +168,7 @@ def solve_linear_program(
     lower_slack = candidate - program.bounds.lower
     upper_slack = program.bounds.upper - candidate
     slack = np.concatenate((inequality_slack, lower_slack, upper_slack))
-    problem = OptimizationProblem(
-        objective=lambda points: points @ program.linear + program.constant,
-        initial_design=candidate,
-        bounds=program.bounds,
-        name="linear_program",
-    )
+    problem = typed_program_to_problem(program, name="linear_program", initial_design=candidate)
     return LinearProgrammingResult(
         problem=problem,
         point=candidate,

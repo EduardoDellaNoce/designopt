@@ -45,6 +45,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from typing import Literal
 
 import numpy as np
 from numpy.random import Generator, default_rng
@@ -76,7 +77,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BayesianOptions(ImmutableArrayRecord):
     """Compact Gaussian-process Bayesian optimization controls.
 
@@ -110,8 +111,9 @@ class BayesianOptions(ImmutableArrayRecord):
         bound), balancing predicted mean against predictive uncertainty.
     objective_threshold : float
         Objective value at or below which the search stops early.
-    constraint_tolerance : float
-        Maximum constraint violation considered feasible.
+    constraint_tolerance : float | None
+        Explicit global feasibility override. None honors each constraint
+        source's tolerance, falling back to 1e-6 for unannotated residuals.
     generator : Generator | None
         NumPy Generator controlling stochastic operations; integer seeds are not accepted.
     kernel_length_scale : float
@@ -121,8 +123,9 @@ class BayesianOptions(ImmutableArrayRecord):
         diagonal for numerical stability.
     use_surrogate_constraints : bool
         Whether constraints are also modeled by Gaussian-process surrogates
-        and enforced probabilistically during acquisition, rather than
-        evaluated directly.
+        and their predicted means constrain acquisition, rather than evaluated
+        directly. This is not a probabilistic feasibility guarantee; actual
+        residuals determine final incumbent feasibility.
     fit_hyperparameters : bool
         Whether the kernel length scale and noise are refit by maximizing
         the marginal likelihood after each batch of evaluations.
@@ -153,7 +156,7 @@ class BayesianOptions(ImmutableArrayRecord):
     evaluate_from_batch: int = 1
     initial_exploration: float = 0.2
     objective_threshold: float = -np.inf
-    constraint_tolerance: float = 1e-6
+    constraint_tolerance: float | None = None
     generator: Generator | None = None
     kernel_length_scale: float = 1.0
     noise: float = 1e-8
@@ -193,7 +196,9 @@ class BayesianOptions(ImmutableArrayRecord):
             raise ValueError("initial_exploration must be finite and nonnegative.")
         if np.isnan(self.objective_threshold):
             raise ValueError("objective_threshold must not be NaN.")
-        if self.constraint_tolerance < 0.0 or not np.isfinite(self.constraint_tolerance):
+        if self.constraint_tolerance is not None and (
+            self.constraint_tolerance < 0.0 or not np.isfinite(self.constraint_tolerance)
+        ):
             raise ValueError("constraint_tolerance must be finite and nonnegative.")
         if self.generator is not None and not isinstance(self.generator, Generator):
             raise TypeError("generator must be a numpy.random.Generator when supplied.")
@@ -227,7 +232,7 @@ class BayesianOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BayesianIteration(IterationRecord):
     """One Bayesian acquisition, evaluation, and surrogate-refit cycle.
 
@@ -248,6 +253,14 @@ class BayesianIteration(IterationRecord):
     surrogate : object | None
         Objective surrogate refitted after this iteration's evaluations, kept so
         the per-iteration progress view can be reconstructed from the trace.
+    previous_surrogate, previous_best_value : object | None, float | None
+        Pre-evaluation model and incumbent used for this acquisition. Missing
+        evidence is unavailable and acquisition plotting requires it.
+    evaluation_offset : int | None
+        Number of actual evaluations before this cycle, independent of retention.
+    acquisition_uncertainty_kind : {'latent', 'response'} | None
+        Named uncertainty used by the built-in acquisitions (latent); None for
+        custom acquisitions whose uncertainty policy is not declared here.
     """
 
     exploration: float
@@ -257,9 +270,13 @@ class BayesianIteration(IterationRecord):
     evaluated_points: FloatArray
     evaluated_objectives: FloatArray
     surrogate: object | None = None
+    previous_surrogate: object | None = None
+    previous_best_value: float | None = None
+    evaluation_offset: int | None = None
+    acquisition_uncertainty_kind: Literal["latent", "response"] | None = "latent"
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BayesianOptimizationResult(OptimizationResult):
     """Final Bayesian training data and fitted objective surrogate.
 
@@ -283,6 +300,9 @@ class BayesianOptimizationResult(OptimizationResult):
     initial_surrogate : object | None
         Objective surrogate fitted to the initial design of experiments, before
         the first acquisition iteration.
+    initial_points : FloatArray | None
+        Initial DOE points, shape (n_initial, n_variables), independent of
+        history thinning. None means legacy evidence is unavailable.
     """
 
     evaluated_points: FloatArray
@@ -290,6 +310,7 @@ class BayesianOptimizationResult(OptimizationResult):
     evaluated_constraints: ConstraintValues
     surrogate: object
     initial_surrogate: object | None = None
+    initial_points: FloatArray | None = None
     useful_completion: bool = False
 
     @property
@@ -392,6 +413,7 @@ def bayesian_optimization(
     points = np.vstack((problem.initial_design, sampled))
     if not options.allow_repeated_evaluations:
         points = np.unique(points, axis=0)
+    initial_points = points.copy()
     objectives = _objective_values(problem, points)
     constraints = _constraint_values(problem, points)
     best_index, feasible_exists = _best_index(objectives, constraints, options.constraint_tolerance)
@@ -537,6 +559,9 @@ def bayesian_optimization(
             status = OptimizationStatus.NO_FEASIBLE_STEP
             break
         evaluate_points = np.asarray(selected_points)
+        previous_model = model
+        previous_best_value = best_objective_value
+        evaluation_offset = points.shape[0]
         evaluate_objectives = _objective_values(problem, evaluate_points)
         evaluate_constraints = _constraint_values(problem, evaluate_points)
         points = np.vstack((points, evaluate_points))
@@ -544,6 +569,8 @@ def bayesian_optimization(
         constraints = ConstraintValues(
             np.vstack((constraints.inequality, evaluate_constraints.inequality)),
             np.vstack((constraints.equality, evaluate_constraints.equality)),
+            inequality_tolerance=constraints.inequality_tolerance,
+            equality_tolerance=constraints.equality_tolerance,
         )
         model = _train_model(points, objectives, options, model_trainer)
         best_index, feasible_exists = _best_index(
@@ -565,6 +592,12 @@ def bayesian_optimization(
             evaluated_points=evaluate_points,
             evaluated_objectives=evaluate_objectives,
             surrogate=model if options.retain_surrogates else None,
+            previous_surrogate=previous_model if options.retain_surrogates else None,
+            previous_best_value=previous_best_value,
+            evaluation_offset=evaluation_offset,
+            acquisition_uncertainty_kind="latent"
+            if acquisition is expected_improvement or acquisition is probability_of_improvement
+            else None,
         )
         completed_iterations = iteration
         history.append(current_record)
@@ -627,10 +660,11 @@ def bayesian_optimization(
         evaluated_constraints=constraints,
         surrogate=model,
         initial_surrogate=initial_model,
+        initial_points=initial_points,
     )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class GaussianProcessPrediction(ImmutableArrayRecord):
     """Predictive mean and standard deviation.
 
@@ -640,13 +674,34 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
         Predictive mean at each query point.
     standard_deviation : FloatArray
         Predictive standard deviation at each query point.
+    uncertainty_kind : {'response', 'latent'}
+        Response includes observation noise; latent describes the process itself.
     """
 
     mean: FloatArray
     standard_deviation: FloatArray
+    uncertainty_kind: Literal["response", "latent"] = "response"
+
+    def __post_init__(self) -> None:
+        """Validate finite aligned scalar predictions and their uncertainty quantity."""
+        mean = _as_real_array(self.mean, name="mean")
+        deviation = _as_real_array(self.standard_deviation, name="standard_deviation")
+        if (
+            mean.ndim != 1
+            or deviation.shape != mean.shape
+            or not np.all(np.isfinite(mean))
+            or not np.all(np.isfinite(deviation))
+            or np.any(deviation < 0)
+        ):
+            raise ValueError("mean and standard_deviation must be aligned finite vectors")
+        if self.uncertainty_kind not in {"response", "latent"}:
+            raise ValueError("uncertainty_kind must be 'response' or 'latent'")
+        object.__setattr__(self, "mean", mean)
+        object.__setattr__(self, "standard_deviation", deviation)
+        ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class GaussianProcess(ImmutableArrayRecord):
     """An immutable fitted isotropic RBF regressor with empirical target mean.
 
@@ -659,7 +714,8 @@ class GaussianProcess(ImmutableArrayRecord):
     length_scale : float
         Stored length scale.
     noise : float
-        Stored noise.
+        Nonnegative observation-noise variance in squared response units. Added
+        to the training kernel diagonal and to response predictive variance.
     """
 
     training_points: FloatArray
@@ -696,13 +752,18 @@ class GaussianProcess(ImmutableArrayRecord):
         object.__setattr__(self, "_alpha", cho_solve(factor, values - mean, check_finite=False))
         ImmutableArrayRecord.__post_init__(self)
 
-    def predict(self, points: object) -> GaussianProcessPrediction:
+    def predict(
+        self, points: object, *, uncertainty_kind: Literal["response", "latent"] = "response"
+    ) -> GaussianProcessPrediction:
         """Predict the posterior mean and standard deviation.
 
         Parameters
         ----------
         points : object
             Sample-major design points to evaluate.
+        uncertainty_kind : {'response', 'latent'}
+            Response uncertainty includes observation noise variance. Latent
+            uncertainty describes the underlying noise-free process.
 
         Returns
         -------
@@ -711,6 +772,8 @@ class GaussianProcess(ImmutableArrayRecord):
 
         """
 
+        if uncertainty_kind not in {"response", "latent"}:
+            raise ValueError("uncertainty_kind must be 'response' or 'latent'.")
         query = _as_real_array(points, name="points")
         if query.ndim == 1:
             query = query.reshape(1, -1)
@@ -724,9 +787,12 @@ class GaussianProcess(ImmutableArrayRecord):
         mean = self._mean + cross.T @ self._alpha
         solved = cho_solve(self._factor, cross, check_finite=False)
         variance = np.maximum(1.0 - np.sum(cross * solved, axis=0), 0.0)
+        if uncertainty_kind == "response":
+            variance = variance + self.noise
         return GaussianProcessPrediction(
             mean=np.asarray(mean, dtype=np.float64),
             standard_deviation=np.sqrt(variance),
+            uncertainty_kind=uncertainty_kind,
         )
 
     def log_marginal_likelihood(self) -> float:
@@ -772,8 +838,8 @@ class GaussianProcess(ImmutableArrayRecord):
         length_scale : float
             Positive initial RBF-kernel length scale.
         noise : float
-            Nonnegative diagonal covariance regularization applied to the
-            training kernel.
+            Nonnegative observation-noise variance applied to the training
+            kernel diagonal and response predictions.
         optimize_hyperparameters : bool
             Whether to optimize length scale and noise by maximizing marginal
             likelihood. If false, the supplied values are retained.
@@ -937,7 +1003,7 @@ def expected_improvement(
 
     current_best = _as_real_scalar(current_best, name="current_best")
     exploration = _as_real_scalar(exploration, name="exploration")
-    prediction = model.predict(points)
+    prediction = model.predict(points, uncertainty_kind="latent")
     improvement = current_best - prediction.mean - exploration
     standard_deviation = prediction.standard_deviation
     result = np.maximum(improvement, 0.0)
@@ -979,7 +1045,7 @@ def probability_of_improvement(
 
     current_best = _as_real_scalar(current_best, name="current_best")
     exploration = _as_real_scalar(exploration, name="exploration")
-    prediction = model.predict(points)
+    prediction = model.predict(points, uncertainty_kind="latent")
     improvement = current_best - prediction.mean - exploration
     result = (improvement > 0.0).astype(np.float64)
     nonzero = prediction.standard_deviation > np.finfo(np.float64).eps
@@ -1005,7 +1071,7 @@ def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> Cons
 
 
 def _best_index(
-    objectives: FloatArray, constraints: ConstraintValues, tolerance: float
+    objectives: FloatArray, constraints: ConstraintValues, tolerance: float | None
 ) -> tuple[int, bool]:
     """Select the best feasible sample, or least-violating sample if needed."""
     feasible = constraints.feasible(tolerance)

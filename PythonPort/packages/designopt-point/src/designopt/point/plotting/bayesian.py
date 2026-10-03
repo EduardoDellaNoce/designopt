@@ -16,6 +16,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from designopt.core.plotting import color_palette_tol
+from designopt.core.resources import ResourceBudgetPolicy
 from designopt.point.methods.bayesian_optimization import (
     BayesianIteration,
     BayesianOptimizationResult,
@@ -41,7 +42,7 @@ def plot_bayesian(
     Parameters
     ----------
     result : BayesianOptimizationResult
-        One-dimensional Bayesian result containing a native ``GaussianProcess``
+        One-dimensional Bayesian result containing a predictive surrogate
         and its evaluated points/objectives.
     plot_options : PlotOptions | None
         Grid, title, figure-size, save, and close controls.
@@ -49,15 +50,23 @@ def plot_bayesian(
     Returns
     -------
     PlotResult
-        Figure with posterior mean, 95-percent uncertainty band, and evaluated samples.
+        Figure with posterior mean, 95-percent response uncertainty band, and samples.
 
     """
 
     if result.problem.bounds.dimension != 1:
         raise ValueError("Bayesian surrogate plotting currently requires one dimension.")
     model = result.surrogate
-    if not isinstance(model, GaussianProcess):
-        raise TypeError("result surrogate is not a GaussianProcess.")
+    if not callable(getattr(model, "predict", None)):
+        raise TypeError("result surrogate must provide predict.")
+    model = cast(GaussianProcess, model)
+    policy = (plot_options or PlotOptions()).resource_policy
+    policy.require_at_most(400, "maximum_samples", "Bayesian surrogate queries")
+    policy.require_at_most(
+        400 * 8 * 8 + 640 * 480 * 4 * 2,
+        "maximum_memory_estimate_bytes",
+        "Bayesian surrogate display buffers",
+    )
     grid = np.linspace(result.problem.bounds.lower[0], result.problem.bounds.upper[0], 400).reshape(
         -1, 1
     )
@@ -151,6 +160,7 @@ def plot_bayesian_progress_1d(
     include_legend: bool = True,
     retain_figures: bool = True,
     frame_stride: int = 1,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[PlotResult, ...]:
     """Plot the initial and per-iteration surrogates of a one-dimensional run.
 
@@ -178,6 +188,8 @@ def plot_bayesian_progress_1d(
         Render every stride-th recorded iteration plus the final one.
     include_legend : bool
         Whether to add the legend entries of every frame.
+    resource_policy : ResourceBudgetPolicy | None
+        Curve-sample, figure-count and retained figure-buffer limits.
 
     Returns
     -------
@@ -207,6 +219,18 @@ def plot_bayesian_progress_1d(
     if save_options is not None and not isinstance(save_options, Mapping):
         raise TypeError("save_options must be a mapping when supplied.")
     iterations = tuple(item for item in result.history if isinstance(item, BayesianIteration))
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(len(iterations) + 1, "maximum_figures", "Bayesian progress figures")
+    policy.require_at_most(
+        int(number_evaluation_points), "maximum_evaluations", "Bayesian plot evaluations"
+    )
+    policy.estimate_allocation(
+        len(iterations) + 1 if retain_figures else 1,
+        1800,
+        1200,
+        item_size=4,
+        operation="Bayesian figure buffers",
+    )
     grid = np.linspace(
         float(result.problem.bounds.lower[0]),
         float(result.problem.bounds.upper[0]),
@@ -222,7 +246,9 @@ def plot_bayesian_progress_1d(
     digits = max(1, len(str(len(iterations))))
     evaluated = np.asarray(result.evaluated_points, dtype=np.float64)
     objectives = np.asarray(result.evaluated_objectives, dtype=np.float64).reshape(-1)
-    offset = evaluated.shape[0] - sum(item.evaluated_points.shape[0] for item in iterations)
+    if result.initial_points is None:
+        raise ValueError("initial DOE evidence is unavailable.")
+    offset = result.initial_points.shape[0]
     if offset < 1:
         raise ValueError("the result does not retain its initial design of experiments.")
     plots: list[PlotResult] = []
@@ -249,12 +275,12 @@ def plot_bayesian_progress_1d(
         plt.close(figure)
     for index, record in enumerate(iterations):
         if index % frame_stride and index != len(iterations) - 1:
-            offset += record.evaluated_points.shape[0]
             continue
-        previous_model = result.initial_surrogate if index == 0 else iterations[index - 1].surrogate
-        previous_best = (
-            result.initial_objective_value if index == 0 else iterations[index - 1].objective_value
-        )
+        previous_model = record.previous_surrogate
+        previous_best = record.previous_best_value
+        if record.evaluation_offset is None or previous_best is None:
+            raise ValueError("acquisition chronology evidence is unavailable.")
+        offset = record.evaluation_offset
         if not hasattr(previous_model, "predict"):
             raise ValueError(
                 "the result does not retain a surrogate for this frame; rerun the optimization "

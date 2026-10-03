@@ -21,6 +21,7 @@ from designopt.core.geometry.convex_hull import (
     is_in_convex_hull_linear_programming,
     is_in_convex_hull_with_facet_normal,
 )
+from designopt.core.grid import compute_design_space_grid_value
 from designopt.core.integrate import integrate_runge_kutta
 from designopt.core.mapping import CallableMapping, ContinuousVariableMapping, SurrogateMapping
 from designopt.core.numdiff import (
@@ -32,7 +33,6 @@ from designopt.core.numdiff import (
 from designopt.core.regions import (
     boundary_samples,
     closest_points_with_different_labels,
-    compute_design_space_grid_value,
     grow_positive_label_region,
     prepare_distance_metric,
     select_max_distance,

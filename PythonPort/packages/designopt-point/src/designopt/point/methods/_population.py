@@ -291,9 +291,7 @@ def _population_result(
 ) -> PopulationOptimizationResult:
     """Assemble a population result with best-point and generation histories."""
     if problem.constraints is not None:
-        feasible = bool(
-            problem.constraints.evaluate(best_point).feasible(problem.constraints.tolerance)[0]
-        )
+        feasible = bool(problem.constraints.evaluate(best_point).feasible()[0])
         evaluator.constraint_evaluations += 1
         if status is OptimizationStatus.CONVERGED and not feasible:
             status = OptimizationStatus.INFEASIBLE
@@ -304,12 +302,16 @@ def _population_result(
         status=status,
         success=status is OptimizationStatus.CONVERGED,
         message=(
-            "Population objective range is within tolerance."
+            "The population convergence criterion was satisfied."
             if status is OptimizationStatus.CONVERGED
             else (
                 "Stopped by callback."
                 if status is OptimizationStatus.STOPPED
-                else "Maximum iterations reached."
+                else (
+                    "The final design violates constraint feasibility."
+                    if status is OptimizationStatus.INFEASIBLE
+                    else "Maximum iterations reached."
+                )
             )
         ),
         n_iterations=history[-1].iteration if history else 0,

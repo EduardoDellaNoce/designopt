@@ -4,7 +4,10 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+from designopt.core.arrays import snapshot_value
 from designopt.core.evaluation import (
+    DeficitConversionPolicy,
+    DeficitScoringPolicy,
     DesignEvaluation,
     DesignEvaluator,
     RequirementSpace,
@@ -22,10 +25,13 @@ from designopt.core.mapping import (
     ContinuousVariableMapping,
     FixedVariableDesignData,
     FixedVariableMapping,
+    FunctionalDesignBatch,
+    FunctionalDesignMapping,
     MappingResult,
     SurrogateMapping,
     SurrogateMappingOutput,
 )
+from designopt.core.numdiff import DerivativePolicy
 from designopt.core.resources import ResourceBudgetPolicy
 
 __all__: list[str] = [
@@ -34,10 +40,15 @@ __all__: list[str] = [
     "CallableMappingOutput",
     "ContinuousMappingSetup",
     "ContinuousVariableMapping",
+    "DeficitConversionPolicy",
+    "DeficitScoringPolicy",
+    "DerivativePolicy",
     "DesignEvaluation",
     "DesignEvaluator",
     "FixedVariableDesignData",
     "FixedVariableMapping",
+    "FunctionalDesignBatch",
+    "FunctionalDesignMapping",
     "MappingResult",
     "RequirementSpace",
     "ResourceBudgetPolicy",
@@ -48,4 +59,5 @@ __all__: list[str] = [
     "measure_normalization_factor",
     "measure_to_deficit",
     "requirement_space_labels",
+    "snapshot_value",
 ]

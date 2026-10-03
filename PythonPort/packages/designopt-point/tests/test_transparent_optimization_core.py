@@ -213,7 +213,9 @@ class NumericalBuildingBlockTests(unittest.TestCase):
         class ControlledPrediction:
             """Provide query-controlled means and standard deviations to acquisitions."""
 
-            def predict(self, points: np.ndarray) -> GaussianProcessPrediction:
+            def predict(
+                self, points: np.ndarray, *, uncertainty_kind: str = "response"
+            ) -> GaussianProcessPrediction:
                 """Use each query row as a supplied mean and standard deviation."""
                 return GaussianProcessPrediction(points[:, 0], points[:, 1])
 

@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Default public point GP uncertainty to response, name latent acquisition
+  uncertainty, and retain explicit Bayesian DOE/pre-step evidence under sparse
+  histories. Validate genetic extension outputs and accepted line multipliers;
+  preserve penalty/Pareto stop reasons and structured QP infeasibility.
+- Keep scoped numerical derivative providers and final stationarity settings
+  consistent. Recover physical-domain coefficients in original coordinates with
+  chunked probes and preallocation limits. Own nested plotting configuration,
+  preserve missing derivative evidence, and guard plotting/animation resources.
+  Renderer fixtures now use literal public traces with selected solver integration.
+
+- Validate empty constraint matrices without losing declared channels; preserve
+  each composed source's feasibility tolerance and reject missing objective
+  columns. Logging retains the same real-valued callback contract, and mapped
+  performance workflows keep inactive physical-deficit evidence while supplying
+  finite satisfied solver residuals.
+- Keep affine constraints in LP/QP result problems. Recover callback coefficients
+  within declared bounds, retain fixed coordinates, and count recovery and
+  independent validation work. Separate HiGHS backend options from native simplex.
+- Add optional complete-run callback row caps with structured budget termination
+  and captured incumbent evidence, scoped seeded feasible-start recovery,
+  accurate SciPy derivative counts, and lazy immutable solver specifications.
+  Reject unsupported SciPy differential-evolution worker/vectorized modes before
+  evaluating models. Array-bearing value records use explicit exact equality.
+- Require positive violation-normalization divisors and ordered output targets,
+  and document inverse penalty-factor scaling and single-column scalarizer behavior.
+
 - Add native trust-region Newton, projected limited-memory BFGS, Nelder–Mead,
   CMA-ES, augmented Lagrangian, Gauss–Newton, and Levenberg–Marquardt methods.
   Each owns its options and decision history, with executable explanations and

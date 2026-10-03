@@ -5,6 +5,12 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
 from designopt.core.evaluation import DesignEvaluator, ScoreFunction
-from designopt.core.mapping import BottomUpMapping, Predictor
+from designopt.core.mapping import BottomUpMapping, FunctionalDesignMapping, Predictor
 
-__all__ = ["BottomUpMapping", "DesignEvaluator", "Predictor", "ScoreFunction"]
+__all__ = [
+    "BottomUpMapping",
+    "DesignEvaluator",
+    "FunctionalDesignMapping",
+    "Predictor",
+    "ScoreFunction",
+]

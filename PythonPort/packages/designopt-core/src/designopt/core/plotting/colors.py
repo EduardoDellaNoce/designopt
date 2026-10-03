@@ -19,6 +19,8 @@ from matplotlib.colors import Colormap, LinearSegmentedColormap, to_rgb
 from numpy.typing import NDArray
 from scipy.interpolate import Akima1DInterpolator, PchipInterpolator, interp1d
 
+from designopt.core.resources import ResourceBudgetPolicy
+
 type InterpolationMethod = Literal[
     "linear",
     "nearest",
@@ -167,10 +169,10 @@ _TOL_HEX: Final[dict[str, tuple[str, ...]]] = {
         "C6DBED",
         "DEE6E7",
         "ECEADA",
-        "F0E6BD",
+        "F0E6B2",
         "F9D576",
         "FFB954",
-        "FD9A56",
+        "FD9A44",
         "F57634",
         "E94C1F",
         "D11807",
@@ -223,12 +225,12 @@ _TOL_HEX: Final[dict[str, tuple[str, ...]]] = {
         "C2E3D2",
         "B5DDD8",
         "A8D8DC",
-        "9BD2FF",
+        "9BD2E1",
         "8DCBE4",
         "81C4E7",
         "7BBCE7",
         "7EB2E4",
-        "889CDD",
+        "88A5DD",
         "9398D2",
         "9B8AC4",
         "9D7DB2",
@@ -514,6 +516,12 @@ def color_palette_tol(
     Numerical indices are zero-based and wrap cyclically, matching the
     original palette's repeat behavior after adapting the index base.
     Named selection is available for the eight qualitative palettes.
+
+    References
+    ----------
+    Paul Tol, "Colour schemes and templates",
+    https://sronpersonalpages.nl/~pault/ . Nightfall and iridescent values follow
+    the author's Figures 14 and 20, including their final bad-data colors.
     """
 
     palette_name = palette_type.casefold()
@@ -737,6 +745,7 @@ def colormap_viridis(
     number_levels: int | None = None,
     *,
     interpolation_options: InterpolationOptions = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> NDArray[np.float64]:
     """Sample any map from the viridis family.
 
@@ -749,6 +758,10 @@ def colormap_viridis(
         Positive output row count. ``None`` preserves the base table.
     interpolation_options : str, sequence, or mapping, optional
         Interpolation method and SciPy options.
+    resource_policy : ResourceBudgetPolicy, optional
+        Limits output levels and estimated owned resampling arrays before
+        resolution-driven allocation. Third-party interpolation internals are
+        excluded. Explicitly larger policies permit trusted large requests.
 
     Returns
     -------
@@ -778,7 +791,7 @@ def colormap_viridis(
     base = _load_first_party_colormap("viridis-rgb", f"{normalized_name}-rgb.csv")
     if base is None:
         base = _matplotlib_viridis_base(normalized_name, map_name)
-    return _resample_colormap(base, number_levels, interpolation_options)
+    return _resample_colormap(base, number_levels, interpolation_options, resource_policy)
 
 
 def colormap_cmocean(
@@ -787,6 +800,7 @@ def colormap_cmocean(
     *,
     invert: bool = False,
     interpolation_options: InterpolationOptions = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> NDArray[np.float64]:
     """Return the original cmocean RGB data, optionally inverted and resampled.
 
@@ -800,6 +814,11 @@ def colormap_cmocean(
         Reverse the palette using its inverted source or colormap.
     interpolation_options : str, sequence, or mapping, optional
         Resampling method and options.
+    resource_policy : ResourceBudgetPolicy, optional
+        Limits output levels and estimated owned resampling arrays before
+        resolution-driven allocation. cmocean base data and third-party
+        interpolation internals are excluded. Explicitly larger policies
+        permit trusted large requests.
 
     Returns
     -------
@@ -832,7 +851,7 @@ def colormap_cmocean(
     )
     with resource.open("r", encoding="utf-8") as stream:
         base = np.loadtxt(stream)
-    return _resample_colormap(base, number_levels, interpolation_options)
+    return _resample_colormap(base, number_levels, interpolation_options, resource_policy)
 
 
 def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArray[np.float64]:
@@ -898,12 +917,35 @@ def _resample_colormap(
     base: NDArray[np.float64],
     number_levels: int | None,
     interpolation_options: InterpolationOptions,
+    resource_policy: ResourceBudgetPolicy | None,
 ) -> NDArray[np.float64]:
-    """Resample an RGB table with one-dimensional interpolation."""
+    """Resample RGB rows after checking the owned resolution-driven arrays.
 
+    Parameters
+    ----------
+    base : numpy.ndarray
+        Finite source RGB table of shape ``(n_source, 3)``.
+    number_levels : int or None
+        Requested positive output count; ``None`` returns a writable copy.
+    interpolation_options : str, sequence, mapping, or None
+        Interpolation method and native SciPy options.
+    resource_policy : ResourceBudgetPolicy or None
+        Output-sample and conservative owned-allocation limits. Interpolator
+        coefficients and other third-party allocations are excluded.
+
+    Returns
+    -------
+    numpy.ndarray
+        Finite clipped RGB output with shape ``(number_levels, 3)`` or the
+        source shape. A singleton request selects the first source color.
+    """
+
+    levels = base.shape[0] if number_levels is None else _positive_level_count(number_levels)
+    policy = resource_policy or ResourceBudgetPolicy()
+    policy.require_at_most(levels, "maximum_samples", "colormap levels")
+    policy.estimate_allocation(12 * levels + base.shape[0], operation="colormap resampling")
     if number_levels is None:
         return base.copy()
-    levels = _positive_level_count(number_levels)
     method, options = _parse_interpolation_options(interpolation_options)
     if levels == 1:
         return base[:1].copy()

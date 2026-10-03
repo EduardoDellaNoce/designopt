@@ -53,6 +53,7 @@ from designopt.point.methods._gradient import (
     _normalize_if_requested,
     _project_direction,
     _single_initial_point,
+    _validated_line_search,
 )
 from designopt.point.options import LocalOptions
 from designopt.point.problem import OptimizationProblem
@@ -123,6 +124,7 @@ def steepest_descent(
             if line_search is None
             else line_search(evaluator.scalar, current, direction, maximum_step)
         )
+        search = _validated_line_search(search, maximum_step)
         next_point = problem.bounds.clip(current + search.step_size * direction)[0]
         next_values, records = evaluator.evaluate(next_point)
         next_value = float(next_values[0])
@@ -168,9 +170,7 @@ def steepest_descent(
             message = "Objective change is within tolerance."
             break
     if problem.constraints is not None:
-        feasible = bool(
-            problem.constraints.evaluate(current).feasible(problem.constraints.tolerance)[0]
-        )
+        feasible = bool(problem.constraints.evaluate(current).feasible()[0])
         evaluator.constraint_evaluations += 1
         if status is OptimizationStatus.CONVERGED and not feasible:
             status = OptimizationStatus.INFEASIBLE

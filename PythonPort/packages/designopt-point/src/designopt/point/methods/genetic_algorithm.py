@@ -79,7 +79,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class GeneticAlgorithmOptions(PopulationOptions):
     """Genetic algorithm controls.
 
@@ -110,7 +110,7 @@ class GeneticAlgorithmOptions(PopulationOptions):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GeneticIteration(PopulationIteration):
     """Genetic algorithm operators and decisions for one generation.
 
@@ -170,7 +170,7 @@ def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArr
     objectives : object
         Sample-major objective values, one objective per column.
     exponent : float
-        Power applied to the linearly normalized fitness values. Values above
+        Finite positive power applied to the normalized fitness values. Values above
         one increase selection pressure toward lower objectives, while values
         between zero and one flatten nonzero fitness differences.
 
@@ -185,10 +185,16 @@ def normalized_fitness(objectives: object, *, exponent: float = 1.0) -> FloatArr
 
     values = _as_real_array(objectives, name="objectives").reshape(-1)
     exponent = _as_real_scalar(exponent, name="exponent")
-    spread = float(np.max(values) - np.min(values))
-    if spread <= np.finfo(np.float64).eps:
+    if not np.all(np.isfinite(values)) or values.size == 0:
+        raise ValueError("objectives must contain finite values.")
+    if not np.isfinite(exponent) or exponent <= 0.0:
+        raise ValueError("exponent must be finite and positive.")
+    if np.max(values) == np.min(values):
         return np.ones_like(values)
-    fitness = (np.max(values) - values) / spread
+    scale = float(np.max(np.abs(values)))
+    scaled = values / scale
+    spread = float(np.max(scaled) - np.min(scaled))
+    fitness = (np.max(scaled) - scaled) / spread
     return np.maximum(fitness, 0.0) ** exponent
 
 
@@ -273,15 +279,15 @@ def heuristic_crossover(
     Parameters
     ----------
     parent_one : FloatArray
-        First parent design vector.
+        First parent matrix, shape ``(n_pairs, n_variables)``.
     parent_two : FloatArray
-        Second parent design vector.
+        Second parent matrix with the same shape and pair ordering.
     generator : Generator
         Integer seed or NumPy generator controlling random operations.
     fitness_one : FloatArray
-        Fitness associated with the first parent.
+        Fitness vector for the first parents, shape ``(n_pairs,)``.
     fitness_two : FloatArray
-        Fitness associated with the second parent.
+        Fitness vector for the second parents, shape ``(n_pairs,)``.
 
     Returns
     -------
@@ -291,11 +297,19 @@ def heuristic_crossover(
 
     """
 
-    parent_one = _as_real_array(parent_one, name="parent_one")
-    parent_two = _as_real_array(parent_two, name="parent_two")
-    two_better = _as_real_array(fitness_two, name="fitness_two").reshape(-1, 1) >= _as_real_array(
-        fitness_one, name="fitness_one"
-    ).reshape(-1, 1)
+    parent_one, parent_two = _paired_parents(parent_one, parent_two)
+    first_fitness = _as_real_array(fitness_one, name="fitness_one")
+    second_fitness = _as_real_array(fitness_two, name="fitness_two")
+    if (
+        first_fitness.shape != (parent_one.shape[0],)
+        or second_fitness.shape != first_fitness.shape
+        or not np.all(np.isfinite(first_fitness))
+        or not np.all(np.isfinite(second_fitness))
+    ):
+        raise ValueError(
+            "fitness_one and fitness_two must be finite vectors with one value per pair"
+        )
+    two_better = second_fitness[:, None] >= first_fitness[:, None]
     better = np.where(two_better, parent_two, parent_one)
     worse = np.where(two_better, parent_one, parent_two)
     factor = generator.random((parent_one.shape[0], 1))
@@ -443,10 +457,24 @@ def genetic_algorithm(
         previous_best_objective_value = best_objective_value
         fitness = _as_real_array(
             fitness_function(values, **fitness_arguments), name="fitness_function"
-        ).reshape(-1)
-        parent_indices = _as_real_array(
+        )
+        if fitness.shape != (options.population_size,) or not np.all(np.isfinite(fitness)):
+            raise ValueError("fitness_function must return one finite value per population row.")
+        raw_parent_indices = _as_real_array(
             selection_function(fitness, generator, **selection_arguments), name="selection_function"
-        ).astype(np.int64)
+        )
+        if (
+            raw_parent_indices.ndim != 2
+            or raw_parent_indices.shape[1] != 2
+            or not np.all(np.isfinite(raw_parent_indices))
+            or np.any(raw_parent_indices != np.floor(raw_parent_indices))
+            or np.any(raw_parent_indices < 0)
+            or np.any(raw_parent_indices >= options.population_size)
+        ):
+            raise ValueError(
+                "selection_function must return integer parent pairs in population range."
+            )
+        parent_indices = raw_parent_indices.astype(np.int64)
         crossover_factors = generator.random((parent_indices.shape[0],))
         perform = crossover_factors < options.crossover_rate
         offspring = population.copy()
@@ -464,8 +492,15 @@ def genetic_algorithm(
             )
             child_rows = np.flatnonzero(np.repeat(perform, 2))
             combined = np.empty((2 * np.count_nonzero(perform), population.shape[1]))
-            combined[0::2] = _as_real_array(child_one, name="crossover_function")
-            combined[1::2] = _as_real_array(child_two, name="crossover_function")
+            for rows, child in ((slice(0, None, 2), child_one), (slice(1, None, 2), child_two)):
+                child = _as_real_array(child, name="crossover_function")
+                if child.shape != (selected.shape[0], population.shape[1]) or not np.all(
+                    np.isfinite(child)
+                ):
+                    raise ValueError(
+                        "crossover_function must return finite child matrices per pair."
+                    )
+                combined[rows] = child
             child_rows = child_rows[child_rows < options.population_size]
             offspring[child_rows] = combined[: child_rows.size]
             changed[child_rows] = True
@@ -474,7 +509,7 @@ def genetic_algorithm(
         mutation_factors = generator.random((options.population_size,))
         mutate = mutation_factors < options.mutation_rate
         mutated = offspring.copy()
-        mutated[mutate] = _as_real_array(
+        mutation = _as_real_array(
             mutation_function(
                 offspring[mutate],
                 problem.bounds.lower,
@@ -484,6 +519,11 @@ def genetic_algorithm(
             ),
             name="mutation_function",
         )
+        if mutation.shape != offspring[mutate].shape or not np.all(np.isfinite(mutation)):
+            raise ValueError(
+                "mutation_function must return a finite matrix matching selected rows."
+            )
+        mutated[mutate] = mutation
         mutated = problem.project(mutated)
         changed |= mutate
         candidate_values = values.copy()
@@ -593,15 +633,15 @@ def arithmetic_crossover(
     Parameters
     ----------
     parent_one : FloatArray
-        First parent design vector.
+        First parent matrix, shape ``(n_pairs, n_variables)``.
     parent_two : FloatArray
-        Second parent design vector.
+        Second parent matrix with the same shape and pair ordering.
     generator : Generator
         Integer seed or NumPy generator controlling random operations.
     fitness_one : FloatArray | None
-        Fitness associated with the first parent.
+        Fitness vector for the first parents, shape ``(n_pairs,)``.
     fitness_two : FloatArray | None
-        Fitness associated with the second parent.
+        Fitness vector for the second parents, shape ``(n_pairs,)``.
 
     Returns
     -------
@@ -612,6 +652,7 @@ def arithmetic_crossover(
     """
 
     del fitness_one, fitness_two
+    parent_one, parent_two = _paired_parents(parent_one, parent_two)
     factor = generator.random((parent_one.shape[0], 1))
     return (
         factor * parent_one + (1.0 - factor) * parent_two,
@@ -632,15 +673,15 @@ def variable_exchange_crossover(
     Parameters
     ----------
     parent_one : FloatArray
-        First parent design vector.
+        First parent matrix, shape ``(n_pairs, n_variables)``.
     parent_two : FloatArray
-        Second parent design vector.
+        Second parent matrix with the same shape and pair ordering.
     generator : Generator
         Integer seed or NumPy generator controlling random operations.
     fitness_one : FloatArray | None
-        Fitness associated with the first parent.
+        Fitness vector for the first parents, shape ``(n_pairs,)``.
     fitness_two : FloatArray | None
-        Fitness associated with the second parent.
+        Fitness vector for the second parents, shape ``(n_pairs,)``.
 
     Returns
     -------
@@ -651,6 +692,7 @@ def variable_exchange_crossover(
     """
 
     del fitness_one, fitness_two
+    parent_one, parent_two = _paired_parents(parent_one, parent_two)
     use_one = generator.random(parent_one.shape) < 0.5
     return np.where(use_one, parent_one, parent_two), np.where(use_one, parent_two, parent_one)
 
@@ -701,6 +743,20 @@ def _number_of_couples(value: int | float) -> int:
     ):
         raise ValueError("number_of_couples must be a finite nonnegative real scalar.")
     return int(np.floor(value))
+
+
+def _paired_parents(parent_one: object, parent_two: object) -> tuple[FloatArray, FloatArray]:
+    """Require paired finite sample-major parent matrices without broadcasting."""
+    first = _as_real_array(parent_one, name="parent_one")
+    second = _as_real_array(parent_two, name="parent_two")
+    if (
+        first.ndim != 2
+        or second.shape != first.shape
+        or not np.all(np.isfinite(first))
+        or not np.all(np.isfinite(second))
+    ):
+        raise ValueError("parent_one and parent_two must be equal finite paired matrices")
+    return first, second
 
 
 def _callback_arguments(value: Mapping[str, object] | None, name: str) -> dict[str, object]:

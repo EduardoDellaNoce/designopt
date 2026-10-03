@@ -57,7 +57,6 @@ from designopt.core.plotting import (
     plot_sphere_3d,
     set_figure_size,
 )
-from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_response
 
 
 def _assert_rendered_points(axes: object, artist: object, points: object) -> None:
@@ -178,7 +177,7 @@ class GeometryCompatibilityTests(unittest.TestCase):
             Box(np.zeros(3), np.ones(3)),
             number_points=(3, 2),
             fixed_variables=[np.nan, 0.25, np.nan],
-            is_constraint_function=True,
+            role="constraint",
         )
         self.assertIsInstance(grid, tuple)
         assert isinstance(grid, tuple)
@@ -214,8 +213,8 @@ class GeometryCompatibilityTests(unittest.TestCase):
             lambda samples, *, limit: samples[:, 0] - limit,
             Box(np.array([0.0]), np.array([1.0])),
             number_points=3,
-            is_constraint_function=True,
-            constraint_options={"limit": 0.5},
+            role="constraint",
+            callback_options={"limit": 0.5},
         )
         self.assertIsInstance(grid, tuple)
         assert isinstance(grid, tuple)
@@ -237,14 +236,14 @@ class GeometryCompatibilityTests(unittest.TestCase):
             objective,
             Box(np.array([0.0]), np.array([2.0])),
             number_points=3,
-            is_objective_function=True,
-            objective_options={"scale": 2.0},
+            role="objective",
+            callback_options={"scale": 2.0},
         )
         assert isinstance(grid, np.ndarray)
         np.testing.assert_allclose(grid[:, 1], [0.0, 2.0, 8.0])
         self.assertIs(data.evaluation_data, marker)
 
-    def test_geometry_and_truss_plotters_return_owned_artists(self) -> None:
+    def test_geometry_plotters_return_owned_artists(self) -> None:
         """Plotting helpers add artists only to the supplied axes."""
 
         figure = Figure()
@@ -273,23 +272,6 @@ class GeometryCompatibilityTests(unittest.TestCase):
         shaded = region.get_paths()[0].vertices
         for point in ([0, 0.9], [0, 1.1], [1, 1.8], [1, 2.2]):
             self.assertTrue(np.any(np.all(np.isclose(shaded, point, atol=1e-12), axis=1)))
-        positions = np.array([[0.0, 0.0], [1.0, 0.0]])
-        connectivity = np.array([[0, 1]])
-        undeformed, deformed = plot_truss_deformation(
-            axes,
-            positions,
-            connectivity,
-            node_displacements=np.array([[0.0, 0.0], [0.1, 0.0]]),
-        )
-        self.assertIs(undeformed.axes, axes)
-        assert deformed is not None
-        self.assertIs(deformed.axes, axes)
-        np.testing.assert_allclose(undeformed.get_segments(), [[[0, 0], [1, 0]]], atol=1e-12)
-        np.testing.assert_allclose(deformed.get_segments(), [[[0, 0], [1.1, 0]]], atol=1e-12)
-        response = plot_truss_element_response(axes, positions, connectivity, np.array([3.0]))
-        self.assertIs(response.axes, axes)
-        np.testing.assert_allclose(response.get_segments(), [[[0, 0], [1, 0]]], atol=1e-12)
-        np.testing.assert_allclose(response.get_array(), [3], atol=1e-12)
 
     def test_all_geometry_plot_dimensions_create_owned_native_artists(self) -> None:
         """One- and three-dimensional hull and ellipsoid plots retain their geometry."""

@@ -48,7 +48,7 @@ from designopt.point.problem import FloatArray, _normalize_real_fields
 from designopt.point.results import GradientIteration, OptimizationStatus, _retain_history
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class LevenbergMarquardtOptions(LeastSquaresOptions):
     """Damping controls in addition to :class:`LeastSquaresOptions`.
 
@@ -84,7 +84,7 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
             raise ValueError("acceptance_threshold must lie in [0, 0.25).")
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LevenbergMarquardtIteration(GradientIteration):
     """One damped residual-model attempt, whether accepted or rejected.
 

@@ -14,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import pytest
 
 from designopt.core.io import WorkbookReadLimits, parse_spreadsheet_value
-from designopt.core.io.workbooks import _validate_workbook_archive
+from designopt.core.io.workbooks import validate_workbook_archive
 from designopt.core.resources import ResourceBudgetPolicy
 
 
@@ -68,7 +68,7 @@ def test_workbook_zip_preflight_rejects_members_and_expansion(tmp_path: Path) ->
         archive.writestr("first.xml", "x")
         archive.writestr("second.xml", "y")
     with pytest.raises(ValueError, match="archive members"):
-        _validate_workbook_archive(workbook, WorkbookReadLimits(maximum_archive_members=1))
+        validate_workbook_archive(workbook, WorkbookReadLimits(maximum_archive_members=1))
 
     duplicate = tmp_path / "duplicate.xlsx"
     with warnings.catch_warnings():
@@ -77,18 +77,18 @@ def test_workbook_zip_preflight_rejects_members_and_expansion(tmp_path: Path) ->
             archive.writestr("same.xml", "x")
             archive.writestr("same.xml", "y")
     with pytest.raises(ValueError, match="duplicate archive members"):
-        _validate_workbook_archive(duplicate, WorkbookReadLimits())
+        validate_workbook_archive(duplicate, WorkbookReadLimits())
 
     compressed = tmp_path / "compressed.xlsx"
     with ZipFile(compressed, "w", compression=ZIP_DEFLATED) as archive:
         archive.writestr("large.xml", b"0" * 20_000)
     with pytest.raises(ValueError, match="compression ratio"):
-        _validate_workbook_archive(
+        validate_workbook_archive(
             compressed,
             WorkbookReadLimits(maximum_archive_compression_ratio=2.0),
         )
     with pytest.raises(ValueError, match="expanded bytes"):
-        _validate_workbook_archive(
+        validate_workbook_archive(
             compressed,
             WorkbookReadLimits(maximum_archive_expanded_bytes=10_000),
         )

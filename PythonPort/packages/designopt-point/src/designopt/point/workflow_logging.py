@@ -16,11 +16,12 @@ from designopt.point.problem import (
     FloatArray,
     NonlinearConstraints,
     ObjectiveFunction,
+    _as_real_array,
     as_points,
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ObjectiveLog(ImmutableArrayRecord):
     """Exact and flattened objective-call history.
 
@@ -83,7 +84,13 @@ class ObjectiveLog(ImmutableArrayRecord):
 
 
 class ObjectiveLogger:
-    """Callable objective logger that keeps its call history in the instance."""
+    """Log objective calls after real input/output validation.
+
+    Inputs obey :func:`as_points`; the callback keeps its original vector or
+    sample-major input layout. Output layout and finiteness are validated by the
+    consuming evaluator, while this boundary rejects complex and nonnumeric
+    values before any conversion. Scalar outputs remain scalar.
+    """
 
     def __init__(self, objective: ObjectiveFunction, *, history_limit: int | None = None) -> None:
         """Wrap an objective with an optional retained-call cap.
@@ -104,11 +111,12 @@ class ObjectiveLogger:
     def __call__(self, points: FloatArray) -> FloatArray | float:
         """Evaluate and retain one exact call without changing its layout."""
 
-        samples = np.asarray(points, dtype=np.float64)
-        values = np.asarray(self.objective(points), dtype=np.float64)
+        sample_count = as_points(points).shape[0]
+        samples = _as_real_array(points, name="points")
+        values = _as_real_array(self.objective(points), name="objective")
         self._inputs.append(samples.copy())
         self._values.append(values.copy())
-        self._number_of_evaluations += 1 if samples.ndim == 1 else samples.shape[0]
+        self._number_of_evaluations += sample_count
         if self.history_limit is not None and len(self._inputs) > self.history_limit:
             del self._inputs[0]
             del self._values[0]
@@ -140,7 +148,7 @@ class ObjectiveLogger:
         self._truncated = False
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ConstraintLog(ImmutableArrayRecord):
     """Exact constraint-call history.
 

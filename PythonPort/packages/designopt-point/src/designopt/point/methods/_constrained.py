@@ -7,15 +7,19 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import linprog
 
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.numdiff import DerivativePolicy
 from designopt.point.differentiation import (
     finite_difference_gradient,
     finite_difference_jacobian,
 )
 from designopt.point.evaluation import ObjectiveEvaluator
+from designopt.point.methods.linear_program import LPBackendOptions
 from designopt.point.problem import (
     Bounds,
     ConstraintValues,
@@ -23,6 +27,7 @@ from designopt.point.problem import (
     NonlinearConstraints,
     OptimizationProblem,
     _as_real_array,
+    _as_real_scalar,
 )
 from designopt.point.results import (
     ConstrainedIteration,
@@ -46,11 +51,58 @@ ConstraintLineSearch = Callable[
 ]
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class StationarityOptions(ImmutableArrayRecord):
+    """Final first-order verification controls for constrained local methods.
+
+    Parameters
+    ----------
+    verify : bool
+        Verify convergence against the linearized feasible cone by default.
+    tolerance, active_set_tolerance : float | None
+        Nonnegative acceptance and active-inequality thresholds. Omission uses
+        ``max(sqrt(constraint_tolerance), 1e-6)`` and
+        ``max(constraint_tolerance, 1e-8)``, respectively.
+    radius : float
+        Positive maximum per-coordinate displacement in the verification LP.
+    linear_program_options : LPBackendOptions
+        HiGHS method and backend settings, preserving the native iteration
+        limit when no verification cap is supplied.
+    """
+
+    verify: bool = True
+    tolerance: float | None = None
+    active_set_tolerance: float | None = None
+    radius: float = 1.0
+    linear_program_options: LPBackendOptions = field(
+        default_factory=lambda: LPBackendOptions(max_iterations=None)
+    )
+
+    def __post_init__(self) -> None:
+        """Validate independent active-set and stationarity scales."""
+        if not isinstance(self.verify, bool):
+            raise TypeError("verify must be boolean")
+        for name in ("tolerance", "active_set_tolerance", "radius"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            value = _as_real_scalar(value, name=name)
+            if not np.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative")
+            object.__setattr__(self, name, value)
+        if self.radius <= 0.0:
+            raise ValueError("radius must be positive")
+        if not isinstance(self.linear_program_options, LPBackendOptions):
+            raise TypeError("linear_program_options must be LPBackendOptions")
+        ImmutableArrayRecord.__post_init__(self)
+
+
 def _constraint_jacobians(
-    problem: OptimizationProblem, point: FloatArray
+    problem: OptimizationProblem, point: FloatArray, policy: DerivativePolicy | None = None
 ) -> tuple[FloatArray, FloatArray]:
     """Evaluate inequality and equality Jacobians at a single design point."""
     constraints = _required_constraints(problem)
+    policy = policy or DerivativePolicy()
     values = constraints.evaluate(point)
     inequality_count = values.inequality.shape[1]
     equality_count = values.equality.shape[1]
@@ -59,6 +111,7 @@ def _constraint_jacobians(
             lambda candidate_point: constraints.evaluate(candidate_point).inequality.reshape(-1),
             point,
             bounds=problem.bounds,
+            relative_step=policy.jacobian_relative_step,
         )
         if inequality_count
         else np.empty((0, point.size))
@@ -68,6 +121,7 @@ def _constraint_jacobians(
             lambda candidate_point: constraints.evaluate(candidate_point).equality.reshape(-1),
             point,
             bounds=problem.bounds,
+            relative_step=policy.jacobian_relative_step,
         )
         if equality_count
         else np.empty((0, point.size))
@@ -80,10 +134,16 @@ def _objective_gradient(
     point: FloatArray,
     gradient_function: GradientFunction | None,
     bounds: Bounds,
+    policy: DerivativePolicy | None = None,
 ) -> FloatArray:
     """Evaluate or finite-difference the scalar objective gradient."""
     value = (
-        finite_difference_gradient(objective, point, bounds=bounds)
+        finite_difference_gradient(
+            objective,
+            point,
+            bounds=bounds,
+            relative_step=(policy or DerivativePolicy()).gradient_relative_step,
+        )
         if gradient_function is None
         else gradient_function(objective, point.copy())
     )
@@ -97,10 +157,11 @@ def _jacobians(
     problem: OptimizationProblem,
     point: FloatArray,
     jacobian_function: JacobianFunction | None,
+    policy: DerivativePolicy | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Evaluate supplied Jacobians or finite-difference constraint callbacks."""
     values = (
-        _constraint_jacobians(problem, point)
+        _constraint_jacobians(problem, point, policy)
         if jacobian_function is None
         else jacobian_function(problem, point.copy())
     )
@@ -134,11 +195,8 @@ def _constrained_has_converged(
                 previous_fun, next_objective_value, constraints, iteration, tolerance
             )
         )
-    feasible_tolerance = tolerance if constraint_tolerance is None else constraint_tolerance
     objective_converged = abs(next_objective_value - previous_fun) <= tolerance
-    return objective_converged and (
-        not require_feasible or bool(constraints.feasible(feasible_tolerance)[0])
-    )
+    return objective_converged and (not require_feasible or bool(constraints.feasible()[0]))
 
 
 def _required_constraints(problem: OptimizationProblem) -> NonlinearConstraints:
@@ -170,20 +228,32 @@ def _constrained_result(
     status: OptimizationStatus,
     message: str,
     evaluator: ObjectiveEvaluator,
+    *,
+    gradient_function: GradientFunction | None = None,
+    jacobian_function: JacobianFunction | None = None,
+    derivative_policy: DerivativePolicy | None = None,
+    stationarity: StationarityOptions | None = None,
 ) -> ConstrainedOptimizationResult:
     """Assemble a constrained result with consistent histories and counters."""
-    feasible = bool(
-        current_constraints.feasible(
-            problem.constraints.tolerance if problem.constraints is not None else 0.0
-        )[0]
-    )
+    stationarity = stationarity or StationarityOptions()
+    feasible = bool(current_constraints.feasible()[0])
     if status is OptimizationStatus.CONVERGED and not feasible:
         status = OptimizationStatus.INFEASIBLE
         message = "The final design violates the configured constraint tolerance."
-    if status is OptimizationStatus.CONVERGED and feasible:
+    if status is OptimizationStatus.CONVERGED and feasible and stationarity.verify:
         tolerance = problem.constraints.tolerance if problem.constraints is not None else 1e-6
         evaluator.gradient_evaluations += 1
-        if not _is_stationary(problem, current, current_constraints, tolerance, evaluator.scalar):
+        if not _is_stationary(
+            problem,
+            current,
+            current_constraints,
+            tolerance,
+            evaluator.scalar,
+            gradient_function=gradient_function,
+            jacobian_function=jacobian_function,
+            policy=derivative_policy,
+            options=stationarity,
+        ):
             status = OptimizationStatus.NO_FEASIBLE_STEP
             message = "Objective stagnated before first-order stationarity was established."
     return ConstrainedOptimizationResult(
@@ -212,17 +282,24 @@ def _is_stationary(
     values: ConstraintValues,
     tolerance: float,
     objective: Callable[[FloatArray], float],
+    *,
+    gradient_function: GradientFunction | None = None,
+    jacobian_function: JacobianFunction | None = None,
+    policy: DerivativePolicy | None = None,
+    options: StationarityOptions | None = None,
 ) -> bool:
     """Reject false convergence when the linearized feasible cone has descent."""
-    gradient = finite_difference_gradient(
-        objective,
-        point,
-        bounds=problem.bounds,
+    options = options or StationarityOptions()
+    gradient = _objective_gradient(objective, point, gradient_function, problem.bounds, policy)
+    inequality, equality = _jacobians(problem, point, jacobian_function, policy)
+    active_tolerance = (
+        max(tolerance, 1e-8)
+        if options.active_set_tolerance is None
+        else options.active_set_tolerance
     )
-    inequality, equality = _constraint_jacobians(problem, point)
-    active = values.inequality.reshape(-1) >= -max(tolerance, 1e-8)
-    lower = np.maximum(problem.bounds.lower - point, -1.0)
-    upper = np.minimum(problem.bounds.upper - point, 1.0)
+    active = values.inequality.reshape(-1) >= -active_tolerance
+    lower = np.maximum(problem.bounds.lower - point, -options.radius)
+    upper = np.minimum(problem.bounds.upper - point, options.radius)
     result = linprog(
         gradient,
         A_ub=inequality[active] if np.any(active) else None,
@@ -230,6 +307,8 @@ def _is_stationary(
         A_eq=equality if equality.size else None,
         b_eq=np.zeros(equality.shape[0]) if equality.size else None,
         bounds=list(zip(lower, upper, strict=True)),
-        method="highs",
+        method=options.linear_program_options.method,
+        options=options.linear_program_options.as_scipy_options(),
     )
-    return bool(result.success and result.fun >= -max(np.sqrt(tolerance), 1e-6))
+    acceptance = max(np.sqrt(tolerance), 1e-6) if options.tolerance is None else options.tolerance
+    return bool(result.success and result.fun >= -acceptance)

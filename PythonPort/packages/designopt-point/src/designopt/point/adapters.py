@@ -7,7 +7,6 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
-from functools import partial
 from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
@@ -56,9 +55,12 @@ def scipy_minimize(
         Keyword controls forwarded to :func:`scipy.optimize.minimize`; an empty
         mapping is used when omitted.
     gradient : Callable | None
-        Analytic gradient taking one design vector, forwarded as jac.
+        Analytic gradient taking one design vector and returning shape
+        ``(n_dimensions,)``. Counts record actual analytic boundary calls.
     hessian : Callable | None
-        Analytic Hessian taking one design vector, for methods supporting it.
+        Analytic Hessian returning shape ``(n_dimensions, n_dimensions)``.
+        Counts record actual analytic boundary calls. Without analytic callbacks,
+        counts use the backend's njev/nhev or None when unavailable.
     retain_backend_result : bool
         Retain the native OptimizeResult with backend-specific diagnostics.
     history_limit : int | None
@@ -100,6 +102,27 @@ def scipy_minimize(
         raise ValueError("SciPy local minimization requires one initial point.")
     initial = problem.initial_design[0].copy()
     initial_objective_value = _single_objective(problem, initial)
+    derivative_calls = {"gradient": 0, "hessian": 0}
+
+    def derivative(
+        callback: Callable[[FloatArray], FloatArray] | None, name: str
+    ) -> Callable[[FloatArray], FloatArray] | None:
+        """Count actual analytic calls while preserving derivative validation."""
+        if callback is None:
+            return None
+
+        def evaluate(point: FloatArray) -> FloatArray:
+            """Validate one derivative with dimensions fixed by the problem."""
+            derivative_calls[name] += 1
+            values = _real_derivative(callback, point, name=name)
+            dimension = problem.bounds.dimension
+            expected = (dimension,) if name == "gradient" else (dimension, dimension)
+            if values.shape != expected:
+                raise ValueError(f"{name} must return shape {expected}.")
+            return values
+
+        return evaluate
+
     history: list[IterationRecord] = []
     iterations = 0
 
@@ -155,19 +178,18 @@ def scipy_minimize(
         lambda point: _single_objective(problem, point),
         initial,
         method=method,
-        bounds=ScipyBounds(problem.bounds.lower, problem.bounds.upper),
+        bounds=ScipyBounds(problem.bounds.lower, problem.bounds.upper) if bounded else None,
         constraints=scipy_constraints,
         callback=callback,
         options=options,
-        jac=None if gradient is None else partial(_real_derivative, gradient, name="gradient"),
-        hess=None if hessian is None else partial(_real_derivative, hessian, name="hessian"),
+        jac=derivative(gradient, "gradient"),
+        hess=derivative(hessian, "hessian"),
     )
     point = np.asarray(result.x, dtype=np.float64)
     value = float(result.fun)
     status = _scipy_status(method, int(getattr(result, "status", -1)), bool(result.success))
     feasible = bool(problem.bounds.contains(point, tolerance=1e-8)[0]) and (
-        problem.constraints is None
-        or bool(problem.constraints.evaluate(point).feasible(problem.constraints.tolerance)[0])
+        problem.constraints is None or bool(problem.constraints.evaluate(point).feasible()[0])
     )
     if not feasible:
         status = OptimizationStatus.INFEASIBLE
@@ -179,7 +201,14 @@ def scipy_minimize(
         success=bool(result.success) and feasible,
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
-        counts=EvaluationCounts(),
+        counts=EvaluationCounts(
+            gradient=derivative_calls["gradient"]
+            if gradient is not None
+            else _backend_count(result, "njev"),
+            hessian=derivative_calls["hessian"]
+            if hessian is not None
+            else _backend_count(result, "nhev"),
+        ),
         initial_point=initial,
         initial_objective_value=initial_objective_value,
         history=tuple(history),
@@ -191,7 +220,7 @@ def scipy_minimize(
 def scipy_differential_evolution(
     problem: OptimizationProblem,
     *,
-    seed: int | None = None,
+    seed: int | np.random.Generator | None = None,
     options: dict[str, Any] | None = None,
     history_limit: int | None = None,
     retain_backend_result: bool = True,
@@ -202,13 +231,15 @@ def scipy_differential_evolution(
     ----------
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
-    seed : int | None
+    seed : int | numpy.random.Generator | None
         Seed or random generator controlling reproducible sampling.
     options : dict[str, Any] | None
         Keyword controls forwarded to
         :func:`scipy.optimize.differential_evolution`; an empty mapping is used
         when omitted. SciPy maxiter limits generations; explicit polish may
-        add local evaluations after that budget.
+        add local evaluations after that budget. This bridge supports serial
+        callbacks only: ``vectorized=True`` and ``workers != 1`` reject before
+        model evaluation, because the callback/accounting contract is sample-major.
     retain_backend_result : bool
         Retain the native OptimizeResult with backend-specific diagnostics.
     history_limit : int | None
@@ -223,6 +254,11 @@ def scipy_differential_evolution(
     """
 
     keyword_options = {} if options is None else dict(options)
+    if keyword_options.get("vectorized", False):
+        raise ValueError("vectorized=True is not supported by the sample-major SciPy adapter.")
+    workers = keyword_options.get("workers", 1)
+    if not isinstance(workers, int) or isinstance(workers, bool) or workers != 1:
+        raise ValueError("workers must be 1; parallel callback accounting is unsupported.")
     _validate_history_limit(history_limit)
     if not isinstance(retain_backend_result, bool):
         raise TypeError("retain_backend_result must be a boolean.")
@@ -295,7 +331,7 @@ def scipy_differential_evolution(
     )
     point = np.asarray(result.x, dtype=np.float64)
     feasible = problem.constraints is None or bool(
-        problem.constraints.evaluate(point).feasible(problem.constraints.tolerance)[0]
+        problem.constraints.evaluate(point).feasible()[0]
     )
     status = OptimizationStatus.CONVERGED if result.success else OptimizationStatus.STOPPED
     if not feasible:
@@ -312,7 +348,9 @@ def scipy_differential_evolution(
         success=bool(result.success) and feasible,
         message=str(result.message),
         n_iterations=int(getattr(result, "nit", len(history))),
-        counts=EvaluationCounts(),
+        counts=EvaluationCounts(
+            gradient=_backend_count(result, "njev"), hessian=_backend_count(result, "nhev")
+        ),
         initial_point=initial,
         initial_objective_value=initial_objective_value,
         history=tuple(history),
@@ -328,6 +366,12 @@ def _real_derivative(
     if not np.all(np.isfinite(values)):
         raise ValueError(f"{name} must contain only finite values.")
     return values
+
+
+def _backend_count(result: object, name: str) -> int | None:
+    """Keep backend-reported derivative work distinct from unavailable evidence."""
+    value = getattr(result, name, None)
+    return None if value is None else int(value)
 
 
 def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:

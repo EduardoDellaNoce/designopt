@@ -61,7 +61,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     """CMA-ES population, termination, randomness, and trace controls.
 
@@ -110,7 +110,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class CovarianceMatrixAdaptationIteration(PopulationIteration):
     """Offspring and before/after sampling distributions for one generation.
 

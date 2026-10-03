@@ -67,7 +67,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class TrustRegionOptions(ImmutableArrayRecord):
     """Controls for bounded Newton trust regions.
 
@@ -77,6 +77,8 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Maximum number of model trials, including rejected trials.
     gradient_tolerance : float
         Infinity-norm tolerance on the projected gradient mapping.
+    hessian_step : float
+        Positive relative step for bound-aware numerical Hessian probes.
     gradient_step : float
         Relative step for bound-aware numerical gradients.
     initial_radius, maximum_radius, minimum_radius : float
@@ -98,6 +100,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     max_iterations: int = 100
     gradient_tolerance: float = 1e-6
     gradient_step: float = np.sqrt(np.finfo(np.float64).eps)
+    hessian_step: float = np.cbrt(np.finfo(np.float64).eps)
     initial_radius: float = 1.0
     maximum_radius: float = 100.0
     minimum_radius: float = 1e-12
@@ -111,7 +114,13 @@ class TrustRegionOptions(ImmutableArrayRecord):
         _normalize_real_fields(self)
         _validate_integer(self.max_iterations, "max_iterations", 0)
         _validate_integer(self.history_stride, "history_stride", 1)
-        for name in ("gradient_step", "initial_radius", "maximum_radius", "minimum_radius"):
+        for name in (
+            "gradient_step",
+            "hessian_step",
+            "initial_radius",
+            "maximum_radius",
+            "minimum_radius",
+        ):
             value = getattr(self, name)
             if not np.isfinite(value) or value <= 0.0:
                 raise ValueError(f"{name} must be finite and positive.")
@@ -130,7 +139,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class TrustRegionIteration(GradientIteration):
     """One trust-region trial and its model agreement.
 
@@ -217,7 +226,9 @@ def trust_region(
             break
 
         hessian = _as_real_array(
-            finite_difference_hessian(evaluator.scalar, current, bounds=problem.bounds)
+            finite_difference_hessian(
+                evaluator.scalar, current, relative_step=options.hessian_step, bounds=problem.bounds
+            )
             if hessian_function is None
             else hessian_function(evaluator.scalar, current.copy()),
             name="hessian_function",
@@ -381,7 +392,7 @@ def trust_region(
         status is OptimizationStatus.CONVERGED
         and current_record.constraints is not None
         and problem.constraints is not None
-        and not bool(current_record.constraints.feasible(problem.constraints.tolerance)[0])
+        and not bool(current_record.constraints.feasible()[0])
     ):
         status = OptimizationStatus.INFEASIBLE
         message = "The final design violates constraints."

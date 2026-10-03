@@ -8,7 +8,9 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from designopt.point._accounting import EvaluationBudgetExceededError
     from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
+    from designopt.point.coefficients import CoefficientProbeOptions
     from designopt.point.differentiation import (
         bfgs_hessian_update,
         bfgs_inverse_update,
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
         backtracking_search,
         golden_section_search,
     )
+    from designopt.point.methods._constrained import StationarityOptions
     from designopt.point.methods._population import (
         convergence_criterion_max_population_variance,
         convergence_criterion_optimum_candidate_variance,
@@ -105,7 +108,7 @@ if TYPE_CHECKING:
         LimitedMemoryBFGSOptions,
         limited_memory_bfgs,
     )
-    from designopt.point.methods.linear_program import solve_linear_program
+    from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
     from designopt.point.methods.method_of_moving_asymptotes import (
         MmaOptions,
         method_of_moving_asymptotes,
@@ -118,7 +121,6 @@ if TYPE_CHECKING:
         nelder_mead,
     )
     from designopt.point.methods.pareto_search import (
-        MultiobjectiveOptimizationResult,
         ParetoSearchOptions,
         nondominated_mask,
         pareto_search,
@@ -130,6 +132,7 @@ if TYPE_CHECKING:
         pattern_search,
     )
     from designopt.point.methods.penalty_barrier import (
+        PenaltyIteration,
         PenaltyOptions,
         penalty_barrier,
         penalty_factor_update,
@@ -157,7 +160,7 @@ if TYPE_CHECKING:
         TrustRegionOptions,
         trust_region,
     )
-    from designopt.point.options import LocalOptions, PopulationOptions
+    from designopt.point.options import FeasibleStartOptions, LocalOptions, PopulationOptions
     from designopt.point.plotting import (
         AnimationController,
         AnimationOptions,
@@ -189,11 +192,17 @@ if TYPE_CHECKING:
     from designopt.point.problem import (
         Bounds,
         ConstraintValues,
+        EvaluationBudget,
         LinearConstraints,
         NonlinearConstraints,
         OptimizationProblem,
+        normalize_constraint_matrix,
     )
-    from designopt.point.program_models import LinearProgram, QuadraticProgram
+    from designopt.point.program_models import (
+        LinearProgram,
+        QuadraticProgram,
+        typed_program_to_problem,
+    )
     from designopt.point.programming import (
         optimization_linear_programming,
         optimization_quadratic_programming,
@@ -203,6 +212,7 @@ if TYPE_CHECKING:
         GradientOptimizationResult,
         LinearProgrammingResult,
         LineSearchResult,
+        MultiobjectiveOptimizationResult,
         ObjectiveEvaluation,
         OptimizationResult,
         OptimizationStatus,
@@ -210,7 +220,7 @@ if TYPE_CHECKING:
         SequentialOptimizationResult,
     )
     from designopt.point.workflow_contracts import MappedOptimizationResult
-    from designopt.point.workflow_dispatch import solve
+    from designopt.point.workflow_dispatch import SolverSpec, solve
     from designopt.point.workflow_logging import ConstraintLogger, ObjectiveLogger
     from designopt.point.workflow_mapping import (
         optimize_performance_score,
@@ -226,6 +236,16 @@ if TYPE_CHECKING:
     )
 
 _EXPORT_MODULES = {
+    "PenaltyIteration": "designopt.point.methods.penalty_barrier",
+    "CoefficientProbeOptions": "designopt.point.coefficients",
+    "LPBackendOptions": "designopt.point.methods.linear_program",
+    "StationarityOptions": "designopt.point.methods._constrained",
+    "FeasibleStartOptions": "designopt.point.options",
+    "EvaluationBudget": "designopt.point.problem",
+    "EvaluationBudgetExceededError": "designopt.point._accounting",
+    "normalize_constraint_matrix": "designopt.point.problem",
+    "typed_program_to_problem": "designopt.point.program_models",
+    "SolverSpec": "designopt.point.workflow_dispatch",
     "LeastSquaresOptions": "designopt.point.least_squares",
     "LeastSquaresProblem": "designopt.point.least_squares",
     "LeastSquaresResult": "designopt.point.least_squares",
@@ -367,7 +387,7 @@ _EXPORT_MODULES = {
     "GradientOptimizationResult": "designopt.point.results",
     "LinearProgrammingResult": "designopt.point.results",
     "LineSearchResult": "designopt.point.results",
-    "MultiobjectiveOptimizationResult": "designopt.point.methods.pareto_search",
+    "MultiobjectiveOptimizationResult": "designopt.point.results",
     "ObjectiveEvaluation": "designopt.point.results",
     "OptimizationResult": "designopt.point.results",
     "OptimizationStatus": "designopt.point.results",
@@ -417,13 +437,17 @@ __all__: list[str] = [
     "BayesianOptimizationResult",
     "BayesianOptions",
     "Bounds",
+    "CoefficientProbeOptions",
     "ConstrainedOptimizationResult",
     "ConstraintLogger",
     "ConstraintValues",
     "CovarianceMatrixAdaptationIteration",
     "CovarianceMatrixAdaptationOptions",
     "DifferentialEvolutionOptions",
+    "EvaluationBudget",
+    "EvaluationBudgetExceededError",
     "EvaluationOptions",
+    "FeasibleStartOptions",
     "GaussNewtonIteration",
     "GaussNewtonOptions",
     "GaussianProcess",
@@ -431,6 +455,7 @@ __all__: list[str] = [
     "GeneticAlgorithmOptions",
     "GoldenSectionOptions",
     "GradientOptimizationResult",
+    "LPBackendOptions",
     "LeastSquaresOptions",
     "LeastSquaresProblem",
     "LeastSquaresResult",
@@ -460,6 +485,7 @@ __all__: list[str] = [
     "ParticleSwarmOptions",
     "PatternSearchOptions",
     "PatternSearchResult",
+    "PenaltyIteration",
     "PenaltyOptions",
     "PlotOptions",
     "PlotResult",
@@ -475,7 +501,9 @@ __all__: list[str] = [
     "SimplexOptions",
     "SliderOptions",
     "SlpOptions",
+    "SolverSpec",
     "SqpOptions",
+    "StationarityOptions",
     "TrustRegionIteration",
     "TrustRegionOptions",
     "absolute_move_limits",
@@ -514,6 +542,7 @@ __all__: list[str] = [
     "nelder_mead",
     "nondominated_mask",
     "nonlinear_constraint_violation",
+    "normalize_constraint_matrix",
     "normalized_fitness",
     "objective_base_terms",
     "optimization_constrained_local_wrapper",
@@ -569,6 +598,7 @@ __all__: list[str] = [
     "squared_inequality_penalty",
     "steepest_descent",
     "trust_region",
+    "typed_program_to_problem",
     "uniform_mutation",
     "variable_exchange_crossover",
 ]

@@ -377,6 +377,8 @@ class RunArchive:
     -----
     File additions transactionally copy the prior archive for recovery. Batch
     related additions in one call to avoid quadratic cumulative copying.
+    An instance may be reused after exit, but entry while it is active raises
+    RuntimeError before creating a second directory or attaching resources.
     """
 
     folder_name: str
@@ -394,11 +396,15 @@ class RunArchive:
     _stdout_previous: TextIO | None = field(init=False, default=None, repr=False)
     _stderr_previous: TextIO | None = field(init=False, default=None, repr=False)
     _owns_stream_lock: bool = field(init=False, default=False, repr=False)
+    _active: bool = field(init=False, default=False, repr=False)
 
     def __enter__(self) -> RunArchive:
         """Create the run folder, archive files, and start scoped logging."""
+        if self._active:
+            raise RuntimeError("RunArchive instance is already active")
         resource_evidence = _resource_evidence_text(self.resource_policy, self.work_estimates)
         self.path = create_run_directory(self.root, self.folder_name)
+        self._active = True
         try:
             if self.archive_files:
                 archive_files(self.path, self.archive_files, (self.root, *self.search_folders))
@@ -424,11 +430,14 @@ class RunArchive:
                     sys.stderr = _TeeTextIO(sys.stderr, self._console_stream)
                     _STREAM_ARCHIVE_STACK.append(id(self))
         except BaseException:
-            self._close_logging_resources()
-            self._release_stream_lock()
-            assert self.path is not None
-            _remove_failed_run_directory(self.path)
-            self.path = None
+            try:
+                self._close_logging_resources()
+            finally:
+                self._release_stream_lock()
+                self._active = False
+                assert self.path is not None
+                _remove_failed_run_directory(self.path)
+                self.path = None
             raise
         return self
 
@@ -440,8 +449,11 @@ class RunArchive:
             raise RuntimeError("RunArchive logging contexts must exit in last-in, first-out order")
         if self._owns_stream_lock:
             _STREAM_ARCHIVE_STACK.pop()
-        self._close_logging_resources()
-        self._release_stream_lock()
+        try:
+            self._close_logging_resources()
+        finally:
+            self._release_stream_lock()
+            self._active = False
 
     def _close_logging_resources(self) -> None:
         """Restore streams and close resources owned by this archive."""
@@ -451,13 +463,17 @@ class RunArchive:
         if self._stderr_previous is not None:
             sys.stderr = self._stderr_previous
             self._stderr_previous = None
-        if self._handler is not None:
-            self.logger.removeHandler(self._handler)
-            self._handler.close()
-            self._handler = None
-        if self._console_stream is not None:
-            self._console_stream.close()
-            self._console_stream = None
+        handler, self._handler = self._handler, None
+        console_stream, self._console_stream = self._console_stream, None
+        try:
+            if handler is not None:
+                try:
+                    self.logger.removeHandler(handler)
+                finally:
+                    handler.close()
+        finally:
+            if console_stream is not None:
+                console_stream.close()
 
     def _release_stream_lock(self) -> None:
         """Release process-wide stream ownership when held by this archive."""

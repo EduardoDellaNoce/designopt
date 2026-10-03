@@ -26,7 +26,48 @@ BatchedFunction = Callable[[FloatArray], object]
 FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DerivativePolicy:
+    """Relative finite-difference controls for bounded point algorithms.
+
+    Parameters
+    ----------
+    gradient_relative_step, jacobian_relative_step : float, optional
+        Positive finite relative steps, defaulting to ``sqrt(float64 epsilon)``.
+        Point differentiation multiplies each by ``max(1, abs(coordinate))``.
+    hessian_relative_step : float, optional
+        Positive finite relative step, defaulting to ``cbrt(float64 epsilon)``.
+
+    Notes
+    -----
+    This policy carries point-algorithm controls through iterations and final
+    verification. Batched :func:`gradient` and :func:`hessian` retain their
+    separate absolute-step and arbitrary-stencil contracts.
+
+    Raises
+    ------
+    ValueError
+        If a step is Boolean, nonreal, nonfinite, nonpositive, or nonscalar.
+    """
+
+    gradient_relative_step: float = float(np.sqrt(np.finfo(np.float64).eps))
+    jacobian_relative_step: float = float(np.sqrt(np.finfo(np.float64).eps))
+    hessian_relative_step: float = float(np.cbrt(np.finfo(np.float64).eps))
+
+    def __post_init__(self) -> None:
+        """Normalize all three relative steps before a collaborator is used."""
+
+        for name in ("gradient_relative_step", "jacobian_relative_step", "hessian_relative_step"):
+            value = getattr(self, name)
+            if isinstance(value, (bool, np.bool_)):
+                raise ValueError(f"{name} must be a positive finite real scalar")
+            array = as_float_array(value, name=name, ndim=0)
+            if not np.isfinite(array) or array <= 0.0:
+                raise ValueError(f"{name} must be a positive finite real scalar")
+            object.__setattr__(self, name, float(array))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class DerivativeResult(ImmutableArrayRecord):
     """A derivative tensor and the evaluations used to compute it.
 
@@ -186,6 +227,7 @@ def gradient(
     relative_points: object = (-1, 0, 1),
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    retain_evaluation_trace: bool = True,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
     """Compute sample-first gradients for a batched scalar/vector function.
 
@@ -210,6 +252,9 @@ def gradient(
         ``function`` directly.
     resource_policy : ResourceBudgetPolicy, optional
         Bounds stencil rows and known array allocations before evaluation.
+    retain_evaluation_trace : bool, default=True
+        Retain stencil inputs and outputs. False keeps derivative and step
+        evidence but returns empty trace matrices with known column counts.
 
     Returns
     -------
@@ -223,9 +268,14 @@ def gradient(
     The evaluation order is sample-first: an optional base point, then
     perturbations grouped by dimension. Coefficients numerically equal to zero
     are omitted from the evaluation set.
+    Steps that collapse, overflow, or differ materially from their requested
+    offsets raise ``ValueError`` before calling the function. Scale coordinates
+    or select representable relative steps when the absolute default is too
+    small for a large coordinate.
     """
 
     samples = as_samples(design_sample)
+    _validate_controls(use_relative_step_size, retain_evaluation_trace, resource_policy)
     stencil = as_vector(relative_points, name="relative_points")
     coefficients = finite_difference_coefficients(stencil, 1)
     steps = _step_sizes(samples, step_size, use_relative_step_size, stencil, coefficients)
@@ -255,6 +305,7 @@ def gradient(
     policy.estimate_allocation(
         evaluation_count, int(samples.shape[1]), copies=3, operation="gradient stencil arrays"
     )
+    _validate_perturbations(samples, steps, perturbation_points)
     blocks: list[FloatArray] = []
     for sample_index, sample in enumerate(samples):
         if has_base:
@@ -264,28 +315,41 @@ def gradient(
             block[:, dimension] += steps[sample_index, dimension] * perturbation_points
             blocks.append(block)
     evaluation_points = np.vstack(blocks) if blocks else np.empty((0, samples.shape[1]))
+    blocks.clear()
     raw_outputs = (
         function(evaluation_points)
         if evaluation_adapter is None
         else evaluation_adapter(function, evaluation_points)
     )
     outputs = _function_outputs(raw_outputs, evaluation_points.shape[0])
+    _plan_derivative_results(
+        policy,
+        samples,
+        outputs,
+        stencil,
+        int(active_points.size),
+        retain_evaluation_trace=retain_evaluation_trace,
+        hessian_result=False,
+    )
     results: list[DerivativeResult] = []
     for function_values in outputs:
-        policy.estimate_allocation(
-            int(samples.shape[0]),
-            int(function_values.shape[1]),
-            int(samples.shape[1]),
-            copies=2,
-            operation="gradient result arrays",
-        )
         values = gradient_from_function_values(
             function_values,
             has_base,
             ordered_coefficients,
             steps,
         )
-        results.append(DerivativeResult(values, evaluation_points, function_values, stencil, steps))
+        results.append(
+            DerivativeResult(
+                values,
+                evaluation_points if retain_evaluation_trace else np.empty((0, samples.shape[1])),
+                function_values
+                if retain_evaluation_trace
+                else np.empty((0, function_values.shape[1])),
+                stencil,
+                steps,
+            )
+        )
     return results[0] if len(results) == 1 else tuple(results)
 
 
@@ -338,9 +402,14 @@ def hessian(
     Mixed partials use the tensor product of non-base perturbation points.
     Tuple-valued functions produce independent result objects while sharing
     the same evaluation points.
+    Unrepresentable or materially rounded offsets raise ``ValueError`` before
+    evaluation. Resource estimates include simultaneously retained tuple
+    channels, derivative snapshots and package-owned stencil scratch; callback
+    workspace and opaque NumPy backend workspace are excluded.
     """
 
     samples = as_samples(design_sample)
+    _validate_controls(use_relative_step_size, retain_evaluation_trace, resource_policy)
     stencil = as_vector(relative_points, name="relative_points")
     first_all = finite_difference_coefficients(stencil, 1)
     second_all = finite_difference_coefficients(stencil, 2)
@@ -373,6 +442,7 @@ def hessian(
     )
     policy.require_at_most(total, "maximum_evaluations", "Hessian stencil")
     policy.estimate_allocation(total, dimension, copies=3, operation="Hessian stencil")
+    _validate_perturbations(samples, steps, perturbation_points)
     evaluation: list[FloatArray] = []
     for sample_index, sample in enumerate(samples):
         if has_base:
@@ -394,13 +464,27 @@ def hessian(
                             steps[sample_index, second_dimension] * second_relative
                         )
                         evaluation.append(point)
-    evaluation_points = np.asarray(evaluation, dtype=np.float64).reshape(-1, samples.shape[1])
+    evaluation_points = (
+        np.asarray(evaluation, dtype=np.float64).reshape(total, dimension)
+        if evaluation
+        else np.empty((total, dimension), dtype=np.float64)
+    )
+    evaluation.clear()
     raw_outputs = (
         function(evaluation_points)
         if evaluation_adapter is None
         else evaluation_adapter(function, evaluation_points)
     )
     outputs = _function_outputs(raw_outputs, evaluation_points.shape[0])
+    _plan_derivative_results(
+        policy,
+        samples,
+        outputs,
+        stencil,
+        int(active_points.size),
+        retain_evaluation_trace=retain_evaluation_trace,
+        hessian_result=True,
+    )
     results: list[DerivativeResult] = []
     for function_values in outputs:
         n_output = function_values.shape[1]
@@ -489,8 +573,9 @@ def gradient_from_function_values(
     Returns
     -------
     numpy.ndarray
-        Gradient array of shape ``(n_samples, n_outputs, n_dimensions)``. A
-        completely empty input returns an empty vector for compatibility.
+        Gradient array of shape ``(n_samples, n_outputs, n_dimensions)``.
+        Empty batches preserve the output width declared by a two-dimensional
+        ``function_values`` matrix and the dimensions declared by ``step_sizes``.
 
     Notes
     -----
@@ -499,13 +584,13 @@ def gradient_from_function_values(
     """
 
     values = as_float_array(function_values, name="function_values")
-    if values.size == 0 and values.shape[0] == 0:
-        return np.empty(0, dtype=np.float64)
     if values.ndim == 1:
         values = values[:, None]
     values = as_samples(values, name="function_values")
     coefficients = as_vector(active_coefficients, name="active_coefficients")
     steps = as_samples(step_sizes, name="step_sizes")
+    if not isinstance(is_base_point_included, bool):
+        raise TypeError("is_base_point_included must be bool")
     if coefficients.size == 0 or np.any(~np.isfinite(coefficients)):
         raise ValueError("active_coefficients must contain finite values")
     if np.any(steps <= 0.0):
@@ -547,11 +632,30 @@ def _step_sizes(
     relative: FloatArray,
     coefficients: FloatArray,
 ) -> FloatArray:
-    """Resolve absolute perturbation sizes for each sample and dimension.
+    """Resolve positive absolute steps for each sample and dimension.
 
-    When ``step_size`` is omitted, the floating-point epsilon exponent is
-    chosen from the stencil's leading truncation-error degree. Relative steps
-    never become smaller than the configured base step.
+    Parameters
+    ----------
+    samples : numpy.ndarray
+        Base coordinates with shape ``(n_samples, n_dimensions)``.
+    step_size : array_like or None
+        Positive scalar or dimension-sized steps; None infers the epsilon
+        exponent from the stencil's leading truncation-error degree.
+    use_relative : bool
+        Scale each step by the coordinate magnitude, retaining its base value
+        as the minimum near zero.
+    relative, coefficients : numpy.ndarray
+        Stencil offsets and first-derivative coefficients used for inference.
+
+    Returns
+    -------
+    numpy.ndarray
+        Positive finite matrix with the same shape as ``samples``.
+
+    Raises
+    ------
+    ValueError
+        If explicit step shape/values are invalid or relative scaling overflows.
     """
     if step_size is None:
         leading_degree = relative.size
@@ -562,6 +666,8 @@ def _step_sizes(
         base = np.full(samples.shape[1], np.finfo(np.float64).eps ** (1.0 / leading_degree))
     else:
         base = as_float_array(step_size, name="step_size").reshape(-1)
+        if np.any(~np.isfinite(base)) or np.any(base <= 0.0):
+            raise ValueError("step_size must contain positive finite values")
         if base.size == 1:
             base = np.full(samples.shape[1], base[0])
         if base.size != samples.shape[1]:
@@ -569,13 +675,39 @@ def _step_sizes(
     if np.any(~np.isfinite(base)) or np.any(base <= 0.0):
         raise ValueError("step_size must contain positive finite values")
     if use_relative:
-        return np.maximum(np.abs(samples * base), base)
+        with np.errstate(over="ignore", invalid="ignore"):
+            steps = np.maximum(np.abs(samples * base), base)
+        if np.any(~np.isfinite(steps)):
+            raise ValueError("step_size produces nonfinite relative perturbations")
+        return steps
     return np.repeat(base[None, :], samples.shape[0], axis=0)
 
 
 def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
-    """Coerce one or more batched function outputs to finite sample matrices."""
+    """Normalize independent callback channels to finite sample matrices.
+
+    Parameters
+    ----------
+    value : array_like or tuple of array_like
+        A vector or sample-major response matrix, or independently differentiated
+        channels. Empty channels declare their width using two-dimensional arrays.
+    n_sample : int
+        Required callback row count.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        At least one finite real matrix, each with the requested row count.
+
+    Raises
+    ------
+    ValueError
+        If the tuple is empty or a channel is nonreal, nonfinite, incorrectly
+        shaped, or has a mismatched row count.
+    """
     values = value if isinstance(value, tuple) else (value,)
+    if len(values) == 0:
+        raise ValueError("function output tuple must contain at least one channel")
     result: list[FloatArray] = []
     for output in values:
         array = as_float_array(output, name="function output")
@@ -586,3 +718,147 @@ def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
             raise ValueError("function output must contain one row per evaluated point")
         result.append(array)
     return tuple(result)
+
+
+def _validate_controls(
+    use_relative: bool,
+    retain_trace: bool,
+    policy: ResourceBudgetPolicy | None,
+) -> None:
+    """Validate derivative options independently of sample or output counts.
+
+    Parameters
+    ----------
+    use_relative, retain_trace : bool
+        Step-scaling and retained-trace switches.
+    policy : ResourceBudgetPolicy or None
+        Explicit deterministic-work limits.
+
+    Raises
+    ------
+    TypeError
+        If a switch or supplied resource policy has the wrong type.
+    """
+
+    if not isinstance(use_relative, bool):
+        raise TypeError("use_relative_step_size must be bool")
+    if not isinstance(retain_trace, bool):
+        raise TypeError("retain_evaluation_trace must be bool")
+    if policy is not None and not isinstance(policy, ResourceBudgetPolicy):
+        raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
+
+
+def _validate_perturbations(
+    samples: FloatArray, steps: FloatArray, relative_points: FloatArray
+) -> None:
+    """Require requested axial offsets to survive floating-point addition.
+
+    Parameters
+    ----------
+    samples, steps : numpy.ndarray
+        Base coordinates and positive absolute steps with equal sample-major
+        shape.
+    relative_points : numpy.ndarray
+        Non-base stencil offsets used in evaluation.
+
+    Raises
+    ------
+    ValueError
+        If any offset overflows, collapses, or has more than ``1e-4`` relative
+        representation error. This threshold bounds a material step error,
+        rather than promising the callback's derivative accuracy.
+
+    Notes
+    -----
+    Checking one axis and offset at a time uses only sample-length scratch.
+    Mixed probes add the same independently validated axial offsets.
+    """
+
+    for dimension in range(samples.shape[1]):
+        for relative in relative_points:
+            with np.errstate(over="ignore", invalid="ignore"):
+                requested = steps[:, dimension] * relative
+                probe = samples[:, dimension] + requested
+                realized = probe - samples[:, dimension]
+            if (
+                np.any(~np.isfinite(probe))
+                or np.any(~np.isfinite(requested))
+                or np.any(
+                    (requested != 0.0)
+                    & ((realized == 0.0) | (np.abs(realized / requested - 1.0) > 1e-4))
+                )
+            ):
+                raise ValueError(
+                    "step_size is not representable at the base coordinate; "
+                    "use a larger step, relative scaling, or nondimensional coordinates"
+                )
+
+
+def _plan_derivative_results(
+    policy: ResourceBudgetPolicy,
+    samples: FloatArray,
+    outputs: tuple[FloatArray, ...],
+    stencil: FloatArray,
+    active_count: int,
+    *,
+    retain_evaluation_trace: bool,
+    hessian_result: bool,
+) -> None:
+    """Admit all response-dependent owned arrays before derivative assembly.
+
+    Parameters
+    ----------
+    policy : ResourceBudgetPolicy
+        Memory estimate limit used by the complete operation.
+    samples : numpy.ndarray
+        Base points, determining sample and dimension axes.
+    outputs : tuple of numpy.ndarray
+        Validated callback channels, determining response widths and rows.
+    stencil : numpy.ndarray
+        Retained offset metadata.
+    active_count : int
+        Number of active coefficients, including an active base coefficient.
+    retain_evaluation_trace : bool
+        Whether each result snapshots evaluation points and response rows.
+    hessian_result : bool
+        Include Hessian and associated gradient tensors when true.
+
+    Raises
+    ------
+    OverflowError
+        If a conservative simultaneous-live-array estimate exceeds the policy.
+
+    Notes
+    -----
+    The estimate includes response coercion storage even when NumPy can borrow
+    a callback array, two copies of derivative tensors during snapshotting,
+    retained metadata per tuple channel, and the largest active-stencil scratch.
+    Callback-owned work and opaque backend workspace are excluded.
+    """
+
+    n_sample, dimension = map(int, samples.shape)
+    rows = int(outputs[0].shape[0])
+    widths = [int(output.shape[1]) for output in outputs]
+    n_channel = len(widths)
+    gradient_elements = n_sample * dimension * sum(widths)
+    derivative_elements = gradient_elements * (dimension + 1 if hessian_result else 1)
+    metadata_elements = (n_channel + 1) * (n_sample * dimension + int(stencil.size))
+    coordinate_elements = rows * dimension
+    response_elements = rows * sum(widths)
+    if retain_evaluation_trace:
+        coordinate_elements *= n_channel + 1
+        response_elements *= 2
+    scratch_width = max(widths, default=0)
+    scratch_elements = scratch_width * (
+        active_count**2 + 2 * active_count + 3 if hessian_result else active_count + 2
+    )
+    estimate = 8 * (
+        2 * derivative_elements
+        + metadata_elements
+        + coordinate_elements
+        + response_elements
+        + scratch_elements
+    )
+    policy.require_at_most(
+        estimate, "maximum_memory_estimate_bytes", "derivative results and retained arrays"
+    )

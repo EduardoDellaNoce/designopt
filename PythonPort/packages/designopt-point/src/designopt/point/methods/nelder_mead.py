@@ -52,7 +52,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class NelderMeadOptions(ImmutableArrayRecord):
     """Simplex budgets, geometry, scalarization, and trace controls.
 
@@ -105,7 +105,7 @@ class NelderMeadOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class NelderMeadIteration(IterationRecord):
     """One completed simplex update, with self-contained geometry.
 

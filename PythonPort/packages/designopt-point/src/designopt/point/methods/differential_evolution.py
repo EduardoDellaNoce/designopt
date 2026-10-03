@@ -69,7 +69,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class DifferentialEvolutionOptions(PopulationOptions):
     """Differential evolution controls.
 
@@ -97,7 +97,7 @@ class DifferentialEvolutionOptions(PopulationOptions):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class DifferentialEvolutionIteration(PopulationIteration):
     """Differential-evolution mutation and selection trace.
 

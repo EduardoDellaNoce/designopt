@@ -15,7 +15,7 @@ from numpy.typing import DTypeLike
 from scipy.spatial.distance import pdist
 from scipy.stats import qmc
 
-from designopt.core.arrays import BoolArray, FloatArray, as_vector
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
 from designopt.core.resources import ResourceBudgetPolicy
 
@@ -417,8 +417,8 @@ def full_factorial_sample(
     return design_box.interpolate(normalized)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class HitAndRunOptions:
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class HitAndRunOptions(ImmutableArrayRecord):
     """Configuration for hybrid point hit-and-run sampling.
 
     Parameters
@@ -507,9 +507,13 @@ class HitAndRunOptions:
                 or value < (0 if allow_zero else 1)
             ):
                 raise ValueError(f"{name} has an invalid value")
-        if self.thinning_criterion.casefold() not in {"last", "max-distance"}:
+        if not isinstance(self.thinning_criterion, str) or (
+            self.thinning_criterion.casefold() not in {"last", "max-distance"}
+        ):
             raise ValueError("thinning_criterion must be 'last' or 'max-distance'")
-        if self.line_search_first_search.casefold() not in {"bracketing", "linear", "none"}:
+        if not isinstance(self.line_search_first_search, str) or (
+            self.line_search_first_search.casefold() not in {"bracketing", "linear", "none"}
+        ):
             raise ValueError("line_search_first_search must be bracketing, linear, or none")
         if self.line_search_tolerance is not None and (
             not np.isfinite(self.line_search_tolerance) or self.line_search_tolerance <= 0.0
@@ -517,7 +521,7 @@ class HitAndRunOptions:
             raise ValueError("line_search_tolerance must be positive and finite")
         if not isinstance(self.thinning_normalize_dimensions, bool):
             raise ValueError("thinning_normalize_dimensions must be boolean")
-        if not self.thinning_distance_metric:
+        if not isinstance(self.thinning_distance_metric, str) or not self.thinning_distance_metric:
             raise ValueError("thinning_distance_metric must be nonempty")
         if self.thinning_distance_options is not None and not isinstance(
             self.thinning_distance_options, Mapping
@@ -556,6 +560,7 @@ class HitAndRunOptions:
             raise ValueError("ball_walk_radius_update_factor must exceed one")
         if not isinstance(self.ball_walk_ensure_in_box, bool):
             raise ValueError("ball_walk_ensure_in_box must be boolean")
+        ImmutableArrayRecord.__post_init__(self)
 
 
 def point_hit_and_run_sample(
@@ -605,9 +610,15 @@ def point_hit_and_run_sample(
 
     _validate_box_dimension(design_box)
     _validate_count(n_sample, allow_zero=True)
+    if options is not None and not isinstance(options, HitAndRunOptions):
+        raise TypeError("options must be HitAndRunOptions or None")
+    config = options if options is not None else HitAndRunOptions()
+    if config.initial_point is not None and config.initial_point.size != design_box.dimension:
+        raise ValueError("initial_point width must match the design box")
+    if resource_policy is not None and not isinstance(resource_policy, ResourceBudgetPolicy):
+        raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
     if n_sample == 0:
         return np.empty((0, design_box.dimension), dtype=np.float64)
-    config = options or HitAndRunOptions()
     policy = resource_policy or ResourceBudgetPolicy()
     policy.require_at_most(n_sample, "maximum_samples", "hit-and-run samples")
     transitions = int(config.burn_in_steps) + n_sample * int(config.thinning_steps)

@@ -8,62 +8,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from importlib import import_module
 from inspect import Parameter, signature
+from typing import Literal, cast
 
-from designopt.point.adapters import scipy_differential_evolution, scipy_minimize
+from designopt.point._accounting import account_evaluations
 from designopt.point.least_squares import LeastSquaresProblem
-from designopt.point.methods.augmented_lagrangian import (
-    AugmentedLagrangianOptions,
-    augmented_lagrangian,
-)
-from designopt.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
-from designopt.point.methods.conjugate_gradient import conjugate_gradient
-from designopt.point.methods.covariance_matrix_adaptation import (
-    CovarianceMatrixAdaptationOptions,
-    covariance_matrix_adaptation,
-)
-from designopt.point.methods.differential_evolution import (
-    DifferentialEvolutionOptions,
-    differential_evolution,
-)
-from designopt.point.methods.gauss_newton import GaussNewtonOptions, gauss_newton
-from designopt.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
-from designopt.point.methods.levenberg_marquardt import (
-    LevenbergMarquardtOptions,
-    levenberg_marquardt,
-)
-from designopt.point.methods.limited_memory_bfgs import (
-    LimitedMemoryBFGSOptions,
-    limited_memory_bfgs,
-)
-from designopt.point.methods.method_of_moving_asymptotes import (
-    MmaOptions,
-    method_of_moving_asymptotes,
-)
-from designopt.point.methods.modified_newton import ModifiedNewtonOptions, modified_newton
-from designopt.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
-from designopt.point.methods.pareto_search import (
-    MultiobjectiveOptimizationResult,
-    ParetoSearchOptions,
-    pareto_search,
-)
-from designopt.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
-from designopt.point.methods.pattern_search import PatternSearchOptions, pattern_search
-from designopt.point.methods.quasi_newton import quasi_newton
-from designopt.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
-from designopt.point.methods.sequential_linear_programming import (
-    SlpOptions,
-    sequential_linear_programming,
-)
-from designopt.point.methods.sequential_quadratic_programming import (
-    SqpOptions,
-    sequential_quadratic_programming,
-)
-from designopt.point.methods.steepest_descent import steepest_descent
-from designopt.point.methods.trust_region import TrustRegionOptions, trust_region
-from designopt.point.options import LocalOptions
 from designopt.point.problem import OptimizationProblem
-from designopt.point.results import OptimizationResult
+from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 from designopt.point.workflow_contracts import (
     SolverCallStyle,
     SolverFunction,
@@ -73,78 +25,220 @@ from designopt.point.workflow_contracts import (
 
 
 @dataclass(frozen=True, slots=True)
-class _SolverRegistration:
-    """Bind a native solver's name, options and integer capability in one record."""
+class SolverSpec:
+    """Immutable lazy solver binding for a named problem-family adapter.
+
+    Parameters
+    ----------
+    name : str
+        Readable solver name.
+    function : str
+        Dotted public import path to the solver callable, loaded only on use.
+    options_type : str | None
+        Dotted dataclass type path. None selects a mapping of backend options.
+    integers : bool
+        Whether the solver accepts declared integer variables.
+    aliases : tuple[str, ...]
+        Additional bundled lookup names.
+    problem_family : {"scalar", "multiobjective", "residual"}
+        Input/output family. Residual solvers require LeastSquaresProblem.
+
+    Notes
+    -----
+    A caller can pass a spec directly to :func:`solve` for a small extension;
+    no mutable global plugin registry or eager implementation imports are needed.
+    """
 
     name: str
-    function: Callable[..., SolverResult]
-    options_type: type[object] | None
+    function: str
+    options_type: str | None
     integers: bool = False
     aliases: tuple[str, ...] = ()
+    problem_family: Literal["scalar", "multiobjective", "residual"] = "scalar"
+
+    def __post_init__(self) -> None:
+        """Validate import paths and family declarations before dispatch."""
+        for name in ("function", "options_type"):
+            path = getattr(self, name)
+            if path is not None and (not isinstance(path, str) or "." not in path):
+                raise ValueError(f"{name} must be a dotted import path.")
+        if self.problem_family not in {"scalar", "multiobjective", "residual"}:
+            raise ValueError("problem_family must be scalar, multiobjective, or residual.")
+        if not isinstance(self.integers, bool):
+            raise TypeError("integers must be a boolean.")
+
+    def load(self) -> tuple[Callable[..., SolverResult], type[object] | None]:
+        """Load the selected solver callable and its validated option type.
+
+        Returns
+        -------
+        tuple[Callable, type | None]
+            The selected implementation and optional options dataclass.
+
+        Raises
+        ------
+        TypeError
+            The loaded function is not callable or options type is not a class.
+        """
+        module, _, name = self.function.rpartition(".")
+        function = getattr(import_module(module), name)
+        options_type = None
+        if self.options_type is not None:
+            module, _, name = self.options_type.rpartition(".")
+            options_type = getattr(import_module(module), name)
+            if not isinstance(options_type, type):
+                raise TypeError("options_type must resolve to a class.")
+        if not callable(function):
+            raise TypeError("function must resolve to a callable.")
+        return cast(Callable[..., SolverResult], function), options_type
 
 
 _SOLVERS = (
-    _SolverRegistration("trust-region", trust_region, TrustRegionOptions),
-    _SolverRegistration("limited-memory-bfgs", limited_memory_bfgs, LimitedMemoryBFGSOptions),
-    _SolverRegistration("augmented-lagrangian", augmented_lagrangian, AugmentedLagrangianOptions),
-    _SolverRegistration("nelder-mead", nelder_mead, NelderMeadOptions),
-    _SolverRegistration(
-        "covariance-matrix-adaptation",
-        covariance_matrix_adaptation,
-        CovarianceMatrixAdaptationOptions,
-        aliases=("cma-es",),
+    SolverSpec(
+        "trust-region",
+        "designopt.point.methods.trust_region.trust_region",
+        "designopt.point.methods.trust_region.TrustRegionOptions",
     ),
-    _SolverRegistration("steepest-descent", steepest_descent, LocalOptions),
-    _SolverRegistration("conjugate-gradient", conjugate_gradient, LocalOptions),
-    _SolverRegistration("quasi-newton", quasi_newton, LocalOptions),
-    _SolverRegistration("modified-newton", modified_newton, ModifiedNewtonOptions),
-    _SolverRegistration(
+    SolverSpec(
+        "limited-memory-bfgs",
+        "designopt.point.methods.limited_memory_bfgs.limited_memory_bfgs",
+        "designopt.point.methods.limited_memory_bfgs.LimitedMemoryBFGSOptions",
+    ),
+    SolverSpec(
+        "augmented-lagrangian",
+        "designopt.point.methods.augmented_lagrangian.augmented_lagrangian",
+        "designopt.point.methods.augmented_lagrangian.AugmentedLagrangianOptions",
+    ),
+    SolverSpec(
+        "nelder-mead",
+        "designopt.point.methods.nelder_mead.nelder_mead",
+        "designopt.point.methods.nelder_mead.NelderMeadOptions",
+    ),
+    SolverSpec(
+        "covariance-matrix-adaptation",
+        "designopt.point.methods.covariance_matrix_adaptation.covariance_matrix_adaptation",
+        "designopt.point.methods.covariance_matrix_adaptation.CovarianceMatrixAdaptationOptions",
+        False,
+        ("cma-es",),
+    ),
+    SolverSpec(
+        "steepest-descent",
+        "designopt.point.methods.steepest_descent.steepest_descent",
+        "designopt.point.options.LocalOptions",
+    ),
+    SolverSpec(
+        "conjugate-gradient",
+        "designopt.point.methods.conjugate_gradient.conjugate_gradient",
+        "designopt.point.options.LocalOptions",
+    ),
+    SolverSpec(
+        "quasi-newton",
+        "designopt.point.methods.quasi_newton.quasi_newton",
+        "designopt.point.options.LocalOptions",
+    ),
+    SolverSpec(
+        "modified-newton",
+        "designopt.point.methods.modified_newton.modified_newton",
+        "designopt.point.methods.modified_newton.ModifiedNewtonOptions",
+    ),
+    SolverSpec(
         "genetic-algorithm",
-        genetic_algorithm,
-        GeneticAlgorithmOptions,
+        "designopt.point.methods.genetic_algorithm.genetic_algorithm",
+        "designopt.point.methods.genetic_algorithm.GeneticAlgorithmOptions",
         True,
         ("optimization-genetic-algorithm-wrapper",),
     ),
-    _SolverRegistration(
-        "differential-evolution", differential_evolution, DifferentialEvolutionOptions, True
+    SolverSpec(
+        "differential-evolution",
+        "designopt.point.methods.differential_evolution.differential_evolution",
+        "designopt.point.methods.differential_evolution.DifferentialEvolutionOptions",
+        True,
+        (),
     ),
-    _SolverRegistration("particle-swarm", particle_swarm, ParticleSwarmOptions, True),
-    _SolverRegistration("sampling", sampling_optimization, SamplingOptions, True),
-    _SolverRegistration("bayesian", bayesian_optimization, BayesianOptions),
-    _SolverRegistration("slp", sequential_linear_programming, SlpOptions),
-    _SolverRegistration("sqp", sequential_quadratic_programming, SqpOptions),
-    _SolverRegistration("mma", method_of_moving_asymptotes, MmaOptions),
-    _SolverRegistration(
+    SolverSpec(
+        "particle-swarm",
+        "designopt.point.methods.particle_swarm.particle_swarm",
+        "designopt.point.methods.particle_swarm.ParticleSwarmOptions",
+        True,
+        (),
+    ),
+    SolverSpec(
+        "sampling",
+        "designopt.point.methods.sampling_optimization.sampling_optimization",
+        "designopt.point.methods.sampling_optimization.SamplingOptions",
+        True,
+        (),
+    ),
+    SolverSpec(
+        "bayesian",
+        "designopt.point.methods.bayesian_optimization.bayesian_optimization",
+        "designopt.point.methods.bayesian_optimization.BayesianOptions",
+    ),
+    SolverSpec(
+        "slp",
+        "designopt.point.methods.sequential_linear_programming.sequential_linear_programming",
+        "designopt.point.methods.sequential_linear_programming.SlpOptions",
+    ),
+    SolverSpec(
+        "sqp",
+        "designopt.point.methods.sequential_quadratic_programming.sequential_quadratic_programming",
+        "designopt.point.methods.sequential_quadratic_programming.SqpOptions",
+    ),
+    SolverSpec(
+        "mma",
+        "designopt.point.methods.method_of_moving_asymptotes.method_of_moving_asymptotes",
+        "designopt.point.methods.method_of_moving_asymptotes.MmaOptions",
+    ),
+    SolverSpec(
         "pattern-search",
-        pattern_search,
-        PatternSearchOptions,
+        "designopt.point.methods.pattern_search.pattern_search",
+        "designopt.point.methods.pattern_search.PatternSearchOptions",
         False,
         ("optimization-pattern-search-wrapper",),
     ),
-    _SolverRegistration(
+    SolverSpec(
         "pareto-search",
-        pareto_search,
-        ParetoSearchOptions,
+        "designopt.point.methods.pareto_search.pareto_search",
+        "designopt.point.methods.pareto_search.ParetoSearchOptions",
         True,
         ("optimization-pareto-search-wrapper",),
+        problem_family="multiobjective",
     ),
-    _SolverRegistration(
-        "scipy-minimize", scipy_minimize, None, False, ("optimization-constrained-local-wrapper",)
+    SolverSpec(
+        "scipy-minimize",
+        "designopt.point.adapters.scipy_minimize",
+        None,
+        False,
+        ("optimization-constrained-local-wrapper",),
     ),
-    _SolverRegistration("scipy-differential-evolution", scipy_differential_evolution, None, True),
+    SolverSpec(
+        "scipy-differential-evolution",
+        "designopt.point.adapters.scipy_differential_evolution",
+        None,
+        True,
+        (),
+    ),
 )
 _SOLVER_NAMES = {name: entry for entry in _SOLVERS for name in (entry.name, *entry.aliases)}
 _LEAST_SQUARES_SOLVERS = {
-    "gauss-newton": _SolverRegistration("gauss-newton", gauss_newton, GaussNewtonOptions),
-    "levenberg-marquardt": _SolverRegistration(
-        "levenberg-marquardt", levenberg_marquardt, LevenbergMarquardtOptions
+    "gauss-newton": SolverSpec(
+        "gauss-newton",
+        "designopt.point.methods.gauss_newton.gauss_newton",
+        "designopt.point.methods.gauss_newton.GaussNewtonOptions",
+        problem_family="residual",
+    ),
+    "levenberg-marquardt": SolverSpec(
+        "levenberg-marquardt",
+        "designopt.point.methods.levenberg_marquardt.levenberg_marquardt",
+        "designopt.point.methods.levenberg_marquardt.LevenbergMarquardtOptions",
+        problem_family="residual",
     ),
 }
 
 
 def solve(
     problem: OptimizationProblem | LeastSquaresProblem,
-    solver: str | SolverFunction = "scipy-minimize",
+    solver: str | SolverFunction | SolverSpec = "scipy-minimize",
     *,
     options: SolverOptions | None = None,
     call_style: SolverCallStyle = "problem",
@@ -164,7 +258,7 @@ def solve(
         Objective/constraint problem, or an explicit residual problem for
         ``gauss-newton`` and ``levenberg-marquardt``. Residual solvers require
         LeastSquaresProblem; they never infer residuals from scalar objectives.
-    solver : str | SolverFunction
+    solver : str | SolverFunction | SolverSpec
         Optimization backend invoked by the workflow.
     options : SolverOptions | None
         Option dataclass required by the selected bundled solver, or a mapping
@@ -196,21 +290,26 @@ def solve(
                 "LeastSquaresProblem dispatch requires a named residual solver; "
                 "call custom residual solvers directly."
             )
-        residual_name = solver.casefold().replace("_", "-")
-        residual_entry = _LEAST_SQUARES_SOLVERS.get(residual_name)
-        if residual_entry is None:
+        residual_name = (
+            solver.name if isinstance(solver, SolverSpec) else solver.casefold().replace("_", "-")
+        )
+        residual_entry = (
+            solver if isinstance(solver, SolverSpec) else _LEAST_SQUARES_SOLVERS.get(residual_name)
+        )
+        if residual_entry is None or residual_entry.problem_family != "residual":
             raise ValueError("LeastSquaresProblem requires gauss-newton or levenberg-marquardt.")
+        function, options_type = residual_entry.load()
         if (
             options is not None
-            and residual_entry.options_type is not None
-            and not isinstance(options, residual_entry.options_type)
+            and options_type is not None
+            and not isinstance(options, options_type)
         ):
-            raise TypeError(f"solver options must be {residual_entry.options_type.__name__}.")
-        return residual_entry.function(problem, options=options)
+            raise TypeError(f"solver options must be {options_type.__name__}.")
+        return function(problem, options=options)
     if callable(solver):
         return _call_custom_solver(
-            solver,
             problem,
+            solver,
             options=options,
             call_style=call_style,
             solver_arguments=solver_arguments,
@@ -218,27 +317,31 @@ def solve(
         )
     if call_style != "problem" or solver_arguments or solver_keyword_arguments:
         raise ValueError("call_style and solver argument forwarding apply only to custom solvers.")
-    name = solver.casefold().replace("_", "-")
+    name = solver.name if isinstance(solver, SolverSpec) else solver.casefold().replace("_", "-")
     if name in _LEAST_SQUARES_SOLVERS:
         raise TypeError(f"{name} requires LeastSquaresProblem.")
-    entry = _SOLVER_NAMES.get(name)
+    entry = solver if isinstance(solver, SolverSpec) else _SOLVER_NAMES.get(name)
     if entry is None:
         supported = ", ".join(item.name for item in _SOLVERS)
         raise ValueError(f"unknown solver {solver!r}; supported names are {supported}.")
     if problem.has_integer_variables and not entry.integers:
         problem.require_continuous(entry.name)
-    if entry.options_type is None:
+    if entry.problem_family == "residual":
+        raise TypeError(f"{entry.name} requires LeastSquaresProblem.")
+    function, options_type = entry.load()
+    if options_type is None:
         effective_options: object = _mapping_options(options)
     else:
-        if options is not None and not isinstance(options, entry.options_type):
-            raise TypeError(f"solver options must be {entry.options_type.__name__}.")
+        if options is not None and not isinstance(options, options_type):
+            raise TypeError(f"solver options must be {options_type.__name__}.")
         effective_options = options
-    return entry.function(problem, options=effective_options)
+    return function(problem, options=effective_options)
 
 
+@account_evaluations
 def _call_custom_solver(
-    solver: SolverFunction,
     problem: OptimizationProblem,
+    solver: SolverFunction,
     *,
     options: SolverOptions | None,
     call_style: SolverCallStyle,

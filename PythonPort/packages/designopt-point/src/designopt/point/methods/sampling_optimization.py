@@ -64,7 +64,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SamplingOptions(ImmutableArrayRecord):
     """Brute-force/random sampling controls.
 
@@ -141,7 +141,7 @@ class SamplingOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SamplingResult(OptimizationResult):
     """All samples and evaluations made by sampling optimization.
 
@@ -278,13 +278,19 @@ def sampling_optimization(
                     if record.constraints is not None
                 ]
             )
-            batch_values = ConstraintValues(inequality, equality)
+            source = next(
+                record.constraints for record in records if record.constraints is not None
+            )
+            batch_values = ConstraintValues(
+                inequality,
+                equality,
+                inequality_tolerance=source.inequality_tolerance,
+                equality_tolerance=source.equality_tolerance,
+            )
         inequality_parts.append(batch_values.inequality)
         equality_parts.append(batch_values.equality)
         evaluated_count = end
-        feasible = batch_values.feasible(
-            problem.constraints.tolerance if problem.constraints is not None else 0.0
-        )
+        feasible = batch_values.feasible()
         valid = feasible if np.any(feasible) else np.ones(end - start, dtype=bool)
         candidates = np.flatnonzero(valid)
         candidate = int(candidates[np.argmin(values[valid])])
@@ -316,7 +322,12 @@ def sampling_optimization(
             break
     evaluated_points = points[:evaluated_count].copy()
     evaluated_objectives = objectives[:evaluated_count].copy()
-    evaluated_constraints = ConstraintValues(np.vstack(inequality_parts), np.vstack(equality_parts))
+    evaluated_constraints = ConstraintValues(
+        np.vstack(inequality_parts),
+        np.vstack(equality_parts),
+        inequality_tolerance=batch_values.inequality_tolerance,
+        equality_tolerance=batch_values.equality_tolerance,
+    )
     if (
         status is OptimizationStatus.MAX_EVALUATIONS
         and not best_feasible

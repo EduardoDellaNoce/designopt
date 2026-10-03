@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.numdiff import DerivativePolicy
 from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import (
     is_negligible_step,
@@ -53,6 +54,7 @@ from designopt.point.methods._constrained import (
     ConstraintLineSearch,
     GradientFunction,
     JacobianFunction,
+    StationarityOptions,
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
@@ -60,8 +62,8 @@ from designopt.point.methods._constrained import (
     _required_constraints,
     _single_initial,
 )
-from designopt.point.methods.linear_program import solve_linear_program
-from designopt.point.methods.simplex import SimplexOptions
+from designopt.point.methods._gradient import _validated_line_search
+from designopt.point.methods.linear_program import LPBackendOptions, solve_linear_program
 from designopt.point.options import _validate_integer
 from designopt.point.problem import (
     Bounds,
@@ -82,12 +84,18 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SlpOptions(ImmutableArrayRecord):
     """Sequential linear programming controls.
 
     Attributes
     ----------
+    derivative_policy : DerivativePolicy
+        Bound-aware numerical gradient, Jacobian and Hessian relative steps.
+        Supplied analytic providers remain in use during final verification.
+    stationarity : StationarityOptions
+        Final verification, active-set and descent-LP settings; verification
+        remains enabled by default.
     history_stride : int
         Retain first, latest, and each stride-th completed iteration.
     history_limit : int | None
@@ -115,13 +123,15 @@ class SlpOptions(ImmutableArrayRecord):
         Whether the search direction is rescaled to unit norm before the line search.
     line_search_options : GoldenSectionOptions
         Controls for the golden-section line search along the descent direction.
-    linear_program_options : SimplexOptions
+    linear_program_options : LPBackendOptions
         Controls for the HiGHS LP adapter used on each linearized subproblem;
-        only max_iterations is forwarded to that backend.
+        method, iteration limit and validated backend settings are forwarded.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """
 
+    derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
+    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
     history_stride: int = 1
     history_limit: int | None = None
     max_iterations: int = 100
@@ -133,11 +143,15 @@ class SlpOptions(ImmutableArrayRecord):
     line_search: bool = True
     normalize_direction: bool = False
     line_search_options: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
-    linear_program_options: SimplexOptions = field(default_factory=SimplexOptions)
+    linear_program_options: LPBackendOptions = field(default_factory=LPBackendOptions)
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
         _normalize_real_fields(self)
+        if not isinstance(self.derivative_policy, DerivativePolicy):
+            raise TypeError("derivative_policy must be DerivativePolicy")
+        if not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions")
         _validate_integer(self.history_stride, "history_stride", 1)
         if self.history_limit is not None:
             _validate_integer(self.history_limit, "history_limit", 1)
@@ -157,8 +171,8 @@ class SlpOptions(ImmutableArrayRecord):
             raise TypeError("line_search and normalize_direction must be booleans.")
         if not isinstance(self.line_search_options, GoldenSectionOptions):
             raise TypeError("line_search_options must be GoldenSectionOptions.")
-        if not isinstance(self.linear_program_options, SimplexOptions):
-            raise TypeError("linear_program_options must be SimplexOptions.")
+        if not isinstance(self.linear_program_options, LPBackendOptions):
+            raise TypeError("linear_program_options must be LPBackendOptions.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -236,9 +250,11 @@ def sequential_linear_programming(
     for iteration in range(1, options.max_iterations + 1):
         evaluator.gradient_evaluations += 1
         objective_gradient = _objective_gradient(
-            evaluator.scalar, current, gradient_function, problem.bounds
+            evaluator.scalar, current, gradient_function, problem.bounds, options.derivative_policy
         )
-        inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
+        inequality_jacobian, equality_jacobian = _jacobians(
+            problem, current, jacobian_function, options.derivative_policy
+        )
         feasible_step: FloatArray | None = None
         next_constraints: ConstraintValues | None = None
         trial_move = move_limit
@@ -276,7 +292,7 @@ def sequential_linear_programming(
             if lp_result.success:
                 candidate = problem.bounds.clip(current + lp_result.point)[0]
                 candidate_constraints = constraints.evaluate(candidate)
-                if bool(candidate_constraints.feasible(constraints.tolerance)[0]):
+                if bool(candidate_constraints.feasible()[0]):
                     feasible_step = candidate - current
                     next_constraints = candidate_constraints
                     break
@@ -304,9 +320,10 @@ def sequential_linear_programming(
                     if line_search_function is None
                     else line_search_function(evaluator.scalar, current, direction, maximum)
                 )
+                search = _validated_line_search(search, maximum)
                 line_candidate = problem.bounds.clip(current + search.step_size * direction)[0]
                 line_constraints = constraints.evaluate(line_candidate)
-                if bool(line_constraints.feasible(constraints.tolerance)[0]):
+                if bool(line_constraints.feasible()[0]):
                     candidate = line_candidate
                     next_constraints = line_constraints
         next_objective_value = evaluator.scalar(candidate)
@@ -353,6 +370,10 @@ def sequential_linear_programming(
         status,
         message,
         evaluator,
+        gradient_function=gradient_function,
+        jacobian_function=jacobian_function,
+        derivative_policy=options.derivative_policy,
+        stationarity=options.stationarity,
     )
 
 

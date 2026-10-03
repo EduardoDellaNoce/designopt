@@ -65,7 +65,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     """Memory, sufficient-decrease, and stationarity controls.
 
@@ -129,7 +129,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LimitedMemoryBFGSIteration(GradientIteration):
     """One limited-memory step with enough state to follow both loops.
 
@@ -380,7 +380,7 @@ def limited_memory_bfgs(
         status is OptimizationStatus.CONVERGED
         and current_record.constraints is not None
         and problem.constraints is not None
-        and not bool(current_record.constraints.feasible(problem.constraints.tolerance)[0])
+        and not bool(current_record.constraints.feasible()[0])
     ):
         status = OptimizationStatus.INFEASIBLE
         message = "The final design violates constraints."

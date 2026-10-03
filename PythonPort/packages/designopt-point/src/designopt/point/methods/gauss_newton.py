@@ -53,7 +53,7 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class GaussNewtonOptions(LeastSquaresOptions):
     """Gauss-Newton controls in addition to :class:`LeastSquaresOptions`.
 
@@ -76,7 +76,7 @@ class GaussNewtonOptions(LeastSquaresOptions):
                 raise ValueError(f"{name} must lie strictly between zero and one.")
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GaussNewtonIteration(GradientIteration):
     """Residual linearization at the start and accepted endpoint of one step.
 

@@ -150,10 +150,12 @@ class DifferentiationTests(unittest.TestCase):
         self.assertEqual(result[1].values.shape, (1, 0, 2))
 
     def test_pre_evaluated_empty_values_return_empty_gradient(self) -> None:
-        """The public reuse helper returns an empty gradient for empty function values."""
+        """Known empty response and dimension axes survive derivative reuse."""
 
-        result = gradient_from_function_values([], False, [1.0], [[0.1]])
-        self.assertEqual(result.shape, (0,))
+        result = gradient_from_function_values(
+            np.empty((0, 2)), False, [-0.5, 0.5], np.empty((0, 3))
+        )
+        self.assertEqual(result.shape, (0, 2, 3))
 
     def test_hessian_quadratic(self) -> None:
         matrix = np.array([[2.0, 0.5], [0.5, 3.0]])

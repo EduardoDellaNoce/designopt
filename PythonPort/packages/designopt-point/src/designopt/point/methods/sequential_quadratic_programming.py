@@ -44,10 +44,10 @@ from functools import partial
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.numdiff import DerivativePolicy
 from designopt.point._accounting import account_evaluations
 from designopt.point.differentiation import (
     bfgs_hessian_update,
-    finite_difference_gradient,
     finite_difference_hessian,
     is_negligible_step,
 )
@@ -58,6 +58,7 @@ from designopt.point.methods._constrained import (
     ConstraintLineSearch,
     GradientFunction,
     JacobianFunction,
+    StationarityOptions,
     _constrained_has_converged,
     _constrained_result,
     _jacobians,
@@ -65,6 +66,7 @@ from designopt.point.methods._constrained import (
     _required_constraints,
     _single_initial,
 )
+from designopt.point.methods._gradient import _validated_line_search
 from designopt.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticProgrammingResult,
@@ -89,12 +91,18 @@ from designopt.point.results import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SqpOptions(ImmutableArrayRecord):
     """Sequential quadratic programming controls.
 
     Attributes
     ----------
+    derivative_policy : DerivativePolicy
+        Bound-aware numerical gradient, Jacobian and Hessian relative steps.
+        Supplied analytic providers remain in use during final verification.
+    stationarity : StationarityOptions
+        Final verification, active-set and descent-LP settings; verification
+        remains enabled by default.
     history_stride : int
         Retain first, latest, and each stride-th completed iteration.
     history_limit : int | None
@@ -108,6 +116,8 @@ class SqpOptions(ImmutableArrayRecord):
         Whether the quadratic subproblem's Hessian approximates the
         Lagrangian (including constraint curvature) rather than the
         objective alone.
+    curvature_tolerance : float
+        Nonnegative relative BFGS curvature guard, default 1e-12.
     use_bfgs : bool
         Whether the Hessian approximation is updated via BFGS between
         iterations instead of being recomputed from scratch.
@@ -127,12 +137,15 @@ class SqpOptions(ImmutableArrayRecord):
         Optional user callback invoked each iteration to request early termination.
     """
 
+    derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
+    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
     history_stride: int = 1
     history_limit: int | None = None
     max_iterations: int = 100
     tolerance: float = 1e-6
     use_lagrangian_quadratic_formulation: bool = True
     use_bfgs: bool = False
+    curvature_tolerance: float = 1e-12
     normalize_direction: bool = False
     initial_inequality_multipliers: FloatArray | None = None
     initial_equality_multipliers: FloatArray | None = None
@@ -142,10 +155,16 @@ class SqpOptions(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         _normalize_real_fields(self)
+        if not isinstance(self.derivative_policy, DerivativePolicy):
+            raise TypeError("derivative_policy must be DerivativePolicy")
+        if not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions")
         _validate_integer(self.history_stride, "history_stride", 1)
         if self.history_limit is not None:
             _validate_integer(self.history_limit, "history_limit", 1)
         _validate_integer(self.max_iterations, "max_iterations", 0)
+        if not np.isfinite(self.curvature_tolerance) or self.curvature_tolerance < 0.0:
+            raise ValueError("curvature_tolerance must be finite and nonnegative")
         if self.tolerance < 0.0 or not np.isfinite(self.tolerance):
             raise ValueError("tolerance must be finite and nonnegative.")
         for name in (
@@ -246,38 +265,37 @@ def sequential_quadratic_programming(
     equality_weights = np.abs(equality_multipliers)
     for iteration in range(1, options.max_iterations + 1):
         evaluator.gradient_evaluations += 1
-        gradient = _objective_gradient(evaluator.scalar, current, gradient_function, problem.bounds)
-        update_gradient = gradient
+        gradient = _objective_gradient(
+            evaluator.scalar, current, gradient_function, problem.bounds, options.derivative_policy
+        )
+        inequality_jacobian, equality_jacobian = _jacobians(
+            problem, current, jacobian_function, options.derivative_policy
+        )
+        update_gradient = gradient.copy()
         if options.use_lagrangian_quadratic_formulation:
-            evaluator.gradient_evaluations += 1
-            update_gradient = finite_difference_gradient(
-                partial(
-                    _lagrangian_value,
-                    evaluator=evaluator,
-                    constraints=constraints,
-                    inequality_multipliers=inequality_multipliers.copy(),
-                    equality_multipliers=equality_multipliers.copy(),
-                ),
-                current,
-                bounds=problem.bounds,
-            )
+            update_gradient += inequality_jacobian.T @ inequality_multipliers
+            update_gradient += equality_jacobian.T @ equality_multipliers
         if options.use_bfgs:
             if previous_gradient is not None and previous_point is not None:
                 if options.use_lagrangian_quadratic_formulation:
                     evaluator.gradient_evaluations += 1
-                    previous_gradient = finite_difference_gradient(
-                        partial(
-                            _lagrangian_value,
-                            evaluator=evaluator,
-                            constraints=constraints,
-                            inequality_multipliers=inequality_multipliers.copy(),
-                            equality_multipliers=equality_multipliers.copy(),
-                        ),
+                    previous_gradient = _objective_gradient(
+                        evaluator.scalar,
                         previous_point,
-                        bounds=problem.bounds,
+                        gradient_function,
+                        problem.bounds,
+                        options.derivative_policy,
                     )
+                    previous_inequality, previous_equality = _jacobians(
+                        problem, previous_point, jacobian_function, options.derivative_policy
+                    )
+                    previous_gradient += previous_inequality.T @ inequality_multipliers
+                    previous_gradient += previous_equality.T @ equality_multipliers
                 hessian, _ = bfgs_hessian_update(
-                    hessian, current - previous_point, update_gradient - previous_gradient
+                    hessian,
+                    current - previous_point,
+                    update_gradient - previous_gradient,
+                    curvature_tolerance=options.curvature_tolerance,
                 )
         else:
             hessian_objective = evaluator.scalar
@@ -291,7 +309,12 @@ def sequential_quadratic_programming(
                 )
             evaluator.hessian_evaluations += 1
             hessian = _as_real_array(
-                finite_difference_hessian(hessian_objective, current, bounds=problem.bounds)
+                finite_difference_hessian(
+                    hessian_objective,
+                    current,
+                    relative_step=options.derivative_policy.hessian_relative_step,
+                    bounds=problem.bounds,
+                )
                 if hessian_function is None
                 else hessian_function(hessian_objective, current.copy()),
                 name="hessian_function",
@@ -306,7 +329,6 @@ def sequential_quadratic_programming(
         if minimum_eigenvalue < 0.0:
             scale = max(float(np.linalg.norm(hessian, ord=2)), 1.0)
             hessian += np.eye(dimension) * (-minimum_eigenvalue + 1e-8 * scale)
-        inequality_jacobian, equality_jacobian = _jacobians(problem, current, jacobian_function)
         qp = QuadraticProgram(
             quadratic=0.5 * hessian,
             linear=gradient,
@@ -326,7 +348,11 @@ def sequential_quadratic_programming(
             else quadratic_solver(qp, np.zeros(dimension))
         )
         if not qp_result.success:
-            status = qp_result.status
+            status = (
+                OptimizationStatus.NO_FEASIBLE_STEP
+                if qp_result.status is OptimizationStatus.INFEASIBLE
+                else qp_result.status
+            )
             message = "SQP subproblem failed: " + qp_result.message
             break
         step = qp_result.point
@@ -377,6 +403,7 @@ def sequential_quadratic_programming(
                 if line_search_function is None
                 else line_search_function(merit, current, direction, maximum)
             )
+            search = _validated_line_search(search, maximum)
             candidate = problem.bounds.clip(current + search.step_size * direction)[0]
         next_objective_value = evaluator.scalar(candidate)
         next_constraints = constraints.evaluate(candidate)
@@ -423,6 +450,10 @@ def sequential_quadratic_programming(
         status,
         message,
         evaluator,
+        gradient_function=gradient_function,
+        jacobian_function=jacobian_function,
+        derivative_policy=options.derivative_policy,
+        stationarity=options.stationarity,
     )
 
 
