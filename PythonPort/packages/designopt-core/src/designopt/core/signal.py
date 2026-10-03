@@ -72,6 +72,10 @@ def derivative_with_low_pass_filter(
     Estimate the initial derivative from actual sample coordinates, then integrate the
     first-order derivative-filter equation with trapezoidal updates.
 
+    The initial evaluation coordinates form a finite-difference stencil: the points whose
+    weighted values approximate a derivative. Using their actual locations preserves the
+    derivative of a constant-slope signal when sampling intervals differ.
+
     Parameters
     ----------
     function_values, time_values : array_like

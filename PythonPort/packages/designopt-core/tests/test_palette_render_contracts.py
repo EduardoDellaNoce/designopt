@@ -20,7 +20,11 @@ def test_single_color_selects_first_authored_palette_endpoint() -> None:
 
 
 def test_spline_channels_are_finite_and_valid_rgb() -> None:
-    """Overshooting spline interpolation is bounded while endpoints survive."""
+    """Overshooting spline interpolation is bounded while endpoints survive.
+
+    Setting interpolated channels below zero to zero and above one to one is clipping. It
+    corrects spline overshoot while preserving colors at the authored endpoints.
+    """
     colors = colormap_viridis("cividis", 1001, interpolation_options="spline")
     assert np.all(np.isfinite(colors))
     assert np.all((colors >= 0.0) & (colors <= 1.0))

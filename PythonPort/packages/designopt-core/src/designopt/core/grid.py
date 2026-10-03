@@ -72,6 +72,10 @@ def compute_design_space_grid_value(
     an objective, inequalities, or equalities. A channel is one separate output group, stored
     with one row per grid point.
 
+    The supplied function is a callback, invoked by this grid evaluator for the caller. Calling
+    it once with all grid points is vectorized evaluation. Additional data describing those
+    evaluations is metadata; the grid record retains it without interpretation.
+
     Parameters
     ----------
     function : callable
@@ -231,6 +235,9 @@ def compute_design_space_grid_value(
 
 def _grid_values(value: object, count: int, name: str) -> FloatArray:
     """Convert a grid output group to a finite matrix with one sample per row.
+
+    Changing supported vectors or matrices to the required floating-point matrix is coercion.
+    Checking its row count ensures each row still belongs to the same grid point.
 
     Parameters
     ----------

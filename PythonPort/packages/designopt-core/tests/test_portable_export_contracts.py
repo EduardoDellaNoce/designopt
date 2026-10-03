@@ -1,4 +1,4 @@
-"""Check portable export controls and restoration after failure after rendering failures.
+"""Check portable export controls and restoration after rendering failures.
 
 Caller-owned figures and existing destination files reveal property changes and replacement
 failures.

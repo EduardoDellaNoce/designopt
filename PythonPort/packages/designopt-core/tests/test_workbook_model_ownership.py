@@ -1,7 +1,7 @@
 """Check workbook column selection, numeric conversion, and resource cleanup.
 
-Small one- and two-sheet controlled test data verify paired data and validation before workbook
-access.
+Small one- and two-sheet fixtures verify paired data and validation before workbook access.
+A fixture supplies workbook data that sets up the controlled test conditions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -101,6 +101,10 @@ def integrate_runge_kutta(
     over each supplied interval. Each stage uses already computed states and derivatives, so no
     implicit equations need solving.
 
+    The supplied ordinary differential equation function is a callback: the integrator calls it
+    at stage states and times. The explicit coefficient table is a Butcher tableau. Its
+    coefficients define how those stage derivatives approximate one state update.
+
     Parameters
     ----------
     ode_function : callable

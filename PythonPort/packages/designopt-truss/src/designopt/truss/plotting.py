@@ -121,7 +121,7 @@ def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
 
     Notes
     -----
-    Require the destination axes to match the number of coordinate columns. Three- dimensional
+    Require the destination axes to match the number of coordinate columns. Three-dimensional
     coordinates need Axes3D.
     """
     if dimension == 3 and not isinstance(axes, Axes3D):
@@ -142,6 +142,10 @@ def _line_widths(
     ``None`` or NaN minimum width anchors scaling at zero area and zero width; an explicit
     minimum maps the smallest observed area to that width. Equal areas always use
     ``maximum_linewidth``.
+
+    For unequal areas, multiplying by a scale and adding an offset maps area to width. This is
+    an affine transformation. The equal-area branch avoids dividing by a zero area range and
+    returns the maximum width directly.
     """
     raw_areas = as_float_array(cross_section_areas, name="cross_section_areas")
     if np.iscomplexobj(raw_areas):

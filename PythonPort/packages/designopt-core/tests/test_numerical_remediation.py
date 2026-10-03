@@ -1,4 +1,6 @@
-"""Check differentiation, distance, and sampling with controlled numeric controlled test data.
+"""Check differentiation, distance, and sampling with controlled numeric fixtures.
+
+Fixtures are the supplied inputs and collaborators used to set up each test.
 
 Analytic derivatives and explicit resource limits distinguish valid computations from
 unrepresentable steps or excessive known work.
@@ -248,7 +250,11 @@ def test_valid_empty_hit_and_run_does_not_advance_generator_or_invoke_predicate(
 
 
 def test_hit_and_run_options_own_nested_arrays_and_roundtrip_value_equality() -> None:
-    """Caller mutations cannot alter an existing sampling policy or its pickle."""
+    """Caller mutations cannot alter an existing sampling policy or its pickle.
+
+    An in-place value change is a mutation. Serializing the policy saves its value as bytes;
+    restoring it must preserve independent copies despite later source mutations.
+    """
 
     point = np.array([0.25, 0.75])
     variance = np.array([1.0, 2.0])

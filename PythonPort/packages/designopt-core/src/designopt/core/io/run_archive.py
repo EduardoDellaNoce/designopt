@@ -358,7 +358,8 @@ def _split_diagnostic_identifier(
 class RunArchive:
     """Manage a unique results folder, archived inputs, and optional console capture.
 
-    Use this context manager in a ``with`` block to create and close its logging resources.
+    Entering a ``with`` block creates logging resources; leaving it closes them, including after
+    an exception. An object that manages this entry and exit is a context manager.
     Console capture temporarily replaces standard output and standard error for the whole
     process. Such captures must run one at a time because other threads share those output
     streams.
@@ -517,6 +518,9 @@ def save_diary_files(
     work_estimates: Mapping[str, int | float] | None = None,
 ) -> RunArchive:
     """Create a run-archive context with the supplied configuration.
+
+    The returned object manages entry and exit from a with block, called a context manager. Its
+    lifetime defines when the archive's streams and logging handler must be closed.
 
     Parameters
     ----------
@@ -853,8 +857,7 @@ def _exclusive_archive_lock(
 
 def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
     """Require a regular lock file and reject symbolic links, Windows path redirections (reparse
-    points), and hard
-        links.
+    points), and hard links.
     """
     metadata = path.lstat()
     descriptor_metadata = os.fstat(stream.fileno())
@@ -870,7 +873,7 @@ def _validate_archive_lock_file(path: Path, stream: BinaryIO) -> None:
 
 
 def _lock_one_byte(stream: BinaryIO) -> None:
-    """Acquire a operating-system lock that fails immediately when another process holds it on one
+    """Acquire an operating-system lock that fails immediately when another process holds it on one
     file byte.
     """
     stream.seek(0)
@@ -897,7 +900,7 @@ def _unlock_one_byte(stream: BinaryIO) -> None:
 
 
 def _reject_archive_links(root: Path) -> None:
-    """Reject symbolic links and Windows Windows path redirections (reparse points) throughout the
+    """Reject symbolic links and Windows path redirections (reparse points) throughout the
     archive tree.
     """
     pending = [root]

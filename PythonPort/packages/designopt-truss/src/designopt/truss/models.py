@@ -116,6 +116,10 @@ class TrussBarEvaluation(ImmutableArrayRecord):
     -----
     Store one row per design and keep names aligned with performance columns. Nonpositive
     physical-feasibility residuals satisfy their corresponding conditions.
+
+    A separate performance or feasibility output group is a channel. A signed feasibility
+    difference is a deficit: positive violates its condition and nonpositive satisfies it. These
+    deficits are distinct from force-balance residuals in the equilibrium solver.
     """
 
     performance: FloatArray
@@ -198,6 +202,11 @@ def two_bar_continuous_stiffness(
 ) -> FloatArray:
     """Evaluate two bars whose modulus and area vary along their lengths.
 
+    Between neighboring support values, a piecewise cubic Hermite interpolating polynomial
+    (PCHIP) selects slopes that preserve their local shape. The product of modulus and
+    cross-sectional area is axial rigidity. Integrating its interpolated reciprocal accumulates
+    each bar's extension per unit force.
+
     Parameters
     ----------
     designs : array_like of shape (n_samples, 4 * n_divisions)
@@ -250,6 +259,10 @@ def two_bar_continuous_area_stiffness(
 ) -> FloatArray:
     """Evaluate two continuous parallel bars with fixed Young's moduli.
 
+    Between neighboring area values, a piecewise cubic Hermite interpolating polynomial (PCHIP)
+    selects slopes that preserve their local shape. The fixed modulus multiplies those areas to
+    give axial rigidity before compliance is integrated.
+
     Parameters
     ----------
     designs : array_like of shape (n_samples, 2 * n_divisions)
@@ -298,6 +311,11 @@ def evaluate_truss_bar_properties(
     prepared: PreparedTrussApplication | None = None,
 ) -> TrussBarEvaluation:
     """Evaluate variable tube geometry and material properties per truss bar.
+
+    The Euler estimate treats each element as an ideal straight elastic column with pinned ends,
+    which allow end rotation without bending restraint. Bending stiffness and element length set
+    its compression instability load. This buckling estimate is separate from the axial
+    equilibrium solve; it does not calculate a post-buckling deformation.
 
     Parameters
     ----------
@@ -492,6 +510,11 @@ def evaluate_truss_bar_properties_dependent_material(
 ) -> TrussBarEvaluation:
     """Evaluate tube designs whose density and strength depend on modulus.
 
+    The density and strength estimators are callbacks, supplied functions invoked by this
+    evaluator. Each receives the complete modulus matrix in one call, called vectorized
+    evaluation. Scalar and per-element results are explicitly repeated to the sample-by-element
+    shape.
+
     Parameters
     ----------
     designs : array_like of shape (n_samples, 3 * n_elements)
@@ -499,7 +522,7 @@ def evaluate_truss_bar_properties_dependent_material(
     definition : TrussApplicationDefinition
         Truss geometry and boundary conditions.
     density_estimator, yield_strength_estimator : callable
-        Functions called once with the full the ``(n_samples, n_elements)`` modulus matrix
+        Functions called once with the full ``(n_samples, n_elements)`` modulus matrix
         and returning scalar, element, or sample-by-element properties.
 
     work_policy : TrussWorkPolicy | None, optional
@@ -522,8 +545,7 @@ def evaluate_truss_bar_properties_dependent_material(
     Notes
     -----
     Evaluate density and strength supplied functions on the modulus matrix. Forward their
-    results and every supplied feasibility supplied function through the fixed-material
-    evaluator.
+    results and every supplied feasibility function through the fixed-material evaluator.
     """
 
     number_elements = _number_elements(definition)
@@ -741,6 +763,10 @@ def _parallel_stiffness(
     Normalize material profiles and the spatial coordinate before interpolation and integration.
     Binary exponent arithmetic reconstructs each stiffness without an overflowing intermediate
     material product.
+
+    For a bar carrying constant axial force, integrating local extension per unit force gives
+    compliance. Its reciprocal is stiffness. Parallel bars share one extension, so their forces
+    add and therefore their stiffnesses add.
     """
     length_values = _single_element_property(lengths, 2, "lengths")
     if (
@@ -936,6 +962,10 @@ def _element_property(value: object, rows: int, columns: int, name: str) -> Floa
     -----
     Repeat scalar or per-element values across design rows. Require the resulting matrix to
     match the requested dimensions and contain finite positive values.
+
+    Adding an axis of length one creates a singleton dimension. The per-element row uses that
+    axis before explicit repetition across samples. Repetition allocates the full property
+    matrix so every sample has one stored value per element.
     """
     array = as_float_array(value, name=name)
     if array.size == 1:

@@ -923,7 +923,8 @@ def _load_first_party_colormap(folder: str, filename: str) -> NDArray[np.float64
 def _cached_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
     """Read palette data from package resources and keep a read-only copy for later requests.
 
-    Caching avoids reading the same packaged table repeatedly.
+    Retaining a result for later requests with the same arguments is memoization, a form of
+    caching. It avoids reading the same packaged table repeatedly.
     """
     resource = files("designopt.core.plotting").joinpath("_color_data", folder, filename)
     if not resource.is_file():
@@ -965,6 +966,10 @@ def _resample_colormap(
 ) -> NDArray[np.float64]:
     """Resample red, green, and blue (RGB) rows after checking known resolution-dependent
     allocations.
+
+    Estimating colors between source rows is interpolation. Set channels below zero to zero and
+    channels above one to one; this is clipping. It limits spline overshoot to valid RGB
+    channels. A request for one color is a singleton request and selects the first source row.
 
     Parameters
     ----------

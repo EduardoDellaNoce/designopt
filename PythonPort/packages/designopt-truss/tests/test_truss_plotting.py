@@ -33,7 +33,12 @@ class TrussPlottingTests(unittest.TestCase):
         collection: Line3DCollection,
         expected_segments: np.ndarray,
     ) -> None:
-        """Check known three-dimensional endpoints through two independent public projections."""
+        """Check known three-dimensional endpoints through two independent public projections.
+
+        A camera maps three-dimensional endpoints to the two-dimensional rendered view. This
+        mapping is projection. Two views expose incorrect coordinates that one view could hide
+        through overlapping endpoints.
+        """
         endpoints = expected_segments.reshape(-1, 3)
         for elevation, azimuth in ((21.0, -37.0), (53.0, 47.0)):
             with self.subTest(elevation=elevation, azimuth=azimuth):

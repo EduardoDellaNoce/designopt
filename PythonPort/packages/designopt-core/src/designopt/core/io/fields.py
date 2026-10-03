@@ -40,6 +40,10 @@ def extract_fields(
     including functions or callable objects and nested objects, are retained as references to
     the same Python objects and never invoked.
 
+    The result is a new dictionary, but its selected values keep their original references. This
+    is a shallow copy of the selected fields. Changing a mutable value, one that allows in-place
+    changes, can therefore affect both the source and result.
+
     Parameters
     ----------
     source : mapping of str to object

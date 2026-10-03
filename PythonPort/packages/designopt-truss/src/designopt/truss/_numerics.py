@@ -24,6 +24,10 @@ def positive_product_quotient(
 ) -> FloatArray:
     """Compute products/quotients of nonnegative factors using binary exponents.
 
+    NumPy matches shapes from their trailing axes and expands axes of length one. This is
+    broadcasting; a length-one axis is a singleton dimension. Broadcasting pairs each sample
+    with its corresponding factors without requiring repeated input arrays.
+
     Parameters
     ----------
     numerators, denominators : tuple of array-like

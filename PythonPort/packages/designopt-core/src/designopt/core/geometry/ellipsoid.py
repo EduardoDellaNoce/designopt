@@ -32,6 +32,10 @@ class Ellipsoid(ImmutableArrayRecord):
     lengths measure the distance from the center to the boundary. Principal-axis coordinates
     determine membership in any finite dimension.
 
+    The rotation columns are perpendicular unit vectors; this makes the matrix orthonormal.
+    Scaling principal-axis coordinates, rotating them, and adding the center forms an affine
+    transformation: a linear map followed by translation.
+
     Parameters
     ----------
     center : array_like
@@ -110,6 +114,11 @@ class Ellipsoid(ImmutableArrayRecord):
 
         Compute in the principal-axis frame to avoid constructing an unrepresentable
         quadratic-form matrix.
+
+        The principal axes are perpendicular directions aligned with the ellipsoid. Centering,
+        rotating, and scaling each point is an affine transformation that maps its boundary to
+        the unit sphere. Summing squared transformed coordinates gives the squared normalized
+        radius.
 
         Parameters
         ----------

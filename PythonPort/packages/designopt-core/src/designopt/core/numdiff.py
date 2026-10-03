@@ -77,7 +77,11 @@ class DerivativePolicy:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DerivativeResult(ImmutableArrayRecord):
-    """Store a array of derivatives and optional records of its evaluation points and values.
+    """Store an array of derivatives and optional records of its evaluation points and values.
+
+    A multidimensional derivative array is a tensor. Its axes separate samples, outputs, and
+    derivative directions, so each entry identifies one partial derivative for one output and
+    sample.
 
     Parameters
     ----------
@@ -114,6 +118,10 @@ def finite_difference_coefficients(
 
     Solve polynomial moment equations so the weights reproduce derivatives up to the stencil's
     polynomial degree.
+
+    A condition number measures how strongly small input changes can affect the solution. A
+    small reciprocal condition number means high sensitivity, called ill-conditioning. This
+    warning identifies stencil weights that can amplify floating-point rounding errors.
 
     Parameters
     ----------
@@ -250,6 +258,11 @@ def gradient(
     approximate each partial derivative. Validate step representability and known resource use
     before supplied function evaluation.
 
+    The evaluation offsets form a finite-difference stencil. A scalar output's partial
+    derivatives form its gradient; stacking those gradients for multiple outputs gives a
+    Jacobian matrix. The sample axis stores one such matrix per design. A supplied wrapper that
+    changes function evaluation conventions is an adapter.
+
     Parameters
     ----------
     function : callable
@@ -385,7 +398,8 @@ def hessian(
 
     A Hessian contains all second partial derivatives. A stencil specifies the offsets used to
     estimate them. Use second-derivative weights on the diagonal. Mixed derivatives use products
-    of first-derivative weights along two different coordinates.
+    of first-derivative weights along two different coordinates. Combining every selected offset
+    on one axis with every selected offset on another forms a tensor-product stencil.
 
     Parameters
     ----------
@@ -581,6 +595,10 @@ def gradient_from_function_values(
     Apply the supplied stencil weights and step sizes without evaluating the original supplied
     function again.
 
+    A stencil is the set of coordinate offsets used for the stored evaluations. Its weights
+    approximate partial derivatives. One output's derivatives form its gradient; arranging all
+    output gradients by row forms a Jacobian matrix for each sample.
+
     Parameters
     ----------
     function_values : array_like
@@ -656,6 +674,11 @@ def _step_sizes(
     coefficients: FloatArray,
 ) -> FloatArray:
     """Calculate positive absolute steps for every sample and design dimension.
+
+    Per-dimension steps match the matrix's final axis and apply across all sample rows. In
+    relative scaling, NumPy expands these compatible shapes during arithmetic, called
+    broadcasting. A row shape (1, n_dimensions) has a sample axis of length one, a singleton
+    dimension.
 
     Parameters
     ----------

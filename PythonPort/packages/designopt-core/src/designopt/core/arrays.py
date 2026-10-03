@@ -126,6 +126,11 @@ def _immutable_values_equal(left: object, right: object) -> bool:
 def snapshot_value(value: object) -> object:
     """Copy supported containers into independent, read-only snapshots.
 
+    Supported nested containers are copied recursively, as in a deep copy. Unsupported objects
+    still retain their identity. Values that allow changes are mutable; values that prevent
+    ordinary changes are immutable. This function removes ordinary mutability from the supported
+    snapshot values.
+
     Parameters
     ----------
     value : object
@@ -187,12 +192,14 @@ def _restore_immutable_array_record(
 class ImmutableArrayRecord:
     """Copy changeable dataclass fields into independent, read-only values.
 
-    A dataclass is a Python class whose declared fields generate record operations. A frozen
-    dataclass prevents field reassignment, but its arrays can still share writable input
+    Values that allow changes are mutable. This mixin makes supported stored values immutable,
+    preventing ordinary changes. A dataclass is a Python class whose declared fields generate
+    record operations.
+    A frozen dataclass prevents field reassignment, but its arrays can still share writable input
     storage. This mixin supplies copying behavior to classes that inherit from it. It copies
     arrays, dictionary-like mappings, ordered sequences, and sets, including nested values.
     Arrays become independent, read-only copies. Mappings expose only the
-    :class:`~collections.abc.Mapping` interface. Changeable sequences become tuples, whose
+    :class:`~collections.abc.Mapping` interface. Mutable sequences become tuples, whose
     entries cannot be reassigned. Opaque metadata means a value retained without inspection or
     copying. To retain it, declare dataclass field metadata ``{"immutable": "opaque"}``. Use
     ``eq=False`` to inherit exact recursive value comparison from this mixin. Comparison checks
@@ -262,6 +269,10 @@ class ImmutableArrayRecord:
 
         Reapplying the copying step prevents restored arrays from retaining ordinary write
         access.
+
+        Saving an object in a byte representation is serialization. Python pickle supplies that
+        representation; restoration rebuilds the record and reapplies its read-only copying
+        rules.
         """
 
         del protocol
@@ -274,6 +285,12 @@ class ImmutableArrayRecord:
 
 def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray[Any]:
     """Copy an array and mark the independent result as read-only.
+
+    A NumPy copy owns independent element storage. A view shares storage with another array.
+    This function returns a copy, so source writes cannot replace its stored elements. For
+    object arrays, the copy retains references to the original objects; it does not copy their
+    contents recursively. The read-only flag restricts mutability: whether ordinary writes can
+    replace stored elements.
 
     Parameters
     ----------
@@ -288,7 +305,8 @@ def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray
         Independent, read-only array copy.
 
     Always copy the input. If ``dtype`` is supplied, convert the copy to that type. Mark the
-    result as read-only. Later input changes cannot affect the result. A caller can deliberately
+    result as read-only. Later source writes cannot replace the copy's stored elements. A caller can
+    deliberately
     enable writes on an independent array. The snapshot therefore prevents ordinary input
     changes but does not prevent a deliberate change to Python write flags.
     """
@@ -301,6 +319,10 @@ def read_only_array(value: object, *, dtype: DTypeLike | None = None) -> NDArray
 def as_float_array(value: object, *, name: str, ndim: int | None = None) -> FloatArray:
     """Convert real data to 64-bit floating-point values and check its number of axes when
     requested.
+
+    Changing an input to the required numeric representation is type coercion. This coercion
+    checks complex data before conversion. NumPy may reuse existing float64 storage, so this
+    validator does not guarantee an independent copy.
 
     Parameters
     ----------
@@ -346,6 +368,10 @@ def as_integer_array(
 
     Checking the original values prevents fractional truncation and integer overflow during
     conversion.
+
+    Conversion to a required type is type coercion. Validate before coercion so fractional
+    values cannot silently become different indices. NumPy may reuse existing int64 storage; the
+    returned array is not guaranteed to be an independent copy.
 
     Parameters
     ----------
@@ -473,8 +499,9 @@ def expand_row(value: object, size: int, *, name: str) -> FloatArray:
 
     Repeat scalars and single-entry arrays ``size`` times. Otherwise, require a one- or
     two-dimensional value with exactly ``size`` entries. Flatten it in NumPy's default row-major
-    order: finish each row before starting the next row. The result can share storage with the
-    input. Before changing it, make a copy.
+    order: finish each row before starting the next row. An axis with one entry is a singleton
+    dimension. The returned vector can share input storage through a NumPy view. Writes through
+    that view can change the input. Before changing it, make an independent copy.
     """
 
     array = as_float_array(value, name=name)

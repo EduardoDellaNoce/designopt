@@ -56,6 +56,10 @@ def staged_output_files(
     Back up existing destinations before replacement. Restore prior contents if a handled
     replacement fails.
 
+    An object that manages entry and exit from a with block is a context manager. This context
+    manager owns temporary files: it creates them and attempts to remove them during exit,
+    including after an exception.
+
     Parameters
     ----------
     destinations : sequence of path_like

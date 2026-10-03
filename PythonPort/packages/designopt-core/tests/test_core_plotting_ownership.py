@@ -35,7 +35,11 @@ class PlottingTests(unittest.TestCase):
         self.original_figures = set(plt.get_fignums())
 
     def tearDown(self) -> None:
-        """Close only figures created by this test."""
+        """Close only figures created by this test.
+
+        Cleanup after a test is teardown. Closing only newly created figures releases this
+        test's resources while preserving figures that existed before setup.
+        """
         for number in set(plt.get_fignums()) - self.original_figures:
             plt.close(number)
 

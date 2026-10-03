@@ -176,9 +176,9 @@ def _consume_elements(state: list[int], count: int, maximum_elements: int) -> No
 
 
 def _numeric_scalar(text: str) -> float | None:
-    """Parse a decimal, exponent, infinity, or NaN piece of numeric text (token). Return ``None``
-    for an
-        unsupported piece of numeric text (token).
+    """Parse a decimal, exponent, infinity, or NaN token, a piece of numeric text.
+
+    If the token is unsupported, return ``None``.
     """
     if not (_NUMBER_PATTERN.fullmatch(text) or _SPECIAL_PATTERN.fullmatch(text)):
         return None

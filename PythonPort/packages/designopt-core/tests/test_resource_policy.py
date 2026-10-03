@@ -1,7 +1,7 @@
 """Check shared resource limits and file-ingestion adapters.
 
-Exact work estimates and small archive controlled test data verify rejection before expensive
-parsing or allocation.
+Exact work estimates and small archive fixtures verify rejection before expensive parsing
+or allocation. A fixture supplies the files and inputs that establish controlled test conditions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

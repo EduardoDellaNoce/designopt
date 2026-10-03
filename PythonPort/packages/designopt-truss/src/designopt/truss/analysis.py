@@ -39,6 +39,11 @@ from designopt.truss._numerics import positive_product_quotient
 class TrussModel(ImmutableArrayRecord):
     """Store validated truss geometry, materials, loads, and supports.
 
+    A degree of freedom (DOF) is one nodal displacement coordinate. A support prescribes that
+    coordinate's value. Young's modulus converts infinitesimal axial strain to stress under the
+    linear elastic material law. A pin joint allows rotation, so these elements transfer axial
+    forces without bending stiffness.
+
     Parameters
     ----------
     node_positions : array-like, shape (n_node, dimension)
@@ -57,8 +62,7 @@ class TrussModel(ImmutableArrayRecord):
     Notes
     -----
     Store validated source arrays as read-only records whose stored arrays cannot ordinarily be
-    changed. Scalar material values repeat for every bar. A degree of freedom (DOF) is one nodal
-    displacement coordinate.
+    changed. Scalar material values repeat for every bar.
     """
 
     node_positions: FloatArray
@@ -129,6 +133,11 @@ class TrussResult(ImmutableArrayRecord):
     The direct-stiffness solution gives linear constitutive strain, the strain related to stress
     by the elastic material law. Geometric length-change strain is a separate measure and can
     differ for large transverse motion.
+
+    The force mismatch in an equilibrium equation is its residual. Dividing its magnitude by the
+    equation's force scale gives a componentwise backward-error measure. A high condition number
+    describes ill-conditioning, or sensitivity to small input changes; it does not by itself
+    show a large equilibrium residual.
     """
 
     displacements: FloatArray
@@ -312,6 +321,12 @@ def analyze_truss(
 ) -> TrussResult:
     """Solve a pin-jointed truss with sparse direct stiffness.
 
+    A degree of freedom (DOF) is one nodal displacement coordinate. Scaling the free equations
+    by diagonal stiffness values is equilibration; it reduces disparities before solving. The
+    difference between computed internal forces and applied forces is an equilibrium residual. A
+    large condition number means sensitivity to small input changes, called ill-conditioning.
+    Small residuals can verify equilibrium even when that sensitivity is large.
+
     Parameters
     ----------
     model : TrussModel
@@ -464,6 +479,10 @@ def truss_strain(
 ) -> FloatArray:
     """Compute engineering axial strain from undeformed/deformed bar lengths.
 
+    Length change divided by original length is engineering strain, a dimensionless ratio. This
+    geometric measure uses deformed lengths. It can differ from infinitesimal strain, which
+    keeps only first-order displacement effects in the linear truss model.
+
     Parameters
     ----------
     node_positions : array_like of shape (n_nodes, dimension)
@@ -533,6 +552,11 @@ def _require_rigidity(compatibility: csr_matrix, policy: ResourceBudgetPolicy) -
     factors it into an orthogonal matrix and an upper triangular matrix, with reordered columns.
     Each block uses threshold ``eps * max(block.shape)``. Check dense workspace estimates before
     conversion; no normal-equation pivot is interpreted as an equivalent singular value.
+
+    A free displacement pattern with zero bar extension is a mechanism. Full column rank means
+    the compatibility columns are independent, so no such nonzero motion exists. Dividing each
+    column by its length before factorization is column equilibration. It separates geometric
+    dependence from the magnitudes of displacement coordinates.
     """
     number_free = compatibility.shape[1]
     column_scale = np.sqrt(np.asarray(compatibility.power(2).sum(axis=0)).reshape(-1))
@@ -569,6 +593,10 @@ def _deterministic_inverse_norm(inverse: LinearOperator) -> float:
     systems use five refinements based on sign vectors and coordinate directions plus an
     alternating probe. This diagnostic does not read or change NumPy's global random number
     generator (RNG) state.
+
+    Fixed probe rules produce the same estimate for the same operator without random draws. This
+    makes the estimate deterministic. An operator applies a matrix action without requiring the
+    full inverse matrix in storage.
     """
     dimension = int(inverse.shape[0])
     if dimension <= 32:
@@ -599,6 +627,10 @@ def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
     -----
     Divide absolute residuals by their component force scales. A zero scale with nonzero
     residual gives infinity; a zero residual and scale gives zero.
+
+    The supplied force mismatch is a residual. Each equation uses its own denominator, so this
+    check is componentwise. The maximum scaled mismatch measures the worst relative force
+    imbalance instead of allowing large-force equations to hide small-force errors.
     """
     if np.any(~np.isfinite(residual)) or np.any(~np.isfinite(denominator)):
         return np.inf
@@ -615,6 +647,11 @@ def _backward_error(matrix: csr_matrix, solution: FloatArray, right_hand_side: F
     -----
     Use abs(matrix) @ abs(solution) + abs(right_hand_side) as the componentwise force scale.
     This preserves behavior when engineering units change.
+
+    Subtracting the right-hand side from the computed matrix-vector product gives the residual.
+    Scale each equation by its participating force magnitudes. The resulting componentwise
+    backward error measures the relative perturbation needed to satisfy those equations, rather
+    than displacement accuracy.
     """
     return _relative_residual(
         matrix @ solution - right_hand_side,

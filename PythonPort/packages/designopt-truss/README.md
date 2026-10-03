@@ -34,8 +34,12 @@ The compatibility matrix maps nodal displacement to first-order bar extension.
 Its rank checks whether the supported geometry prevents such motion.
 
 The solver scales stiffness equations by their diagonal entries before solving equilibrium.
-It checks a dimensionless equilibrium tolerance checked separately for each equation of `1e-8`, including recovered element forces.
-Stable systems with verified equilibrium can remain valid despite poor conditioning.
+This scaling is equilibration; it reduces differences in equation magnitudes.
+The difference between internal and applied forces is an equilibrium residual.
+The solver scales each residual by its equation's force magnitudes and checks a tolerance of `1e-8`.
+This componentwise backward error measures relative force imbalance, including recovered element forces.
+Strong sensitivity to small input changes is ill-conditioning.
+Stable systems with verified equilibrium can remain valid despite ill-conditioning.
 Condition estimates above `1e12` produce a warning and indicate sensitivity to perturbed input data.
 Results include `conditioning_estimate` and `equilibrium_backward_error`.
 Unresolved rigidity at floating-point precision and unrepresentable numeric ranges raise explicit errors.
@@ -72,6 +76,7 @@ If supports change, the solver repeats their rigidity check.
 Every solve rebuilds material stiffness and factorization.
 
 Condition estimation uses fixed vectors without random draws and preserves NumPy's global random state.
+The same operator gives the same result under these fixed rules, so the estimate is deterministic.
 For more than 32 free coordinates, it returns a lower bound from evaluated vector norm ratios.
 For smaller systems, all basis vectors give the inverse one-norm used by the estimate.
 

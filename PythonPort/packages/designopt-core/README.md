@@ -2,6 +2,8 @@
 
 `designopt-core` provides shared DesignOpt algorithms and data interfaces.
 An interface specifies the accepted inputs, callable methods, and returned values.
+A callable is a function or object that accepts a parentheses call.
+Classes can provide the required methods without a shared parent class; this is structural typing.
 Install and version this component independently. Import it through `designopt.core`.
 
 After publication, install it with `python -m pip install designopt-core`.
@@ -13,10 +15,16 @@ See the [workspace documentation](../../README.md) for development and release p
 Core arrays use sample-major shapes: each row represents one sample.
 `designopt.core.arrays.as_integer_array` checks original values before integer conversion.
 This prevents fractional truncation and integer overflow from changing indices.
-Real-valued array validators and callback adapters reject complex data before floating-point conversion can discard imaginary components.
+Converting inputs to a required numeric representation is coercion.
+Real-valued validators reject complex data before coercion can discard imaginary components.
+A supplied function invoked by another function is a callback.
+An adapter changes a callback's calling or result convention to match an interface.
 
 `Box.interpolate` and `Box.unit_coordinates` support finite opposite-sign bounds whose full width exceeds floating-point range.
 They use scaled differences and convex interpolation to avoid an overflowing intermediate width.
+Scaling each unit coordinate and adding its lower bound forms an affine transformation.
+Per-coordinate bounds apply across sample rows through NumPy broadcasting, which expands compatible shapes during arithmetic.
+An axis with one entry is a singleton dimension; NumPy can expand it to match a longer compatible axis.
 Ellipsoid membership uses local principal-axis coordinates divided by the corresponding semi-axis lengths.
 Principal axes are perpendicular directions aligned with the ellipsoid.
 Each semi-axis length runs from the center to the boundary.
@@ -28,10 +36,14 @@ Linear-programming (LP) membership also supports segments, planes, and single-po
 The LP method tests whether nonnegative weights that sum to one can express each query as a convex combination.
 
 Distance selection, boundary extraction, and path traversal estimate missing variances or covariance once from the pooled operation population.
+Variance measures squared spread along one coordinate. Covariance measures how coordinates vary together.
+Mahalanobis distance uses inverse covariance to account for their joint variation.
 Reusing those parameters keeps distance comparisons consistent across rows, blocks, and selection steps.
 By default, a singular estimate raises `ValueError`.
 To use Euclidean distance after a singular estimate, select `degenerate_distance_policy="euclidean"` explicitly.
 The `"pseudoinverse"` policy also permits Mahalanobis distance with a singular covariance matrix.
+A singular matrix has an unresolved zero direction and no ordinary inverse.
+A pseudoinverse inverts its nonzero directions and leaves unresolved directions zero.
 Supplied variance and inverse-covariance arrays must pass validation. The functions do not repair invalid parameters.
 `designopt.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
@@ -44,7 +56,8 @@ Single-point design grids and initialization scans use the interval midpoint.
 Fixed interpolation constraints replace free nodes at the same locations.
 Bounds, initial values, and component indices then describe the remaining free values.
 Repeated fixed constraints with equal values merge. Conflicting values at the same location are rejected.
-A fully fixed functional variable exposes zero free values and still produces an interpolation function that callers can evaluate with parentheses.
+A fully fixed functional variable exposes zero free values and still produces a callable interpolation function.
+Interpolation estimates values between support locations. Extrapolation evaluates beyond the outer support locations.
 This keeps the function available while removing independent values that cannot change.
 
 For a single-time state query, `integrate_runge_kutta` returns the initial state without calling the derivative.

@@ -143,8 +143,8 @@ class _FalsyMaterial:
 
 @pytest.mark.parametrize("rows", [0, 1])
 def test_supplied_falsy_material_has_its_own_retained_channel(rows: int) -> None:
-    """Verify supplied feasibility supplied functions contribute output groups for empty and
-    populated batches.
+    """Verify supplied feasibility functions contribute output groups for empty and populated
+    batches. Each separate output group is a channel, including when its row count is zero.
     """
     result = evaluate_truss_bar_properties(
         np.tile([1.0, 1.0, 10.0, 1.0, 10.0], (rows, 1)),
@@ -322,6 +322,10 @@ def test_prepared_chunked_wrappers_forward_material_feasibility() -> None:
 def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
     """Verify repeatable condition estimates without random draws preserve the global random number
     generator (RNG) state.
+
+    Using fixed probe vectors makes the estimate deterministic: the same operator gives the same
+    result without random draws. The diagnostic must therefore leave later draws from the global
+    random number generator unchanged.
     """
     before = np.random.get_state()
     with pytest.warns(RuntimeWarning, match="conditioning"):

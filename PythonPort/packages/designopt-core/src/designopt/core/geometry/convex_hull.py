@@ -36,7 +36,13 @@ def _local_facet_projections(
     normals: FloatArray,
     hull_extent: FloatArray,
 ) -> tuple[FloatArray, FloatArray]:
-    """Project point differences onto facet normals and estimate local floating-point error."""
+    """Project point differences onto facet normals and estimate local floating-point error.
+
+    A facet normal is perpendicular to the boundary face. With a unit normal, its dot product
+    with a point difference gives the signed scalar projection onto the normal direction. A
+    nonunit normal scales that value by its length. Local differences keep the error estimate
+    independent of a common coordinate translation.
+    """
 
     projections = np.empty((queries.shape[0], references.shape[0]), dtype=np.float64)
     tolerances = np.empty_like(projections)
@@ -143,6 +149,11 @@ class ConvexPolytope(ImmutableArrayRecord):
         tolerance: float | None = None,
     ) -> tuple[BoolArray, FloatArray]:
         """Classify sample points by their signed facet projections.
+
+        For each facet, subtract its reference point and take the dot product with its outward
+        normal, perpendicular to that face. For a unit normal, this scalar projection is the
+        signed outward distance. Nonunit normals scale it by their length. All nonpositive
+        values place the point inside, subject to tolerance.
 
         Parameters
         ----------
@@ -447,6 +458,11 @@ def is_in_convex_hull_with_facet_normal(
     """Classify points against inward-oriented facet reference points and normals.
 
     Local point differences make the tolerance independent of the coordinate origin.
+
+    A facet normal is perpendicular to its boundary face. With an inward unit normal, the dot
+    product with a point difference gives its signed scalar projection. Nonunit normals scale
+    this value by their length. Nonnegative values lie on the allowed side of the face, called
+    its inward half-space, subject to tolerance.
 
     Parameters
     ----------

@@ -2,8 +2,9 @@
 
 Type hints annotate expected Python value types; they do not enforce array contents or shapes.
 
-Predicates check binary labels, component partitions, and design boxes without raising
-conversion errors for malformed input. The checks enforce numeric domains and shape
+Functions that return true or false, called predicates, check binary labels, component
+partitions, and design boxes. They report malformed input without raising conversion errors. The
+checks enforce numeric domains and shape
 relationships before callers use the data.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

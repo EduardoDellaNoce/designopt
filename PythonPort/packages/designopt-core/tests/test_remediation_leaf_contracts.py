@@ -37,7 +37,11 @@ from designopt.core.mapping import CallableMapping, ContinuousVariableMapping, F
 
 
 def test_box_snapshot_survives_source_mutation_and_pickle() -> None:
-    """Bounds retain construction values and reject ordinary restored writes."""
+    """Bounds retain construction values and reject ordinary restored writes.
+
+    Saving objects as bytes is serialization. Python pickle serializes the box; restoring it
+    must recreate read-only copies without reconnecting them to the source bounds.
+    """
     lower = np.array([0.0, 1.0])
     box = Box(lower, [2.0, 3.0])
     lower[0] = -10.0
@@ -93,7 +97,9 @@ def test_value_record_equality_matches_unavailable_nan_markers_exactly() -> None
 
 
 def test_recursive_snapshot_owns_nested_containers_and_object_array_values() -> None:
-    """Nested changeable input values is copied and remains read-only after restoration."""
+    """Nested values that allow changes, called mutable values, are copied and remain read-only
+    after restoration. Copying supported nested containers recursively has deep-copy behavior;
+    unsupported objects still retain their original identity."""
     source = {"items": [np.array([1.0, 2.0])], "flags": {"ready"}}
     record = NestedEvidence(source)
     source["items"][0][0] = 7.0
@@ -163,7 +169,7 @@ def test_mapping_real_boundary_rejects_complex_object_results_and_defaults(value
 
 
 def test_continuous_mapping_accepts_explicit_functional_consumer() -> None:
-    """Pass interpolation functions to a object implementing the functional-design response method
+    """Pass interpolation functions to an object implementing the functional-design response method
     and verify the analytic midpoint response.
     """
 

@@ -1,7 +1,8 @@
 """Check differentiation, integration, filtering, and input/output (I/O) behavior.
 
-Literal numeric results and controlled filesystem controlled test data verify the documented
-input and result rules and archive recovery.
+Literal numeric results and controlled filesystem fixtures verify the documented input
+and result rules and archive recovery. Fixtures are files and collaborators that set up
+the controlled test conditions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

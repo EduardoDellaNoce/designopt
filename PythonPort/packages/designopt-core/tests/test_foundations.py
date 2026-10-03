@@ -158,7 +158,12 @@ class GeometryTests(unittest.TestCase):
         self.assertGreater(score[1], 0.0)
 
     def test_convex_hull_classification_is_translation_scale_and_rotation_invariant(self) -> None:
-        """Local facet projections preserve labels under translation, scaling, and rotation."""
+        """Local facet projections preserve labels under translation, scaling, and rotation.
+
+        Scaling and rotation are linear maps; adding translation makes their composition an
+        affine transformation. These transformed samples and hulls must retain the same
+        membership labels.
+        """
 
         vertices = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
         queries = np.array([[0.5, 0.5], [1.5, 0.5], [1.0, 1.0], [-0.25, 0.5]])

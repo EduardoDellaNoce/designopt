@@ -2,8 +2,8 @@
 
 XML means Extensible Markup Language.
 
-Small XML controlled test data expose misleading dimensions, sparse extents, and missing formula
-caches before broad cell allocation.
+Small XML fixtures expose misleading dimensions, sparse extents, and missing formula caches
+before broad cell allocation. A fixture supplies the worksheet text that sets up each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

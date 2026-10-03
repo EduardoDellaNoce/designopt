@@ -214,6 +214,10 @@ def plot_ellipse_2d(
     Rotate parametric semi-axis coordinates around the center. The requested point count
     includes the repeated closing endpoint.
 
+    Scaling unit-circle coordinates, rotating them, and adding the center forms an affine
+    transformation: a linear map followed by translation. This map creates the ellipse without
+    changing the meaning of its semi-axis lengths.
+
     Parameters
     ----------
     axes : matplotlib.axes.Axes
@@ -317,6 +321,9 @@ def plot_ellipsoid_3d(
 
     Scale spherical coordinates by the semi-axes, then apply the rotation and center
     translation.
+
+    Scaling, rotating, and translating sphere coordinates forms an affine transformation. A
+    linear map followed by translation sends the unit sphere to the requested ellipsoid.
 
     Parameters
     ----------

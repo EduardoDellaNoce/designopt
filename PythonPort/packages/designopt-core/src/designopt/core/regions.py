@@ -252,6 +252,12 @@ def prepare_distance_metric(
     Estimate variances or covariance once so later blocks use the same metric. Diagnose singular
     estimates unless an explicit fallback is selected.
 
+    Variance measures squared spread along one coordinate. Covariance also measures how
+    coordinates vary together. Standardized Euclidean distance divides squared coordinate
+    differences by variances. Mahalanobis distance uses inverse covariance to account for that
+    joint variation. A positive-definite matrix gives a positive quadratic form for every
+    nonzero difference. A singular covariance has a zero direction and no ordinary inverse.
+
     Parameters
     ----------
     samples : array_like
@@ -378,6 +384,10 @@ def select_max_distance(
     Each selection expands the reference set. Fixed metric parameters preserve the distance
     scale throughout the selection.
 
+    Normalization subtracts a coordinate offset and multiplies by a scale, an affine
+    transformation. The next row is chosen from current distances without planning later
+    choices; this is a greedy selection rule. It need not maximize overall separation globally.
+
     Parameters
     ----------
     reference, query : array_like
@@ -410,7 +420,7 @@ def select_max_distance(
     Raises
     ------
     DistanceMetricError
-        If a implementation distance is undefined or unrepresentable.
+        If an implementation distance is undefined or unrepresentable.
     """
 
     query_points = as_samples(query)
@@ -498,6 +508,10 @@ def sort_min_distance(
     the smallest maximum segment.
 
     Try the configured starting rows. Each path visits every sample once.
+
+    Choosing the nearest available row at each step is a greedy rule: it uses the current choice
+    without planning future segments. Comparing the tested starts improves this heuristic but
+    does not guarantee a globally optimal path.
 
     Parameters
     ----------
@@ -619,8 +633,11 @@ def region_limit_line_search(
 ) -> tuple[FloatArray, FloatArray | None]:
     """Search bounded rays for the last unchanged predicate state and first changed state.
 
-    Initial bracketing and binary refinement reduce the boundary interval to the requested
-    tolerance or iteration limit.
+    Initial bracketing finds steps with different membership states. Repeatedly halving that
+    interval is bisection. It narrows the boundary bracket to the tolerance or iteration limit.
+
+    The predicate is a callback returning true or false for region membership. It receives all
+    candidate rows in one call, called vectorized evaluation.
 
     Parameters
     ----------
@@ -741,6 +758,11 @@ def grow_positive_label_region(
 
     Use normalized box coordinates for displacements and nearest-sample labeling so coordinate
     units do not change the result.
+
+    Replacing coordinates below or above an allowed interval with its nearest endpoint is
+    clipping. Coordinatewise clipping is the Euclidean projection onto an axis-aligned box: it
+    returns the nearest in-box point in that coordinate system. Here final clipping corrects
+    rounding after the ray moves have already been bounded.
 
     Parameters
     ----------

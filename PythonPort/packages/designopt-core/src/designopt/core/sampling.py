@@ -147,8 +147,8 @@ def random_sample(
     """Draw uniform samples from a box and optionally reject samples outside the requested region.
 
     Each candidate uses independent unit coordinates mapped into the box. Reject rows where the
-    supplied region function returns false. Iteration and resource limits bound the number of
-    candidate rows considered.
+    supplied region function returns false. Drawing candidates and retaining accepted rows is
+    rejection sampling. Iteration and resource limits bound the candidate rows considered.
 
     Parameters
     ----------
@@ -232,8 +232,8 @@ def latin_hypercube_sample(
     """Generate Latin-hypercube batches and retain samples accepted by the region predicate.
 
     The initial design places one point in each equal interval along every coordinate. These
-    intervals are called strata. Optimization and rejection can change the final stratification
-    as documented below.
+    intervals are called strata. Placing samples across those intervals is stratification.
+    Optimization and rejection can change the final stratification as documented below.
 
     Parameters
     ----------
@@ -612,6 +612,11 @@ def point_hit_and_run_sample(
 
     Alternate bounded directional moves with local ball proposals. Acceptance-rate feedback
     adjusts the ball radius within the configured bounds.
+
+    Each transition proposes a candidate from the current point. Under a fixed proposal rule,
+    this state-to-state construction is a Markov chain. Here adaptation and distance-based
+    thinning modify its sampling rule; returned rows are not guaranteed to be independent
+    uniform draws.
 
     Parameters
     ----------

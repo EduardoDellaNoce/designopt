@@ -143,6 +143,10 @@ class Box(ImmutableArrayRecord):
         A convex combination weights the lower and upper bounds by nonnegative values that sum
         to one. This avoids explicitly forming a side length that can overflow.
 
+        Each coordinate is scaled from the unit interval and shifted to its lower bound. This
+        scale-and-translation rule is an affine transformation. Bound vectors apply to all
+        sample rows through NumPy broadcasting: compatible shapes expand during arithmetic.
+
         Parameters
         ----------
         unit_samples : array_like
@@ -176,6 +180,10 @@ class Box(ImmutableArrayRecord):
 
         Scaled differences avoid overflowing wide intervals. A matching fixed coordinate maps to
         zero; a mismatching coordinate maps to infinity.
+
+        For nonfixed dimensions, subtracting the lower bound and dividing by the width reverses
+        the scale-and-translation map, an inverse affine transformation. Fixed dimensions have
+        no invertible scale, so they use the separate zero-or-infinity rule.
 
         Parameters
         ----------
@@ -281,6 +289,10 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
     The strict box uses included extrema. The relaxed box uses excluded face distances when
     available.
 
+    For each face, remove its coordinate and test the remaining coordinates against the strict
+    box. Removing that axis gives a coordinate projection onto the face's coordinate plane. Only
+    points inside this projected box can determine the corresponding relaxed face.
+
     Parameters
     ----------
     samples : array_like
@@ -341,6 +353,9 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
     """Expand a box by fractions of the containing design-space widths.
 
     Clip the expanded bounds to the containing box so the result stays within the design space.
+
+    Replace any proposed bound outside the containing interval with that interval's nearest
+    endpoint. This operation is clipping. It keeps the expanded box inside the design space.
 
     Parameters
     ----------

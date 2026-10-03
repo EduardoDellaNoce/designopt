@@ -236,6 +236,10 @@ def test_stable_anisotropy_returns_verified_solution_and_conditioning_diagnostic
     """Verify orthogonal bars remain rigid with stiffnesses 1 and 1e-18.
 
     Independent bar directions restrain both coordinates despite the stiffness contrast.
+
+    The condition number measures sensitivity to small input changes. A large value indicates
+    ill-conditioning. The test keeps geometric rigidity separate from this sensitivity and
+    verifies the force-balance residual, the remaining equilibrium mismatch.
     """
     model = TrussModel(
         [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],

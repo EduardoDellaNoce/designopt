@@ -48,6 +48,10 @@ def _default_interpolator_factory(
     If there is one support point, return a constant function. For two or more points, pass the
     points and ``options`` to :class:`scipy.interpolate.PchipInterpolator`. This piecewise cubic
     Hermite interpolating polynomial (PCHIP) preserves the local data shape.
+
+    Estimating values between known support locations is interpolation. The returned object
+    accepts parentheses calls, so it is callable. Constructing such an object makes this
+    function an interpolator factory.
     """
 
     if x.size == 1:
@@ -148,6 +152,7 @@ class BottomUpMapping(Protocol):
 
     This Python protocol specifies method and result requirements. Independent classes can
     satisfy it by providing ``response`` without inheriting from this protocol.
+    Matching those capabilities is structural typing.
     """
 
     def response(self, design_sample: FloatArray, /) -> MappingResult:
@@ -188,6 +193,10 @@ class CallableMapping:
 
     Explicit parameter modes determine how configuration reaches each supplied function.
     Defaults supply measures when an output group has no supplied function.
+
+    A supplied function invoked by the mapping is a callback. It receives the complete sample
+    matrix in one call, called vectorized evaluation. Its response must preserve the input row
+    pairing.
 
     Parameters
     ----------
@@ -240,6 +249,9 @@ class CallableMapping:
 
     def response(self, design_sample: FloatArray) -> MappingResult:
         """Evaluate the configured system and supplied feasibility functions for each design batch.
+
+        The configured functions are callbacks: this method invokes them for the caller. Each
+        callback receives the complete design matrix in one call, called vectorized evaluation.
 
         Parameters
         ----------
@@ -305,6 +317,9 @@ def _coerce_mapping_result(value: object, n_sample: int) -> MappingResult:
     positions hold performance, feasibility, and optional metadata. Require one row per design
     in every supplied measure group, including zero-column groups. This keeps response rows
     paired with the input designs.
+
+    Converting supported input representations to a required result type is coercion. Here
+    coercion also checks shapes so every output row still describes its original design.
     """
     if isinstance(value, MappingResult):
         result = value
@@ -416,6 +431,9 @@ def _coerce_measure(value: object, n_sample: int, name: str) -> FloatArray:
     A scalar is valid only for one sample. A vector holds one measure per sample, or multiple
     measures when there is one sample. Validate row counts after reshaping so conversion cannot
     silently change which design a response describes.
+
+    Changing supported scalar, vector, and matrix representations to the required matrix form is
+    coercion. Shape validation prevents this coercion from changing sample-to-response pairing.
     """
     array = as_float_array(value, name=name)
     if array.ndim == 0:
@@ -439,7 +457,8 @@ class Predictor(Protocol):
     """Define the prediction method required by :class:`SurrogateMapping`.
 
     A predictor estimates measures from designs through ``predict``. This protocol specifies the
-    method without requiring models to share a base class.
+    method without requiring models to share a base class. Matching those capabilities is
+    structural typing.
     """
 
     def predict(self, design_sample: FloatArray, /) -> object:
@@ -813,7 +832,8 @@ class FunctionalDesignMapping(Protocol):
     """Define the response method for designs represented by tuples of interpolation functions.
 
     A tuple is an ordered collection whose entries cannot be reassigned. This protocol requires
-    one result row per tuple of functions, without a shared base class.
+    one result row per tuple of functions, without a shared base class. Matching those
+    capabilities is structural typing.
     """
 
     def response(self, design_sample: FunctionalDesignBatch, /) -> MappingResult:
@@ -839,6 +859,10 @@ class ContinuousVariableMapping:
     Nodes are the locations where design values define an interpolation curve. Fixed support
     points and free values define each curve. Coincident fixed points replace free nodes,
     avoiding duplicate independently adjustable values.
+
+    Estimating values between support locations is interpolation. Evaluating beyond the outer
+    support locations is extrapolation, enabled by default for the PCHIP interpolator. A
+    function that constructs each interpolator is a factory.
 
     Parameters
     ----------
@@ -1116,7 +1140,12 @@ class ContinuousVariableMapping:
 def _wrap_interpolator(
     interpolator: Callable[[object], object],
 ) -> Callable[[object], FloatArray]:
-    """Wrap an interpolator and convert each query result to a floating-point array."""
+    """Wrap an interpolator and convert each query result to a floating-point array.
+
+    A wrapper that changes a callable's input or result convention is an adapter. A callable
+    supports a parentheses call. This adapter converts the interpolator's results to the array
+    representation required by downstream mappings.
+    """
 
     def evaluate(query: object) -> FloatArray:
         """Evaluate one interpolation query and convert its result to a floating-point array.

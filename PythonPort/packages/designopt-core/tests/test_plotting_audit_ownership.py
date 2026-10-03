@@ -76,7 +76,11 @@ def test_export_savefig_overrides_and_rotation_restore_camera(tmp_path: Path) ->
 
 
 def test_packaged_palette_returns_independent_data_and_rejects_paths() -> None:
-    """Cache reuse cannot leak mutations or interpret names as paths."""
+    """Cache reuse cannot leak mutations or interpret names as paths.
+
+    A cache retains data for reuse. Returning independent copies prevents one caller's in-place
+    changes, or mutations, from altering cached data seen by another caller.
+    """
     original = colormap_viridis()
     changed = colormap_viridis()
     changed[:] = 0

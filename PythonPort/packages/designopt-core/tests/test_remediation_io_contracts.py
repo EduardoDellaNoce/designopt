@@ -34,7 +34,11 @@ def test_special_numeric_literals_preserve_unavailable_and_infinite_values() -> 
 
 
 def test_field_extraction_combines_rename_prefix_and_nested_values() -> None:
-    """Selections yield the hand-built output without invoking callables."""
+    """Selections yield the hand-built output without invoking callables.
+
+    A callable is a function or object that supports parentheses calls. Field extraction copies
+    its reference as data; it must not invoke the callable while selecting fields.
+    """
     source = {"keep": 1, "PREFIX_rate": 2, "nested": {"alpha": 3}}
     assert extract_fields(
         source,

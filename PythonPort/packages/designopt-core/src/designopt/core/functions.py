@@ -25,8 +25,13 @@ def evaluate_samples(
 ) -> FloatArray:
     """Evaluate a function with the full design matrix or separately with each sample.
 
-    Adjust output shapes so each result row remains paired with its input design. Vectorized
-    evaluation calls the function once with all rows; per-row evaluation calls it separately.
+    Adjust output shapes so each result row remains paired with its input design. Calling the
+    function once with all rows is vectorized evaluation; per-row evaluation calls it separately.
+    This interface does not require any particular implementation inside the supplied function.
+
+    The supplied function is a callback: this evaluator invokes it on the caller's behalf.
+    Promoting a response vector to a column adds an axis of length one, called a singleton
+    dimension. That axis keeps the output shape consistent with matrix-valued responses.
 
     Parameters
     ----------

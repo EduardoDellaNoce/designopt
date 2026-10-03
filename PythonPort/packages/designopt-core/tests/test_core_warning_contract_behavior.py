@@ -24,7 +24,12 @@ class FiniteDifferenceConditioningWarningTests(unittest.TestCase):
     """Check the conditioning diagnostics of finite-difference coefficients."""
 
     def test_ill_conditioned_stencil_warns(self) -> None:
-        """A threshold of one and a wide stencil both report conditioning."""
+        """A threshold of one and a wide stencil both report conditioning.
+
+        The offsets form a finite-difference stencil. Sensitivity of its coefficient solve to
+        small input changes is conditioning. A large condition number is ill-conditioning and
+        can amplify rounding errors in the derivative weights.
+        """
 
         for points, threshold in ((np.array([-1, 0, 1]), 1.0), (np.arange(-7, 8), 1e-12)):
             with self.subTest(points=points.size), warnings.catch_warnings(record=True) as caught:

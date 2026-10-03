@@ -134,6 +134,7 @@ class DesignEvaluator(Protocol):
 
     This Python protocol specifies an interface through method names and input/result rules.
     Independent evaluator classes need not inherit from the protocol to provide this method.
+    Matching capabilities without a common parent class is structural typing.
     """
 
     def evaluate(self, design_sample: FloatArray, /) -> DesignEvaluation:
@@ -157,6 +158,9 @@ class ScoreFunction(Protocol):
 
     A callable is a function or object that Python can call with parentheses. This protocol
     specifies the required arguments and one finite score per row.
+
+    Objects satisfy these calling requirements without inheriting from a common class. This
+    capability-based interface uses structural typing, expressed through a Python protocol.
     """
 
     def __call__(
@@ -433,6 +437,12 @@ def measure_to_deficit(
     Normalize each limit difference and select the larger signed violation. Positive deficits
     violate a limit.
 
+    Per-measure vectors match the final axis of the measure matrix and apply to every sample
+    row. NumPy performs this shape expansion during arithmetic, called broadcasting. A row shape
+    (1, n_measures) has a sample axis of length one, called a singleton dimension. NumPy can
+    broadcast that row over all samples without storing repeated input rows.
+    compatible arithmetic shape expansion implicit expansion.
+
     Parameters
     ----------
     measure : array_like
@@ -524,7 +534,13 @@ def measure_to_deficit(
 
 
 def _scaled_difference(left: FloatArray, right: FloatArray, factor: FloatArray) -> FloatArray:
-    """Calculate a scaled difference without first forming an overflowing subtraction."""
+    """Return scaled differences and repair overflowing finite subtractions.
+
+    NumPy matches operand shapes from their trailing axes and expands compatible length-one
+    axes. This is broadcasting; it lets one per-measure factor apply to every sample row.
+    Halving finite operands before subtraction preserves some differences whose unscaled
+    subtraction overflows.
+    """
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         difference = left - right
         result = difference / factor
@@ -548,6 +564,11 @@ def deficit_to_label_score(
     requirement limit. Default good scores use a weighted product of margins with normalized
     weight exponents. Bad scores use a Euclidean norm: the square root of the summed squared
     weighted violations.
+
+    One weight vector applies across sample rows through NumPy broadcasting, which expands
+    compatible shapes during arithmetic. Each row total becomes a column with shape (n_samples,
+    1). Its final axis has one entry, a singleton dimension, so broadcasting normalizes every
+    requirement in that row. A supplied scorer invoked here is a callback.
 
     Parameters
     ----------

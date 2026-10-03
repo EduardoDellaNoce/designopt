@@ -4,7 +4,7 @@
 
 - Add reusable deficit-conversion and scoring policies and public recursive value snapshots.
   Immutable array records prevent ordinary stored-value changes and compare exact values.
-  They remain read-only after saving to bytes and restoring.
+  They remain read-only after serialization, which saves objects as bytes, and restoration.
   Opaque metadata is retained without inspection or copying. Equality requires the same metadata object.
 - Require one mapping response row per design and preserve the declared shapes of empty channels.
   Add an interface for consumers of functional designs.

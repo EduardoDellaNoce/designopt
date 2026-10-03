@@ -65,8 +65,9 @@ from designopt.core.plotting import (
 def _assert_rendered_points(axes: object, artist: object, points: object) -> None:
     """Check known world-space anchors in the public, drawn 3-D polygon paths.
 
-    Projection through the owning axes makes an incorrect third coordinate observable without
-    depending on Matplotlib's private 3-D storage.
+    Mapping world coordinates to the two-dimensional drawn view is projection. Projection through
+    the owning axes makes an incorrect third coordinate observable without depending on
+    Matplotlib's private 3-D storage.
     """
     FigureCanvasAgg(axes.figure).draw()
     vertices = np.vstack([path.vertices for path in artist.get_paths()])

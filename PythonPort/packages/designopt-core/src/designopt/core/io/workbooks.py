@@ -32,6 +32,9 @@ from designopt.core.resources import ResourceBudgetPolicy
 class _Worksheet(Protocol):
     """Define the worksheet methods required from the OpenPyXL application programming interface
     (API).
+
+    A supplied object needs the listed methods, without inheriting from an OpenPyXL class. This
+    capability-based interface uses structural typing through a Python protocol.
     """
 
     def iter_rows(self, *, values_only: bool) -> Iterable[Sequence[object]]:
@@ -52,6 +55,9 @@ class _Worksheet(Protocol):
 class _Workbook(Protocol):
     """Define the workbook methods required from the OpenPyXL application programming interface
     (API).
+
+    A supplied object needs the listed members, without inheriting from an OpenPyXL class. This
+    capability-based interface uses structural typing through a Python protocol.
     """
 
     worksheets: Sequence[_Worksheet]
@@ -831,7 +837,11 @@ def _read_numeric_sheet(
 
 
 def _cell_to_float(value: object, *, maximum_text_length: int) -> float:
-    """Convert a cell to a floating-point value. Return NaN when the value cannot be parsed."""
+    """Convert a cell to a floating-point value. Return NaN when the value cannot be parsed.
+
+    Converting an accepted cell value to the required numeric type is coercion. A failed
+    conversion produces the unavailable-value marker NaN, meaning not-a-number.
+    """
     if value is None:
         return np.nan
     if isinstance(value, bool):
