@@ -1,4 +1,6 @@
-"""Regression tests for Box X-Ray behavior.
+"""Check X-Ray behavior against the interaction contracts.
+
+Verify text wrapping, controls, bound dragging, selection copies, exports, and command-line startup.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -324,7 +326,7 @@ def test_save_sanitizes_and_disambiguates_axis_image_names(tmp_path: Path) -> No
 
 
 def _editing_controller(tmp_path: Path) -> object:
-    """Build an owner-managed controller with editable bounds, requirements and parameters."""
+    """Create a controller with editable bounds, requirements, and parameters."""
     domain = XRayDomain(
         _DeficitEvaluator(),
         _variables(),
@@ -342,7 +344,7 @@ def _editing_controller(tmp_path: Path) -> object:
 
 
 def test_controller_setters_preserve_valid_state_after_rejected_edits(tmp_path: Path) -> None:
-    """Portable setters preserve valid domain state after rejected edits."""
+    """Programmatic setters preserve valid domain state after rejected edits."""
     controller = _editing_controller(tmp_path)
     domain, runtime = controller.domain, controller.runtime
     try:
@@ -465,7 +467,7 @@ def test_rebuilt_controls_use_updated_design_space_and_qoi_state(tmp_path: Path)
 
 
 def test_controller_handles_empty_projections_and_evaluator_failures() -> None:
-    """Headless construction keeps figures usable when projections are unavailable."""
+    """Construction without a display keeps figures usable when projections are unavailable."""
 
     with pytest.raises(TypeError, match="XRayDomain"):
         create_xray_gui(object(), show=False)  # type: ignore[arg-type]

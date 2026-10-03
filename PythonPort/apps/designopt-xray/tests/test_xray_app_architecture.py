@@ -1,4 +1,6 @@
-"""Architecture tests for Box X-Ray application service boundaries.
+"""Check export filename filtering and evaluator import validation.
+
+Use literal names and an injected module to verify service results without creating widgets.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

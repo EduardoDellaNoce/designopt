@@ -1,4 +1,7 @@
-"""Background job and controller handoff tests for Box X-Ray.
+"""Check background X-Ray jobs and controller result commitment.
+
+Control callback completion and deadline events with synchronization signals.
+Verify that isolated work leaves the live session unchanged until its controller commits the result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,7 +43,7 @@ class _DeficitEvaluator:
     """Return a deterministic radial performance deficit."""
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Evaluate one sample-major design batch."""
+        """Evaluate one design batch with one sample per row."""
         deficit = (np.sum(samples**2, axis=1) - 0.5)[:, None]
         return DesignEvaluation(deficit, np.empty((samples.shape[0], 0)))
 
@@ -86,7 +89,7 @@ class _ControlledTimer:
         callback: Callable[..., None],
         args: tuple[object, ...],
     ) -> None:
-        """Store one callback while retaining the Timer surface used by the service."""
+        """Store one callback while retaining the Timer interface used by the service."""
         self.interval = interval
         self.callback = callback
         self.args = args
@@ -95,7 +98,7 @@ class _ControlledTimer:
         self.cancelled = False
 
     def start(self) -> None:
-        """Record that scheduling was armed."""
+        """Record that the deadline timer was started."""
         self.started = True
 
     def cancel(self) -> None:
@@ -175,7 +178,7 @@ def test_worker_deadline_releases_ownership_and_discards_late_result() -> None:
 
 
 def test_projection_job_delivers_progress_without_exposing_partial_results() -> None:
-    """Projection results stay isolated until the owning thread applies them."""
+    """Projection results stay isolated until the controller thread applies them."""
     session = _session(_DeficitEvaluator())
     service = XRayJobService()
     try:
@@ -316,7 +319,7 @@ def test_shutdown_cancels_active_work_joins_worker_and_closes_service() -> None:
 
 
 def test_controller_commits_worker_result_only_during_owner_thread_poll() -> None:
-    """The controller leaves Matplotlib and live session state on its owner thread."""
+    """The controller leaves Matplotlib and live session state on its controller thread."""
     evaluator = _BlockingEvaluator(block_after=1)
     session = _session(evaluator, dimensions=2)
     controller = create_xray_gui(

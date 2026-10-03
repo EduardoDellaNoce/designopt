@@ -1,4 +1,7 @@
-"""Non-widget command and export services for the Box X-Ray application.
+"""Prepare export filenames and import evaluators for the X-Ray application.
+
+These services operate without Matplotlib widgets. Filename filtering keeps a variable name within
+one path component.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,13 +18,23 @@ _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
 def _filename_component(name: str) -> str:
-    """Return a cross-platform-safe filename component for a variable name."""
+    """Return one portable filename component from a variable name.
+
+    Replace invalid path characters with underscores. Remove surrounding spaces and periods, then
+    limit the name to 80 characters.
+    If nothing remains, return ``"variable"``.
+    """
     component = _INVALID_FILENAME_CHARACTERS.sub("_", name).strip(" .")
     return component[:80] or "variable"
 
 
 def _import_evaluator(reference: str) -> Callable[..., Any]:
-    """Import a ``module:attribute`` reference and return its evaluator."""
+    """Import the evaluator identified by ``module:attribute``.
+
+    Require a callable or an object with evaluate or response. Importing the module executes its
+    Python code.
+    Invalid references and missing attributes raise ValueError.
+    """
     module_name, separator, attribute = reference.partition(":")
     if not separator or not module_name or not attribute:
         raise ValueError("evaluator reference must use the MODULE:ATTRIBUTE form")

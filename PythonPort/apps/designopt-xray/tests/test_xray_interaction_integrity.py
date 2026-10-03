@@ -1,4 +1,7 @@
-"""Authoritative model edits, axes-bound drags and readable X-Ray controls.
+"""Check model edits, bound dragging, and displayed sample quantities.
+
+Use controlled coordinates and requirement values to keep displayed state associated with the
+current domain.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -119,7 +122,7 @@ def test_nearest_selection_retains_raw_quantity_without_new_evaluation() -> None
 
 
 def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
-    """A rejected scatter style cannot leave dead bound artists in the live controller."""
+    """A rejected scatter style cannot leave invalid plotted boundaries in the live controller."""
     controller = create_xray_gui(_domain(), show=False)
     try:
         controller.domain.configure({"plot_options_good": {"invalid_artist_option": 1}})

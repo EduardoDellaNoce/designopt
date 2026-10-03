@@ -1,4 +1,7 @@
-"""Deterministic admission of X-Ray frontend raster buffers and output.
+"""Check X-Ray canvas and export size before allocating raster buffers.
+
+Estimate pixel storage from physical dimensions and resolution. Apply these limits separately from
+numeric engine limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,12 +15,16 @@ from math import ceil, isfinite
 
 @dataclass(frozen=True, slots=True)
 class XRayRenderPolicy:
-    """Bound the frontend independently of numerical engine array estimates.
+    """Limit projection panels and estimated raster memory for the application.
+
+    Check the panel count and physical canvas size before drawing or exporting.
+    Resolution is measured in dots per inch (DPI). Pixel estimates include temporary rendering
+    copies.
 
     Parameters
     ----------
     maximum_panels : int
-        Largest projection grid admitted in one window. Select fewer domain
+        Maximum projection-panel count in one window. Select fewer domain
         pairs when the grid exceeds this bound.
     maximum_raster_bytes : int
         Peak raster-buffer estimate; the domain memory cap also applies.
@@ -28,7 +35,8 @@ class XRayRenderPolicy:
 
     Notes
     -----
-    Estimates cover RGBA raster buffers and conservative rendering copies.
+    Estimates cover red, green, blue, and alpha (RGBA) pixel buffers and conservative rendering
+    copies.
     Backend internals, native windows and callback allocations are excluded.
     """
 
@@ -67,7 +75,13 @@ class XRayRenderPolicy:
         memory_limit: int,
         current_raster_bytes: int = 0,
     ) -> XRayRenderPlan:
-        """Validate physical size and peak bytes before canvas creation or drawing.
+        """Check canvas dimensions and estimated peak memory before drawing or export.
+
+        Round each pixel dimension upward. Use four bytes per red, green, blue, and alpha (RGBA)
+        pixel.
+        The peak estimate includes three raster buffers and any existing canvas buffer.
+        Reject a plan that exceeds either the application policy or the supplied domain memory
+        limit.
 
         Parameters
         ----------
@@ -78,19 +92,19 @@ class XRayRenderPolicy:
         dpi : float
             Positive current or export resolution.
         memory_limit : int
-            Domain-owned memory cap applied independently to this frontend plan.
+            Domain memory limit applied separately to this canvas plan.
         current_raster_bytes : int
             Existing canvas bytes that coexist with an export buffer.
 
         Returns
         -------
         XRayRenderPlan
-            Admitted RGBA size and peak estimate.
+            Accepted red, green, blue, and alpha (RGBA) buffer size and peak memory estimate.
 
         Raises
         ------
         ValueError
-            If panels, dimensions or estimated raster memory exceed policy.
+            If the panel count or raster memory estimate exceeds a limit, or dimensions are invalid.
         """
         if isinstance(panels, bool) or not isinstance(panels, int) or panels < 0:
             raise ValueError("panels must be a nonnegative integer")
@@ -115,10 +129,11 @@ class XRayRenderPolicy:
 
 @dataclass(frozen=True, slots=True)
 class XRayRenderPlan:
-    """Admitted physical canvas and conservative raster memory estimate.
+    """Record an accepted canvas size and its estimated raster memory.
 
-    Fields describe panels, dimensions in inches, resolution in pixels per
-    inch, one RGBA raster buffer and the peak with temporary raster copies.
+    Store panel count, dimensions in inches, and resolution in dots per inch (DPI).
+    The raster size uses four bytes per red, green, blue, and alpha (RGBA) pixel.
+    The peak estimate also includes temporary raster copies.
     """
 
     panels: int

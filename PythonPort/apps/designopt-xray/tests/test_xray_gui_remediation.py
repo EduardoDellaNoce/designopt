@@ -1,4 +1,7 @@
-"""Controller ownership, interactive editing and frontend admission behavior.
+"""Check X-Ray editing, retained evidence, and rendering resource limits.
+
+Use controlled worker callbacks and exact editor inputs to verify domain updates and failure
+recovery.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -35,7 +38,9 @@ def _domain() -> XRayDomain:
 
 
 def _finish(controller: XRayController) -> None:
-    """Wait for controlled ordinary work and apply each result on the owner thread."""
+    """Wait for controlled worker jobs that have not timed out and apply each result on the
+    controller thread.
+    """
     for _ in range(3):
         handle = controller.active_job
         if handle is None:
@@ -46,7 +51,7 @@ def _finish(controller: XRayController) -> None:
 
 
 def test_editor_apply_uses_worker_with_available_cancellation() -> None:
-    """The actual Apply callback commits inputs then executes a blocked model off-thread."""
+    """The actual Apply callback commits inputs then executes a blocked model on a worker thread."""
     started, release, block = Event(), Event(), Event()
     threads = []
     domain = _domain()
@@ -112,7 +117,9 @@ def test_destination_only_editor_edit_preserves_current_evidence_without_model_w
 
 
 def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_path: Path) -> None:
-    """Optimize, edit, refresh and discard allow a current archive through GUI actions."""
+    """Optimize, edit, refresh and discard allow a current archive through graphical user interface
+    (GUI) actions.
+    """
     domain = _domain()
     domain.configure(optimization_options=BoxSsoOptions(maximum_iterations=1, number_samples=2))
     controller = create_xray_gui(domain, show=False)
@@ -144,7 +151,9 @@ def test_gui_discard_recovers_combined_save_and_preserves_manual_geometry(tmp_pa
 
 
 def test_frontend_admission_rejects_canvas_larger_than_domain_memory_limit() -> None:
-    """A small engine plan cannot implicitly admit a much larger RGBA canvas."""
+    """A small engine plan does not authorize a much larger red, green, blue, and alpha (RGBA)
+    canvas.
+    """
     domain = _domain()
     domain.resource_limits = XRayResourceLimits(maximum_memory_estimate_bytes=16_384)
     with pytest.raises(ValueError, match="renderer raster"):
@@ -154,7 +163,7 @@ def test_frontend_admission_rejects_canvas_larger_than_domain_memory_limit() -> 
 def test_frontend_policy_admits_controlled_canvas_and_rejects_export_before_creation(
     tmp_path: Path,
 ) -> None:
-    """Separate current/export DPI estimates are enforced before raster export."""
+    """Separate current/export dots-per-inch (DPI) estimates are enforced before raster export."""
     policy = XRayRenderPolicy(render_dpi=40, export_dpi=300, maximum_raster_bytes=2_000_000)
     controller = create_xray_gui(_domain(), show=False, render_policy=policy)
     try:
@@ -170,7 +179,7 @@ def test_frontend_policy_admits_controlled_canvas_and_rejects_export_before_crea
 
 
 def test_headless_editor_and_cleanup_remain_controller_owned() -> None:
-    """Opening and closing a headless editor preserves reusable engine exports."""
+    """Opening and closing a editor without a display preserves reusable engine exports."""
     controller = create_xray_gui(_domain(), show=False)
     try:
         controller.open_editor("QoI")

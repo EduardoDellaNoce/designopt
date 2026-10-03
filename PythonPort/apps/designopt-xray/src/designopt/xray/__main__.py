@@ -1,4 +1,6 @@
-"""Module entry point for ``python -m designopt.xray``.
+"""Start the X-Ray command-line application with ``python -m designopt.xray``.
+
+Delegate argument parsing and window management to gui.main.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

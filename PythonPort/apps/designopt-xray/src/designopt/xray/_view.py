@@ -1,4 +1,6 @@
-"""Controller-owned Matplotlib view state for Box X-Ray.
+"""Store the windows and controls owned by one X-Ray controller.
+
+Keep Matplotlib handles separate from numeric evidence in the engine session.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,7 +19,10 @@ from matplotlib.widgets import Button, CheckButtons, RangeSlider, TextBox
 
 @dataclass(frozen=True, slots=True)
 class _Boundary:
-    """Identify a variable's lower/upper bound and line orientation."""
+    """Identify a design variable, its lower or upper bound, and the line orientation.
+
+    The controller uses this record to move the same bound across its projections.
+    """
 
     variable: int
     is_lower: bool
@@ -26,11 +31,11 @@ class _Boundary:
 
 @dataclass(slots=True)
 class XRayViewState:
-    """Own frontend windows, widgets, artists and exact-editor navigation.
+    """Store one controller's windows, widgets, plotted objects, and editor navigation.
 
-    These handles belong to one controller and are never retained in an
-    engine session. Closing the controller releases its windows and widgets.
-    Numerical evidence and selected model values remain engine owned.
+    The engine session does not retain these Matplotlib handles. Closing the controller releases its
+    windows and controls.
+    The engine retains numeric evidence and selected model values.
     """
 
     figure: Figure | None = None

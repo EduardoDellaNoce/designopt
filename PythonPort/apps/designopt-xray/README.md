@@ -1,99 +1,115 @@
 # designopt-xray
 
-The interactive X-Ray application shell. It keeps the completed Matplotlib controller and delegates
-domain configuration, projection computation, session state, and Excel parsing to `designopt.sso.xray`.
+This application displays and edits Box X-Ray projections in an interactive Matplotlib window.
+A projection shows two selected design variables and sampled requirement results.
+The `designopt.sso.xray` engine configures the domain, computes projections, stores session state, and reads Excel workbooks.
+The application provides the controller, figures, widgets, and background-job interface.
 
-From `PythonPort`, run `uv sync --locked --package designopt-xray --no-dev`
-to install the app with core workbook support and the SSO engine. With pip,
-pass `./packages/designopt-core`, `./packages/designopt-sso`, and
-`./apps/designopt-xray` together before these projects are published to an index.
-The `designopt` umbrella also includes this application. Verify registry
-ownership and published artifacts before using a name-only index install.
-The frontend can be released independently of the engine.
+From `PythonPort`, run `uv sync --locked --package designopt-xray --no-dev`.
+This installs the application, workbook support, and the Solution Space Optimization (SSO) engine.
+Before these projects are published to an index, install all three local projects together with pip:
+`./packages/designopt-core`, `./packages/designopt-sso`, and `./apps/designopt-xray`.
+The `designopt` distribution also includes this application.
+Before installing by package name from an index, verify the registry owner and published files.
+The application can be released separately from the engine.
 
 ```python
 from designopt.xray import create_xray_gui
 ```
 
-Installing the distribution also provides the `designopt-xray` console script,
-equivalent to `python -m designopt.xray`. It parses a Box X-Ray workbook, binds
-the evaluator named by `--evaluator` (a `MODULE:ATTRIBUTE` import reference that
-must be importable from the running environment), and opens the interactive
-window:
+Installation provides the `designopt-xray` console command, equivalent to `python -m designopt.xray`.
+It reads a Box X-Ray workbook, loads the evaluator selected by `--evaluator`, and opens the window.
+The evaluator reference has the form `MODULE:ATTRIBUTE` and must be importable in the running environment.
 
 ```shell
 designopt-xray XRayInputCarCrash.xlsx --evaluator my_models:car_crash_evaluator
 ```
 
-`--seed` makes the projection generator reproducible; omitting it draws a fresh
-unseeded generator, matching the library convention.
+Set `--seed` to make projection sampling reproducible.
+If you omit it, the application creates an unseeded random generator, as the library does.
 
-`XRayController.save` writes a timestamped folder with the combined
-`projections.png`, one PNG per projection axes (300 dpi by default), a `results.csv`
-per-sample table with a Good/Bad classification column, and a `data.npz`
-archive (bounds, per-projection samples/labels/deficits, and any retained
-box-optimization result) -- see `designopt.sso.xray.XRaySession.export_npz`
-and `export_results_table` for the headless, GUI-free equivalents. For a
-runnable workbook walkthrough of both, a full repository checkout
-contains `PythonPort/examples/application_examples/xray_session.py`; examples and workbooks are not
-included in this application artifact.
+## Evaluation and background jobs
 
-Workbook resource caps and projection-work preflight come from
-`designopt.sso.xray.XRayResourceLimits`; `XRayWorkPlan` previews pairs,
-evaluations, figures, memory, and output estimates before allocation, while
-`XRayOptimizationWorkPlan` previews phase schedules, evaluator rows, and
-optimizer-owned memory. Worker
-deadlines discard late isolated results but cannot forcibly terminate arbitrary
-Python callback code; new jobs are rejected until a timed-out callback returns.
-The `--evaluator` target imports and executes Python code
-with the current process's permissions, so both the workbook and evaluator
-module must be trusted.
+By default, `create_xray_gui(..., show=True)` submits initial work to a background worker.
+With `show=False`, it computes the initial projections synchronously.
+Use `synchronous_initial` to override this choice.
+Inspect `controller.ready`, `active_job`, and `last_error` for completion and failure information.
+Interactive canvases poll jobs automatically.
+For asynchronous use without a display, call `controller.poll_jobs()`.
 
+Synchronous sampling advances the supplied random number generator (RNG).
+Background submission advances it once to reserve a child seed.
+The worker then uses a separate generator, which isolates its draws from later controller work.
 
-`create_xray_gui(..., show=True)` starts initial work asynchronously by default.
-With `show=False` it completes the initial projection synchronously. Override
-this with `synchronous_initial`; inspect `controller.ready`, `active_job` and
-`last_error`. Interactive canvases poll automatically; headless asynchronous
-callers use `controller.poll_jobs()`. Synchronous sampling advances the supplied
-RNG. Background submission advances it once to reserve a child seed, then uses
-an independent worker generator.
+`designopt.sso.xray.XRayResourceLimits` sets workbook limits and validates projection work before allocation.
+`XRayWorkPlan` estimates projection pairs, evaluations, figures, memory, and output size.
+`XRayOptimizationWorkPlan` estimates phase schedules, evaluator rows, and optimizer memory.
+Worker deadlines discard results that arrive too late.
+They cannot stop arbitrary Python callback code.
+If a callback exceeds its deadline, new jobs are rejected until that callback returns.
 
-Edit opens paginated exact fields for outer/solution bounds, scalar parameters,
-QoI limits/colors and sample count/output directory. Apply validates a whole row
-and restores rejected values. Main keyboard shortcuts are E (edit), U (update),
-O (optimize), S (save), Escape (cancel), and Left/Right (QoI/variable pages).
-The editor supports Tab/Shift+Tab field navigation, Ctrl+Enter to apply a row,
-Alt+D/Q/P/O to choose an editor and Escape to close. Exact fields retain
-17-digit numeric precision. Nearest selection uses cached quantities without
-reevaluation; complete designs and raw/effective quantity arrays are exposed
-through `runtime.selected_values` and `runtime.selected_quantities`.
+The `--evaluator` target imports and executes Python with the current process's permissions.
+Use a trusted workbook and evaluator module.
 
-Numeric editor changes redraw cached geometry and submit model work to the
-worker; destination-only changes require no evaluation. After optimizing,
-editing and refreshing, use **Discard opt.** to remove obsolete optimizer
-evidence while preserving the edited box and current projections. Projection
-CSV exports require current projections; combined archives also require any
-retained optimization to be current.
+## Editing and selecting designs
 
-The controller owns figures, widgets and editor navigation in `XRayViewState`.
-`XRayRenderPolicy`, accepted by `create_xray_gui`, admits panel count, physical
-size, DPI and raster buffers before drawing or saving. It applies alongside
-the domain's numerical resource policy.
+**Edit** opens paginated fields for outer bounds, solution bounds, scalar parameters, quantity-of-interest limits and colors, sample count, and output directory.
+A quantity of interest (QoI) is a model output used to describe or classify a design.
+**Apply** validates the complete row and restores values that are rejected.
+Exact numeric fields retain 17-digit precision.
 
-The engine facade provides `compute_projections`, `compute_optimization`,
-`commit_result` and serializable `session_record` without the application.
-Results bind domain identity plus revision; changing the bound domain clears
-old samples. Projection chunks validate every raw and deficit channel before
-aggregation; per-call limits remain independent from total work/evidence caps.
-General projection rendering can retain only projected coordinates, labels and
-scores with raw arrays explicitly unavailable. Session NPZ exports preserve raw
-measures, deficits, normalization/range metadata and a versioned JSON record.
-That record includes resolved operation inputs, completion details, effective
-work plans and initial RNG states separately from domain defaults.
-This is partial native evidence; callback hidden state is unverifiable.
+The main keyboard shortcuts are E (edit), U (update), O (optimize), S (save), Escape (cancel), and Left/Right (QoI or variable pages).
+In an editor, use Tab/Shift+Tab to move between fields.
+Use Ctrl+Enter to apply a row.
+Use Alt+D/Q/P/O to select an editor.
+Use Escape to close the editor.
 
-`controller.job_service.worker_diagnostics()` reports surviving and timed-out
-callbacks independently from supervisory job completion. Closing a window can
-leave a running Python callback, which can delay interpreter exit. Its late
-result is discarded; diagnostics clear when it finishes. A killable process
-worker is outside this thread-worker contract.
+Nearest-sample selection uses cached quantities and does not evaluate the model again.
+`runtime.selected_values` exposes complete selected designs.
+`runtime.selected_quantities` exposes their raw and effective quantity arrays.
+
+Numeric editor changes redraw cached geometry and submit model work to the worker.
+Changes to the output destination require no model evaluation.
+After optimization, editing, and refresh, use **Discard opt.** to remove obsolete optimization evidence.
+This preserves the edited box and current projections.
+Projection table exports require current projections.
+Combined archives also require any retained optimization result to be current.
+
+## Figures and exports
+
+`XRayController.save` creates a timestamped folder containing:
+
+- `projections.png`, the combined projection figure.
+- One Portable Network Graphics (PNG) image per projection axes, at 300 dots per inch (dpi) by default.
+- `results.csv`, a comma-separated values (CSV) table with one row per sample and a Good/Bad classification column.
+- `data.npz`, a NumPy archive with bounds, projection samples, labels, deficits, and any retained box-optimization result.
+
+Use `designopt.sso.xray.XRaySession.export_npz` and `export_results_table` for numeric exports without the graphical user interface (GUI).
+A full repository checkout includes `PythonPort/examples/application_examples/xray_session.py` with workbook and export examples.
+The application distribution does not include those scripts or workbooks.
+
+The controller stores its figures, widgets, and editor navigation in `XRayViewState`.
+Pass `XRayRenderPolicy` to `create_xray_gui` to validate rendering work before drawing or saving.
+The policy limits panel count, physical size, dpi, and raster-buffer memory.
+These limits apply alongside the domain's numerical resource limits.
+
+## Engine results and recorded evidence
+
+The engine provides `compute_projections`, `compute_optimization`, `commit_result`, and a serializable `session_record` without the application.
+Results identify their domain and revision.
+Changing the bound domain clears old samples so they cannot be used with a different domain.
+Before aggregation, projection chunks validate every raw-output and deficit channel.
+Limits for one evaluator call remain separate from total-work and evidence-storage limits.
+
+General projection rendering can retain only projected coordinates, labels, and scores.
+In that mode, raw arrays are explicitly unavailable.
+Session NPZ exports preserve raw measures, deficits, normalization and range metadata, and a versioned JavaScript Object Notation (JSON) record.
+The record separates resolved operation inputs, completion details, effective work plans, and initial RNG states from domain defaults.
+This records part of the execution evidence.
+It cannot verify hidden state inside user callbacks.
+
+`controller.job_service.worker_diagnostics()` reports running callbacks and callbacks that exceeded their deadlines.
+These reports are separate from supervisory job completion.
+Closing a window can leave a Python callback running and delay interpreter exit.
+The controller discards its late result and clears the diagnostics when it finishes.
+The thread worker does not provide a process that can be forcibly terminated.

@@ -1,4 +1,6 @@
-"""Native lifecycle, asynchronous startup, and control regression coverage.
+"""Check X-Ray window closure, asynchronous startup, and requirement controls.
+
+Use controlled model callbacks and input events to verify visible controller behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +20,7 @@ from designopt.xray import create_xray_gui
 
 
 def _domain() -> XRayDomain:
-    """Create a small raw-measure domain for GUI control tests."""
+    """Create a small raw-measure domain for graphical user interface (GUI) control tests."""
     return XRayDomain(
         lambda x: np.zeros((len(x), 1)),
         (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
@@ -118,7 +120,7 @@ def test_paired_limit_failure_preserves_prior_interval() -> None:
 
 
 def test_nested_option_data_is_isolated_from_caller_mutation() -> None:
-    """Domain configuration recursively snapshots a mutable sampler option."""
+    """Domain configuration copies nested mutable sampler options to isolate caller changes."""
     domain = _domain()
     offsets = [0.4, 0.6]
     domain.configure(sampling_options={"offsets": offsets})

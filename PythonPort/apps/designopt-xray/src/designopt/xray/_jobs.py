@@ -1,8 +1,9 @@
-"""Typed background execution service for Box X-Ray application jobs.
+"""Run X-Ray model jobs on a background worker thread.
 
-The service owns worker-thread lifetime and communicates exclusively through
-immutable queue messages. It evaluates against snapshot sessions so submitted
-work cannot expose partial results through the controller's live session.
+Send immutable progress and completion records through a queue. Evaluate a separate session with
+copied domain configuration.
+The live controller session therefore remains unchanged until the controller commits a completed
+result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -48,7 +49,7 @@ class XRayJobHandle:
     Attributes
     ----------
     identifier : int
-        Monotonically increasing service-local job identifier.
+        Integer identifier that increases with each submission to this service.
     kind : XRayJobKind
         Operation represented by the handle.
     """
@@ -59,10 +60,11 @@ class XRayJobHandle:
 
 @dataclass(frozen=True, slots=True)
 class XRayWorkerDiagnostics:
-    """Observable callback lifetime, separate from supervisory job completion.
+    """Report callbacks still running after cancellation, timeout, or window closure.
 
-    A residual callback can delay interpreter exit even after its GUI closes.
-    Running Python threads cannot be forcibly terminated by this service.
+    A completion event can occur before its callback returns. A remaining callback can delay
+    interpreter exit.
+    This service cannot forcibly stop Python threads.
     """
 
     closed: bool
@@ -102,7 +104,7 @@ class XRayJobCompleted:
     handle : XRayJobHandle
         Job that completed successfully.
     result : XRayJobResult
-        Typed operation result ready for controller-thread application.
+        Operation result ready to be committed on the controller thread.
     """
 
     handle: XRayJobHandle
@@ -140,12 +142,11 @@ class XRayJobCancelled:
 
 @dataclass(frozen=True, slots=True)
 class XRayJobTimedOut:
-    """Terminal deadline event whose eventual worker result is discarded.
+    """Report a deadline expiry and discard any later worker result.
 
-    The service cannot forcibly terminate arbitrary Python evaluator code in a
-    thread. It therefore enforces the deadline at the ownership boundary:
-    cancellation is requested, the live controller is released, and any late
-    isolated result is permanently discarded.
+    Request cancellation and release the active job slot when the deadline expires.
+    The Python callback can continue because the service cannot forcibly stop a thread.
+    New submissions remain blocked until that timed-out callback returns.
     """
 
     handle: XRayJobHandle
@@ -163,7 +164,11 @@ type _JobOperation = Callable[
 
 @dataclass(slots=True)
 class _JobState:
-    """Synchronization state owned by one submitted job."""
+    """Store synchronization events and deadline state for one submitted job.
+
+    Separate job completion from callback completion because a timeout can occur while callback code
+    continues.
+    """
 
     handle: XRayJobHandle
     cancel_requested: Event
@@ -176,13 +181,14 @@ class _JobState:
 
 
 class XRayJobService:
-    """Execute at most one isolated X-Ray model job on a worker thread.
+    """Run at most one isolated X-Ray model job on a worker thread.
 
-    The service never mutates the submitted live session. Callers drain typed
-    events and decide on their owning thread whether a completed result should
-    become visible. Projection evaluation supports cooperative cancellation at
-    pair boundaries. A running optimizer cannot be interrupted internally, so
-    cancellation discards its isolated result when the optimizer returns.
+    Keep the submitted live session unchanged. The caller reads queue events and decides whether to
+    commit the result.
+    Projection evaluation checks cancellation between variable pairs.
+    Optimization cannot stop internally; cancellation discards its result after the optimizer
+    returns.
+    Deadline events also discard late results without terminating callback code.
     """
 
     def __init__(
@@ -208,12 +214,16 @@ class XRayJobService:
         requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
         rng: np.random.Generator | None = None,
     ) -> XRayJobHandle:
-        """Submit projection evaluation against a domain snapshot.
+        """Queue projection evaluation with a copy of the domain configuration.
+
+        Check the work plan before submission. Create an isolated session inside the worker and
+        report progress between variable pairs.
+        The worker never writes projection results into the submitted live session.
 
         Parameters
         ----------
         session : XRaySession
-            Live session whose domain configuration is snapshotted. Its result
+            Live session whose domain configuration is copied for the worker. Its result
             fields are never mutated by the worker.
         number_samples : int | None
             Optional samples per projection; ``None`` uses domain policy.
@@ -259,14 +269,20 @@ class XRayJobService:
         options: BoxSsoOptions | None = None,
         rng: np.random.Generator | None = None,
     ) -> XRayJobHandle:
-        """Submit box optimization against a domain snapshot.
+        """Queue box optimization with a copy of the domain configuration.
+
+        Check the optimization work plan before submission. Create an isolated worker session and
+        return its proposed result.
+        Solution Space Optimization (SSO) does not update the live session until the caller commits
+        that result.
 
         Parameters
         ----------
         session : XRaySession
-            Live session whose domain configuration is snapshotted.
+            Live session whose domain configuration is copied for the worker.
         options : BoxSsoOptions | None
-            Optional box-SSO options; domain configuration is used when omitted.
+            Optional box Solution Space Optimization (SSO) options; domain configuration is used
+            when omitted.
         rng : numpy.random.Generator | None
             Worker-owned random generator. A new generator is used when omitted.
 
@@ -343,10 +359,12 @@ class XRayJobService:
         return state.done.wait(timeout)
 
     def wait_for_worker(self, handle: XRayJobHandle, timeout: float | None = None) -> bool:
-        """Wait until the worker callback itself has returned.
+        """Wait until the worker callback has returned.
 
-        Unlike :meth:`wait`, this synchronization point remains false after a
-        supervisory timeout until the isolated callback has actually stopped.
+        Return false if the wait times out. A supervisory deadline can complete the job before this
+        callback-completion event occurs.
+        The separate event distinguishes discarded results from callbacks that have actually
+        stopped.
         """
         with self._lock:
             state = self._states.get(handle.identifier)
@@ -416,20 +434,19 @@ class XRayJobService:
                 return tuple(events)
 
     def shutdown(self, *, wait: bool | None = None) -> None:
-        """Cancel work and reject future submissions.
+        """Request cancellation, reject future submissions, and optionally wait for the worker.
 
-        By default ordinary jobs are joined, preserving deterministic cleanup.
-        A job that already exceeded its supervising deadline is not joined,
-        because arbitrary third-party evaluator code cannot be killed safely
-        inside a Python thread. Pass ``wait`` explicitly to override this
-        selection.
+        By default, wait for ordinary jobs to return. Do not wait for a callback that has already
+        exceeded its deadline.
+        A Python thread cannot be forcibly terminated. Pass ``wait`` to override the default waiting
+        rule.
 
         Parameters
         ----------
         wait : bool | None
             Explicitly join or do not join the worker. ``None`` joins ordinary
             work but does not wait forever for a callback that already exceeded
-            its supervisory deadline.
+            its job deadline.
         """
         with self._lock:
             if self._closed:
@@ -453,7 +470,12 @@ class XRayJobService:
         total_work: int,
         timeout_seconds: float,
     ) -> XRayJobHandle:
-        """Reserve the worker slot and submit one typed operation."""
+        """Reserve the worker slot and queue one operation.
+
+        Reject submissions after shutdown, during an active job, or while a timed-out callback
+        continues.
+        Start the deadline timer only if the operation has not already completed.
+        """
         with self._lock:
             if self._closed:
                 raise RuntimeError("X-Ray job service is shut down")
@@ -501,7 +523,11 @@ class XRayJobService:
         return handle
 
     def _expire(self, state: _JobState) -> None:
-        """Publish one deadline event and make every late result stale."""
+        """Request cancellation and publish a timeout event.
+
+        The terminal-event guard prevents a later callback result from becoming a second completion
+        event.
+        """
         state.cancel_requested.set()
         self._publish_terminal(
             state,
@@ -516,7 +542,11 @@ class XRayJobService:
         *,
         timed_out: bool = False,
     ) -> None:
-        """Publish exactly one terminal event for a state under the service lock."""
+        """Publish at most one completion event under the service lock.
+
+        Cancel the timer, release the active job slot, queue the event, and set the job-completion
+        signal.
+        """
         with self._lock:
             if state.terminal_published:
                 return
@@ -530,7 +560,12 @@ class XRayJobService:
             state.done.set()
 
     def _run(self, state: _JobState, operation: _JobOperation, total_work: int) -> None:
-        """Execute one operation and publish exactly one terminal event."""
+        """Run one operation and report success, failure, or cancellation.
+
+        Keep callback completion separate from the reported job event.
+        If cancellation was requested, discard returned values and callback errors in favor of a
+        cancellation event.
+        """
         handle = state.handle
         with self._lock:
             if state.terminal_published:
@@ -538,7 +573,10 @@ class XRayJobService:
                 return
 
         def _progress(completed: int, total: int) -> None:
-            """Publish validated worker progress unless cancellation won."""
+            """Queue progress unless cancellation or a completion event has already occurred.
+
+            Read the job signals before adding the immutable progress record to the queue.
+            """
             if not state.cancel_requested.is_set() and not state.terminal_published:
                 self._events.put(XRayJobProgress(handle, completed, total))
 
