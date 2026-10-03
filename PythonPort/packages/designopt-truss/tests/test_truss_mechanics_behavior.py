@@ -1,4 +1,7 @@
-"""Behavioral tests for the sparse direct-stiffness truss solver.
+"""Test truss responses against analytic direct-stiffness solutions.
+
+Known bar extensions and prescribed displacements check signs and equilibrium.
+Unsupported motion checks whether the solver rejects a mechanism.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,7 +18,7 @@ from designopt.truss import TrussModel, analyze_truss, truss_strain, truss_stres
 
 
 class TrussTests(unittest.TestCase):
-    """Exercise direct stiffness, prescribed DOFs, signs, and mechanisms."""
+    """Exercise direct stiffness, prescribed degrees of freedom (DOFs), signs, and mechanisms."""
 
     def test_one_dimensional_bar(self) -> None:
         model = TrussModel(
@@ -62,7 +65,9 @@ class TrussTests(unittest.TestCase):
             analyze_truss(model)
 
     def test_fractional_and_nonfinite_connectivity_are_rejected(self) -> None:
-        """Mechanics entry points reject node indices before integer casting."""
+        """Verify mechanics functions reject fractional and nonfinite indices before integer
+        conversion.
+        """
 
         positions = np.array([[0.0], [1.0]])
         displacements = np.array([[0.0], [0.1]])

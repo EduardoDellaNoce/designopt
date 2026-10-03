@@ -1,4 +1,7 @@
-"""Behavioral truss plotting contracts.
+"""Test truss plotting on axes supplied by the caller.
+
+Check returned line collections and response coordinates.
+Each plotting function adds its objects to the supplied axes.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -13,10 +16,10 @@ from designopt.truss.plotting import plot_truss_deformation, plot_truss_element_
 
 
 class TrussPlottingOwnershipTests(unittest.TestCase):
-    """Truss-specific owned axes and response coordinates."""
+    """Test truss objects on caller-supplied axes and check their response coordinates."""
 
     def test_truss_plotters_return_owned_artists(self) -> None:
-        """Displacement and response geometry retain the caller's axes."""
+        """Verify deformation and response collections remain on the caller's axes."""
         figure = Figure()
         axes = figure.subplots()
         positions = np.array([[0.0, 0.0], [1.0, 0.0]])

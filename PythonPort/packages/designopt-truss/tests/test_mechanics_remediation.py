@@ -1,4 +1,7 @@
-"""Independent analytic mechanics and endpoint-color acceptance fixtures.
+"""Test truss mechanics and endpoint colors with analytic fixtures.
+
+Use known bar extensions, stress, mass, and stiffness to check observable responses.
+Vary scale, supports, and geometry to separate numerical sensitivity from mechanisms.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -43,7 +46,7 @@ def orthogonal_application() -> TrussApplicationDefinition:
 def test_complex_prescribed_supports_are_rejected_before_coercion(
     orthogonal_application: TrussApplicationDefinition, imaginary_part: float
 ) -> None:
-    """Complex support arrays cannot silently become fixed real supports."""
+    """Verify complex support arrays are rejected before conversion to real values."""
     prescribed = np.array([[0.0, 0.0], [0.0, 0.0], [np.nan, np.nan]], dtype=complex)
     prescribed[0, 0] = complex(0.0, imaginary_part)
     with pytest.raises(ValueError, match="prescribed_displacements"):
@@ -61,7 +64,10 @@ def test_complex_prescribed_supports_are_rejected_before_coercion(
 def test_real_numeric_and_boolean_supports_keep_the_two_bar_response(
     orthogonal_application: TrussApplicationDefinition, boolean_supports: bool
 ) -> None:
-    """Numeric NaN free-DOF markers and Boolean masks both give unit extension."""
+    """Verify numeric NaN markers and Boolean supports both give unit extension.
+
+    A degree of freedom (DOF) is one nodal displacement coordinate.
+    NaN marks a free coordinate; a True Boolean value fixes it."""
     prescribed = (
         orthogonal_application.prescribed_displacements
         if boolean_supports
@@ -85,7 +91,7 @@ def test_real_numeric_and_boolean_supports_keep_the_two_bar_response(
 def test_dependent_material_callbacks_reject_complex_properties(
     orthogonal_application: TrussApplicationDefinition, complex_callback: str
 ) -> None:
-    """Neither material callback may discard an imaginary component."""
+    """Verify both material callbacks reject complex property values."""
     with pytest.raises(ValueError, match=complex_callback):
         evaluate_truss_bar_properties_dependent_material(
             [[1.0, 1.0, 10.0] * 2],
@@ -106,7 +112,9 @@ def test_dependent_material_callbacks_reject_complex_properties(
 def test_real_dependent_materials_keep_analytic_mass_stress_and_load_displacement(
     orthogonal_application: TrussApplicationDefinition,
 ) -> None:
-    """Solid unit-radius bars have mass 4*pi and tensile stress ratio 1/pi."""
+    """Verify real dependent materials give analytic mass, stress, and displacement.
+
+    Solid unit-radius bars have mass 4*pi and tensile stress ratio 1/pi."""
     result = evaluate_truss_bar_properties_dependent_material(
         [[1.0, 1.0, 10.0] * 2],
         orthogonal_application,
@@ -134,7 +142,7 @@ def test_real_dependent_materials_keep_analytic_mass_stress_and_load_displacemen
 def test_material_feasibility_callback_rejects_complex_scores(
     orthogonal_application: TrussApplicationDefinition,
 ) -> None:
-    """A complex feasibility score cannot become a plausible real score."""
+    """Verify complex material-feasibility residuals are rejected before real conversion."""
     with pytest.raises(ValueError, match="material_feasibility_estimator"):
         evaluate_truss_bar_properties(
             [[1.0, 1.0, 10.0, 2.0, 10.0] * 2],
@@ -151,7 +159,7 @@ def test_material_feasibility_callback_rejects_complex_scores(
 def test_application_inputs_reject_complex_values_before_mechanical_evaluation(
     orthogonal_application: TrussApplicationDefinition, parameter: str
 ) -> None:
-    """Application definitions preserve raw inputs for the owning real validator."""
+    """Verify application definitions reject complex source arrays before mechanical evaluation."""
     value = np.asarray(getattr(orthogonal_application, parameter), dtype=complex).copy()
     value[0, 0] += 2.0j
     with pytest.raises(ValueError, match=parameter):
@@ -163,7 +171,7 @@ def test_application_inputs_reject_complex_values_before_mechanical_evaluation(
 def test_application_connectivity_is_validated_before_length_indexing(
     orthogonal_application: TrussApplicationDefinition, connectivity: list[list[float]]
 ) -> None:
-    """Fractional or out-of-range node pairs raise the owned connectivity error."""
+    """Verify fractional or out-of-range node indices raise a connectivity error."""
     with pytest.raises(ValueError, match="connectivity"):
         definition = replace(orthogonal_application, connectivity=np.asarray(connectivity))
         evaluate_truss_bar_properties([[1.0, 1.0, 10.0, 2.0, 10.0] * 2], definition)
@@ -173,7 +181,7 @@ def test_application_connectivity_is_validated_before_length_indexing(
 def test_movable_node_inputs_reject_complex_coordinates(
     orthogonal_application: TrussApplicationDefinition, complex_parameter: str
 ) -> None:
-    """Both the base geometry and replacement coordinates require raw real values."""
+    """Verify both base geometry and replacement coordinates reject complex values."""
     positions = orthogonal_application.node_positions.copy()
     positions[2, 0] = np.nan
     designs = np.array([[1.0]])
@@ -190,7 +198,7 @@ def test_movable_node_inputs_reject_complex_coordinates(
 def test_real_movable_coordinates_keep_nan_replacement_and_absent_measure_sentinels(
     orthogonal_application: TrussApplicationDefinition,
 ) -> None:
-    """A real replacement gives unit extensions and preserves unavailable measures."""
+    """Verify real movable coordinates give unit extensions and preserve absent-measure markers."""
     positions = orthogonal_application.node_positions.copy()
     positions[2, 0] = np.nan
     result = evaluate_movable_node_truss(
@@ -205,7 +213,9 @@ def test_real_movable_coordinates_keep_nan_replacement_and_absent_measure_sentin
 
 @pytest.mark.parametrize("load", [(0.0, 0.0), (-3e-9, 2e-9)])
 def test_inclined_mechanism_is_rejected_independently_of_load(load: tuple[float, float]) -> None:
-    """One bar cannot restrain two independent free nodal coordinates."""
+    """Verify one inclined bar cannot restrain two independent free coordinates.
+
+    A displacement transverse to that bar produces no first-order axial extension."""
     model = TrussModel(
         [[0.0, 0.0], [2.0, 3.0]],
         [[0, 1]],
@@ -219,7 +229,9 @@ def test_inclined_mechanism_is_rejected_independently_of_load(load: tuple[float,
 
 
 def test_stable_anisotropy_returns_verified_solution_and_conditioning_diagnostic() -> None:
-    """Orthogonal supports with stiffnesses 1 and 1e-18 remain rigid."""
+    """Verify orthogonal bars remain rigid with stiffnesses 1 and 1e-18.
+
+    Independent bar directions restrain both coordinates despite the stiffness contrast."""
     model = TrussModel(
         [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]],
         [[0, 2], [1, 2]],
@@ -236,7 +248,7 @@ def test_stable_anisotropy_returns_verified_solution_and_conditioning_diagnostic
 
 
 def test_series_bars_return_analytic_displacements_and_finite_conditioning() -> None:
-    """Three unit bars with E*A=8 extend by one under an end force of eight."""
+    """Verify three unit bars with E*A=8 each extend by one under force eight."""
     result = analyze_truss(
         TrussModel(
             [[0.0], [1.0], [2.0], [3.0]],
@@ -256,7 +268,7 @@ def test_series_bars_return_analytic_displacements_and_finite_conditioning() -> 
 
 
 def test_translated_unit_bar_keeps_local_response() -> None:
-    """An unchanged transverse coordinate does not alter length resolution."""
+    """Verify transverse translation preserves the unit-bar response and length resolution."""
     model = TrussModel(
         [[0.0, 1e16], [1.0, 1e16]],
         [[0, 1]],
@@ -271,7 +283,9 @@ def test_translated_unit_bar_keeps_local_response() -> None:
 
 @pytest.mark.parametrize("load", [1e-200, 1e200])
 def test_equilibrium_acceptance_uses_the_applied_force_scale(load: float) -> None:
-    """Changing the engineering force scale preserves the linear response."""
+    """Verify equilibrium checks use the applied force scale.
+
+    Scaling load and stiffness together preserves the linear displacement response."""
     model = TrussModel([[0.0], [1.0]], [[0, 1]], 1.0, 10.0, [[0.0], [load]], [[True], [False]])
     result = analyze_truss(model)
     assert_allclose(result.displacements[1], [0.1 * load], rtol=1e-12, atol=0.0)
@@ -280,7 +294,9 @@ def test_equilibrium_acceptance_uses_the_applied_force_scale(load: float) -> Non
 
 
 def test_nearly_parallel_rigid_bars_keep_the_analytic_transverse_response() -> None:
-    """Two distinct directions remain rigid despite a 1e16 stiffness contrast."""
+    """Verify two distinct nearly parallel directions remain rigid despite a 1e16 stiffness
+    contrast.
+    """
     model = TrussModel(
         [[-1.0, 0.0], [1.0, 0.0], [0.0, 1e-8]],
         [[0, 2], [1, 2]],
@@ -295,7 +311,7 @@ def test_nearly_parallel_rigid_bars_keep_the_analytic_transverse_response() -> N
 
 
 def test_long_prescribed_bar_has_finite_constitutive_and_geometric_strain() -> None:
-    """A 1e199 extension of a 1e200 bar has strain and unit-modulus stress .1."""
+    """Verify a 1e199 extension of a 1e200 bar gives strain and unit-modulus stress .1."""
     model = TrussModel([[0.0], [1e200]], [[0, 1]], 1.0, 1.0, [[0.0], [0.0]], [[0.0], [1e199]])
     result = analyze_truss(model)
     assert_allclose(result.strain, [0.1], rtol=1e-12)
@@ -313,7 +329,9 @@ def test_representable_stiffness_avoids_material_product_overflow(
     load: float,
     expected: float,
 ) -> None:
-    """E=A=L=1e200 has finite stiffness 1e200 for free and fixed endpoints."""
+    """Verify E=A=L=1e200 gives stiffness 1e200 for free and prescribed endpoints.
+
+    Exponent scaling avoids an overflowing intermediate E*A product."""
     model = TrussModel(
         [[0.0], [1e200]],
         [[0, 1]],
@@ -331,7 +349,7 @@ def test_representable_stiffness_avoids_material_product_overflow(
 
 
 def test_geometric_strain_remains_distinct_from_linear_constitutive_strain() -> None:
-    """A prescribed transverse motion has geometric extension but no linear axial force."""
+    """Verify transverse motion changes geometric strain without producing linear axial force."""
     model = TrussModel(
         [[0.0, 0.0], [1.0, 0.0]],
         [[0, 1]],
@@ -353,7 +371,7 @@ def test_geometric_strain_remains_distinct_from_linear_constitutive_strain() -> 
 def test_application_load_projection_has_one_stable_column(
     load: list[float], expected: float
 ) -> None:
-    """Oblique and unloaded cases preserve the same scalar requirement schema."""
+    """Verify oblique and unloaded cases retain one scalar load-direction displacement column."""
     definition = TrussApplicationDefinition(
         np.array([[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]),
         np.array([[True, True], [True, True], [False, False]]),
@@ -378,7 +396,7 @@ def test_application_load_projection_has_one_stable_column(
 
 @pytest.mark.parametrize("moduli", [(np.nan, 5.0), (np.inf, 5.0), np.array([1.0 + 1.0j, 5.0])])
 def test_fixed_continuous_materials_reject_nonfinite_moduli(moduli: object) -> None:
-    """Both fixed-modulus bars require finite positive material properties."""
+    """Verify both fixed-modulus bars reject nonfinite material properties."""
     with pytest.raises(ValueError, match="young_moduli"):
         two_bar_continuous_area_stiffness(
             [[2.0, 4.0]], lengths=(2.0, 4.0), young_moduli=moduli, interpolation_points=17
@@ -387,7 +405,9 @@ def test_fixed_continuous_materials_reject_nonfinite_moduli(moduli: object) -> N
 
 @pytest.mark.parametrize("fixed_moduli", [False, True])
 def test_constant_continuous_bars_have_analytic_parallel_stiffness(fixed_moduli: bool) -> None:
-    """Two uniform parallel bars have E*A/L stiffnesses ten and twenty."""
+    """Verify two uniform parallel bars add stiffnesses ten and twenty.
+
+    Both bars undergo the same extension, so their resisting forces add."""
     if fixed_moduli:
         stiffness = two_bar_continuous_area_stiffness(
             [[2.0, 2.0, 3.0, 3.0]],
@@ -408,7 +428,7 @@ def test_constant_continuous_bars_have_analytic_parallel_stiffness(fixed_moduli:
 def test_buckling_measures_compression_and_has_zero_tension_demand(
     load: float, expected: float
 ) -> None:
-    """Euler demand is positive for compression and zero for tension."""
+    """Verify Euler buckling demand is positive for compression and zero for tension."""
     definition = TrussApplicationDefinition(
         np.array([[0.0, 0.0], [1.0, 0.0]]),
         np.array([[True, True], [False, True]]),
@@ -424,7 +444,7 @@ def test_buckling_measures_compression_and_has_zero_tension_demand(
 def test_endpoint_markers_follow_element_colors(
     dimension: int, selection: list[int] | None
 ) -> None:
-    """Each element's literal color is applied to both of its selected endpoints."""
+    """Verify both selected endpoints inherit their element color."""
     figure = Figure()
     FigureCanvasAgg(figure)
     try:

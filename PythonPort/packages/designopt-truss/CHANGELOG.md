@@ -2,6 +2,6 @@
 
 ## Unreleased
 
-- Restore independent distribution with the current implementation and tests.
+- Restore the independently installable distribution with its current implementation and tests.
 
-- Established `designopt.truss` and promoted the reusable truss models from the examples.
+- Add `designopt.truss` and move reusable example truss models into the package.

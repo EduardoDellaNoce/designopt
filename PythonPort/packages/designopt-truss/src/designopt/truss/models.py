@@ -1,8 +1,9 @@
-"""Application-level truss designs with variable materials and geometry.
+"""Evaluate truss designs with variable materials, tube dimensions, or node positions.
 
-The module consolidates continuous stiffness, variable tube/material
-properties, and movable-node models. Each geometry is data supplied to these
-reusable typed functions, not a separate solver program.
+Return displacement, mass, stress, buckling, and available physical-feasibility measures.
+Supply geometry as data to reusable models instead of duplicating solver scripts.
+Each design uses the direct-stiffness solver with its material or geometry values.
+Fixed geometry can be prepared once while each design rebuilds material stiffness.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -43,7 +44,7 @@ type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArra
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TrussApplicationDefinition(ImmutableArrayRecord):
-    """Geometry, supports, and loads shared by application-level truss models.
+    """Store geometry, supports, and loads shared by truss application models.
 
     Attributes
     ----------
@@ -56,6 +57,11 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
         Applied nodal forces in units consistent with the geometry and modulus.
     connectivity : ndarray of shape (n_elements, 2)
         Zero-based start/end node indices.
+
+    Notes
+    -----
+    Validate source values at construction, including empty evaluation workflows. NaN
+    node coordinates remain placeholders for movable-node designs.
     """
 
     node_positions: FloatArray
@@ -96,7 +102,7 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TrussBarEvaluation(ImmutableArrayRecord):
-    """Performance and physical-feasibility measures for truss-bar designs.
+    """Store performance and physical-feasibility residuals for truss-bar designs.
 
     Attributes
     ----------
@@ -105,6 +111,11 @@ class TrussBarEvaluation(ImmutableArrayRecord):
     physical_feasibility : ndarray
         Tube-geometry deficits and optional material feasibility scores.
         Nonpositive values satisfy the corresponding feasibility condition.
+
+    Notes
+    -----
+    Store one row per design and keep names aligned with performance columns.
+    Nonpositive physical-feasibility residuals satisfy their corresponding conditions.
     """
 
     performance: FloatArray
@@ -132,7 +143,7 @@ class TrussBarEvaluation(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PreparedTrussApplication(ImmutableArrayRecord):
-    """Owning fixed-geometry context reusable across separately evaluated batches.
+    """Retain fixed geometry for reuse across separately evaluated design batches.
 
     ``definition`` must contain finite fixed coordinates. Geometry assembly maps,
     lengths, supports and material-independent rigidity are prepared once. Every
@@ -164,7 +175,13 @@ class PreparedTrussApplication(ImmutableArrayRecord):
         *,
         material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
     ) -> TrussBarEvaluation:
-        """Evaluate five-property designs with this prepared geometry and policy."""
+        """Evaluate five-property designs with this prepared geometry and policy.
+
+        Notes
+        -----
+        Forward each design to the five-property evaluator using the prepared context.
+        Geometry is reused, but material stiffness is rebuilt for each design.
+        """
         return evaluate_truss_bar_properties(
             designs,
             self.definition,
@@ -201,6 +218,10 @@ def two_bar_continuous_stiffness(
     -----
     Each row contains four equally sized blocks: modulus and area for bar one,
     followed by modulus and area for bar two.
+
+    Interpolate normalized modulus and area profiles with a shape-preserving cubic
+    interpolator. Integrate compliance on a uniform normalized coordinate with the
+    trapezoidal rule. Invert each compliance and add the parallel stiffnesses.
     """
 
     samples = _positive_samples(designs, block_count=4)
@@ -241,6 +262,12 @@ def two_bar_continuous_area_stiffness(
     -------
     ndarray of shape (n_samples,)
         Equivalent parallel axial stiffness.
+
+    Notes
+    -----
+    Use fixed modulus profiles and interpolate normalized area profiles. Integrate
+    reciprocal axial rigidity along each bar, invert compliance, and add the two
+    parallel stiffnesses.
     """
 
     samples = _positive_samples(designs, block_count=2)
@@ -301,6 +328,13 @@ def evaluate_truss_bar_properties(
     ValueError
         If the design layout is invalid, tube area/inertia is nonpositive, or
         the material estimator returns an invalid result.
+
+    Notes
+    -----
+    For each design, compute tube area and Euler buckling load, then solve linear
+    equilibrium. Scale absolute stress by yield strength and compression force by
+    buckling load. Tension has zero buckling demand. Factored tube formulas avoid
+    subtracting nearly equal radius powers.
     """
 
     number_elements = _number_elements(definition)
@@ -403,6 +437,12 @@ def evaluate_truss_bar_properties_fixed_material(
     TrussBarEvaluation
         Measures produced after expanding the fixed properties into the full
         five-property representation.
+
+    Notes
+    -----
+    Broadcast fixed density and yield strength to design-by-element matrices. Expand
+    radius, thickness, and modulus rows into the full five-property layout in bounded
+    chunks.
     """
 
     number_elements = _number_elements(definition)
@@ -472,6 +512,11 @@ def evaluate_truss_bar_properties_dependent_material(
     -------
     TrussBarEvaluation
         Truss measures using the estimated material properties.
+
+    Notes
+    -----
+    Evaluate density and strength callbacks on the modulus matrix. Forward their results
+    and every supplied feasibility callback through the fixed-material evaluator.
     """
 
     number_elements = _number_elements(definition)
@@ -540,6 +585,12 @@ def evaluate_movable_node_truss(
         load case and remains zero for zero load. Tension has zero buckling
         demand. Mass is ``-inf`` when
         density is absent; every buckling value is ``-inf`` when inertia is absent.
+
+    Notes
+    -----
+    Fill NaN coordinate positions from each design row and prepare that geometry
+    separately. Rebuild equilibrium for each design. Optional density and inertia
+    determine whether mass and buckling channels are available.
     """
 
     base = as_samples(definition.node_positions, name="node_positions", finite=False)
@@ -651,6 +702,11 @@ def two_bar_definition(*, load: float = -60_000.0) -> TrussApplicationDefinition
     -------
     TrussApplicationDefinition
         Three-node, two-element geometry with the first two nodes fixed.
+
+    Notes
+    -----
+    Two bars connect fixed nodes at (0,0) and (0,1) to the free node at (1,0.5). Apply
+    the supplied vertical load at that free node.
     """
 
     return TrussApplicationDefinition(
@@ -670,7 +726,14 @@ def _parallel_stiffness(
     lengths: tuple[float, float],
     interpolation_points: int,
 ) -> FloatArray:
-    """Integrate two spatially varying axial compliances and add stiffnesses."""
+    """Integrate two spatially varying axial compliances and add stiffnesses.
+
+    Notes
+    -----
+    Normalize material profiles and the spatial coordinate before interpolation and
+    integration. Binary exponent arithmetic reconstructs each stiffness without an
+    overflowing intermediate material product.
+    """
     length_values = _single_element_property(lengths, 2, "lengths")
     if (
         isinstance(interpolation_points, (bool, np.bool_))
@@ -713,7 +776,13 @@ def _model(
     area: FloatArray,
     modulus: FloatArray,
 ) -> TrussModel:
-    """Combine an application definition with element areas and moduli."""
+    """Combine an application definition with element areas and moduli.
+
+    Notes
+    -----
+    Pass source coordinates, connectivity, loads, and supports unchanged to TrussModel
+    with the supplied element properties.
+    """
     return TrussModel(
         definition.node_positions,
         definition.connectivity,
@@ -725,7 +794,12 @@ def _model(
 
 
 def _number_elements(definition: TrussApplicationDefinition) -> int:
-    """Return the element count of a validated application definition."""
+    """Return the element count of a validated application definition.
+
+    Notes
+    -----
+    Each connectivity row defines one bar, so its row count gives the element count.
+    """
     return int(definition.connectivity.shape[0])
 
 
@@ -734,7 +808,13 @@ def _prepared_context(
     work_policy: TrussWorkPolicy | None,
     prepared: PreparedTrussApplication | None,
 ) -> PreparedTrussApplication:
-    """Normalize one effective fixed-geometry context and its scoped policy."""
+    """Return a prepared fixed-geometry context with its effective work policy.
+
+    Notes
+    -----
+    Create a context when none is supplied. Otherwise require the same definition and,
+    when explicit, the same work policy.
+    """
     if prepared is None:
         return PreparedTrussApplication(
             definition, TrussWorkPolicy() if work_policy is None else work_policy
@@ -753,7 +833,13 @@ def _batch_estimate(
     feasibility_width: int,
     elements: int,
 ) -> int:
-    """Preflight returned snapshots and bounded expanded design workspace."""
+    """Check memory estimates for returned arrays and expanded design chunks.
+
+    Notes
+    -----
+    Use integer row and column counts to estimate returned arrays and the bounded
+    expanded design chunk before allocating them.
+    """
     policy.resource_policy.require_at_most(int(rows), "maximum_samples", "truss batch")
     estimate = (
         16 * int(rows) * (int(performance_width) + int(feasibility_width) + 2 * int(elements))
@@ -768,7 +854,12 @@ def _batch_estimate(
 
 
 def _element_lengths(definition: TrussApplicationDefinition) -> FloatArray:
-    """Return Euclidean length for every connectivity row."""
+    """Return Euclidean length for every connectivity row.
+
+    Notes
+    -----
+    Subtract the coordinates of each endpoint pair and compute the Euclidean row norm.
+    """
     positions = as_samples(definition.node_positions, name="node_positions")
     connectivity = _validate_connectivity(
         definition.connectivity, positions.shape[0], require_distinct_nodes=True
@@ -777,7 +868,13 @@ def _element_lengths(definition: TrussApplicationDefinition) -> FloatArray:
 
 
 def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) -> float:
-    """Return one work-conjugate scalar for the complete load case, zero if unloaded."""
+    """Return one work-conjugate scalar for the complete load case, zero if unloaded.
+
+    Notes
+    -----
+    Normalize the complete force vector before taking its dot product with displacement.
+    Return zero when no force component is nonzero.
+    """
     loaded = forces != 0.0
     if not np.any(loaded):
         return 0.0
@@ -787,7 +884,13 @@ def _load_direction_displacement(displacements: FloatArray, forces: FloatArray) 
 
 
 def _positive_samples(value: object, *, block_count: int) -> FloatArray:
-    """Validate positive finite sample rows divisible into equal blocks."""
+    """Validate positive finite sample rows divisible into equal blocks.
+
+    Notes
+    -----
+    Require finite positive values and a column count divisible by block_count so each
+    row has complete property blocks.
+    """
     samples = as_samples(value, name="designs")
     if (
         samples.ndim != 2
@@ -801,7 +904,13 @@ def _positive_samples(value: object, *, block_count: int) -> FloatArray:
 
 
 def _single_element_property(value: object, count: int, name: str) -> FloatArray:
-    """Expand a positive scalar or validate one positive value per element."""
+    """Expand a positive scalar or validate one positive value per element.
+
+    Notes
+    -----
+    Broadcast a scalar to all elements. Otherwise require exactly one finite positive
+    value per element.
+    """
     array = as_float_array(value, name=name).reshape(-1)
     if array.size == 1:
         array = np.full(count, array[0])
@@ -811,7 +920,13 @@ def _single_element_property(value: object, count: int, name: str) -> FloatArray
 
 
 def _element_property(value: object, rows: int, columns: int, name: str) -> FloatArray:
-    """Broadcast a positive property to a sample-by-element matrix."""
+    """Broadcast a positive property to a sample-by-element matrix.
+
+    Notes
+    -----
+    Repeat scalar or per-element values across design rows. Require the resulting matrix
+    to match the requested dimensions and contain finite positive values.
+    """
     array = as_float_array(value, name=name)
     if array.size == 1:
         array = np.full((rows, columns), float(array.reshape(-1)[0]))

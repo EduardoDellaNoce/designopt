@@ -1,4 +1,8 @@
-"""Matplotlib visualization of truss geometry and element responses.
+"""Plot truss geometry, deformation, and element responses with Matplotlib.
+
+Create element line collections and optional endpoint markers on supplied axes.
+Map areas to line widths and scalar responses to colors.
+If plotting fails, remove new objects and restore the caller's axes view.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,7 +42,13 @@ _MARKER_OPTION_NAMES = frozenset(
 
 @contextmanager
 def _artist_transaction(axes: Axes) -> Iterator[None]:
-    """Roll back only this plotting operation's artists and borrowed axes view."""
+    """Roll back only this plotting operation's artists and borrowed axes view.
+
+    Notes
+    -----
+    Record existing axes objects and limits before plotting. On an exception, remove
+    only newly created objects and restore saved limits, scaling flags, and position.
+    """
     children = set(axes.get_children())
     figure_axes = set(axes.figure.axes)
     bounds = axes.dataLim.frozen()
@@ -72,7 +82,14 @@ def _geometry(
     node_positions: object,
     connectivity: object,
 ) -> tuple[FloatArray, IntArray, FloatArray]:
-    """Validate 2-D/3-D nodes and connectivity and return element segments."""
+    """Validate two-dimensional or three-dimensional nodes and connectivity and return element
+    segments.
+
+    Notes
+    -----
+    Check node dimension and exact in-range integer endpoint pairs before indexing
+    coordinates. Return one two-endpoint segment per element.
+    """
     positions = as_samples(node_positions, name="node_positions")
     if positions.shape[1] not in (2, 3):
         raise ValueError("node_positions must have two or three columns")
@@ -99,7 +116,14 @@ def _geometry(
 
 
 def _validate_axes_dimension(axes: Axes, dimension: int) -> None:
-    """Require ordinary axes for 2-D geometry and ``Axes3D`` for 3-D geometry."""
+    """Require ordinary axes for two-dimensional geometry and ``Axes3D`` for three-dimensional
+    geometry.
+
+    Notes
+    -----
+    Require the destination axes to match the number of coordinate columns. Three-
+    dimensional coordinates need Axes3D.
+    """
     if dimension == 3 and not isinstance(axes, Axes3D):
         raise ValueError("three-dimensional node_positions require three-dimensional axes")
     if dimension == 2 and isinstance(axes, Axes3D):
@@ -156,7 +180,13 @@ def _line_widths(
 
 
 def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
-    """Merge artist mappings while canonicalizing common line-option aliases."""
+    """Merge artist mappings while canonicalizing common line-option aliases.
+
+    Notes
+    -----
+    Convert supported aliases to canonical collection keys. Later option groups replace
+    earlier values for the same key.
+    """
     merged: dict[str, object] = {}
     for options in option_groups:
         if options is not None:
@@ -177,7 +207,13 @@ def _merge_options(*option_groups: ArtistOptions | None) -> dict[str, object]:
 
 
 def _split_marker_options(options: dict[str, object]) -> tuple[dict[str, Any], dict[str, object]]:
-    """Separate scatter-marker properties from collection properties."""
+    """Separate scatter-marker properties from collection properties.
+
+    Notes
+    -----
+    Line collections and scatter markers accept different properties. Split the option
+    mapping so each object receives its supported values.
+    """
     collection_options = {
         key: value for key, value in options.items() if key not in _MARKER_OPTION_NAMES
     }
@@ -190,7 +226,13 @@ def _make_collection(
     segments: FloatArray,
     options: dict[str, object],
 ) -> tuple[TrussLineCollection, dict[str, object]]:
-    """Create and add a 2-D or 3-D line collection for element segments."""
+    """Create and add a two-dimensional or three-dimensional line collection for element segments.
+
+    Notes
+    -----
+    Choose LineCollection for two coordinates or Line3DCollection for three coordinates,
+    then attach it to the supplied axes.
+    """
     collection_options, marker_options = _split_marker_options(options)
     if segments.shape[2] == 2:
         collection: TrussLineCollection = LineCollection(list(segments), **collection_options)
@@ -203,7 +245,13 @@ def _make_collection(
 
 
 def _marker_indices(number_endpoints: int, markevery: object) -> np.ndarray:
-    """Resolve Matplotlib-style marker selection to endpoint indices."""
+    """Resolve Matplotlib-style marker selection to endpoint indices.
+
+    Notes
+    -----
+    Interpret None as all endpoints, a positive integer as a stride, and a Boolean mask
+    or integer sequence as explicit endpoint selection.
+    """
     if markevery is None:
         return np.arange(number_endpoints, dtype=np.int64)
     if isinstance(markevery, (int, np.integer)) and not isinstance(markevery, (bool, np.bool_)):
@@ -238,7 +286,13 @@ def _add_markers(
     scalar_values: FloatArray | None = None,
     norm: Normalize | None = None,
 ) -> None:
-    """Render optional endpoint markers matching collection colors or values."""
+    """Render optional endpoint markers matching collection colors or values.
+
+    Notes
+    -----
+    Flatten segment endpoints and apply marker selection. Repeat element colors or
+    scalar response values for both endpoints before drawing scatter markers.
+    """
     marker = marker_options.get("marker")
     if marker is None:
         return
@@ -294,7 +348,13 @@ def _add_markers(
 
 
 def _autoscale(axes: Axes, positions: FloatArray) -> None:
-    """Autoscale 2-D or 3-D axes to include all supplied positions."""
+    """Autoscale two-dimensional or three-dimensional axes to include all supplied positions.
+
+    Notes
+    -----
+    Update data limits from every supplied position using the axes method for its
+    spatial dimension.
+    """
     if positions.shape[1] == 2:
         axes.update_datalim(positions)
         axes.autoscale_view()
@@ -308,7 +368,13 @@ def _add_bar_numbers(
     segments: FloatArray,
     options: ArtistOptions | None,
 ) -> None:
-    """Label one-based element numbers at segment midpoints."""
+    """Label one-based element numbers at segment midpoints.
+
+    Notes
+    -----
+    Average each pair of endpoints to obtain the label location. Start displayed element
+    numbers at one.
+    """
     text_options = cast(dict[str, Any], {"horizontalalignment": "center", **(options or {})})
     midpoints = np.mean(segments, axis=1)
     for element_index, midpoint in enumerate(midpoints, start=1):
@@ -378,7 +444,7 @@ def plot_truss_deformation(
     ``truss_options`` contains shared Matplotlib collection properties;
     undeformed and deformed options override them independently.  Common line
     marker properties are accepted and rendered as companion scatter artists.
-    The returned objects remain line collections for backward compatibility.
+    The returned objects remain line collections as the public plotting result.
     """
 
     scale = float(deformation_scale)

@@ -1,81 +1,107 @@
 # designopt-truss
 
-Independently installable and versioned `truss` component of DesignOpt.
-Use the existing `designopt.truss` Python imports.
+This package provides truss analysis, plotting, and parametric design models.
+Install and version it independently. Import its functions through `designopt.truss`.
 
-After publication, install with `python -m pip install designopt-truss`. From the source
-workspace, use `uv sync --package designopt-truss`. To install the complete family,
-including X-Ray and optional workbook and palette support, use `designopt`.
+After publication, install with `python -m pip install designopt-truss`.
+In the source workspace, use `uv sync --package designopt-truss`.
+To install all DesignOpt components, including X-Ray and optional workbook and palette support, use `designopt`.
+See the [workspace documentation](../../README.md) for development and release procedures.
 
-See the [workspace documentation](../../README.md) for development and release workflows.
+## Mechanical model and units
 
-The direct-stiffness model uses small-displacement linear axial elasticity.
-Coordinates, displacements, areas, loads and moduli must use a consistent unit
-system, such as metres, square metres, newtons and pascals. Result stress and
-strain are tensile positive and satisfy `stress = young_moduli * strain`.
-`truss_strain` separately measures geometric deformed-length strain; these
-definitions can differ for large displacement.
+The solver returns nodal displacements, support reactions, element forces, strain, and stress.
+Use one consistent unit system for coordinates, displacements, cross-section areas, loads, and Young's moduli.
+For example, use metres, square metres, newtons, and pascals.
 
-All mechanical arrays and material callback results must be real before
-numeric conversion. Boolean support masks and numeric `NaN` free-DOF markers
-remain supported; movable-node definitions use `NaN` coordinate placeholders.
-Complex values raise a `ValueError` naming the offending input or estimator.
+The direct-stiffness model assumes small displacements and linear axial elasticity.
+Positive stress and strain indicate tension and satisfy `stress = young_moduli * strain`.
+`truss_strain` separately computes geometric strain from the change in element length.
+Geometric strain can differ from linear constitutive strain for large displacements.
 
-Compatibility rank rejects unsupported mechanisms independently of applied
-loads and material magnitudes. Stiffness equations are diagonally equilibrated
-and checked against a dimensionless componentwise equilibrium tolerance of
-`1e-8`, including recovered element forces. Verified stable ill-conditioned
-systems are accepted with a conditioning warning above `1e12` and returned
-`conditioning_estimate` and `equilibrium_backward_error`. A high estimate
-indicates sensitivity to perturbed data. Unresolved geometric rigidity and
-unrepresentable numerical ranges fail explicitly.
+Require real mechanical arrays and material callback results before numeric conversion.
+Boolean support masks remain supported: `True` fixes a displacement coordinate at zero.
+Numeric `NaN` values mark free degrees of freedom (DOFs), meaning free nodal displacement coordinates.
+Movable-node definitions use `NaN` placeholders for design-dependent node coordinates.
+Complex values raise a `ValueError` that names the invalid input or estimator.
 
-Application models always start with one `displacement_in_load_direction`
-column: `dot(force, displacement) / norm(force)` over the complete load case,
-zero for zero load. Mass, stress and buckling columns follow in that order.
-Tube/material stress channels are dimensionless `stress_to_yield_ratio[index]`
-with upper acceptance limit one; movable-node `stress[index]` channels use
-physical force/area units. Use returned `performance_names` to align requirements.
-Compression demand is nonnegative and tension has zero buckling demand.
-Movable-node models preserve absent mass/buckling as `-inf`, or omit those
-columns with `available_measures_only=True`. Endpoint marker colors follow
-their element colors in both two and three dimensions.
+## Rigidity and numerical accuracy
 
-`TrussGeometry` derives lengths, directions and assembly indices from source
-coordinates/connectivity; derived data cannot be supplied by callers.
-`prepare_truss_geometry(model)` also qualifies supports using column-normalized
-compatibility QR with one `eps * max(block.shape)` threshold per independent
-supported subsystem. QR workspace is preflighted through the retained resource
-policy; a resource rejection does not claim a mechanism. Reuse the result with
-`analyze_truss(model, geometry=geometry)` when materials or loads change but
-coordinates/connectivity match. Supports are requalified when their mask changes.
-Material stiffness and factorization are rebuilt for every solve. Condition
-estimation is deterministic and preserves NumPy's legacy global random state;
-above 32 free coordinates the returned estimate is an evaluated-vector lower bound.
+The solver rejects unsupported mechanisms regardless of load values or positive material magnitudes.
+A mechanism is a free displacement pattern that produces no first-order axial extension.
+Compatibility rank checks whether the supported geometry prevents such motion.
 
-`PreparedTrussApplication(definition, work_policy=TrussWorkPolicy(...))` prepares
-fixed geometry for repeated application batches. Its `evaluate()` method and
-both material convenience wrappers retain every supplied
-`material_feasibility_estimator`, including false-valued callable objects.
-`None` omits that channel. Empty batches retain their known output widths.
-Definitions accept array-like source values and validate force/support shapes
-and exact in-range connectivity at construction. Movable NaN coordinates are
-filled and prepared separately for each movable-node design.
+The solver scales stiffness equations by their diagonal entries before solving equilibrium.
+It checks a dimensionless componentwise equilibrium tolerance of `1e-8`, including recovered element forces.
+Stable systems with verified equilibrium can remain valid despite poor conditioning.
+Condition estimates above `1e12` produce a warning and indicate sensitivity to perturbed input data.
+Results include `conditioning_estimate` and `equilibrium_backward_error`.
+Unresolved rigidity at floating-point precision and unrepresentable numeric ranges raise explicit errors.
 
-`TrussWorkPolicy` combines a shared `ResourceBudgetPolicy` with `batch_size=256`.
-Owned assembly, dense rank workspace, returned snapshots and convenience-design
-expansion use integer allocation estimates before those allocations. Wrappers
-expand bounded chunks; full returned arrays must still fit the policy. Results
-retain the effective policy and batch estimate. Sparse solver factor fill and
-collaborator allocations are outside these deterministic estimates.
+## Application output columns
 
-Representable material products and quotients use binary exponent scaling.
-Continuous compliance normalizes profiles and the integration coordinate before
-material products. Available response channels must be finite; unrepresentable
-mass, stress or stiffness raises a contextual range error. For tubes, use radius
-plus wall fraction (`thickness = radius * fraction`, `0 < fraction <= 1`) to
-avoid invalid independent radius/thickness draws. Thin-section formulas avoid
-subtracting nearly equal radius powers.
+Application models first return one `displacement_in_load_direction` column.
+Its value is `dot(force, displacement) / norm(force)` over the complete load case.
+For zero load, this value is zero.
+Mass, stress, and buckling columns follow in that order.
+Use returned `performance_names` to align requirements with output columns.
 
-Borrowed-axis plot operations remove their own artists/colorbars and restore
-the borrowed view on failure, preserving caller-owned artists.
+Tube and material models return dimensionless `stress_to_yield_ratio[index]` channels.
+An upper acceptance limit of one represents the yield-strength condition.
+Movable-node models return physical `stress[index]` channels in force-per-area units.
+Compression gives nonnegative buckling demand; tension gives zero buckling demand.
+If mass or buckling inputs are absent, movable-node models preserve those values as `-inf`.
+Set `available_measures_only=True` to omit unavailable columns.
+In both two and three dimensions, endpoint marker colors follow their element colors.
+
+## Prepared geometry and repeated batches
+
+`TrussGeometry` derives lengths, directions, and assembly indices from coordinates and connectivity.
+Callers cannot supply those derived fields.
+`prepare_truss_geometry(model)` also checks supports with column-normalized compatibility QR factorization.
+Each independent supported subsystem uses the threshold `eps * max(block.shape)`.
+
+The retained resource policy checks QR workspace estimates before dense allocation.
+A resource rejection reports unavailable work capacity; it does not establish a mechanism.
+Reuse prepared geometry with `analyze_truss(model, geometry=geometry)` when materials or loads change.
+Coordinates and connectivity must still match.
+If supports change, the solver repeats their rigidity check.
+Every solve rebuilds material stiffness and factorization.
+
+Condition estimation is deterministic and preserves NumPy's global random state.
+For more than 32 free coordinates, it returns a lower bound from evaluated vector norm ratios.
+For smaller systems, all basis vectors give the inverse one-norm used by the estimate.
+
+`PreparedTrussApplication(definition, work_policy=TrussWorkPolicy(...))` prepares fixed geometry for repeated batches.
+Its `evaluate()` method and both material wrappers retain every supplied `material_feasibility_estimator`.
+This includes callable objects whose Boolean value is false.
+Only `None` omits the material-feasibility channel.
+Empty batches retain the defined output widths.
+
+Definitions accept array-like source values.
+At construction, they validate force and support dimensions and exact integer connectivity within node bounds.
+For movable-node designs, fill the NaN coordinates and prepare geometry separately for each design.
+
+## Resource estimates and numeric range
+
+`TrussWorkPolicy` combines a shared `ResourceBudgetPolicy` with `batch_size=256` by default.
+Integer allocation estimates cover assembly arrays, dense rigidity workspace, returned arrays, and expanded convenience designs.
+The component checks those estimates before creating the corresponding arrays.
+Wrappers expand bounded chunks, but complete returned arrays must still fit the policy.
+Results retain the effective policy and batch estimate.
+Sparse factorization fill and allocations made by callbacks are outside these estimates.
+
+Material products and quotients use binary exponent scaling to avoid intermediate overflow.
+Continuous compliance normalizes material profiles and the integration coordinate before combining material factors.
+Available response channels must be finite.
+Unrepresentable mass, stress, or stiffness raises a range error that names the affected quantity.
+
+For tube designs, specify radius and wall fraction with `thickness = radius * fraction` and `0 < fraction <= 1`.
+This parameterization avoids invalid independent radius and thickness draws.
+Thin-section formulas use factored products instead of subtracting nearly equal radius powers.
+
+## Plotting failure cleanup
+
+Plot functions can use axes supplied by the caller.
+If plotting fails, remove objects and colorbars created by that operation and restore the saved axes view.
+Preserve objects that the caller added before the operation.

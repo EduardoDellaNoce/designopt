@@ -1,4 +1,7 @@
-"""Range-safe arithmetic shared by mechanical and application truss responses.
+"""Calculate truss products and ratios without avoidable intermediate overflow.
+
+Separate binary mantissas from exponents before combining material factors.
+Reconstruct only the final quantity and reject nonzero results outside float64 range.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,6 +43,12 @@ def positive_product_quotient(
     ------
     ValueError
         A factor violates its domain or a nonzero result is outside float64 range.
+
+    Notes
+    -----
+    Split each factor into a binary mantissa and exponent. Combine mantissas while
+    adding or subtracting exponents, then reconstruct the result with ldexp. Preserve
+    genuine zero numerators when allow_zero is true.
     """
     factors = [as_float_array(value, name=name) for value in (*numerators, *denominators)]
     if not factors:
@@ -64,8 +73,8 @@ def positive_product_quotient(
         mantissa, adjustment = np.frexp(mantissa)
         exponent += adjustment
     # Some supported NumPy platforms expose ldexp only with a 32-bit exponent.
-    # Saturation preserves its overflow/underflow result without wrapping the
-    # accumulated exponent; genuine zero numerators are restored below.
+    # Clip the accumulated exponent instead of wrapping its integer value.
+    # This preserves overflow or underflow detection; restore genuine zeros below.
     exponent_limits = np.iinfo(np.int32)
     reconstruction_exponent = np.clip(exponent, exponent_limits.min, exponent_limits.max).astype(
         np.int32
@@ -104,6 +113,12 @@ def require_available_values(
     ------
     ValueError
         NaN, positive infinity, complex data, or an unsupported absent value occurs.
+
+    Notes
+    -----
+    Convert values with the shared real-array validator. Accept negative infinity only
+    when allow_absent explicitly marks missing measures; all available measures must
+    remain finite.
     """
     array = as_float_array(values, name=name)
     valid = np.isfinite(array) | (allow_absent & np.isneginf(array))

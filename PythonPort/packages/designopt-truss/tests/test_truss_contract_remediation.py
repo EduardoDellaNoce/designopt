@@ -1,4 +1,7 @@
-"""Analytic truss boundary, range, reuse and owned plotting failure behavior.
+"""Test truss validation, numerical range, geometry reuse, and plotting failure cleanup.
+
+Analytic fixtures expose physical responses across extreme material scales.
+Prepared geometry must preserve rigidity checks while rebuilding responses for new inputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -57,7 +60,9 @@ def _sensitive_model(independent_bars: int) -> TrussModel:
 def test_independent_supported_augmentation_preserves_sensitive_rigidity(
     independent_bars: int,
 ) -> None:
-    """An unchanged resolved subsystem remains qualified beyond the old sparse switch."""
+    """Verify adding independent supported bars preserves an existing sensitive subsystem's rigidity
+    result.
+    """
     with pytest.warns(RuntimeWarning, match="conditioning"):
         result = analyze_truss(_sensitive_model(independent_bars))
     assert_allclose(result.displacements, 0.0, atol=1e-12)
@@ -65,7 +70,7 @@ def test_independent_supported_augmentation_preserves_sensitive_rigidity(
 
 
 def test_geometry_derives_lengths_and_reuses_changed_materials() -> None:
-    """A validated cache computes unit length and cannot accept forged derived fields."""
+    """Verify prepared geometry derives unit length and rejects caller-supplied derived data."""
     definition = _definition()
     model = TrussModel(
         definition.node_positions,
@@ -93,7 +98,7 @@ def test_geometry_derives_lengths_and_reuses_changed_materials() -> None:
 def test_unloaded_parallel_mechanism_is_rejected_with_independent_augmentation(
     independent_bars: int,
 ) -> None:
-    """Unloaded genuine mechanisms remain invalid on either side of the old size switch."""
+    """Verify adding independent supported bars does not hide an unloaded mechanism."""
     model = _sensitive_model(independent_bars)
     positions = model.node_positions.copy()
     positions[2] = [0.0, 0.0]
@@ -102,7 +107,7 @@ def test_unloaded_parallel_mechanism_is_rejected_with_independent_augmentation(
 
 
 def test_prepared_geometry_rebuilds_response_for_changed_loads() -> None:
-    """Changed physical loads cannot reuse the previous numerical solution."""
+    """Verify prepared geometry rebuilds responses after applied loads change."""
     definition = _definition()
     model = TrussModel(
         definition.node_positions,
@@ -124,7 +129,7 @@ def test_prepared_geometry_rebuilds_response_for_changed_loads() -> None:
 
 
 class _FalsyMaterial:
-    """Supply an infeasible material score even though Boolean conversion is false."""
+    """Return an infeasible material score from a callable whose Boolean value is false."""
 
     def __bool__(self) -> bool:
         return False
@@ -135,7 +140,7 @@ class _FalsyMaterial:
 
 @pytest.mark.parametrize("rows", [0, 1])
 def test_supplied_falsy_material_has_its_own_retained_channel(rows: int) -> None:
-    """Presence controls both empty and populated feasibility widths."""
+    """Verify supplied feasibility callbacks contribute channels for empty and populated batches."""
     result = evaluate_truss_bar_properties(
         np.tile([1.0, 1.0, 10.0, 1.0, 10.0], (rows, 1)),
         _definition(),
@@ -147,7 +152,7 @@ def test_supplied_falsy_material_has_its_own_retained_channel(rows: int) -> None
 
 @pytest.mark.parametrize("scale", [1e200, 1e-200])
 def test_continuous_constant_bars_preserve_representable_extreme_stiffness(scale: float) -> None:
-    """Each constant bar has E*A/L=scale despite unrepresentable intermediate E*A."""
+    """Verify each constant bar returns E*A/L=scale without forming an overflowing E*A product."""
     result = two_bar_continuous_stiffness(
         [[scale] * 8], lengths=(scale, scale), interpolation_points=5
     )
@@ -165,7 +170,9 @@ def test_continuous_constant_bars_preserve_representable_extreme_stiffness(scale
 def test_positive_product_quotient_avoids_unrepresentable_intermediate_product(
     scale: float,
 ) -> None:
-    """Binary exponent arithmetic retains a representable final scaled product."""
+    """Verify binary exponent arithmetic returns a representable product after extreme-factor
+    cancellation.
+    """
     result = positive_product_quotient((scale, [scale, 2.0 * scale]), (scale,), name="area")
     assert_allclose(result, [scale, 2.0 * scale], rtol=1e-12, atol=0.0)
 
@@ -174,13 +181,13 @@ def test_positive_product_quotient_avoids_unrepresentable_intermediate_product(
 def test_positive_product_quotient_rejects_truly_unrepresentable_nonzero_result(
     scale: float,
 ) -> None:
-    """Final overflow and underflow fail instead of becoming infinity or spurious zero."""
+    """Verify unrepresentable nonzero results raise errors for both overflow and underflow."""
     with pytest.raises(ValueError, match="area"):
         positive_product_quotient((scale, scale), name="area")
 
 
 def test_positive_product_quotient_preserves_zero_through_extreme_factor_ranges() -> None:
-    """A genuine zero demand stays zero even when its other factors would overflow."""
+    """Verify genuine zero demands remain zero across extreme factor ranges."""
     result = positive_product_quotient(
         (0.0, 1e308, 1e308), (1e-308,), name="demand", allow_zero=True
     )
@@ -188,19 +195,19 @@ def test_positive_product_quotient_preserves_zero_through_extreme_factor_ranges(
 
 
 def test_positive_product_quotient_does_not_hide_available_overflow_with_zero_rows() -> None:
-    """An adjacent zero numerator cannot excuse an unrepresentable nonzero channel."""
+    """Verify a zero numerator in another row does not hide a nonzero result's overflow."""
     with pytest.raises(ValueError, match="demand"):
         positive_product_quotient(([0.0, 1.0], 1e308, 1e308), name="demand", allow_zero=True)
 
 
 def test_positive_product_quotient_retains_representable_subnormal_values() -> None:
-    """A subnormal final quantity survives cancellation of extreme material factors."""
+    """Verify representable subnormal results survive cancellation of extreme material factors."""
     result = positive_product_quotient((1e-308, 1e-200), (1e-200,), name="area")
     assert_allclose(result, 1e-308, rtol=1e-12, atol=0.0)
 
 
 def test_response_qualification_preserves_only_explicit_absent_sentinels() -> None:
-    """Absent mass can remain negative infinity without permitting invalid available values."""
+    """Verify explicit absent-measure markers do not permit invalid available values."""
     result = require_available_values([[1.0, -np.inf]], name="response", allow_absent=True)
     assert_allclose(result[:, 0], [1.0], atol=1e-12)
     assert np.isneginf(result[0, 1])
@@ -213,7 +220,7 @@ def test_response_qualification_preserves_only_explicit_absent_sentinels() -> No
 
 
 def test_thin_tube_cancellation_does_not_erase_mass() -> None:
-    """A thickness below radius spacing retains its analytic first-order tube area."""
+    """Verify very thin tubes retain nonzero analytic mass despite radius-rounding limits."""
     definition = replace(_definition(), node_forces=np.zeros((2, 2)))
     result = evaluate_truss_bar_properties([[1.0, 1e-20, 1.0, 1.0, 1.0]], definition)
     assert_allclose(result.performance[0, 1], 2e-20 * np.pi, rtol=1e-12, atol=0.0)
@@ -221,7 +228,7 @@ def test_thin_tube_cancellation_does_not_erase_mass() -> None:
 
 
 def test_unrepresentable_available_mass_and_stress_fail_explicitly() -> None:
-    """Produced available channels cannot contain infinity."""
+    """Verify unrepresentable available mass or stress raises a contextual range error."""
     with pytest.raises(ValueError, match="mass"):
         evaluate_movable_node_truss(
             np.empty((1, 0)),
@@ -248,13 +255,15 @@ def test_unrepresentable_available_mass_and_stress_fail_explicitly() -> None:
 def test_application_source_validation_precedes_any_empty_batch(
     parameter: str, value: object
 ) -> None:
-    """Invalid physical definitions fail at construction, without relying on a sample loop."""
+    """Verify invalid source definitions fail at construction even when the evaluation batch is
+    empty.
+    """
     with pytest.raises(ValueError, match=parameter):
         replace(_definition(), **{parameter: value})
 
 
 def test_work_policy_rejects_assembly_and_result_estimates() -> None:
-    """Small configured limits reject planned owned memory before broad allocation."""
+    """Verify small work-policy limits reject planned assembly and result allocations."""
     with pytest.raises(OverflowError, match="truss assembly"):
         TrussGeometry(
             [[0.0, 0.0], [1.0, 0.0]],
@@ -270,7 +279,7 @@ def test_work_policy_rejects_assembly_and_result_estimates() -> None:
 
 
 def test_prepared_chunked_wrappers_forward_material_feasibility() -> None:
-    """Both convenience paths retain the collaborator and agree with full property rows."""
+    """Both material wrappers forward feasibility callbacks and match full-property results."""
     context = PreparedTrussApplication(_definition(), TrussWorkPolicy(batch_size=1))
     designs = [[1.0, 1.0, 10.0], [2.0, 1.0, 20.0]]
     expected = context.evaluate(
@@ -302,7 +311,9 @@ def test_prepared_chunked_wrappers_forward_material_feasibility() -> None:
 
 
 def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
-    """Large-system deterministic condition probes preserve legacy global RNG state."""
+    """Verify deterministic condition estimates preserve the global random number generator (RNG)
+    state.
+    """
     before = np.random.get_state()
     with pytest.warns(RuntimeWarning, match="conditioning"):
         analyze_truss(_sensitive_model(40))
@@ -314,7 +325,7 @@ def test_conditioning_diagnostic_does_not_mutate_legacy_random_state() -> None:
 
 @pytest.mark.parametrize("response_plot", [False, True])
 def test_failed_borrowed_axes_plot_preserves_caller_artist_and_limits(response_plot: bool) -> None:
-    """A late invalid marker leaves the caller's line and view intact."""
+    """Verify a late marker failure preserves the caller's line and axes limits."""
     figure = Figure()
     axes = figure.subplots()
     (caller,) = axes.plot([0.0, 1.0], [3.0, 4.0])

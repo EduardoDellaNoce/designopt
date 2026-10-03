@@ -1,4 +1,7 @@
-"""Behavioral tests for two- and three-dimensional truss plots.
+"""Test two-dimensional and three-dimensional truss plots.
+
+Inspect public coordinates, colors, line widths, and labels for controlled geometry.
+Projected coordinates provide observable checks for three-dimensional line collections.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,7 +33,7 @@ class TrussPlottingTests(unittest.TestCase):
         collection: Line3DCollection,
         expected_segments: np.ndarray,
     ) -> None:
-        """Check known 3D endpoints through two independent public view projections."""
+        """Check known three-dimensional endpoints through two independent public projections."""
         endpoints = expected_segments.reshape(-1, 3)
         for elevation, azimuth in ((21.0, -37.0), (53.0, 47.0)):
             with self.subTest(elevation=elevation, azimuth=azimuth):
@@ -47,7 +50,7 @@ class TrussPlottingTests(unittest.TestCase):
                 np.testing.assert_allclose(observed, expected, rtol=1e-12, atol=1e-12)
 
     def test_deformation_scales_width_geometry_options_and_bar_numbers(self) -> None:
-        """Shared styles yield to state-specific overrides on every element."""
+        """Verify undeformed and deformed style options override shared styles for each element."""
 
         figure = Figure()
         self.addCleanup(figure.clear)
@@ -84,7 +87,7 @@ class TrussPlottingTests(unittest.TestCase):
         self.assertTrue(all(text.get_color() == "magenta" for text in axes.texts))
 
     def test_deformation_supports_three_dimensional_segments_and_labels(self) -> None:
-        """A three-dimensional axes receives native 3D line and text artists."""
+        """Verify three-dimensional axes receive matching element lines and midpoint labels."""
 
         figure = Figure()
         self.addCleanup(figure.clear)
@@ -113,7 +116,7 @@ class TrussPlottingTests(unittest.TestCase):
         np.testing.assert_allclose(cast(Any, annotations["2"]).get_position_3d(), [1.0, 0.5, 1.5])
 
     def test_element_response_maps_three_dimensional_colors_and_widths(self) -> None:
-        """Response endpoints map to colormap endpoints and create a colorbar."""
+        """Verify response extrema map to color-scale extrema and the plot includes a colorbar."""
 
         figure = Figure()
         self.addCleanup(figure.clear)
@@ -151,7 +154,7 @@ class TrussPlottingTests(unittest.TestCase):
         self.assertIn(collection.colorbar.ax, figure.axes)
 
     def test_constant_scales_are_finite_and_direct_options_remain_supported(self) -> None:
-        """Constant areas/responses use finite limits and legacy keyword styles."""
+        """Verify constant areas and responses use finite limits and accept direct style options."""
 
         figure = Figure()
         self.addCleanup(figure.clear)
@@ -177,7 +180,7 @@ class TrussPlottingTests(unittest.TestCase):
         self.assertIsNone(collection.colorbar)
 
     def test_origin_based_width_scaling_is_proportional_to_cross_section_area(self) -> None:
-        """An omitted minimum maps areas relative to a zero-area origin."""
+        """Verify omitted minimum width maps area from a zero-area, zero-width origin."""
 
         figure = Figure()
         self.addCleanup(figure.clear)
@@ -196,7 +199,9 @@ class TrussPlottingTests(unittest.TestCase):
         np.testing.assert_allclose(collection.get_linewidths(), [1.0, 3.0])
 
     def test_invalid_plot_inputs_raise_clear_errors(self) -> None:
-        """Dimensions, axes, topology, areas, displacements, and responses validate."""
+        """Verify plot inputs reject invalid dimensions, axes, connectivity, areas, displacements,
+        and responses.
+        """
 
         figure = Figure()
         self.addCleanup(figure.clear)
