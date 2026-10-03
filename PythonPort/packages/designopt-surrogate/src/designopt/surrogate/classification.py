@@ -4,6 +4,13 @@ Classify designs by inclusive response limits and return labels with signed deci
 Candidates near zero decision score lie near the fitted classification boundary.
 A one-class model supports initialization when all observed labels are the same.
 
+A support-vector machine fits a boundary using selected training points called support
+vectors.
+A signed decision score indicates the predicted side of that boundary; its magnitude is
+not necessarily geometric distance.
+A one-class model learns the region occupied by observations when only one label is
+available.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -72,13 +79,18 @@ class ClassificationPrediction(ImmutableArrayRecord):
     boundary_distance : ndarray of float, shape (n_sample,)
         Finite classifier decision scores.  Values closest to zero are most
         uncertain; their absolute scale is estimator dependent.
+
+    The score is a classifier decision value, not necessarily distance in coordinate
+    units.
+    Boolean labels contain only True or False. The arrays cannot be changed through this
+    result.
     """
 
     labels: BoolArray
     boundary_distance: FloatArray
 
     def __post_init__(self) -> None:
-        """Normalize aligned label/score vectors and reject nonfinite scores."""
+        """Normalize aligned label/score vectors and reject NaN or infinite scores."""
         labels = _binary_labels(self.labels)
         distance = _real_numeric_array(self.boundary_distance, "boundary_distance").reshape(-1)
         if distance.shape != labels.shape or np.any(~np.isfinite(distance)):
@@ -96,7 +108,7 @@ def validate_classification_batch(
     Parameters
     ----------
     prediction : ClassificationPrediction
-        Immutable classifier response.
+        Immutable (cannot be changed) classifier response.
     expected_rows : int
         Number of requested query rows, including zero.
 
@@ -118,7 +130,11 @@ def validate_classification_batch(
 
 
 class ClassificationModel(Protocol):
-    """Classifier protocol retaining sample-major data and signed predictions."""
+    """Classifier protocol retaining sample-major (one row per sample) data and signed predictions.
+
+    Sample-major data contains one row per design. A Python Protocol specifies required
+    attributes and methods without requiring inheritance.
+    """
 
     @property
     def design_samples(self) -> FloatArray:
@@ -127,7 +143,7 @@ class ClassificationModel(Protocol):
         Returns
         -------
         numpy.ndarray
-            Sample-major design matrix retained by the fitted classifier.
+            Sample-major (one row per sample) design matrix retained by the fitted classifier.
         """
         ...
 
@@ -156,12 +172,21 @@ class ClassificationModel(Protocol):
         ClassificationPrediction
             Boolean labels and finite signed decision scores for every query
             row.
+
+        Notes
+        -----
+        Sample-major means one row per design. Decision scores indicate the predicted
+        side of the fitted boundary.
         """
         ...
 
 
 class ClassificationTrainer(Protocol):
-    """Train a classifier while retaining one- and two-class options."""
+    """Train a classifier while retaining one- and two-class options.
+
+    The trainer is a function or callable object supplied to fit the model.
+    A Python Protocol specifies its call interface without requiring inheritance.
+    """
 
     def __call__(
         self,
@@ -190,6 +215,11 @@ class SklearnSvmClassifier:
     one_class_label : bool, optional
         Class represented by a one-class estimator; ``None`` selects normal
         two-class prediction semantics.
+
+    An adapter presents a common interface around another estimator. SVC means support-
+    vector classification.
+    OneClassSVM fits the region occupied by one observed class. Support vectors are
+    training points that define its fitted boundary.
     """
 
     estimator: object
@@ -222,18 +252,31 @@ class SklearnSvmClassifier:
         bool
             ``True`` when :attr:`one_class_label` identifies the sole class
             represented during fitting.
+
+        Notes
+        -----
+        A one-class estimator learns the region occupied by observations of the sole
+        available class.
         """
         return self.one_class_label is not None
 
     def decision_function(self, designs: FloatArray) -> FloatArray:
-        """Return positive-for-True signed scores for public boundary plotting."""
+        """Return positive-for-True signed scores for public boundary plotting.
+
+        A decision score indicates the predicted boundary side. Its magnitude is not
+        necessarily geometric distance.
+        """
         prediction = self.predict(designs)
         score = prediction.boundary_distance
         return -score if self.one_class_label is False else score
 
     @property
     def support_vectors_(self) -> FloatArray:
-        """Return support vectors in original training-design coordinates."""
+        """Return support vectors in original training-design coordinates.
+
+        Support vectors are the selected training points that define the fitted support-
+        vector machine boundary.
+        """
         estimator = cast(Any, self.estimator)
         indices = getattr(estimator, "support_", None)
         if indices is None and hasattr(estimator, "steps"):
@@ -243,7 +286,8 @@ class SklearnSvmClassifier:
         return self.design_samples[np.asarray(indices, dtype=np.int64)].copy()
 
     def predict(self, designs: FloatArray) -> ClassificationPrediction:
-        """Classify finite sample-major designs using estimator decision scores.
+        """Classify finite sample-major (one row per sample) designs using estimator decision
+        scores.
 
         Parameters
         ----------
@@ -314,12 +358,18 @@ def train_svm_classifier(
         If the required scikit-learn dependency is missing from a broken base
         installation.
     ValueError
-        If designs/labels are not finite aligned sample-major data.
+        If designs/labels are not finite aligned sample-major (one row per sample) data.
 
     Notes
     -----
     If both labels occur, fit a support-vector classification estimator. If only one
     label occurs, fit a one-class estimator and retain the represented Boolean label.
+
+    A support-vector machine fits a separating boundary using selected observations
+    called support vectors.
+    The one-class initialization fits the region occupied by available observations
+    before both Boolean labels have been seen.
+    Option mappings store parameter names as keys and their settings as values.
     """
 
     try:
@@ -361,7 +411,12 @@ def _default_classifier_trainer(
     two_class_options: Mapping[str, object] | None,
     one_class_options: Mapping[str, object] | None,
 ) -> ClassificationModel:
-    """Delegate to the native sklearn trainer while satisfying the protocol."""
+    """Delegate to the built-in sklearn trainer while satisfying the protocol.
+
+    The function forwards the same arguments to the built-in training implementation.
+    The protocol is the required calling interface, independent of a particular trainer
+    class.
+    """
     return train_svm_classifier(
         design_samples,
         labels,
@@ -377,6 +432,9 @@ class SvmActiveLearningOptions:
     Integer controls set initial/batch sampling and duplicate retry budgets;
     ``measure_choice`` selects performance or physical output columns, while
     ``initial_region_growth`` expands a supplied initial sampling box.
+
+    Immutable means the saved settings cannot be reassigned. A retry budget limits
+    additional candidate sampling after duplicate proposals.
     """
 
     iterations: int = 30
@@ -415,6 +473,9 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
     Candidate uncertainty is absolute signed distance, so smaller values are
     nearer the current classifier boundary.  Empty evaluated designs indicate
     that no distinct replacement candidate was found.
+
+    Decision scores indicate the predicted side of the boundary. Their magnitudes need
+    not be distances in design coordinates.
     """
 
     iteration: int
@@ -434,6 +495,9 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
 class SvmActiveLearningResult(ImmutableArrayRecord):
     """Final support-vector machine (SVM) classifier, accumulated data, reproducibility state, and
     trace.
+
+    The trace is the sequence of saved training-round records. Generator state records
+    the random source before training.
     """
 
     model: ClassificationModel
@@ -468,7 +532,7 @@ def classify_designs(
         Finite response values; a vector is interpreted as one measure.
     lower_limits, upper_limits : scalar or array-like
         Broadcastable inclusive limits. ``NaN`` is an unavailable-bound
-        sentinel and becomes ``-inf``/``+inf`` respectively.
+        marker and becomes ``-inf``/``+inf`` respectively.
 
     Returns
     -------
@@ -479,6 +543,10 @@ def classify_designs(
     -----
     Broadcast lower and upper limits across response rows. Require every output to
     satisfy both inclusive bounds; absent bounds impose no restriction.
+
+    Broadcasting repeats scalar or per-output limits across rows.
+    NaN means not a number; here it marks an unavailable bound rather than a failed
+    response.
     """
 
     values = _real_numeric_array(measures, "measures")
@@ -503,7 +571,7 @@ def _append_optional(
     current: FloatArray | None,
     new: FloatArray | None,
 ) -> FloatArray | None:
-    """Append optional sample-major measures only when both histories exist."""
+    """Append optional sample-major (one row per sample) measures only when both histories exist."""
     if current is None or new is None:
         return None
     return np.vstack((current, new))
@@ -554,7 +622,7 @@ def train_svm_active(
     """Train a classifier by repeatedly sampling nearest its decision boundary.
 
     The default trainer uses the required scikit-learn dependency. Supplying a
-    ``classifier_trainer`` keeps the complete workflow backend-neutral.
+    ``classifier_trainer`` keeps the complete workflow independent of the training implementation.
 
     Parameters
     ----------
@@ -579,7 +647,7 @@ def train_svm_active(
     classifier_trainer : ClassificationTrainer
         Injectable two-/one-class training route.
     two_class_options, one_class_options : mapping, optional
-        Option payloads passed unchanged to ``classifier_trainer`` for every
+        Option data passed unchanged to ``classifier_trainer`` for every
         two-class or one-class fit.
     initial_region : Box, optional
         Equal-dimensional region used for initial sampling after growth and
@@ -613,7 +681,7 @@ def train_svm_active(
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
         Limit known candidate counts and estimated arrays. If explicitly supplied,
-        also limit expensive evaluations. Exclude custom backend workspace.
+        also limit expensive evaluations. Exclude custom implementation workspace.
     work_policy : LearningWorkPolicy, optional
         Operation-wide predictor/round/training/trace limits and no-progress
         stopping. Both standard and retry predictions charge the same row cap.
@@ -644,6 +712,15 @@ def train_svm_active(
     nearest zero. Evaluate actual measures, classify them against inclusive limits, and
     refit. If every proposal is known, use the configured retry budget before no-
     progress stopping.
+
+    The trainer is a function supplied by the caller. A mapping stores option names and
+    their values.
+    A decision score indicates the predicted boundary side; its magnitude need not be a
+    coordinate distance.
+    A snapshot is a saved independent copy of model state. A checkpoint saves that state
+    at selected rounds.
+    The trace stores completed-round records; a trace sink receives each record as it
+    completes.
     """
 
     no_progress = 0

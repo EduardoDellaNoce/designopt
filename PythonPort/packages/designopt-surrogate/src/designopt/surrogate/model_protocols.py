@@ -4,6 +4,11 @@ Validate real observations, row alignment, and selected output columns.
 Concrete model families use these shared interfaces without depending on one another.
 This module imports only core array interfaces.
 
+A Python Protocol specifies required attributes and methods without requiring
+inheritance from a common model class.
+Sample-major arrays contain one row per design and one column per coordinate or
+response.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -27,7 +32,10 @@ class _OptimizerConvergenceError(RuntimeError):
 
 
 def _real_numeric_array(value: object, name: str) -> FloatArray:
-    """Reject nonnumeric or complex observations before converting their dtype."""
+    """Reject nonnumeric or complex observations before converting their dtype.
+
+    Dtype is NumPy's name for the numeric storage type used by an array.
+    """
     raw = np.asarray(value)
     if np.iscomplexobj(raw) or not np.issubdtype(raw.dtype, np.number):
         raise ValueError(f"{name} must contain real numeric values")
@@ -39,6 +47,11 @@ def _column_mean_scale(values: FloatArray) -> tuple[FloatArray, FloatArray]:
 
     Scaling before averaging and squaring avoids losing small nonconstant
     columns to underflow. Exactly constant columns use a unit divisor.
+
+    Population standard deviation uses the full supplied column count rather than a
+    sample correction.
+    Underflow occurs when a nonzero computed magnitude is too small for its floating-
+    point storage.
     """
     magnitude = np.max(np.abs(values), axis=0)
     divisor = np.where(magnitude == 0.0, 1.0, magnitude)
@@ -49,7 +62,9 @@ def _column_mean_scale(values: FloatArray) -> tuple[FloatArray, FloatArray]:
 
 
 def _matrix(value: FloatArray, name: str) -> FloatArray:
-    """Normalize a finite vector or matrix to a sample-major two-dimensional array."""
+    """Normalize a finite vector or matrix to a sample-major (one row per sample) two-dimensional
+    array.
+    """
     array = _real_numeric_array(value, name)
     if array.ndim == 1:
         array = array[:, None]
@@ -87,7 +102,7 @@ def _appended_training_matrices(
     Parameters
     ----------
     design_samples, measures : ndarray
-        New paired observations. Rows containing nonfinite values are removed;
+        New paired observations. Rows containing NaN or infinite values are removed;
         at least one finite new row is required.
     previous_designs, previous_measures : ndarray or None
         Previously accepted training matrices. If either is unavailable, return
@@ -96,7 +111,7 @@ def _appended_training_matrices(
     Returns
     -------
     tuple of ndarray
-        Combined sample-major designs and measures with matching widths.
+        Combined sample-major (one row per sample) designs and measures with matching widths.
     """
     x, y = _training_matrices(design_samples, measures)
     if previous_designs is None or previous_measures is None:
@@ -113,8 +128,14 @@ class Prediction(ImmutableArrayRecord):
     Notes
     -----
     Mean and deviation matrices pair each design row with each output column. None means
-    uncertainty is unavailable; a numeric zero deviation means a deterministic
+    uncertainty is unavailable; a numeric zero deviation means a deterministic (reproducible for the
+    same inputs)
     prediction.
+
+    Marginal uncertainty describes each output separately rather than joint output
+    correlations.
+    A deterministic prediction has no modeled variation. The saved arrays are protected
+    against modification.
     """
 
     mean: FloatArray
@@ -147,7 +168,7 @@ def select_prediction(
     Parameters
     ----------
     prediction : Prediction
-        Sample-major predictive means and optional standard deviations.
+        Sample-major (one row per sample) predictive means and optional standard deviations.
     measure_index : int or sequence of int, optional
         Zero-based output columns to retain. ``None`` or an empty sequence
         retains every output.
@@ -166,6 +187,10 @@ def select_prediction(
     -----
     Apply the same output-column selection to means and available deviations. Preserve
     the uncertainty metadata so acquisition can identify the supplied quantity.
+
+    Zero-based indexing starts at zero. A protocol is the required prediction interface,
+    independent of a concrete model class.
+    An acquisition function ranks designs for the next expensive evaluation.
     """
 
     if measure_index is None:
@@ -208,17 +233,17 @@ def validate_prediction_batch(
     expected_rows : int
         Number of requested query rows, including zero for a known-width batch.
     expected_columns : int, optional
-        Required response width when the consumer knows its schema.
+        Required response width when the consumer knows its required array dimensions.
 
     Returns
     -------
     Prediction
-        The accepted immutable prediction.
+        The accepted immutable (cannot be changed) prediction.
 
     Raises
     ------
     ValueError
-        If the prediction batch is not aligned with the requested schema.
+        If the prediction batch is not aligned with the requested required array dimensions.
     """
     if not isinstance(prediction, Prediction):
         raise ValueError("prediction_batch must be a Prediction")
@@ -234,14 +259,14 @@ def predict_measures(
     design_samples: FloatArray,
     measure_index: int | Sequence[int] | IntArray | None = None,
 ) -> Prediction:
-    """Predict all or selected zero-based measures from any surrogate model.
+    """Predict all or selected zero-based (first index is 0) measures from any surrogate model.
 
     Parameters
     ----------
     model : SurrogateModel
         Fitted surrogate implementing the common prediction protocol.
     design_samples : ndarray of shape (n_samples, n_dimensions)
-        Sample-major query designs.
+        Sample-major (one row per sample) query designs.
     measure_index : int or sequence of int, optional
         Zero-based output columns to retain. ``None`` selects all outputs.
 
@@ -259,7 +284,11 @@ def predict_measures(
 
 
 class PredictionModel(Protocol):
-    """Minimal finite sample-major prediction capability."""
+    """Minimal finite sample-major (one row per sample) prediction capability.
+
+    A Python Protocol specifies required methods without requiring inheritance. Sample-
+    major means one row per design.
+    """
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Return one prediction row per design."""
@@ -275,7 +304,7 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
         Fitted predictor. A declared uncertainty_kind parameter accepts latent;
         generic predictors receive only the standard positional design batch.
     designs : ndarray of shape (n_samples, n_dimensions)
-        Validated sample-major acquisition query designs.
+        Validated sample-major (one row per sample) acquisition query designs.
 
     Returns
     -------
@@ -289,14 +318,18 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
 
     Notes
     -----
-    Native Gaussian process (GP) public predictions default to response uncertainty. Existing
+    Built-in Gaussian process (GP) public predictions default to response uncertainty. Existing
     acquisitions use latent function uncertainty explicitly, including when
     invoked directly outside a learning workflow. Generic collaborators own
-    the uncertainty supplied through their ordinary prediction contract.
+    the uncertainty supplied through their ordinary prediction input and result rules.
 
     Inspect the public prediction signature for explicit uncertainty support. Request
     latent uncertainty only when supported, and otherwise retain the predictor's
     ordinary interface.
+
+    Latent uncertainty describes the underlying fitted function. Response uncertainty
+    additionally includes modeled observation noise.
+    An acquisition function ranks designs for the next expensive evaluation.
     """
     prediction = (
         cast(Any, model).predict(designs, uncertainty_kind="latent")
@@ -307,29 +340,42 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
 
 
 class TrainableModel(PredictionModel, Protocol):
-    """Prediction capability with paired-data fitting."""
+    """Prediction capability with paired-data fitting.
+
+    A Python Protocol specifies the fitting and prediction methods without requiring
+    inheritance.
+    Paired data keeps each design and its observed response in corresponding rows.
+    """
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit paired sample-major designs and responses."""
+        """Fit paired sample-major (one row per sample) designs and responses."""
         ...
 
 
 class RetainedPredictionModel(PredictionModel, Protocol):
-    """Prediction capability with readable accepted training observations."""
+    """Prediction capability with readable accepted training observations.
+
+    A Python Protocol specifies readable training arrays and prediction methods without
+    requiring inheritance.
+    """
 
     @property
     def design_samples(self) -> FloatArray | None:
-        """Return paired sample-major input designs, or None before fitting."""
+        """Return paired sample-major (one row per sample) input designs, or None before fitting."""
         ...
 
     @property
     def measures(self) -> FloatArray | None:
-        """Return paired sample-major responses, or None before fitting."""
+        """Return paired sample-major (one row per sample) responses, or None before fitting."""
         ...
 
 
 class UpdatingModel(TrainableModel, Protocol):
-    """Fitted models supporting appended observations."""
+    """Fitted models supporting appended observations.
+
+    A Python Protocol specifies required methods without requiring inheritance. Updating
+    adds new paired observations to training data.
+    """
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Append compatible observations and return the updated model."""
@@ -338,11 +384,17 @@ class UpdatingModel(TrainableModel, Protocol):
 
 @runtime_checkable
 class SurrogateModel(UpdatingModel, Protocol):
-    """Fitting, prediction, updating, and retained training data for learning workflows."""
+    """Fitting, prediction, updating, and retained training data for learning workflows.
+
+    A Python Protocol specifies these required attributes and methods without requiring
+    inheritance from a common model class.
+    A surrogate is a fitted approximation of an expensive response calculation.
+    """
 
     @property
     def design_samples(self) -> FloatArray | None:
-        """Return fitted sample-major input designs, or ``None`` before fitting.
+        """Return fitted sample-major (one row per sample) input designs, or ``None`` before
+        fitting.
 
         Returns
         -------
@@ -363,12 +415,12 @@ class SurrogateModel(UpdatingModel, Protocol):
         ...
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit the model from paired sample-major training data.
+        """Fit the model from paired sample-major (one row per sample) training data.
 
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Training designs; rows containing nonfinite data may be discarded.
+            Training designs; rows containing NaN or infinite data may be discarded.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Training responses paired row-for-row with ``design_samples``.
 
@@ -385,7 +437,7 @@ class SurrogateModel(UpdatingModel, Protocol):
         Parameters
         ----------
         design_samples : ndarray of shape (n_new_samples, n_dimensions)
-            New sample-major training designs.
+            New sample-major (one row per sample) training designs.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
             New responses matching the fitted input and output widths.
 
@@ -402,7 +454,7 @@ class SurrogateModel(UpdatingModel, Protocol):
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major query designs matching the fitted input width.
+            Sample-major (one row per sample) query designs matching the fitted input width.
 
         Returns
         -------

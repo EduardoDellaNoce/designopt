@@ -3,6 +3,9 @@
 Inject invalid callbacks, optimizer failures, and estimator uncertainty errors.
 Earlier public predictions must remain usable when a replacement fit cannot complete.
 
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -24,7 +27,7 @@ from designopt.surrogate import (
 
 
 class _BuggyUncertaintyRegressor:
-    """Minimal cloneable estimator whose uncertainty path has an internal bug."""
+    """Estimator with copyable settings and a deliberate uncertainty calculation error."""
 
     def get_params(self, deep: bool = True) -> dict[str, object]:
         """Return the empty constructor parameter set required for cloning."""
@@ -39,7 +42,7 @@ class _BuggyUncertaintyRegressor:
         return self
 
     def predict(self, design_samples: np.ndarray, *, return_std: bool = False) -> np.ndarray:
-        """Raise a genuine TypeError only while computing requested uncertainty."""
+        """Raise TypeError only while computing requested uncertainty."""
 
         if return_std:
             raise TypeError("estimator uncertainty bug")
@@ -47,7 +50,7 @@ class _BuggyUncertaintyRegressor:
 
 
 class _MeanOnlyRegressor:
-    """Minimal cloneable estimator that declares no uncertainty capability."""
+    """Estimator with copyable constructor settings that provides means without uncertainty."""
 
     def get_params(self, deep: bool = True) -> dict[str, object]:
         """Return the empty constructor parameter set required for cloning."""
@@ -62,16 +65,19 @@ class _MeanOnlyRegressor:
         return self
 
     def predict(self, design_samples: np.ndarray) -> np.ndarray:
-        """Return one deterministic mean per query row."""
+        """Return one deterministic (reproducible for the same inputs) mean per query row."""
 
         return np.zeros(design_samples.shape[0])
 
 
 class SurrogateStateValidationRemediationTests(unittest.TestCase):
-    """Exercise corrected covariance, transaction, and optimizer outcomes."""
+    """Check covariance, complete fitted-state replacement, and optimizer outcomes."""
 
     def test_callable_gp_uses_its_nonstationary_self_diagonal(self) -> None:
-        """Far-field posterior variance approaches the callable kernel prior."""
+        """Far-field posterior variance approaches the callable kernel prior.
+
+        A kernel calculates covariance or similarity between designs.
+        """
 
         def scaled_kernel(
             left: np.ndarray,
@@ -145,7 +151,7 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction, atol=1e-10)
 
     def test_failed_initial_nonlinear_fit_remains_unfitted(self) -> None:
-        """Transactional fitting also protects the initially empty state."""
+        """All-or-nothing fitting also protects the initially empty state."""
 
         failed = SimpleNamespace(success=False, x=np.zeros(3), message="fit failed")
         model = NonlinearSurrogate(

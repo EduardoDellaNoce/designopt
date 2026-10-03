@@ -2,7 +2,13 @@
 
 Fit on training partitions and predict held-out rows in their original order.
 Minimize the configured loss in original response units.
-Default partitions and scores remain deterministic and unweighted.
+Default partitions and scores remain deterministic (reproducible for the same inputs) and
+unweighted.
+
+A validation fold is a group of observations withheld from fitting and then used to
+assess the model.
+A loss is a scalar measure of prediction error; smaller values receive priority during
+selection.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,7 +30,7 @@ type SelectionSplitter = Callable[[FloatArray, FloatArray], Sequence[tuple[np.nd
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ModelSelectionPolicy(ImmutableArrayRecord):
-    """Choose native Gaussian process (GP) validation partitions and an original-unit loss.
+    """Choose built-in Gaussian process (GP) validation partitions and an original-unit loss.
 
     Parameters
     ----------
@@ -46,12 +52,21 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
 
     Notes
     -----
-    Omission preserves deterministic modulo folds and uniformly weighted raw
+    Omission preserves deterministic (reproducible for the same inputs) modulo folds and uniformly
+    weighted raw
     MSE. Partition/splitter and custom scoring are validated before candidate
     fitting; callback errors propagate as configuration or data errors.
 
     Keep grouped observations in the same held-out fold. Reconstruct predictions in
     original row order before scoring, so observation and output weights remain aligned.
+
+    A fold is a group of observations withheld from fitting and then used to assess the
+    model.
+    An out-of-fold prediction comes from a model trained without that observation's
+    fold.
+    Modulo folds assign rows cyclically by their indices. A scorer is a function that
+    calculates a scalar prediction-error loss.
+    Option mappings store names as keys and their values as settings.
     """
 
     partition: object | None = None
@@ -76,9 +91,10 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         Parameters
         ----------
         x, y : ndarray
-            Accepted finite sample-major training data.
+            Accepted finite sample-major (one row per sample) training data.
         folds : int
-            Default deterministic fold count when no partition is supplied.
+            Default deterministic (reproducible for the same inputs) fold count when no partition is
+            supplied.
 
         Returns
         -------
@@ -89,6 +105,12 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         ------
         ValueError
             If groups, row indices, separation, or validation coverage is invalid.
+
+        Notes
+        -----
+        Each validation fold is withheld from its corresponding training fit.
+        Out-of-fold coverage means every observation receives a prediction from a fit
+        that excluded that observation.
         """
         rows = x.shape[0]
         if self.splitter is not None:
@@ -148,7 +170,13 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            If weights or callback loss violate the declared scoring contract.
+            If weights or callback loss violate the declared scoring input and result rules.
+
+        Notes
+        -----
+        A loss is a scalar measure of prediction error. An out-of-fold prediction
+        excludes its observation from training.
+        The scoring rules require a finite scalar and valid nonnegative weights.
         """
         true = _real_numeric_array(true, "model_selection true")
         predicted = _real_numeric_array(predicted, "model_selection predicted")

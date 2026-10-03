@@ -1,7 +1,9 @@
 """Test model predictions after appending paired observations.
 
 Retain valid previous rows and filter invalid new pairs without changing column widths.
-Analytic linear responses and weights reveal whether updates keep observations aligned.
+Formula-based linear responses and weights reveal whether updates keep observations aligned.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,7 +55,7 @@ def test_appended_training_rejects_incompatible_widths(output_mismatch: bool) ->
 def test_update_before_and_after_fit_preserves_linear_predictions(
     model: LinearSurrogate | PolynomialSurrogate,
 ) -> None:
-    """The first update fits a model and later updates retain its analytic response."""
+    """The first update fits a model and later updates retain its formula-based response."""
     model.update(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
     model.update(np.array([[2.0]]), np.array([5.0]))
     np.testing.assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-10)

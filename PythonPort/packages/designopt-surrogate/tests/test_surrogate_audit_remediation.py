@@ -3,6 +3,8 @@
 Controlled callbacks expose malformed results, classification risk, and repeated candidates.
 Observe returned predictions, evaluated rows, and figure cleanup after failures.
 
+pytest.mark.parametrize runs a test once for each specified input case.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -70,7 +72,9 @@ def test_top_down_rejects_custom_outside_candidates_before_evaluation() -> None:
 def test_deterministic_gaussian_classification_has_zero_risk(
     mean: float, lower: float, upper: float
 ) -> None:
-    """A deterministic value is classified correctly even on an inclusive boundary."""
+    """A deterministic (reproducible for the same inputs) value is classified correctly even on an
+    inclusive boundary.
+    """
     probability = gaussian_misclassification_probability(
         Prediction(np.array([[mean]]), np.zeros((1, 1))), np.array([lower]), np.array([upper])
     )
@@ -171,6 +175,9 @@ def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model(
 def test_real_classifier_training_composes_with_boundary_plotting() -> None:
     """The public support-vector machine (SVM) adapter exposes its decision boundary and raw support
     vectors.
+
+    Support vectors are selected training points that define the fitted support-vector
+    machine boundary.
     """
     samples = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
     classifier = train_svm_classifier(
@@ -203,7 +210,10 @@ def test_surrogate_boundary_returns_usable_contour_and_interpolated_root() -> No
 def test_three_dimensional_boundaries_survive_translation_and_scaling(
     origin: float, scale: float
 ) -> None:
-    """Equivalent affine planes retain nondegenerate rendered surfaces."""
+    """Equivalent affine planes retain nondegenerate rendered surfaces.
+
+    An affine response is a weighted sum of coordinates plus a constant.
+    """
     samples = origin + scale * np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
 
     class Plane:
@@ -224,7 +234,7 @@ def test_three_dimensional_boundaries_survive_translation_and_scaling(
 def test_optimal_sampler_rejects_invalid_optimizer_output(
     sampler: Callable[..., np.ndarray], point: object, value: object
 ) -> None:
-    """Low-level acquisitions cannot return outside designs or nonfinite objectives."""
+    """Low-level acquisitions cannot return outside designs or NaN or infinite objectives."""
     model = GaussianProcessSurrogate(optimize_hyperparameters=False).fit(
         np.array([[0.0], [1.0]]), np.array([0.0, 1.0])
     )
@@ -242,7 +252,10 @@ def test_optimal_sampler_rejects_invalid_optimizer_output(
 
 
 def test_top_down_rejects_nan_cadence() -> None:
-    """NaN cannot silently disable a selection cadence."""
+    """NaN cannot silently disable a selection cadence.
+
+    Cadence is the interval between the indicated kinds of training rounds.
+    """
     with pytest.raises(ValueError, match="cadence"):
         train_top_down(
             LinearSurrogate,
@@ -272,6 +285,8 @@ def test_prediction_selection_rejects_noninteger_indices(index: object) -> None:
 def test_fitted_configuration_survives_pending_changes_and_failed_refit() -> None:
     """A pending intercept or Gaussian process (GP) basis/kernel change cannot corrupt prior
     predictions.
+
+    A kernel calculates covariance or similarity between designs.
     """
     x = np.array([[0.0], [0.5], [1.0]])
     linear = LinearSurrogate().fit(x, x + 1)

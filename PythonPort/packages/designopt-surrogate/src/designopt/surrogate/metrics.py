@@ -3,6 +3,11 @@
 Use normalized positive observation weights for weighted statistics.
 Calculate root moments separately so they can remain finite when squared metrics overflow.
 
+A residual is an observed response minus its prediction. A root moment is the square
+root of a weighted second moment.
+Overflow occurs when a computed magnitude exceeds the largest value its numeric storage
+can represent.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -21,7 +26,13 @@ from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_arr
 def _weighted_median(
     values: FloatArray, weights: FloatArray, factors: FloatArray | float = 1.0
 ) -> float:
-    """Order finite difference parts and restore only the selected median."""
+    """Order finite difference parts and restore only the selected median.
+
+    The weighted median splits cumulative positive weight in half after ordering the
+    values.
+    Separating values from scale factors postpones restoration of possibly oversized
+    differences.
+    """
     positive = weights > 0
     selected_values = values[positive]
     selected_factors = np.broadcast_to(factors, values.shape)[positive]
@@ -49,7 +60,12 @@ def _weighted_median(
 
 
 def _difference_parts(left: FloatArray, right: FloatArray) -> tuple[FloatArray, FloatArray]:
-    """Represent a difference with finite mantissas before applying weights."""
+    """Represent a difference with finite values and separate scale factors before weighting.
+
+    The result separates a difference into a finite value and its scale factor.
+    When direct subtraction overflows, subtracting half-values retains the difference
+    with a factor of two.
+    """
     with np.errstate(over="ignore"):
         difference = left - right
     overflow = np.isinf(difference)
@@ -79,7 +95,12 @@ def _weighted_location(
 def _root_moment_parts(
     values: FloatArray, root_weights: FloatArray, factors: FloatArray | float = 1.0
 ) -> tuple[FloatArray, NDArray[np.int32]]:
-    """Return independently scaled binary root-moment representations."""
+    """Return independently scaled binary root-moment representations.
+
+    A root moment is the square root of a weighted second moment.
+    Separating fractions and powers of two avoids forming oversized squares before
+    reducing each column.
+    """
     value_fraction, value_exponent = np.frexp(np.abs(values))
     weight_fraction, weight_exponent = np.frexp(root_weights[:, None])
     factor_fraction, factor_exponent = np.frexp(factors)
@@ -96,7 +117,11 @@ def _root_moment_parts(
 def _root_mean_square(
     values: FloatArray, root_weights: FloatArray, factors: FloatArray | float = 1.0
 ) -> FloatArray:
-    """Compute root second moments without unscaled products or squares."""
+    """Compute root second moments without unscaled products or squares.
+
+    A root second moment is the square root of the weighted average of squared values.
+    Independent column scaling avoids forming unrepresentable intermediate squares.
+    """
     normalized, exponent = _root_moment_parts(values, root_weights, factors)
     with np.errstate(over="ignore"):
         result: FloatArray = np.ldexp(normalized, exponent)
@@ -110,7 +135,12 @@ def _root_moment_ratio(
     numerator_factors: FloatArray,
     denominator_factors: FloatArray,
 ) -> FloatArray:
-    """Divide independent root moments without imposing common data units."""
+    """Divide independent root moments without imposing common data units.
+
+    Each root moment is the square root of a weighted second moment.
+    Separate binary scales preserve their ratio even when the individual restored
+    moments would overflow.
+    """
     numerator_norm, numerator_exponent = _root_moment_parts(
         numerator, root_weights, numerator_factors
     )
@@ -136,7 +166,18 @@ def _scale_tolerance(scale: FloatArray) -> FloatArray:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class RegressionMetrics(ImmutableArrayRecord):
-    """One value per output measure for common regression diagnostics."""
+    """One value per output measure for common regression diagnostics.
+
+    MAE means mean absolute error; MSE means mean squared error; RMSE is its
+    independently calculated square root.
+    MAPE means mean absolute percentage error; SMAPE means symmetric mean absolute
+    percentage error.
+    MSLE means mean squared logarithmic error; RMSLE is its square root.
+    R-squared compares residual squared error with observed response variation; its
+    adjusted form accounts for the predictor count.
+    Mean bias is the signed average residual. Explained variance compares residual
+    variance with observed response variance.
+    """
 
     mae: FloatArray
     mse: FloatArray
@@ -162,6 +203,11 @@ class RegressionMetrics(ImmutableArrayRecord):
         -------
         numpy.ndarray
             One signed mean residual per output measure.
+
+        Notes
+        -----
+        A residual is an observed response minus its prediction. Positive bias means
+        predictions are too low on average.
         """
 
         return self.mean_bias_error
@@ -212,6 +258,15 @@ def regression_metrics(
     Normalize their weights and use scaled binary representations for extreme
     magnitudes. Adjusted R-squared additionally requires a known predictor count and
     enough effective observations.
+
+    Residuals are observed responses minus predictions. R-squared compares residual
+    squared error with observed response variation.
+    Adjusted R-squared also accounts for the predictor count. Explained variance
+    compares residual and observed variances.
+    A root moment is the square root of a weighted second moment. Float64 stores each
+    floating-point value in 64 bits.
+    Binary scaling separates a fraction from its power-of-two scale, avoiding oversized
+    intermediate squares.
     """
     truth = as_float_array(true_measures, name="true_measures")
     prediction = as_float_array(predicted_measures, name="predicted_measures")

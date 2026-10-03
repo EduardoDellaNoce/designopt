@@ -1,7 +1,10 @@
 """Test regression metrics with extreme values, observation weights, and predictor counts.
 
-Analytic errors establish expected means, root moments, percentages, and weighted medians.
+Formula-based errors establish expected means, root moments, percentages, and weighted medians.
 Zero-weight observations must not affect weighted statistics or logarithmic-domain checks.
+
+A root moment is the square root of a weighted second moment.
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -64,7 +67,10 @@ def test_zero_mass_overflow_residual_is_excluded_before_arithmetic() -> None:
 
 @pytest.mark.parametrize("scale", [1e-200, 1e200])
 def test_root_errors_preserve_extreme_finite_magnitudes(scale: float) -> None:
-    """Root moments survive even if the squared metric is not representable."""
+    """Root moments survive even if the squared metric is not representable.
+
+    A root moment is the square root of a weighted second moment.
+    """
     result = regression_metrics([scale, 2 * scale], [0.0, 0.0])
     np.testing.assert_allclose(result.rmse, [np.sqrt(2.5) * scale], rtol=2e-14, atol=0.0)
     np.testing.assert_allclose(
@@ -110,7 +116,7 @@ def test_logarithmic_domain_is_defined_by_effective_observations() -> None:
 
 
 def test_largest_finite_target_preserves_percentage_errors() -> None:
-    """Finite maximum targets keep their analytical 100 and 200 percent errors."""
+    """Finite maximum targets keep their formula-based 100 and 200 percent errors."""
     scale = np.finfo(float).max
     result = regression_metrics([scale, scale / 2], [0.0, 0.0])
     np.testing.assert_allclose(result.mape, [100.0], rtol=2e-14)
@@ -148,7 +154,7 @@ def test_opposite_extreme_observations_are_weighted_before_restoring_error(
 
 
 def test_percentage_weighting_precedes_unrepresentable_ratio() -> None:
-    """A tiny target and tiny weight leave a finite analytic percentage error."""
+    """A tiny target and tiny weight leave a finite formula-based percentage error."""
     result = regression_metrics([1e-308, 0.0], [1e308, 0.0], sample_weights=[1e-310, 1.0])
     np.testing.assert_allclose(result.mape, [1e308], rtol=5e-14, atol=0.0)
     np.testing.assert_allclose(result.smape, [2e-308], rtol=5e-14, atol=0.0)

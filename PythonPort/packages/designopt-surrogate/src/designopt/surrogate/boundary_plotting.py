@@ -3,6 +3,11 @@
 Predict on a bounded grid and locate the requested response level.
 Use interpolation for line crossings, contours for planes, and tetrahedral subdivision for surfaces.
 
+A level set contains points with the same predicted response. In three dimensions, that
+set forms an isosurface.
+Tetrahedral subdivision splits each grid cell into four-corner solids to interpolate the
+surface.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -77,10 +82,17 @@ def plot_surrogate_boundary(
     -----
     The method modifies ``axes`` in place. Training extrema define the default
     domain; explicit domain_bounds select a larger or smaller plotting box.
-    Borrowed figures/axes are never closed. Exact sampled level points are
+    The function never closes caller-created figures or axes. Exact sampled level points are
     emitted once; a constant-on-level 1-D field emits all sampled nodes. The
     three-dimensional isosurface reuses the package's marching-tetrahedra level-set
     extraction, so no additional dependency is required.
+
+    The first prediction-column index is zero. An isosurface contains points with the
+    same predicted response.
+    Marching tetrahedra splits each grid cell into four-corner solids and interpolates
+    edges crossing that response level.
+    The caller creates the supplied axes and remains responsible for closing their
+    figure.
     """
     if model.design_samples is None:
         raise RuntimeError("the surrogate has not been fitted")

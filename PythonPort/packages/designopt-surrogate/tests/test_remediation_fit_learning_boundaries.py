@@ -1,7 +1,9 @@
 """Test surrogate fitting, learning budgets, uncertainty, and boundary interpolation.
 
-Analytic fields and injected callbacks isolate numeric behavior from optimizer variation.
+Formula-based fields and injected callbacks isolate numeric behavior from optimizer variation.
 Validate inputs before expensive work and preserve earlier fitted state after rejected refits.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -52,7 +54,7 @@ from designopt.surrogate.validation import cross_validate
 
 
 def fixed_gp(**options: object) -> GaussianProcessSurrogate:
-    """Create a deterministic fixed-covariance independent Gaussian process (GP) fixture."""
+    """Create a Gaussian process (GP) test model with fixed covariance settings."""
     return GaussianProcessSurrogate(optimize_hyperparameters=False, **options)
 
 
@@ -130,7 +132,7 @@ def test_weighted_update_keeps_raw_observations_and_weights_associated(matrix: b
         np.array([[9.0], [4.0]]),
         sample_weights=np.diag(weights) if matrix else weights,
     )
-    # Retained rows give weighted affine coefficients (-4/11, 23/11).
+    # The retained weighted linear fit has intercept -4/11 and slope 23/11.
     assert_allclose(
         model.predict(np.array([[0.5], [1.5]])).mean,
         [[15.0 / 22.0], [61.0 / 22.0]],
@@ -148,7 +150,7 @@ def test_malformed_gp_callback_does_not_become_a_different_model() -> None:
 
 
 def test_cross_validation_uses_model_or_caller_predictor_count() -> None:
-    """Linear adjusted R-squared agrees with its analytic one-predictor value."""
+    """Linear adjusted R-squared agrees with its formula-based one-predictor value."""
     x = np.arange(8.0)[:, None]
     result = cross_validate(LinearSurrogate, x, x * x, n_folds=[1, 1, 1, 1, 2, 2, 2, 2])
     assert_allclose(
@@ -189,7 +191,10 @@ def test_point_exploration_selects_the_requested_response_region() -> None:
     "acquisition", [gaussian_misclassification_acquisition, gaussian_misclassification_probability]
 )
 def test_gaussian_acquisition_rejects_unavailable_uncertainty(acquisition: object) -> None:
-    """A missing uncertainty capability cannot masquerade as zero acquisition."""
+    """A missing uncertainty capability cannot masquerade as zero acquisition.
+
+    Acquisition is a score used to choose the next expensive evaluation.
+    """
     with pytest.raises(ValueError, match="uncertainty"):
         acquisition(Prediction(np.array([[0.1]])), np.array([-np.inf]), np.array([0.4]))
 
@@ -284,7 +289,7 @@ def test_bayesian_resume_charges_only_actual_new_or_opted_in_noisy_rows(repeat: 
 
 @dataclass
 class AffineField:
-    """Analytic field for plotting interpolation independent of model fitting."""
+    """Formula-based field for plotting interpolation independent of model fitting."""
 
     design_samples: np.ndarray
     scale: float = 1.0
@@ -355,13 +360,13 @@ def test_noisy_initialization_explicitly_preserves_repeated_observations(
 
 @dataclass
 class ClassifierFixture:
-    """Native classifier collaborator with a known boundary at one half."""
+    """Controlled classifier model with a known boundary at one half."""
 
     design_samples: np.ndarray
     labels: np.ndarray
 
     def predict(self, designs: np.ndarray) -> ClassificationPrediction:
-        """Return the analytic signed boundary distance and its label."""
+        """Return the formula-based signed boundary distance and its label."""
         distance = designs[:, 0] - 0.5
         return ClassificationPrediction(distance >= 0, distance)
 
@@ -369,7 +374,7 @@ class ClassifierFixture:
 def classifier_fixture(
     designs: np.ndarray, labels: np.ndarray, two_options: object, one_options: object
 ) -> ClassifierFixture:
-    """Fit the explicit deterministic classification collaborator."""
+    """Fit the controlled classification model with a reproducible boundary."""
     return ClassifierFixture(designs.copy(), labels.copy())
 
 
@@ -427,7 +432,10 @@ def test_svm_retry_budget_rejects_expansion_before_sampling_or_evaluation() -> N
 
 
 def test_gp_model_selection_rejects_fit_product_over_budget() -> None:
-    """Discrete search bounds the full kernel/basis/fold fit product."""
+    """Discrete search bounds the full kernel/basis/fold fit product.
+
+    A kernel calculates covariance or similarity between designs.
+    """
     model = fixed_gp(
         kernel_candidates=("matern32", "matern52"),
         basis_candidates=("zero", "constant"),
@@ -505,7 +513,10 @@ def test_invalid_weights_cannot_be_hidden_by_a_discarded_observation(matrix: boo
 
 
 def test_nonfinite_or_complex_custom_nonlinear_response_is_a_contract_error() -> None:
-    """Invalid response contracts cannot become an affine fallback fit."""
+    """Invalid response values must raise an error instead of fitting an affine fallback.
+
+    An affine response is a weighted sum of coordinates plus a constant.
+    """
     model = NonlinearSurrogate(
         model_function=lambda beta, x: x[:, 0] + 1j, initial_parameters=np.array([0.0])
     )
@@ -517,7 +528,7 @@ def test_unknown_cv_predictor_count_keeps_adjusted_metric_unavailable() -> None:
     """R-squared remains available while unknown adjusted degrees are explicit NaN."""
 
     class UnknownCountLinear(LinearSurrogate):
-        """Fitted linear fixture intentionally withholding a predictor-count claim."""
+        """Fitted linear test model that reports an unavailable predictor count."""
 
         @property
         def n_predictors(self) -> None:
@@ -568,7 +579,10 @@ def test_two_dimensional_progress_contour_uses_the_explicit_plot_domain(
 
 
 def test_boundary_failure_preserves_existing_artists_on_borrowed_axes() -> None:
-    """An invalid artist option cannot destroy the caller's plotted data."""
+    """An invalid artist option cannot destroy the caller's plotted data.
+
+    An artist is a Matplotlib plot object, such as a line, contour, or surface.
+    """
     figure = Figure()
     axes = figure.subplots()
     sentinel = axes.plot([0.0, 1.0], [1.0, 0.0])[0]
@@ -600,7 +614,7 @@ def test_boundary_grid_budget_fails_before_modifying_borrowed_axes() -> None:
 
 
 def test_invalid_weighted_update_preserves_the_prior_linear_predictions() -> None:
-    """A rejected raw combined-weight payload never changes the existing fit."""
+    """A rejected raw combined-weight data never changes the existing fit."""
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[1.0], [3.0]]))
     with pytest.raises(ValueError, match="sample_weights"):
         model.update(
@@ -651,7 +665,10 @@ def test_custom_nonlinear_callback_exceptions_preserve_prior_fit_and_propagate()
 
 
 def test_selected_output_acquisition_retains_named_latent_uncertainty() -> None:
-    """Selecting one Gaussian process (GP) output preserves the quantity required by acquisition."""
+    """Selecting one Gaussian process (GP) output preserves the quantity required by acquisition.
+
+    Acquisition is a score used to choose the next expensive evaluation.
+    """
     model = fixed_gp(
         basis="zero",
         standardize=False,

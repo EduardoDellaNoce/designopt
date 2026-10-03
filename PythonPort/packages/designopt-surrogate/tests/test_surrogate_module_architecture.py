@@ -3,6 +3,8 @@
 Fit a linear model through each supported import route and select output columns.
 This checks usable predictions without asserting implementation structure.
 
+pytest.mark.parametrize runs a test once for each specified input case.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

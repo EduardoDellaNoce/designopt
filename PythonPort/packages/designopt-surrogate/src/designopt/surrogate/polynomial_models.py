@@ -4,6 +4,11 @@ Enumerate only retained exponent combinations and evaluate their monomial featur
 Explicit limits bound the basis, returned matrices, and temporary feature tiles.
 This module depends on core arrays and shared model interfaces.
 
+A monomial multiplies variables raised to nonnegative integer powers. Total degree is
+the sum of those powers.
+A basis is the set of monomials used by the fitted model. Tiles are small blocks of
+temporary feature calculations.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -40,7 +45,8 @@ def polynomial_exponents(
     maximum_terms: int = _DEFAULT_MAXIMUM_POLYNOMIAL_TERMS,
     maximum_bytes: int = _DEFAULT_MAXIMUM_EXPONENT_BYTES,
 ) -> IntArray:
-    """Return total-degree polynomial exponents in deterministic graded order.
+    """Return total-degree polynomial exponents in deterministic (reproducible for the same inputs)
+    graded order.
 
     Parameters
     ----------
@@ -64,6 +70,11 @@ def polynomial_exponents(
     -----
     Enumerate nonnegative integer compositions for each total degree. This visits
     retained monomials directly instead of a larger Cartesian grid with rejected terms.
+
+    A monomial multiplies coordinates raised to integer powers. Total degree is the sum
+    of those powers.
+    An integer composition lists nonnegative powers with a specified sum. Graded order
+    groups terms by total degree.
     """
     if (
         isinstance(n_dimensions, bool)
@@ -91,9 +102,11 @@ def polynomial_exponents(
     rows = np.zeros((term_count, n_dimensions), dtype=np.int64)
     cursor = 1
     for total_degree in range(1, degree + 1):
-        # Enumerate integer compositions of total_degree in lexicographic order.
-        # Reverse each composition to preserve the public graded exponent order.
-        # This avoids generating Cartesian-product tuples that exceed the total degree.
+        # Enumerate power combinations whose sum equals total_degree.
+        # Lexicographic order compares the first different power in each combination.
+        # Reverse each combination to preserve the documented order within each degree.
+        # This avoids generating all independent power combinations and then rejecting oversized
+        # degrees.
         positions = range(total_degree + n_dimensions - 1)
         for separators in combinations(positions, n_dimensions - 1):
             previous = -1
@@ -119,7 +132,7 @@ def polynomial_features(
     Parameters
     ----------
     samples : ndarray of shape (n_samples, n_dimensions)
-        Sample-major input coordinates.
+        Sample-major (one row per sample) input coordinates.
     exponents : ndarray of int, shape (n_terms, n_dimensions)
         Nonnegative power of each input variable in each monomial.
     maximum_matrix_bytes : int, default=536870912
@@ -137,6 +150,10 @@ def polynomial_features(
     -----
     Raise each input coordinate to its monomial exponent and multiply across dimensions.
     Tile feature calculations to limit temporary power storage.
+
+    A monomial multiplies coordinates raised to the powers in one exponent row.
+    Each feature column evaluates one monomial. A tile is a small block calculated with
+    bounded temporary storage.
     """
     x = _matrix(samples, "samples")
     raw_powers = _real_numeric_array(exponents, "exponents")
@@ -197,6 +214,10 @@ class PolynomialSurrogate:
     Basis size, exponent storage, feature output, and temporary feature tiles
     have independent explicit limits. Increase a limit only after estimating
     the corresponding output and least-squares workload.
+
+    A monomial multiplies coordinates raised to integer powers. Total degree is the sum
+    of those powers.
+    Least squares fits coefficients by minimizing squared response errors.
     """
 
     degree: int = 2
@@ -228,7 +249,7 @@ class PolynomialSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major training designs.
+            Sample-major (one row per sample) training designs.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Training responses.
 
@@ -241,6 +262,10 @@ class PolynomialSurrogate:
         -----
         Construct the total-degree monomial basis and solve multi-output least squares
         for its coefficients. Check term and matrix limits before feature allocation.
+
+        A monomial multiplies coordinates raised to integer powers. Total degree is the
+        sum of those powers.
+        Least squares chooses coefficients that minimize squared prediction errors.
         """
         x, y = _training_matrices(design_samples, measures)
         exponents = polynomial_exponents(
@@ -287,7 +312,7 @@ class PolynomialSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major query designs.
+            Sample-major (one row per sample) query designs.
 
         Returns
         -------

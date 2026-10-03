@@ -4,6 +4,12 @@ A bounded finite candidate can remain useful when optimization reaches an iterat
 Keep candidate coordinates separate from convergence status and apply the selected acceptance
 policy.
 
+An acquisition function assigns each proposed design a score for choosing the next
+expensive evaluation.
+Convergence means the optimizer met its numerical convergence criteria.
+Reaching an iteration limit alone does not establish convergence.
+Useful coordinates can exist before convergence.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -31,16 +37,23 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     objective : ndarray of shape (n_candidates,), optional
         Minimized negative acquisition, when supplied by the optimizer.
     converged : bool or None
-        Whether all requested optimizations converged. None means an injected
-        coordinate-only collaborator does not report convergence.
+        Whether all requested optimizations converged. None means a caller-supplied
+        coordinate-only function does not report convergence.
     termination_reason : str
         Stable status token, such as converged or iteration_limit.
     predictor_rows, optimizer_iterations : int or None
         Reported actual objective query rows and optimizer iterations; None
-        signals unavailable accounting for a custom backend.
+        signals unavailable accounting for a custom implementation.
     status_codes : tuple of int, default=()
-        Backend status for each local optimization, in optimizer invocation
-        order. An empty tuple means no backend statuses were reported.
+        Implementation status for each local optimization, in optimizer invocation
+        order. An empty tuple means no implementation statuses were reported.
+
+    Notes
+    -----
+    Acquisition is the score used to rank proposed designs. Its negative converts
+    maximization into minimization.
+    Convergence records whether the optimizer met its convergence criteria. A valid bounded
+    design does not require convergence.
     """
 
     designs: FloatArray
@@ -85,7 +98,7 @@ def accepted_optimizer_designs(
     Parameters
     ----------
     result : AcquisitionOptimizationResult or ndarray
-        Optimizer result or coordinate-only injected collaborator response.
+        Optimizer result or coordinate-only response from a caller-supplied function.
     box : Box
         Inclusive usable candidate domain.
     nonconvergence : {"use_candidate", "error"}, default="use_candidate"
@@ -109,6 +122,10 @@ def accepted_optimizer_designs(
     Validate coordinates against the inclusive box before applying the nonconvergence
     policy. Missing convergence information from coordinate-only callbacks remains
     unknown.
+
+    Nonconvergence means the optimizer stopped without meeting its convergence criteria.
+    A finite coordinate contains neither NaN (not a number) nor infinity. Bounds include
+    their endpoints.
     """
     if nonconvergence not in {"use_candidate", "error"}:
         raise ValueError("nonconvergence must be use_candidate or error")

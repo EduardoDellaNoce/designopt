@@ -3,6 +3,10 @@
 Use observed coordinates and public model predictions to construct each figure.
 Requirement contours or surfaces locate predicted response levels on a bounded grid.
 
+A section varies one design coordinate while fixing the others. A contour joins points
+with the same response level.
+In three dimensions, points with the same response level form an isosurface.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -26,7 +30,9 @@ from designopt.surrogate.validation import CrossValidationResult
 
 
 def _matrix(value: object, name: str) -> np.ndarray:
-    """Normalize a finite vector or matrix to a sample-major two-dimensional array."""
+    """Normalize a finite vector or matrix to a sample-major (one row per sample) two-dimensional
+    array.
+    """
     array = _real_numeric_array(value, name)
     if array.ndim == 1:
         array = array[:, None]
@@ -36,7 +42,9 @@ def _matrix(value: object, name: str) -> np.ndarray:
 
 
 def _names(values: Sequence[str] | None, count: int, prefix: str) -> tuple[str, ...]:
-    """Return validated display names or deterministic prefix-index defaults."""
+    """Return validated display names or deterministic (reproducible for the same inputs)
+    prefix-index defaults.
+    """
     if values is None:
         return tuple(f"{prefix} {index + 1}" for index in range(count))
     names = tuple(values)
@@ -59,7 +67,7 @@ def plot_data_scatter_full(
     Parameters
     ----------
     design_samples, measures : array_like
-        Numeric vectors or sample-major matrices with equal row counts. Vectors
+        Numeric vectors or sample-major (one row per sample) matrices with equal row counts. Vectors
         are promoted to one-column matrices.
     skip_lower_triangle : bool, default=True
         Hide self-comparisons and the redundant lower half when true; when
@@ -81,6 +89,10 @@ def plot_data_scatter_full(
     -----
     Combine design and measure columns in one scatter grid. Hide self-comparisons and
     the configured redundant triangle to reduce repeated views.
+
+    A scatter matrix shows pairs of data columns as point plots. Opacity controls how
+    transparent the markers appear.
+    The caller receives the new figure and is responsible for closing it.
     """
 
     designs = _matrix(design_samples, "design_samples")
@@ -139,7 +151,8 @@ def plot_cross_validation_predictions(
         Validation record containing aligned true measures and held-out
         predictions.
     measure_names : sequence of str, optional
-        One display label per output column; deterministic indexed labels are
+        One display label per output column; deterministic (reproducible for the same inputs)
+        indexed labels are
         generated when omitted.
     show_reference_line : bool, default=True
         Draw a dashed identity line spanning the finite observed and predicted
@@ -159,6 +172,11 @@ def plot_cross_validation_predictions(
     -----
     Pair each observation with its held-out prediction for the same output. The identity
     line marks exact prediction and makes residual deviations visible.
+
+    A held-out prediction uses a model fitted without that observation's validation
+    group.
+    The identity line marks equal observed and predicted responses. The caller is
+    responsible for closing the returned figure.
     """
 
     truth = _matrix(result.true_measures, "true_measures")
@@ -201,7 +219,7 @@ def plot_surrogate_sections(
     Parameters
     ----------
     model : SurrogateModel
-        Fitted model retaining sample-major design and measure arrays.
+        Fitted model retaining sample-major (one row per sample) design and measure arrays.
     interpolation_points : int, default=100
         Number of coordinates in each one-variable section; must be at least
         two.
@@ -227,6 +245,12 @@ def plot_surrogate_sections(
     Hold all other design coordinates at the training centroid while varying one
     coordinate across its observed range. Overlay training points projected onto that
     coordinate and output.
+
+    The centroid is the mean training coordinate in each dimension. A section varies one
+    coordinate while fixing all others.
+    Projected training points show that coordinate and response while omitting the
+    remaining coordinates.
+    The caller is responsible for closing the returned figure.
     """
 
     if isinstance(interpolation_points, bool) or interpolation_points < 2:
@@ -330,6 +354,12 @@ def plot_top_down_iteration_progress(
     selected plotting domain. Show its training designs and that iteration's new
     evaluations. Sparse or missing snapshots cannot reconstruct every requested
     boundary.
+
+    An isosurface contains points with the same response value. Marching tetrahedra
+    splits grid cells into four-corner solids.
+    A snapshot is an independent saved model copy; checkpoints retain such copies at
+    selected rounds.
+    Artists are Matplotlib plot objects whose properties control appearance.
     """
 
     for name, value in (

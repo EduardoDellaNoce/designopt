@@ -1,7 +1,11 @@
 """Test surrogate model families, acquisition functions, metrics, and plots.
 
-Analytic linear and quadratic responses provide expected predictions.
-Native and estimator-backed models use the same row and output conventions.
+Formula-based linear and quadratic responses provide expected predictions.
+Built-in and estimator-based models use the same row and output conventions.
+
+Acquisition is a score used to choose the next expensive evaluation.
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -47,14 +51,25 @@ from designopt.surrogate.models import (
 
 
 class SurrogateFamilyBehaviorTests(unittest.TestCase):
-    """Exercise nonlinear, sklearn-family, acquisition, and plot contracts."""
+    """Exercise nonlinear, sklearn-family, acquisition, and plot input and result rules.
+
+    Acquisition is a score used to choose the next expensive evaluation.
+    """
 
     def setUp(self) -> None:
-        """Remember figures owned by other callers before each test."""
+        """Remember figures owned by other callers before each test.
+
+        unittest calls setUp before each test to prepare controlled inputs and record
+        resources for later cleanup.
+        """
         self.existing_figures = set(plt.get_fignums())
 
     def tearDown(self) -> None:
-        """Close figures created by each plotting test."""
+        """Close figures created by each plotting test.
+
+        unittest calls tearDown after each test to clean up resources, including after
+        test failures.
+        """
 
         for number in set(plt.get_fignums()) - self.existing_figures:
             plt.close(number)
@@ -111,7 +126,10 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             PolynomialSurrogate(1).fit(np.array([[np.nan], [np.inf]]), np.array([1.0, 2.0]))
 
     def test_polynomial_filters_nonfinite_design_and_response_rows(self) -> None:
-        """Invalid paired rows are excluded while the retained affine fit predicts."""
+        """Invalid paired rows are excluded while the retained affine fit predicts.
+
+        An affine response is a weighted sum of coordinates plus a constant.
+        """
         filtered = PolynomialSurrogate(1).fit(
             np.array([[0.0], [1.0], [2.0], [np.nan], [4.0]]),
             np.array([1.0, 3.0, 5.0, 7.0, np.inf]),
@@ -129,7 +147,10 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(selected.mean, [[0.5]], atol=1e-12)
 
     def test_polynomial_exponents_cover_distinct_degree_three_monomials(self) -> None:
-        """The basis contains every two-variable cubic monomial without duplicates."""
+        """The basis contains every two-variable cubic monomial without duplicates.
+
+        A monomial multiplies coordinates raised to nonnegative integer powers.
+        """
         exponents = polynomial_exponents(2, 3)
         self.assertEqual(np.unique(exponents, axis=0).shape, exponents.shape)
         exact_degree = exponents[np.sum(exponents, axis=1) == 3]
@@ -165,7 +186,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         weights = np.array([1.0, 1.0, 2.0])
         vector_model = LinearSurrogate().fit(x, y, sample_weights=weights)
         matrix_model = LinearSurrogate().fit(x, y, sample_weights=np.diag(weights))
-        # The weighted affine fit gives coefficients (-4/11, 23/11).
+        # The weighted linear fit has intercept -4/11 and slope 23/11.
         np.testing.assert_allclose(
             vector_model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12
         )
@@ -240,7 +261,10 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             regression_metrics([1.0, 2.0], [1.0, 2.0], sample_weights=np.zeros(2))
 
     def test_margin_and_probability_acquisitions_are_both_available(self) -> None:
-        """The compatibility acquisition and probabilistic alternative differ clearly."""
+        """The compatibility acquisition and probabilistic alternative differ clearly.
+
+        Acquisition is a score used to choose the next expensive evaluation.
+        """
 
         prediction = Prediction(
             np.array([[-1.0], [0.0], [1.0]]),
@@ -297,7 +321,10 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(selected.mean[:, 0], [-1.0, 0.5, 2.0], atol=1e-5)
 
     def test_gaussian_acquisition_rejects_reversed_limits_and_negative_exploration(self) -> None:
-        """Invalid acquisition parameters fail independently of score arithmetic."""
+        """Invalid acquisition parameters fail independently of score arithmetic.
+
+        Acquisition is a score used to choose the next expensive evaluation.
+        """
         prediction = Prediction(np.zeros((1, 1)), np.ones((1, 1)))
         with self.assertRaisesRegex(ValueError, "must not exceed"):
             gaussian_misclassification_acquisition(prediction, np.array([2.0]), np.array([1.0]))
@@ -392,8 +419,11 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             cross_validate(LinearSurrogate, x, y, n_folds=[1, 2])
 
     def test_gaussian_process_exposes_native_kernel_basis_options_and_selection(self) -> None:
-        """Verify native Gaussian process choices, automatic relevance determination metadata, and
+        """Verify built-in Gaussian process choices, automatic relevance determination metadata, and
         selected-output predictions.
+
+        Automatic relevance determination uses a separate correlation length scale for
+        each design coordinate.
         """
 
         x = np.linspace(-1.0, 1.0, 7)[:, None]
@@ -430,7 +460,12 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             )
 
     def test_native_gaussian_process_searches_discrete_families(self) -> None:
-        """Verify Gaussian process search reports its cross-validated kernel and basis selection."""
+        """Verify Gaussian process search reports its cross-validated kernel and basis selection.
+
+        Cross-validation assesses predictions on observation groups withheld from the
+        corresponding fits.
+        A kernel calculates covariance or similarity between designs.
+        """
 
         x = np.linspace(-1.0, 1.0, 12)[:, None]
         y = np.sin(2.0 * x)
@@ -465,21 +500,34 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         )
 
     def test_ensemble_tree_factory_learns_quadratic_response(self) -> None:
-        """A seeded forest resolves low and high held-out quadratic values."""
+        """A seeded forest resolves low and high held-out quadratic values.
+
+        A random seed sets the initial generator state for reproducible random choices.
+        """
         self._assert_quadratic_predictions(
             ensemble_tree_surrogate(n_estimators=8, random_state=0), 0.15
         )
 
     def test_kernel_factory_learns_quadratic_response(self) -> None:
-        """Kernel regression interpolates a smooth nonlinear response."""
+        """Kernel regression interpolates a smooth nonlinear response.
+
+        A kernel calculates covariance or similarity between designs.
+        """
         self._assert_quadratic_predictions(kernel_surrogate(alpha=1e-4, gamma=1.0), 0.01)
 
     def test_svm_regression_factory_learns_quadratic_response(self) -> None:
-        """Support-vector regression resolves the controlled nonlinear values."""
+        """Support-vector regression resolves the controlled nonlinear values.
+
+        Support vectors are selected training points that define the fitted support-
+        vector machine boundary.
+        """
         self._assert_quadratic_predictions(svm_regression_surrogate(C=10.0, epsilon=0.01), 0.05)
 
     def test_neural_network_factory_learns_quadratic_response(self) -> None:
-        """A seeded small network resolves the controlled nonlinear values."""
+        """A seeded small network resolves the controlled nonlinear values.
+
+        A random seed sets the initial generator state for reproducible random choices.
+        """
         self._assert_quadratic_predictions(
             neural_network_surrogate(
                 hidden_layer_sizes=(8,), max_iter=400, solver="lbfgs", random_state=0

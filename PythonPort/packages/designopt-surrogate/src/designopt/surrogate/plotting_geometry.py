@@ -3,6 +3,11 @@
 Subdivide each grid cube, interpolate crossed edges, and order the resulting planar polygons.
 These shared geometric steps support three-dimensional boundary and progress plots.
 
+A level set contains points with the same predicted response. In three dimensions, this
+is an isosurface.
+Marching tetrahedra splits each cube into four-corner solids and interpolates edges that
+cross the response level.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -16,7 +21,11 @@ from designopt.core.arrays import FloatArray
 
 
 def _crosses_level(scores: FloatArray, level: float) -> bool:
-    """Test whether vertex scores intersect a requested isosurface level."""
+    """Test whether vertex scores intersect a requested isosurface level.
+
+    An isosurface contains points with the same score. The vertex range must reach that
+    score for an intersection to exist.
+    """
     if not np.isfinite(level):
         raise ValueError("level must be finite")
     return bool(np.min(scores) <= level <= np.max(scores))
@@ -57,7 +66,11 @@ def _marching_tetrahedra(
     scores: FloatArray,
     level: float,
 ) -> list[NDArray[np.float64]]:
-    """Generate level-set polygons for one grid cube using tetrahedral subdivision."""
+    """Generate level-set polygons for one grid cube using tetrahedral subdivision.
+
+    A level set contains points with the same score. Tetrahedra are four-corner solids
+    used to subdivide a grid cube.
+    """
     if not _crosses_level(scores, level):
         return []
     triangles: list[NDArray[np.float64]] = []
@@ -118,7 +131,12 @@ def _tetrahedron_intersections(
     scores: FloatArray,
     level: float,
 ) -> list[FloatArray]:
-    """Interpolate unique isosurface intersections on tetrahedron edges."""
+    """Interpolate unique isosurface intersections on tetrahedron edges.
+
+    An isosurface contains points with the same score. A tetrahedron is a solid with
+    four corners.
+    Linear interpolation estimates each crossing between the two endpoint scores.
+    """
     intersections: list[FloatArray] = []
     response_scale = max(float(np.max(np.abs(scores))), abs(level)) or 1.0
     relative_scores = scores / response_scale - level / response_scale
@@ -146,7 +164,11 @@ def _tetrahedron_intersections(
 
 
 def _order_coplanar_polygon(points: list[FloatArray]) -> list[FloatArray]:
-    """Order coplanar polygon vertices cyclically for a stable rendered face."""
+    """Order coplanar polygon vertices cyclically for a stable rendered face.
+
+    Coplanar means all vertices lie in one plane. Cyclic ordering places successive
+    vertices around the polygon boundary.
+    """
     if len(points) <= 3:
         return points
     coordinates = np.asarray(points, dtype=np.float64)

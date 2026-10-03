@@ -2,18 +2,29 @@
 
 ## Unreleased
 
-- Validate real numeric inputs and prediction dimensions across native models, estimator wrappers, classifier retries, and uncertainty scans.
+- Validate real numeric inputs and prediction dimensions across built-in models, estimator wrappers, classifier retries, and uncertainty scans.
+  An estimator is a Python object with fitting and prediction methods.
   Support empty wrapper predictions with known output width. Preserve uncertainty metadata.
 - Use the largest observed-error score as the uncertainty envelope with frozen conversion and scoring policies.
-  Preserve small representable Gaussian tail probabilities.
+  The error envelope bounds observed error scores. Fixed conversion and scoring keep observed and predicted scores comparable.
+  Preserve small representable Gaussian tail probabilities: probabilities far from the normal distribution's mean.
 - Default high-level point-model candidate pools to 1000 designs.
-  Filter known Bayesian candidates before selection. Report acquisition optimizer convergence separately from candidate usefulness.
+  Filter known Bayesian candidates before selection. Bayesian candidates use a probability model for unknown responses.
+  Report acquisition optimizer convergence separately from candidate usefulness.
+  Acquisition scores rank proposed designs. Convergence means the optimizer met its stopping criteria.
 - Add operation-wide learning work and retention limits. Retain effective options and actual final checkpoints.
-  Support streamed records and check initial or resumed training sizes before allocation.
+  A checkpoint is a saved model-state copy at a selected training round.
+  Pass completed records to a caller function and check initial or resumed training sizes before allocation.
 - Support aligned estimator fitting metadata and independent cross-validation training and diagnostic weights.
-  Add configurable native Gaussian process selection and cascade optimizer controls.
-  Move shared snapshot, input-validation, and plotting-geometry behavior into focused modules.
+  Metadata is additional fitting data or controls aligned with observations.
+  Cross-validation predicts groups withheld from the corresponding training fits.
+  Add configurable built-in Gaussian process selection and cascade optimizer controls.
+  A Gaussian process models unknown responses through covariance between designs.
+  A cascade network connects original inputs and earlier hidden outputs directly to each later layer.
+  Move shared saved-model-state, input-validation, and plotting-geometry behavior into focused modules.
 - Restore the independently installable distribution with its current implementation and tests.
 - Add `designopt.surrogate` as the independently installable surrogate-model package.
 - Limit package-root exports to entry points, options, and results.
+  Exports are names available directly from the package import.
   Import protocols and iteration records from their defining submodules.
+  A Python protocol specifies required methods and attributes without requiring inheritance from a common class.

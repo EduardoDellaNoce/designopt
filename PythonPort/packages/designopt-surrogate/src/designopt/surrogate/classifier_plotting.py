@@ -1,7 +1,12 @@
-"""Plot classifier boundaries and labeled training data without requiring a training backend.
+"""Plot classifier boundaries and labeled training data without requiring a training implementation.
 
 Query the public decision-score interface on two-dimensional or three-dimensional grids.
 Extract contours or surfaces where scores equal the selected boundary level.
+
+A decision score indicates the predicted boundary side. Its magnitude need not be a
+distance in coordinate units.
+The plotting interface needs scores without requiring any particular training
+implementation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +31,11 @@ from designopt.surrogate.plotting_geometry import _crosses_level, _marching_tetr
 
 
 class DecisionClassifier(Protocol):
-    """Minimal protocol implemented by classifiers with signed scores."""
+    """Minimal protocol implemented by classifiers with signed scores.
+
+    A Python Protocol specifies the required method without requiring inheritance from
+    this class.
+    """
 
     def decision_function(self, design_samples: FloatArray) -> object:
         """Return one signed score, or a score matrix, per design sample.
@@ -41,6 +50,10 @@ class DecisionClassifier(Protocol):
         array_like
             Finite vector with one score per row or a sample-major matrix of
             score channels.
+
+        Notes
+        -----
+        Each score channel is one output column. Sample-major means one row per design.
         """
 
 
@@ -84,6 +97,11 @@ def plot_classifier_decision_boundary_2d(
     -----
     Query signed scores on a uniform rectangular grid. Draw a contour only when the
     sampled score range reaches the selected level.
+
+    A contour joins points at the selected decision-score level. The first score-column
+    index is zero.
+    A Matplotlib artist is a plot object, such as a line or contour, whose properties
+    control its appearance.
     """
 
     samples, intervals = _grid_intervals(training_samples, 2, resolution)
@@ -143,6 +161,13 @@ def plot_classifier_decision_boundary_3d(
     -----
     Query signed scores on a cuboid grid. Subdivide cells into tetrahedra and
     interpolate edges that cross the selected score level.
+
+    The first score-column index is zero. An implicit surface is specified by a score
+    equation rather than explicit coordinates.
+    Marching tetrahedra splits each grid cell into four-corner solids and interpolates
+    edges crossing the selected level.
+    A surface collection is the Matplotlib object containing the resulting polygon
+    faces.
     """
 
     samples, intervals = _grid_intervals(training_samples, 3, resolution)
@@ -164,7 +189,9 @@ def _training_data(
     labels: object,
     dimension: int,
 ) -> tuple[FloatArray, NDArray[np.bool_]]:
-    """Extract finite sample-major classifier data and Boolean labels for plotting."""
+    """Extract finite sample-major (one row per sample) classifier data and Boolean labels for
+    plotting.
+    """
     samples = as_samples(training_samples, name="training_samples")
     if samples.shape[1] != dimension:
         raise ValueError(f"training_samples must have {dimension} columns")
@@ -179,7 +206,11 @@ def _support_vectors(
     support_vectors: object | None,
     dimension: int,
 ) -> FloatArray:
-    """Extract optional support vectors and validate their design dimension."""
+    """Extract optional support vectors and validate their design dimension.
+
+    Support vectors are selected training points that define a fitted support-vector
+    machine boundary.
+    """
     raw = (
         support_vectors
         if support_vectors is not None
@@ -216,7 +247,7 @@ def plot_classifier_training_data_2d(
         Fitted classifier. Its ``support_vectors_`` attribute is used when
         ``support_vectors`` is omitted.
     training_samples : array_like
-        Finite sample-major matrix with two columns.
+        Finite sample-major (one row per sample) matrix with two columns.
     labels : array_like
         One value converted to Boolean for each training row.
     support_vectors : array_like, optional
@@ -232,6 +263,13 @@ def plot_classifier_training_data_2d(
     true_artist, false_artist, support_artist : matplotlib.artist.Artist
         Line artists for true labels, false labels, and support vectors,
         respectively. Empty groups still produce an artist.
+
+    Notes
+    -----
+    Support vectors are selected observations that define the fitted support-vector
+    machine boundary.
+    An artist is a Matplotlib plot object. Each option mapping stores property names and
+    values.
     """
 
     samples, binary = _training_data(training_samples, labels, 2)
@@ -288,7 +326,7 @@ def plot_classifier_training_data_3d(
         Fitted classifier. Its ``support_vectors_`` attribute is used when
         ``support_vectors`` is omitted.
     training_samples : array_like
-        Finite sample-major matrix with three columns.
+        Finite sample-major (one row per sample) matrix with three columns.
     labels : array_like
         One value converted to Boolean for each training row.
     support_vectors : array_like, optional
@@ -304,6 +342,13 @@ def plot_classifier_training_data_3d(
     true_artist, false_artist, support_artist : matplotlib.artist.Artist
         Line artists for true labels, false labels, and support vectors,
         respectively. Empty groups still produce an artist.
+
+    Notes
+    -----
+    Support vectors are selected observations that define the fitted support-vector
+    machine boundary.
+    An artist is a Matplotlib plot object. Each option mapping stores property names and
+    values.
     """
 
     samples, binary = _training_data(training_samples, labels, 3)

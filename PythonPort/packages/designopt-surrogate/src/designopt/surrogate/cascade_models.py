@@ -4,6 +4,11 @@ Each hidden layer receives the original standardized inputs and earlier hidden a
 The output layer uses those direct and cascading inputs to predict response measures.
 This module depends on core arrays and shared model interfaces.
 
+Standardization subtracts a column mean and divides by its standard deviation.
+An activation is a hidden unit output after applying its configured nonlinear function.
+Cascade-forward connections carry the original inputs and earlier hidden outputs
+directly to later layers.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -38,6 +43,13 @@ class CascadeForwardSurrogate:
     the original inputs plus every hidden activation.  This preserves the
     defining direct and cascading connections of a cascade-forward network
     without introducing another required dependency.
+
+    Standardization subtracts the training mean and divides by the training standard
+    deviation for each column.
+    A hidden activation is a unit output after applying its configured activation
+    function.
+    Weights multiply inputs; biases add constants. Training adjusts them to reduce
+    prediction error.
     """
 
     hidden_layer_sizes: tuple[int, ...] = (10,)
@@ -96,7 +108,13 @@ class CascadeForwardSurrogate:
             raise ValueError("random_state must be an integer or None")
 
     def _activate(self, value: FloatArray, activation: str | None = None) -> FloatArray:
-        """Apply the configured cascade-network hidden activation."""
+        """Apply the configured cascade-network hidden activation.
+
+        An activation function transforms each hidden unit input after weights and
+        biases are applied.
+        The choices are hyperbolic tangent, logistic sigmoid, rectified linear unit
+        (ReLU), and the unchanged input.
+        """
         selected = self.activation if activation is None else activation
         if selected == "tanh":
             return np.tanh(value)
@@ -114,7 +132,12 @@ class CascadeForwardSurrogate:
         preactivation: FloatArray,
         activation: FloatArray,
     ) -> FloatArray:
-        """Evaluate the configured hidden-activation derivative for backpropagation."""
+        """Evaluate the configured hidden-activation derivative for backpropagation.
+
+        Backpropagation applies the chain rule from outputs toward earlier layers to
+        calculate weight derivatives.
+        This function supplies the derivative of each hidden unit activation.
+        """
         if self.activation == "tanh":
             return 1.0 - activation**2
         if self.activation == "logistic":
@@ -130,7 +153,12 @@ class CascadeForwardSurrogate:
         input_dimension: int,
         output_dimension: int,
     ) -> tuple[tuple[tuple[int, int], ...], tuple[int, int]]:
-        """Return deterministic hidden and output weight shapes for the cascade topology."""
+        """Return deterministic (reproducible for the same inputs) hidden and output weight shapes
+        for the cascade topology.
+
+        The topology is the pattern of layer connections. Each layer includes original
+        inputs and all preceding hidden outputs.
+        """
         hidden_shapes: list[tuple[int, int]] = []
         preceding = 0
         for size in self.hidden_layer_sizes:
@@ -144,7 +172,11 @@ class CascadeForwardSurrogate:
         input_dimension: int,
         output_dimension: int,
     ) -> tuple[tuple[FloatArray, ...], tuple[FloatArray, ...], FloatArray, FloatArray]:
-        """Reshape one flat optimizer vector into cascade weights and biases."""
+        """Reshape one flat optimizer vector into cascade weights and biases.
+
+        Weights multiply layer inputs, and biases add constants. Flattening stores all
+        their entries in one vector.
+        """
         hidden_shapes, output_shape = self._parameter_shapes(input_dimension, output_dimension)
         offset = 0
         hidden_weights: list[FloatArray] = []
@@ -178,7 +210,13 @@ class CascadeForwardSurrogate:
         output_bias: FloatArray,
         activation_name: str | None = None,
     ) -> tuple[FloatArray, tuple[FloatArray, ...], tuple[FloatArray, ...], tuple[FloatArray, ...]]:
-        """Evaluate direct and cascading hidden connections and the linear output layer."""
+        """Evaluate direct and cascading hidden connections and the linear output layer.
+
+        A forward calculation passes inputs through the fitted network to produce
+        predictions.
+        Hidden activations are transformed unit outputs; the final output uses a
+        weighted sum plus a constant.
+        """
         activations: list[FloatArray] = []
         preactivations: list[FloatArray] = []
         layer_inputs: list[FloatArray] = []
@@ -200,7 +238,7 @@ class CascadeForwardSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major training designs.
+            Sample-major (one row per sample) training designs.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Training responses.
 
@@ -212,13 +250,20 @@ class CascadeForwardSurrogate:
         Raises
         ------
         RuntimeError
-            If L-BFGS-B does not converge or returns nonfinite parameters.
+            If L-BFGS-B does not converge or returns NaN or infinite parameters.
 
         Notes
         -----
         Standardize configured inputs and outputs, initialize network weights from the
         configured random source, and minimize regularized squared error with an
-        analytic gradient. Commit fitted state only after successful optimization.
+        formula-based gradient. Commit fitted state only after successful optimization.
+
+        Standardization subtracts column means and divides by column standard
+        deviations.
+        Regularization penalizes large weights through an added squared-weight term. The
+        gradient gives derivatives of the loss.
+        L-BFGS-B approximates second-derivative information using a limited history of
+        parameter and gradient changes.
         """
         self.__post_init__()
         x, y = _training_matrices(design_samples, measures)
@@ -265,7 +310,14 @@ class CascadeForwardSurrogate:
             Returns
             -------
             float, ndarray
-                Scalar half-squared-error loss and matching analytic gradient.
+                Scalar half-squared-error loss and matching formula-based gradient.
+
+            Notes
+            -----
+            Loss measures prediction error plus the squared-weight penalty. The gradient
+            gives its derivative for every network parameter.
+            Backpropagation applies the chain rule through all direct and cascading
+            connections.
             """
             hidden_weights, hidden_biases, output_weights, output_bias = self._unpack(
                 parameters, x.shape[1], y.shape[1]
@@ -369,7 +421,7 @@ class CascadeForwardSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_new_samples, n_dimensions)
-            New sample-major training designs.
+            New sample-major (one row per sample) training designs.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
             New response rows.
 
@@ -405,6 +457,9 @@ class CascadeForwardSurrogate:
         -----
         Pass standardized query inputs through every direct and cascading connection.
         Convert the linear output back to response units.
+
+        Standardization uses fitted training means and standard deviations.
+        Destandardization reverses this transformation for response outputs.
         """
         if any(
             value is None

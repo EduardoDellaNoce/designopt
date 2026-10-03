@@ -50,6 +50,9 @@ def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> Fl
     -----
     Evaluate the intercept, independent first powers, and independent squares. This
     response form contains no cross-variable products.
+
+    The intercept is a constant. Each linear coefficient multiplies one coordinate; each
+    quadratic coefficient multiplies its square.
     """
 
     x = _matrix(design_samples, "design_samples")
@@ -72,6 +75,11 @@ class NonlinearSurrogate:
     failures or explicit optimizer nonconvergence permit fallback; malformed
     callback outputs, configuration errors, and other callback exceptions
     propagate.
+
+    Least squares minimizes squared differences between predictions and observations.
+    The intercept is a constant response term.
+    A fallback is the alternative linear fit used only when the configured numerical-
+    failure policy permits it.
     """
 
     model_function: NonlinearModelFunction = quadratic_response
@@ -134,7 +142,11 @@ class NonlinearSurrogate:
         index: int,
         measure_count: int,
     ) -> FloatArray:
-        """Choose the explicit or inferred nonlinear-fit parameter seed for one output."""
+        """Choose the explicit or inferred nonlinear-fit parameter seed for one output.
+
+        A parameter seed is the starting parameter vector used by the optimizer, not a
+        random-generator seed.
+        """
         if self.initial_parameters is None:
             if self.model_function is not quadratic_response:
                 raise ValueError("custom nonlinear models require initial_parameters")
@@ -154,7 +166,7 @@ class NonlinearSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major training designs; nonfinite rows are discarded.
+            Sample-major (one row per sample) training designs; NaN or infinite rows are discarded.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Responses paired with the training designs.
 
@@ -173,6 +185,11 @@ class NonlinearSurrogate:
         Fit a parameter vector separately for each output. Numerical arithmetic failures
         or completed optimizer nonconvergence can use the configured linear fallback.
         Validate callback outputs before committing any replacement fitted state.
+
+        Least squares minimizes squared prediction errors. The fallback is an
+        alternative linear fit after permitted numerical failure.
+        A callback is a caller-supplied response function. Its output must meet the
+        declared dimensions and numeric rules.
         """
         self.__post_init__()
         raw_x = _real_numeric_array(design_samples, name="design_samples")
@@ -268,7 +285,7 @@ class NonlinearSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_new_samples, n_dimensions)
-            New sample-major designs matching the fitted input width.
+            New sample-major (one row per sample) designs matching the fitted input width.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
             New responses matching the fitted output width.
 
@@ -295,7 +312,7 @@ class NonlinearSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major query designs.
+            Sample-major (one row per sample) query designs.
 
         Returns
         -------

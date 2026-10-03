@@ -11,7 +11,11 @@ import logging
 
 
 def logging_level(value: int | str | None) -> int | None:
-    """Resolve a standard severity, with ``None`` and ``off`` disabling records."""
+    """Resolve a logging severity, with ``None`` and ``off`` disabling records.
+
+    Severity is the importance assigned to a message, such as info, warning, or error.
+    Return its numeric logging level so the caller can select which progress messages to emit.
+    """
     if value is None or (isinstance(value, str) and value.casefold() == "off"):
         return None
     if isinstance(value, str):

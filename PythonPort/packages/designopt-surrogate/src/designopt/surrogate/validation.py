@@ -4,6 +4,11 @@ Cross-validation predicts each observation from a model fitted without its valid
 Uncertainty checks retain the largest absolute predicted score among observed classification errors.
 This observed error envelope does not establish reliability for unsampled designs.
 
+A fold is a validation group withheld from the corresponding fit. Out-of-fold
+predictions therefore exclude their own group.
+An error envelope bounds the absolute predicted scores of observed classification
+errors.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -68,7 +73,11 @@ generator through calling code.
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CrossValidationFold(ImmutableArrayRecord):
-    """Training, validation, model, prediction, and metrics for one fold."""
+    """Training, validation, model, prediction, and metrics for one fold.
+
+    A fold is a group withheld from this training fit and then used to assess its
+    predictions.
+    """
 
     fold: int
     design_training: FloatArray
@@ -87,6 +96,9 @@ class CrossValidationResult(ImmutableArrayRecord):
     ``folds`` is empty when ``save_only_performance_metrics`` is true.  Fold
     metrics remain available through ``fold_metrics`` in either mode, and the compact
     output keeps the same result type.
+
+    An out-of-fold prediction comes from a model trained without that observation's
+    validation group.
     """
 
     predictions: FloatArray
@@ -119,7 +131,11 @@ class UncertaintyThresholdResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyValidationIteration(ImmutableArrayRecord):
-    """New bottom-up evaluations made during one score-stratified batch."""
+    """New bottom-up evaluations made during one score-stratified batch.
+
+    Score stratification selects candidates across ordered score ranks rather than
+    assuming error changes monotonically.
+    """
 
     iteration: int
     evaluated_samples: FloatArray
@@ -170,7 +186,7 @@ def cross_validate(
     fit_adapter: FitAdapter | None = None,
     work_policy: LearningWorkPolicy | None = None,
 ) -> CrossValidationResult:
-    """Fit deterministic folds without depending on scikit-learn.
+    """Fit deterministic (reproducible for the same inputs) folds without depending on scikit-learn.
 
     Parameters
     ----------
@@ -178,7 +194,7 @@ def cross_validate(
         Zero-argument factory creating a fresh unfitted surrogate for each fold
         and for the final all-data fit.
     design_samples : array_like
-        Sample-major design matrix.
+        Sample-major (one row per sample) design matrix.
     measures : array_like
         Measure matrix with one row per design. A vector is promoted to one
         output column.
@@ -206,10 +222,10 @@ def cross_validate(
     diagnostic_weights : ndarray of shape (n_samples,), optional
         Independent nonnegative reporting weights, subset for fold metrics.
     fit_metadata : FitMetadataPolicy, optional
-        Row-associated fitting payloads selected with each training fold.
+        Row-associated fitting data selected with each training fold.
     fit_adapter : callable, optional
         Receives (model, designs, measures, training_weights, fit_metadata) and
-        returns the fitted model. Use for metadata beyond native adapters.
+        returns the fitted model. Use for metadata beyond built-in adapters.
     work_policy : LearningWorkPolicy, optional
         Predictor-row, fold-round, retained-training and evidence controls.
     n_predictors : int, optional
@@ -220,7 +236,7 @@ def cross_validate(
     Returns
     -------
     CrossValidationResult
-        Out-of-fold predictions in original sample order, normalized zero-based
+        Out-of-fold predictions in original sample order, normalized zero-based (first index is 0)
         fold indices, aggregate and fold metrics, optional fold records, and a
         model refitted to all supplied data.
 
@@ -234,6 +250,14 @@ def cross_validate(
     Assign or validate folds, fit each training subset, and write held-out predictions
     back to their original rows. Subset training weights and diagnostic weights
     independently. Fit a final model to all observations after validation.
+
+    A fold is a group withheld from fitting and then used to assess predictions.
+    A model factory creates a fresh unfitted model. A fit adapter is a caller-supplied
+    function that forwards fitting data and controls.
+    Metadata is additional fitting data or controls. Zero-based fold indices start at
+    zero.
+    The intercept is the constant response term; adjusted R-squared also accounts for
+    the number of remaining predictors.
     """
     x = _real_numeric_array(design_samples, "design_samples")
     y = _real_numeric_array(measures, "measures")
@@ -323,7 +347,13 @@ def cross_validate(
         ledger.require_retention(number_folds * x.shape[0] * (3 * x.shape[1] + 3 * y.shape[1]) * 8)
 
     def fit_rows(indices: np.ndarray) -> TrainableModel:
-        """Fit a fresh model with metadata selected on both covariance axes."""
+        """Fit a fresh model with metadata selected on both covariance axes.
+
+        An adapter is a function supplied by the caller to fit the model with its
+        selected data.
+        Matrix weights require selection on both row axes to preserve observation
+        pairing.
+        """
         weights = (
             None
             if training is None
@@ -430,7 +460,11 @@ def _frozen_conversion(
     upper_limits: object,
     reference: FloatArray,
 ) -> DeficitConversionPolicy:
-    """Infer a common normalization once from the declared observed reference."""
+    """Infer a common normalization once from the declared observed reference.
+
+    The fixed normalization divisor keeps observed and predicted scores on the same
+    scale.
+    """
     conversion = policy or DeficitConversionPolicy(
         lower_limit=lower_limits, upper_limit=upper_limits
     )
@@ -458,13 +492,13 @@ def validate_uncertainty_threshold(
     model : SurrogateModel
         Fitted model used to predict the validation designs.
     validation_designs : array_like
-        Nonempty finite sample-major design matrix.
+        Nonempty finite sample-major (one row per sample) design matrix.
     evaluated_measures : array_like
         Finite bottom-up measures aligned with the validation rows. A vector is
         promoted to one output column and must match prediction shape.
     lower_limits, upper_limits : array_like, optional
         Inclusive measure limits accepted by :func:`measure_to_deficit`; NaN
-        retains its unavailable-limit sentinel semantics.
+        retains its unavailable-limit marker semantics.
 
     conversion_policy : DeficitConversionPolicy, optional
         Normalization and directional limit weights. If supplied, override the limit
@@ -490,9 +524,14 @@ def validate_uncertainty_threshold(
 
     Notes
     -----
-    Convert observed and predicted measures using one frozen normalization reference,
+    Convert observed and predicted measures using one fixed normalization reference,
     then compare inclusive classifications. Take the largest absolute predicted score
     among errors. No observed error leaves the threshold infinite.
+
+    Misclassification means observed and predicted responses produce different inside-
+    or-outside labels.
+    A fixed normalization reference supplies one common divisor for both sources. The
+    error envelope bounds observed error scores only.
     """
 
     designs = _real_numeric_array(validation_designs, "validation_designs")
@@ -625,6 +664,13 @@ def find_uncertainty_score(
     Sort candidates by absolute predicted score and evaluate bounded, evenly spaced
     ranks. Compare observed and predicted labels on the shared score scale without
     assuming errors vary monotonically.
+
+    Score stratification selects evenly spaced positions across ordered absolute
+    predicted scores.
+    A fixed normalization reference supplies a common divisor for observed and predicted
+    responses.
+    Monotone errors would change in only one direction with score rank; this search
+    makes no such assumption.
     """
 
     for name, value, allow_zero in (

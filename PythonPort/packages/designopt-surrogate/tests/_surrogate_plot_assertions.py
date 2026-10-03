@@ -1,6 +1,6 @@
 """Check surrogate plot geometry through public Matplotlib objects.
 
-Compare projected surfaces with independently defined analytic polygons.
+Compare projected surfaces with independently defined formula-based polygons.
 Two camera views distinguish spatial coordinates without depending on private storage or triangle
 ordering.
 
@@ -22,7 +22,7 @@ from scipy.spatial import ConvexHull
 def assert_surface_projects_to_polygon(
     surface: Poly3DCollection | Sequence[Poly3DCollection], corners: np.ndarray
 ) -> None:
-    """Check an analytic planar polygon from two public camera projections.
+    """Check a formula-based planar polygon from two public camera projections.
 
     The rendered triangle paths must stay inside the expected polygon and
     reach every corner. Two views distinguish spatial coordinates without

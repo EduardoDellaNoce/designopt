@@ -5,6 +5,10 @@ Configured iteration intervals select combined limits, individual limits, and su
 exploration.
 Accepted designs receive bottom-up evaluations before model updates.
 
+An acquisition assigns each proposed design a score for the next evaluation.
+A candidate strategy is a caller-supplied function or object that selects designs from
+the current request.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -98,7 +102,11 @@ def _minimum_scaled_distance(
     training: FloatArray,
     scale: FloatArray,
 ) -> FloatArray:
-    """Return exact nearest-neighbor distances using bounded pairwise blocks."""
+    """Return exact nearest-neighbor distances using bounded pairwise blocks.
+
+    Nearest-neighbor distance is the distance to the closest retained design. Pairwise
+    blocks limit the temporary comparison matrix.
+    """
 
     scaled_designs = designs / scale
     scaled_training = training / scale
@@ -130,7 +138,7 @@ class CandidateMode(StrEnum):
 
 
 class CandidateSampler(Protocol):
-    """Generate sample-major candidate designs inside a box."""
+    """Generate sample-major (one row per sample) candidate designs inside a box."""
 
     def __call__(
         self,
@@ -160,7 +168,11 @@ type DirectionSampler = Callable[
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CandidateRequest(ImmutableArrayRecord):
-    """Complete context passed to an injectable candidate strategy."""
+    """Complete context passed to an injectable candidate strategy.
+
+    An acquisition assigns designs scores for their next evaluation. The strategy is a
+    function or object supplied by the caller.
+    """
 
     model: RetainedPredictionModel
     design_space: Box
@@ -177,7 +189,11 @@ class CandidateRequest(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CandidateSelection(ImmutableArrayRecord):
-    """Selected designs and their acquisition values."""
+    """Selected designs and their acquisition values.
+
+    Acquisition values are scores used to rank designs for the next expensive
+    evaluation.
+    """
 
     designs: FloatArray
     acquisition: FloatArray
@@ -243,6 +259,10 @@ class RegionalCandidateStrategy:
     Bind route-specific Python options with ``functools.partial`` or a closure;
     the request supplies the evolving model, region, acquisition parameters,
     and generator.
+
+    An adapter translates a regional sampler into the common candidate interface.
+    functools.partial stores fixed arguments for later calls. A closure is a function
+    that retains surrounding local values.
     """
 
     sampling_function: RegionalSamplingFunction
@@ -291,7 +311,7 @@ def uniform_candidate_sampler(
     Returns
     -------
     ndarray of shape (number_candidates, n_dimensions)
-        Sample-major candidates inside ``design_space``.
+        Sample-major (one row per sample) candidates inside ``design_space``.
     """
 
     if number_candidates <= 0:
@@ -323,6 +343,11 @@ def normal_direction_sampler(
     -------
     ndarray of shape (number_directions, dimension)
         Nonzero, not-yet-normalized direction vectors.
+
+    Notes
+    -----
+    Isotropic means no direction is preferred. Independent standard-normal components
+    give rotationally symmetric direction sampling.
     """
 
     directions = rng.normal(size=(number_directions, dimension))
@@ -335,7 +360,11 @@ def normal_direction_sampler(
 
 @dataclass(frozen=True, slots=True)
 class DirectionalLineOptimizer:
-    """Refine acquisition starts along random bounded directions."""
+    """Refine acquisition starts along random bounded directions.
+
+    An acquisition assigns each design a score for its next evaluation.
+    Each normalized direction defines a bounded line search through the starting design.
+    """
 
     number_directions: int = 1
     maximum_iterations: int = 100
@@ -532,7 +561,12 @@ def _validate_strategy_options(
 
 @dataclass(frozen=True, slots=True)
 class LimitCandidateStrategy:
-    """Select designs with greatest Gaussian limit-misclassification risk."""
+    """Select designs with greatest Gaussian limit-misclassification risk.
+
+    A Gaussian prediction uses a normal distribution for uncertain responses.
+    Acquisition scores rank candidate designs by their predicted response-limit
+    uncertainty.
+    """
 
     sampler: CandidateSampler = uniform_candidate_sampler
     optimizer: CandidateOptimizer | None = None
@@ -606,7 +640,11 @@ class LimitCandidateStrategy:
 
 @dataclass(frozen=True, slots=True)
 class ExplorationCandidateStrategy:
-    """Select maximum uncertainty, with maximin distance as a point-model fallback."""
+    """Select maximum uncertainty, with maximin distance as a point-model fallback.
+
+    Maximin chooses the candidate farthest from its nearest training design.
+    A point-prediction model returns means without predictive uncertainty.
+    """
 
     sampler: CandidateSampler = uniform_candidate_sampler
     optimizer: CandidateOptimizer | None = None
@@ -713,7 +751,11 @@ class ExplorationCandidateStrategy:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class TopDownIteration(ImmutableArrayRecord):
-    """One limit/exploration iteration and its bottom-up evaluation trace."""
+    """One limit/exploration iteration and its bottom-up evaluation trace.
+
+    The trace is the saved record of selected designs and observed response data for
+    this round.
+    """
 
     iteration: int
     mode: CandidateMode
@@ -766,7 +808,9 @@ def _measure(
     designs: FloatArray,
     columns: int | None = None,
 ) -> FloatArray:
-    """Evaluate finite sample-major responses with the expected row and output counts."""
+    """Evaluate finite sample-major (one row per sample) responses with the expected row and output
+    counts.
+    """
     measures = _real_numeric_array(function(designs), name="measure_function response")
     if measures.ndim == 1:
         measures = measures[:, None]
@@ -835,7 +879,7 @@ def train_top_down(
     iterations : int, default=30
         Nonnegative number of active-learning iterations.
     limit_strategy, exploration_strategy : callable, optional
-        Candidate strategies; native Gaussian-risk and uncertainty strategies
+        Candidate strategies; built-in Gaussian-risk and uncertainty strategies
         are used when omitted.
     individual_limit_cadence, pure_exploration_cadence : int or inf, optional
         Positive iteration intervals. For limit sampling, infinity disables
@@ -865,7 +909,7 @@ def train_top_down(
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
-        Known array/sample/evaluation controls. Opaque backend workspaces are excluded.
+        Known array/sample/evaluation controls. Opaque implementation workspaces are excluded.
     work_policy : LearningWorkPolicy, optional
         Operation-wide predictor, proposal, retained-training and trace limits,
         including all counterpart limit and exploration routes.
@@ -893,6 +937,15 @@ def train_top_down(
     supplemental exploration. Combine eligible proposals, evaluate actual responses, and
     update the current model. Share prediction and proposal budgets across limit and
     exploration routes.
+
+    A factory creates a new model. A callable is a function or object supporting a
+    function call.
+    Cadence is the interval between the indicated kinds of training rounds. Acquisition
+    scores rank proposed designs.
+    A snapshot is an independent saved state copy; checkpoints retain such copies at
+    selected rounds.
+    The trace is the sequence of completed-round records; streaming passes records to a
+    caller function as they complete.
     """
 
     if iterations < 0:
@@ -1233,7 +1286,12 @@ def _configured_regional_strategy(
     common_options: Mapping[str, object],
     route_options: Mapping[str, object],
 ) -> RegionalCandidateStrategy:
-    """Bind the requested regional sampler and its immutable options."""
+    """Return a sampling function with the requested regional options.
+
+    Combine the option names and retain their values for later sampler calls.
+    Regional options replace common options with the same name. The new
+    dictionary copies entries, but nested lists, arrays, and objects remain shared.
+    """
     options = {**common_options, **route_options}
 
     def sample(
@@ -1255,7 +1313,7 @@ def _configured_regional_strategy(
         design_space : Box
             Candidate bounds.
         measure_index : int
-            Zero-based selected response column.
+            Zero-based (first index is 0) selected response column.
         lower_limit, upper_limit : object
             Regional response bounds.
         acquisition_parameters : object
@@ -1356,13 +1414,13 @@ def train_top_down_mapping(
 
     Option bundles are mappings.  Common sampling
     options are merged with route-specific options, with route-specific values
-    taking precedence.  Backend-specific model and sampler keyword arguments
+    taking precedence.  Implementation-specific model and sampler keyword arguments
     therefore remain available without weakening type and shape validation.
 
     Parameters
     ----------
     bottom_up_mapping : callable
-        Maps sample-major designs to performance and physical-feasibility data.
+        Maps sample-major (one row per sample) designs to performance and physical-feasibility data.
     design_space_lower, design_space_upper : ndarray of shape (n_dimensions,)
         Finite design bounds.
     lower_limits, upper_limits : array_like, optional
@@ -1371,7 +1429,7 @@ def train_top_down_mapping(
         Default point-model candidates per route. Larger reviewed pools, including
         one million, require an explicit request. Acquisition state overrides it.
     model_type : {"gaussian", "point-prediction"}
-        Native default model and regional sampling family.
+        Built-in default model and regional sampling family.
     initial_model : SurrogateModel, optional
         Existing fitted model; suppresses initial bottom-up sampling.
     model_factory : ConfigurableModelFactory, optional
@@ -1459,7 +1517,7 @@ def train_top_down_mapping(
     Raises
     ------
     ValueError
-        If initialization, controls or collaborator outputs violate the contract.
+        If initialization, controls or collaborator outputs violate the input and result rules.
     OverflowError
         If declared sample, allocation, training or evidence caps are exceeded.
 
@@ -1468,6 +1526,17 @@ def train_top_down_mapping(
     Select the requested bottom-up response group and configure its regional candidate
     routes. Merge common sampling options before route-specific overrides. Resume from
     retained observations when an initial model is supplied.
+
+    A mapping stores option names as keys and their settings as values. A factory
+    creates a new model.
+    Cadence is the interval between the indicated kinds of training rounds. Acquisition
+    scores rank proposed designs.
+    A point-prediction model supplies means without uncertainty; a Gaussian process also
+    models response variation.
+    A snapshot is an independent saved state copy; checkpoints retain such copies at
+    selected rounds.
+    The trace stores completed-round records, and each response channel is a response
+    group such as performance or physical feasibility.
     """
 
     if (

@@ -21,7 +21,13 @@ from designopt.surrogate.model_protocols import Prediction, _matrix, _real_numer
 
 @dataclass(slots=True)
 class LinearSurrogate:
-    """Fit ordinary or weighted linear least-squares models to multiple outputs."""
+    """Fit ordinary or weighted linear least-squares models to multiple outputs.
+
+    Least squares minimizes squared differences between predicted and observed
+    responses.
+    An intercept adds a constant term; each other coefficient multiplies one design
+    coordinate.
+    """
 
     include_intercept: bool = True
     _fitted_include_intercept: bool = field(default=True, init=False, repr=False)
@@ -41,7 +47,8 @@ class LinearSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major training designs. Rows with nonfinite data are removed.
+            Sample-major (one row per sample) training designs. Rows with NaN or infinite data are
+            removed.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Responses paired with the training designs.
         sample_weights : ndarray, optional
@@ -63,6 +70,11 @@ class LinearSurrogate:
         -----
         Build the linear design matrix with the configured intercept. Apply observation
         or matrix weights, then solve least squares for all output coefficients.
+
+        The intercept is the constant response term. Least squares minimizes squared
+        differences between predictions and observations.
+        A positive-semidefinite weight matrix gives a nonnegative weighted squared error
+        for every residual vector.
         """
         raw_x = _real_numeric_array(design_samples, "design_samples")
         raw_y = _real_numeric_array(measures, "measures")
@@ -140,7 +152,7 @@ class LinearSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_new_samples, n_dimensions)
-            New sample-major training designs.
+            New sample-major (one row per sample) training designs.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
             New output observations.
         sample_weights : ndarray, optional
@@ -166,7 +178,11 @@ class LinearSurrogate:
 
     @property
     def n_predictors(self) -> int | None:
-        """Return the fitted linear predictor count, excluding the intercept."""
+        """Return the fitted linear predictor count, excluding the intercept.
+
+        The intercept is the constant response term; it does not count as an input
+        predictor.
+        """
         return None if self.design_samples is None else self.design_samples.shape[1]
 
     def predict(self, design_samples: FloatArray) -> Prediction:

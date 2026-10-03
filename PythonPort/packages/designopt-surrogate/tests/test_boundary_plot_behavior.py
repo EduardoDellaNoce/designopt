@@ -1,7 +1,10 @@
 """Test surrogate boundary plots and top-down learning progress.
 
-Coordinate-sum models give analytic line crossings and planar surfaces.
+Coordinate-sum models give formula-based line crossings and planar surfaces.
 Compare public plot coordinates with those boundaries in one, two, and three free dimensions.
+
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -35,7 +38,9 @@ from designopt.surrogate.top_down import (
 
 @dataclass(slots=True)
 class LinearSurrogate:
-    """Deterministic model whose single measure is the coordinate sum."""
+    """Deterministic (reproducible for the same inputs) model whose single measure is the coordinate
+    sum.
+    """
 
     design_samples: FloatArray
 
@@ -45,7 +50,7 @@ class LinearSurrogate:
         Parameters
         ----------
         design_samples : FloatArray
-            Sample-major training designs.
+            Sample-major (one row per sample) training designs.
         measures : FloatArray
             Ignored training measures.
 
@@ -64,7 +69,7 @@ class LinearSurrogate:
         Parameters
         ----------
         design_samples : FloatArray
-            Sample-major query designs.
+            Sample-major (one row per sample) query designs.
 
         Returns
         -------
@@ -95,14 +100,25 @@ class CountingMultiOutputSurrogate:
 
 
 class SurrogateBoundaryPlotTest(unittest.TestCase):
-    """The boundary plot exposes the ``y_value`` and isosurface branches."""
+    """The boundary plot exposes its ``y_value`` and isosurface branches.
+
+    An isosurface contains points with the same predicted response or decision score.
+    """
 
     def setUp(self) -> None:
-        """Remember figures owned by other callers before each test."""
+        """Remember figures owned by other callers before each test.
+
+        unittest calls setUp before each test to prepare controlled inputs and record
+        resources for later cleanup.
+        """
         self.existing_figures = set(plt.get_fignums())
 
     def tearDown(self) -> None:
-        """Close every figure created by a test."""
+        """Close every figure created by a test.
+
+        unittest calls tearDown after each test to clean up resources, including after
+        test failures.
+        """
         for number in set(plt.get_fignums()) - self.existing_figures:
             plt.close(number)
 
@@ -127,7 +143,11 @@ class SurrogateBoundaryPlotTest(unittest.TestCase):
         np.testing.assert_allclose(np.asarray(boundary.get_ydata(), dtype=float), 0.0)
 
     def test_three_free_dimensions_create_an_isosurface(self) -> None:
-        """Three free variables produce a marching-tetrahedra surface collection."""
+        """Three free variables produce a marching-tetrahedra surface collection.
+
+        Marching tetrahedra splits grid cells into four-corner solids and interpolates
+        crossed edges.
+        """
 
         model = LinearSurrogate(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]))
         figure = plt.figure()
@@ -186,11 +206,19 @@ class TopDownProgressPlotTest(unittest.TestCase):
     """The top-down progress plot draws limit boundaries in two and three dimensions."""
 
     def setUp(self) -> None:
-        """Remember figures owned by other callers before each test."""
+        """Remember figures owned by other callers before each test.
+
+        unittest calls setUp before each test to prepare controlled inputs and record
+        resources for later cleanup.
+        """
         self.existing_figures = set(plt.get_fignums())
 
     def tearDown(self) -> None:
-        """Close every figure created by a test."""
+        """Close every figure created by a test.
+
+        unittest calls tearDown after each test to clean up resources, including after
+        test failures.
+        """
         for number in set(plt.get_fignums()) - self.existing_figures:
             plt.close(number)
 
@@ -255,7 +283,11 @@ class TopDownProgressPlotTest(unittest.TestCase):
         return result, models
 
     def test_three_dimensional_progress_draws_both_limit_boundaries(self) -> None:
-        """Finite lower and upper limits become two isosurface collections."""
+        """Finite lower and upper limits become two isosurface collections.
+
+        An isosurface contains points with the same predicted response or decision
+        score.
+        """
 
         figures = plot_top_down_iteration_progress(
             self._result(3),
@@ -312,7 +344,7 @@ class TopDownProgressPlotTest(unittest.TestCase):
                 _assert_sum_contour(contour, level)
 
     def test_progress_plot_renders_multi_output_histories(self) -> None:
-        """Distinct response limits retain each output's own analytic boundaries."""
+        """Distinct response limits retain each output's own formula-based boundaries."""
 
         for dimension in (2, 3):
             with self.subTest(dimension=dimension):
@@ -382,7 +414,7 @@ class TopDownProgressPlotTest(unittest.TestCase):
                     self.assertTrue({(0.5, 1.5), (0.4, 1.25)} <= observed_pairs)
 
     def test_section_plot_renders_analytic_output_values(self) -> None:
-        """Section lines retain the analytic model output relationship."""
+        """Section lines retain the formula-based model output relationship."""
 
         train = np.array([[0.0, 0.0], [1.0, 1.0]])
         total = np.sum(train, axis=1)
@@ -409,7 +441,11 @@ class TopDownProgressPlotTest(unittest.TestCase):
         )
 
     def test_isosurface_points_are_validated(self) -> None:
-        """A degenerate isosurface grid is rejected before any prediction."""
+        """A degenerate isosurface grid is rejected before any prediction.
+
+        An isosurface contains points with the same predicted response or decision
+        score.
+        """
 
         with self.assertRaises(ValueError):
             plot_top_down_iteration_progress(self._result(3), isosurface_points=1)
@@ -427,7 +463,7 @@ def _sum_plane_corners(level: float) -> np.ndarray:
 
 
 def _assert_sum_contour(contour: QuadContourSet, coordinate_sum: float) -> None:
-    """Require a nondegenerate analytic contour and both domain endpoints."""
+    """Require a nondegenerate formula-based contour and both domain endpoints."""
     vertices = np.concatenate([path.vertices for path in contour.get_paths()])
     assert vertices.size
     np.testing.assert_allclose(vertices.sum(axis=1), coordinate_sum, atol=1e-10)

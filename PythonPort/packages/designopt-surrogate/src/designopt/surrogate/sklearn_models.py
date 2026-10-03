@@ -4,6 +4,11 @@ Clone and fit one estimator per response output.
 Factories configure model families, optional input standardization, and optional parameter search.
 Prediction validates each estimator response before combining output columns.
 
+An estimator is an object with fitting and prediction methods. Cloning creates an
+unfitted object with the same settings.
+Standardization subtracts each training-column mean and divides by its standard
+deviation.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -48,7 +53,11 @@ def _supports_return_std(model: object) -> bool:
 
 
 class _AdaptiveStepwiseRegressor:
-    """Sequential linear selector that also supports one-dimensional data."""
+    """Sequential linear selector that also supports one-dimensional data.
+
+    Sequential selection adds or removes one predictor at a time using validation
+    performance.
+    """
 
     _estimator_type = "regressor"
 
@@ -81,6 +90,10 @@ class _AdaptiveStepwiseRegressor:
         -------
         dict[str, object]
             Current feature-selection constructor settings.
+
+        Notes
+        -----
+        Cloning creates a new unfitted estimator with the same constructor settings.
         """
 
         del deep
@@ -93,7 +106,12 @@ class _AdaptiveStepwiseRegressor:
         }
 
     def __sklearn_tags__(self) -> object:
-        """Expose estimator tags without importing scikit-learn eagerly."""
+        """Expose estimator tags without importing scikit-learn eagerly.
+
+        Estimator tags describe requirements and supported capabilities for scikit-learn
+        checks.
+        The scikit-learn import occurs only when this method is called.
+        """
 
         from sklearn.base import BaseEstimator
 
@@ -109,7 +127,11 @@ class _AdaptiveStepwiseRegressor:
         return tags
 
     def _more_tags(self) -> dict[str, bool]:
-        """Declare the target-array requirement through the scikit-learn tag interface."""
+        """Declare the target-array requirement through the scikit-learn tag interface.
+
+        Estimator tags describe requirements and supported capabilities for scikit-learn
+        checks.
+        """
 
         return {"requires_y": True}
 
@@ -182,6 +204,10 @@ class SklearnRegressorSurrogate:
     -----
     Clone the configured estimator independently for each response column. Filter paired
     observations once and preserve fitting metadata through later updates.
+
+    An estimator is an object with fitting and prediction methods. Cloning creates an
+    unfitted copy of its settings.
+    Metadata is additional fitting data or controls aligned with the observations.
     """
 
     estimator: Any
@@ -220,18 +246,23 @@ class SklearnRegressorSurrogate:
         Parameters
         ----------
         design_samples : ndarray of shape (n_samples, n_dimensions)
-            Sample-major training designs; nonfinite rows are removed.
+            Sample-major (one row per sample) training designs; NaN or infinite rows are removed.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Paired training responses.
         sample_weight : ndarray of shape (n_samples,), optional
-            Nonnegative observation weights filtered with nonfinite rows.
+            Nonnegative observation weights filtered with NaN or infinite rows.
         fit_metadata : FitMetadataPolicy, optional
-            Scoped static and row-aligned fit keyword payloads.
+            Scoped static and row-aligned fit keyword data.
 
         Returns
         -------
         Self
             This fitted multi-output adapter.
+
+        Notes
+        -----
+        Cloning creates a new unfitted estimator with the same settings. Metadata is
+        additional fitting data or controls.
         """
         try:
             from sklearn.base import clone
@@ -402,6 +433,12 @@ def hyperparameter_search_surrogate(
     Compare candidate parameter settings on held-out folds. Grid search checks every
     configured combination; randomized search samples configured settings. Clone the
     search wrapper separately for each response output.
+
+    Hyperparameters are estimator settings chosen before fitting, such as penalty
+    strengths.
+    A pipeline applies processing steps before its estimator. A validation fold is
+    withheld from fitting to assess each setting.
+    A mapping stores parameter names as keys and candidate values as ordered sequences.
     """
 
     try:
@@ -477,6 +514,13 @@ def regression_tree_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted adapter around a decision-tree template.
+
+    Notes
+    -----
+    A regression tree splits the design region into branches and predicts a response
+    value in each terminal region.
+    A mapping stores parameter names and candidate values. Cross-validation assesses
+    settings using groups withheld from fitting.
     """
 
     try:
@@ -510,12 +554,21 @@ def ensemble_tree_surrogate(
         Options forwarded to the selected scikit-learn search object.
     **estimator_options : object
         Options forwarded to ``RandomForestRegressor``; overrides the default
-        100 estimators and deterministic random state when supplied.
+        100 estimators and deterministic (reproducible for the same inputs) random state when
+        supplied.
 
     Returns
     -------
     SklearnRegressorSurrogate
         Unfitted adapter around a random-forest template.
+
+    Notes
+    -----
+    A random forest combines predictions from several trees fitted using random
+    observation and feature choices.
+    A mapping stores parameter names and candidate values. Cross-validation assesses
+    settings using groups withheld from fitting.
+    The random seed is the initial value that makes those random choices reproducible.
     """
 
     try:
@@ -555,6 +608,17 @@ def kernel_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted standardized kernel-ridge adapter.
+
+    Notes
+    -----
+    A kernel compares designs. Ridge regression adds a squared-coefficient penalty to
+    reduce unstable fits.
+    The default radial basis function (RBF) kernel gives higher similarity to nearby
+    designs.
+    Standardization subtracts training-column means and divides by their standard
+    deviations.
+    A mapping stores parameter names and candidate values. Cross-validation assesses
+    settings using observations withheld from fitting.
     """
 
     try:
@@ -596,6 +660,16 @@ def svm_regression_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted standardized support-vector adapter.
+
+    Notes
+    -----
+    Support-vector regression fits a response while tolerating errors within a
+    configured band.
+    The default radial basis function (RBF) kernel compares designs by their separation.
+    Standardization subtracts training-column means and divides by their standard
+    deviations.
+    A mapping stores parameter names and candidate values. Cross-validation assesses
+    settings using observations withheld from fitting.
     """
 
     try:
@@ -637,6 +711,15 @@ def neural_network_surrogate(
     -------
     SklearnRegressorSurrogate
         Unfitted standardized multilayer-perceptron adapter.
+
+    Notes
+    -----
+    A multilayer perceptron is a neural network with successive layers of weighted sums
+    and activation functions.
+    Standardization subtracts training-column means and divides by their standard
+    deviations.
+    A mapping stores parameter names and candidate values. Cross-validation assesses
+    settings using observations withheld from fitting.
     """
 
     try:
@@ -687,6 +770,10 @@ def stepwise_linear_surrogate(
     -----
     Add or remove predictors sequentially according to cross-validation improvement. Fit
     the final linear model using the selected feature columns.
+
+    A feature is an input predictor column. Forward selection adds predictors; backward
+    selection removes them.
+    A validation fold is withheld from fitting and used to compare selection choices.
     """
 
     try:
@@ -724,7 +811,7 @@ def cascade_forward_network_surrogate(
     optimizer: Callable[..., object] | None = None,
     optimizer_options: Mapping[str, object] | None = None,
 ) -> CascadeForwardSurrogate:
-    """Create the SciPy-based native cascade-forward regressor.
+    """Create the SciPy-based built-in cascade-forward regressor.
 
     Parameters
     ----------
@@ -744,16 +831,29 @@ def cascade_forward_network_surrogate(
     initial_weight_scale : float, default=0.1
         Positive scale for random initial weights.
     optimizer : callable, optional
-        SciPy-compatible minimizer injected into the native model.
+        SciPy-compatible minimizer injected into the built-in model.
     optimizer_options : mapping, optional
         Scoped minimizer options overriding maxiter, ftol and gtol defaults.
     random_state : int or None, default=0
-        Seed controlling deterministic weight initialization.
+        Seed controlling deterministic (reproducible for the same inputs) weight initialization.
 
     Returns
     -------
     CascadeForwardSurrogate
-        Configured, unfitted native network.
+        Configured, unfitted built-in network.
+
+    Notes
+    -----
+    Cascade-forward connections carry original inputs and earlier hidden outputs
+    directly to each later layer.
+    Activations are unit outputs after the configured hidden function. Standardization
+    uses training-column means and standard deviations.
+    Weight decay adds a squared-weight penalty to the fitting loss. A gradient contains
+    derivatives of that loss.
+    A random seed sets the initial generator state for reproducible weight
+    initialization.
+    A mapping stores option names and their values. The optimizer is a function supplied
+    by the caller.
     """
 
     return CascadeForwardSurrogate(

@@ -3,6 +3,11 @@
 Each family uses designopt.surrogate.model_protocols for shared interfaces.
 Families do not import this export module or another concrete family.
 Existing public imports remain available through these exports.
+An export makes a name available for import from this module.
+The shared interfaces specify required methods without selecting a particular model implementation.
+An export makes a name available for import from this module.
+The shared interfaces specify required fitting and prediction methods without selecting a particular
+model implementation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

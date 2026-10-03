@@ -1,7 +1,10 @@
 """Test surrogate fitting, uncertainty, metrics, and active learning.
 
-Analytic responses define expected model behavior.
+Formula-based responses define expected model behavior.
 Controlled random generators and candidate strategies make selected designs repeatable.
+
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,7 +41,9 @@ from designopt.surrogate.models import Prediction, polynomial_exponents
 
 
 class SurrogateTests(unittest.TestCase):
-    """Exercise fits, uncertainty, metrics, and deterministic orchestration."""
+    """Exercise fits, uncertainty, metrics, and deterministic (reproducible for the same inputs)
+    orchestration.
+    """
 
     def test_linear_multioutput_fit_and_update(self) -> None:
         x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
@@ -83,7 +88,10 @@ class SurrogateTests(unittest.TestCase):
         self.assertEqual(int(np.argmax(acquisition)), 1)
 
     def test_active_learning_is_seeded_and_adds_samples(self) -> None:
-        """Seeded learning retains bounded designs and their measured quadratic values."""
+        """Seeded learning retains bounded designs and their measured quadratic values.
+
+        A random seed sets the initial generator state for reproducible random choices.
+        """
 
         def measure(x: np.ndarray) -> np.ndarray:
             return (x[:, 0] ** 2)[:, None]
@@ -149,7 +157,7 @@ class SurrogateTests(unittest.TestCase):
             return designs**2
 
         class RegionalSurrogate(GaussianProcessSurrogate):
-            """Use analytic response regions and increasing controlled uncertainty."""
+            """Use formula-based response regions and increasing controlled uncertainty."""
 
             def predict(self, designs: NDArray[np.float64]) -> Prediction:
                 """Keep the boundary at half a unit and prefer outer exploration points."""

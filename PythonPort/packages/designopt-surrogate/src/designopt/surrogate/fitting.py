@@ -3,6 +3,10 @@
 Subset or append row metadata with the corresponding training rows.
 Separate static options from row data and route weights to the selected estimator fit keyword.
 
+Metadata is additional observation data or fitting controls, such as weights and row-
+specific offsets.
+A scikit-learn pipeline applies several processing steps before its final estimator.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -38,6 +42,11 @@ class FitMetadataPolicy(ImmutableArrayRecord):
     Pipeline routing is explicit keyword routing and does not change sklearn's
     global metadata-routing configuration. Unsupported requested metadata is
     reported by the estimator instead of silently discarded.
+
+    Metadata is additional observation data or fitting controls. A mapping stores names
+    as keys and data as values.
+    A pipeline applies several processing steps before its final estimator. Keyword
+    routing sends named arguments to that estimator.
     """
 
     static_options: Mapping[str, object] = field(default_factory=dict)
@@ -66,12 +75,19 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         Returns
         -------
         FitMetadataPolicy
-            Immutable metadata aligned with the selected rows.
+            Metadata aligned with selected rows, with read-only copies of supported containers.
 
         Raises
         ------
         ValueError
             If a row-metadata value does not match the source row count.
+
+        Notes
+        -----
+        A Boolean mask selects rows where its value is True. Integer indices identify
+        rows, beginning at zero.
+        Supported containers are copied to prevent ordinary writes to retained metadata.
+        Values with unsupported types remain shared with the caller.
         """
         selected: dict[str, object] = {}
         for key, value in self.row_metadata.items():
@@ -130,6 +146,12 @@ class FitMetadataPolicy(ImmutableArrayRecord):
         -------
         dict
             Static options, row metadata, and requested observation weights.
+
+        Notes
+        -----
+        A pipeline applies several processing steps before its final estimator.
+        Routing names the final step in the weight keyword so that step receives the
+        observation weights.
         """
         result = dict(self.static_options) | dict(self.row_metadata)
         if sample_weight is not None:

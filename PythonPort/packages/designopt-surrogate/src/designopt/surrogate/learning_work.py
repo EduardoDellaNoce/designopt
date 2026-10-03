@@ -4,6 +4,10 @@ Reserve prediction rows and proposal rounds before calling collaborators.
 Check training and history limits before retaining arrays.
 Keep work counts available when iteration records are streamed instead of stored.
 
+A ledger is the set of counters for requested and completed work.
+A trace is the sequence of training-round records. Streaming sends each record to a
+caller function as it completes.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -39,13 +43,20 @@ class LearningWorkPolicy:
         uncharged to the separate expensive-evaluation budget.
     maximum_retained_bytes : int or None
         Cap on array data retained by this component across retained traces and model snapshots.
-        Backend-private workspaces and opaque collaborator payloads are excluded.
+        Implementation-private workspaces and opaque collaborator data are excluded.
         None uses the effective resource policy's allocation estimate ceiling.
     maximum_no_progress_rounds : int, default=1
         Consecutive proposal rounds without an accepted new row before stopping.
     retain_trace : bool, default=True
         Store completed records. False permits streaming through trace_sink
         while retaining only the final data and aggregate ledger.
+
+    Notes
+    -----
+    A trace is the sequence of completed-round records. A snapshot is an independent
+    saved copy of model state.
+    The ledger counts requested and completed work. Streaming sends records to a caller
+    function as they complete.
     """
 
     maximum_predictor_rows: int | None = None
@@ -86,7 +97,7 @@ class LearningRunOptions(ImmutableArrayRecord):
     work_policy : LearningWorkPolicy
         Operation-wide work, retention, and progress controls.
     initial_rng_state : mapping
-        Immutable initial random-generator state.
+        Immutable (cannot be changed) initial random-generator state.
     route_options : mapping, optional
         Effective route-specific configuration and callback option mappings.
     """
@@ -104,14 +115,14 @@ class LearningRunOptions(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class LearningWorkEvidence:
-    """Actual completed work; unreported backend work is explicitly unavailable.
+    """Actual completed work; unreported implementation work is explicitly unavailable.
 
     Predictor rows count every invocation, including acquisition optimizer
     queries. Nested fit counts are provided for built-in Gaussian process (GP) model search;
-    None means at least one fitted backend does not report its nested work.
+    None means at least one fitted implementation does not report its nested work.
     Retained bytes count NumPy array data retained by this component with shared identity
     deduplicated
-    within each record. Opaque metadata and custom backend private storage are
+    within each record. Opaque metadata and custom implementation private storage are
     outside the declared estimate.
 
     Parameters
@@ -123,9 +134,16 @@ class LearningWorkEvidence:
     outer_fits : int
         Completed initial and update fits.
     nested_fits : int or None
-        Backend-reported internal selection fits; None means unavailable.
+        Implementation-reported internal selection fits; None means unavailable.
     retained_bytes : int
         Retained trace/snapshot ndarray bytes, excluding final training arrays.
+
+    Notes
+    -----
+    Nested fits are fits performed inside model selection; outer fits are initial or
+    update fits requested by the workflow.
+    A snapshot is an independent saved state copy. Opaque metadata means custom objects
+    whose internal storage is not inspected.
     """
 
     requested_predictor_rows: int = 0
@@ -148,6 +166,11 @@ class LearningLedger:
     ----------
     policy : LearningWorkPolicy, optional
         Limits for this operation; omission uses default work controls.
+
+    Notes
+    -----
+    A ledger is the set of counters for requested and completed work.
+    Immutable completion information cannot be reassigned through the returned record.
     """
 
     def __init__(self, policy: LearningWorkPolicy | None = None) -> None:
@@ -193,13 +216,18 @@ class LearningLedger:
         self.requested_predictor_rows += rows
 
     def fit_completed(self, model: object) -> None:
-        """Record one completed outer fit and backend-reported nested fits.
+        """Record one completed outer fit and implementation-reported nested fits.
 
         Parameters
         ----------
         model : object
             Successfully fitted model. Optional model_selection_fit_count
             reports internal fits; absence makes aggregate nested work unknown.
+
+        Notes
+        -----
+        Outer fits are initial or update fits requested by the workflow. Nested fits
+        occur inside model selection.
         """
         self.outer_fits += 1
         nested = getattr(model, "model_selection_fit_count", None)
@@ -291,9 +319,14 @@ class LearningLedger:
 
         Notes
         -----
-        Full-model snapshots include native dataclass array state. Unknown
-        custom estimator private storage and arbitrary parameter payloads are
+        Full-model snapshots include built-in dataclass array state. Unknown
+        custom estimator private storage and arbitrary parameter data are
         enforced only for observable arrays when records arrive.
+
+        A snapshot is an independent saved state copy. A dataclass is a Python class
+        whose fields define its stored record data.
+        The estimate inspects those declared fields rather than arbitrary custom
+        estimator storage.
         """
         if not self.policy.retain_trace:
             return
@@ -320,7 +353,7 @@ class LearningLedger:
         self.require_retention(estimate)
 
     def evidence(self) -> LearningWorkEvidence:
-        """Return immutable operation counts independent of retained history.
+        """Return immutable (cannot be changed) operation counts independent of retained history.
 
         Returns
         -------
@@ -352,6 +385,11 @@ class CountedPredictionModel:
     -----
     Predictors explicitly supporting uncertainty_kind are queried for latent
     uncertainty for acquisitions; ordinary public predictions remain unchanged.
+
+    A ledger counts requested and completed work. An acquisition ranks designs for their
+    next expensive evaluation.
+    Latent uncertainty describes the underlying fitted function and excludes modeled
+    observation noise.
     """
 
     def __init__(self, model: RetainedPredictionModel, ledger: LearningLedger) -> None:
@@ -386,7 +424,7 @@ class CountedPredictionModel:
         Parameters
         ----------
         designs : ndarray of shape (n_samples, n_dimensions)
-            Finite sample-major query batch, validated by its consuming route.
+            Finite sample-major (one row per sample) query batch, validated by its consuming route.
 
         Returns
         -------
@@ -399,6 +437,12 @@ class CountedPredictionModel:
             If the requested rows exceed the operation predictor cap.
         ValueError
             If the model returns a malformed prediction batch.
+
+        Notes
+        -----
+        A budget is a maximum number of query rows across the current operation.
+        Uncertainty metadata names the modeled quantity, such as latent function or
+        response uncertainty.
         """
         self.ledger.request_prediction(designs.shape[0])
         prediction = _acquisition_prediction(self.model, designs)
@@ -407,7 +451,11 @@ class CountedPredictionModel:
 
 
 def _owned_array_bytes(value: object) -> int:
-    """Count retained data arrays without traversing opaque collaborators."""
+    """Count retained data arrays without traversing opaque collaborators.
+
+    Opaque collaborators are custom objects whose internal storage is not inspected by
+    this estimate.
+    """
     visited: set[int] = set()
 
     def count(item: object) -> int:
@@ -447,7 +495,7 @@ def effective_work_policy(
     Returns
     -------
     LearningWorkPolicy
-        Effective immutable policy with a finite retained-array ceiling.
+        Effective immutable (cannot be changed) policy with a finite retained-array ceiling.
     """
     selected = policy or LearningWorkPolicy()
     return replace(

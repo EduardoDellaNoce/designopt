@@ -1,6 +1,7 @@
 # designopt-surrogate
 
-This package provides regression surrogates, classifiers, validation metrics, plots, and active-learning workflows.
+This package provides response approximation models, classifiers, validation metrics, plots, and active-learning workflows.
+Regression predicts numeric responses. Classification assigns labels, such as whether a design meets its response limits.
 Install and version it independently. Import its functions through `designopt.surrogate`.
 
 After publication, install with `python -m pip install designopt-surrogate`.
@@ -16,14 +17,23 @@ Models preserve the pairing between design rows and response rows.
 Prediction returns aligned means and, when supported, standard deviations.
 Unavailable uncertainty remains `None`; zero deviation describes a deterministic prediction.
 
-Native model families include linear, polynomial, nonlinear, Gaussian process, and cascade-forward neural-network models.
-Estimator wrappers provide other scikit-learn regression families and support-vector classifiers.
+Built-in model families include linear, polynomial, nonlinear, Gaussian process, and cascade-forward neural-network models.
+An estimator is a Python object with fitting and prediction methods.
+Wrappers give scikit-learn estimators the shared surrogate interface.
+Support-vector classifiers fit boundaries using selected training points called support vectors.
 Each family uses the shared prediction interfaces while keeping its own fitting implementation.
+
+Gaussian processes model unknown responses through covariance between observed and queried designs.
+A kernel calculates that covariance; its length scales control how rapidly correlation decreases with coordinate separation.
+A mean basis supplies functions whose fitted combination describes the response trend.
+Cascade-forward networks connect original inputs and earlier hidden outputs directly to each later layer.
+Hidden activations are unit outputs after applying their configured activation functions.
 
 Gaussian process (GP) models distinguish latent uncertainty from response uncertainty.
 Latent uncertainty describes the underlying response function.
 Response uncertainty also includes modeled observation noise.
 Built-in acquisition routes request latent uncertainty from predictors that explicitly support that option.
+An acquisition function assigns each proposed design a score for choosing the next expensive evaluation.
 
 ## Active-learning selection and work limits
 
@@ -37,13 +47,17 @@ Explicit repeated-evaluation controls permit additional observations of noisy fu
 Learning results retain effective controls and actual completed work counts.
 `LearningWorkPolicy` bounds prediction rows, proposal rounds, retained training rows, and stored trace arrays.
 These limits apply across the full operation, including retry and acquisition optimizer queries.
-Set `retain_trace=False` and supply `trace_sink` to stream completed records without storing iteration history.
+The trace is the sequence of completed training-round records.
+Set `retain_trace=False` and supply `trace_sink` to pass each completed record to a caller-supplied function.
 Final training data and aggregate work remain available.
 
 High-level top-down mapping with point-prediction models uses 1000 candidates unless explicitly overridden.
 Acquisition optimization retains finite bounded candidates separately from convergence information.
+Finite coordinates contain neither `NaN` (not a number) nor infinity.
+Convergence means the optimizer met its stopping criteria; useful coordinates can exist before that happens.
 The selected nonconvergence policy can accept useful candidates after an ordinary iteration limit or raise an error.
-Configuration errors and callback failures still propagate.
+Configuration errors and callback failures still propagate to the caller.
+A callback is a caller-supplied function called during the workflow.
 
 ## Observed classification uncertainty
 
@@ -53,21 +67,26 @@ If no error is observed, the threshold remains infinite.
 This result describes observed coverage and does not establish reliability for unsampled designs.
 
 Observed and predicted measures use the same conversion and scoring policies.
-A frozen normalization reference keeps their score scales consistent.
-Score-stratified searches evaluate bounded candidate ranks without assuming classification errors vary monotonically.
+A fixed normalization reference supplies a common divisor to keep their score scales consistent.
+Score-stratified searches select evenly spaced positions across candidates ordered by their absolute predicted score.
+These searches do not assume errors change in only one direction with score rank.
 Unevaluated candidates retain unavailable values instead of implying correct classification.
 
 ## Fitting metadata and model selection
 
 Estimator fitting accepts observation weights and `FitMetadataPolicy`.
+Metadata is additional fitting data or controls, such as weights and row-specific offsets.
 The policy separates fixed fit options from metadata associated with individual rows.
 Filtering, appending, and cross-validation preserve the association between each observation and its metadata.
 
 Cross-validation subsets training weights and diagnostic weights independently.
+Each validation fold is a group withheld from its training fit, then used to assess predictions.
 Training weights influence fitted predictions; diagnostic weights influence reported validation statistics.
 `ModelSelectionPolicy` configures GP validation partitions and scoring.
 Defaults preserve deterministic folds and raw unweighted mean squared error (MSE).
+Deterministic folds reproduce the same grouping for the same observations and settings.
 Grouped partitions keep related observations together, and custom scoring can apply a different loss.
+A loss is a scalar measure of prediction error; smaller values receive priority during model selection.
 
 ## Regression metric behavior
 
@@ -78,10 +97,12 @@ Normalized positive weights make weighted metrics independent of a common finite
 Root metrics are calculated separately from squared metrics.
 Root mean squared error (RMSE) and residual standard deviation can therefore remain finite when squared values exceed float64 range.
 Mean squared logarithmic error (MSLE) and root mean squared logarithmic error (RMSLE) are undefined for negative effective observations.
-These output channels return `NaN` with a warning.
+These metric outputs return `NaN` with a warning.
 A zero-weight negative observation does not invalidate logarithmic metrics.
 
 `n_predictors=None` means the predictor count is unknown.
 Ordinary R-squared remains available, but adjusted R-squared is `NaN` until a model or caller supplies a count.
+R-squared compares squared prediction error with observed response variation.
+Adjusted R-squared also accounts for the number of predictors used by the model.
 Adjusted R-squared uses the positive-weight observation count.
 It is also unavailable when that count is at most `n_predictors + 1`.

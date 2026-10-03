@@ -4,6 +4,10 @@ Preserve absent channels as None and pair available response rows with design ro
 Shared checks apply the same dimensions, finiteness, and box-membership rules across learning
 workflows.
 
+A response channel is one available response group, such as performance or physical
+feasibility.
+Finiteness means values contain neither NaN (not a number) nor infinity.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -23,7 +27,13 @@ from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_n
 
 
 class BoxSamplingFunction(Protocol):
-    """Generate sample-major points in an axis-aligned design box."""
+    """Generate sample-major points in an axis-aligned design box.
+
+    Sample-major means one row per design. The box has sides parallel to coordinate
+    axes.
+    A Python Protocol specifies the required call interface without requiring
+    inheritance.
+    """
 
     def __call__(
         self,
@@ -49,6 +59,11 @@ class BoxSamplingFunction(Protocol):
         -------
         ndarray of shape (number_samples, design_space.dimension)
             Finite sample-major designs within the box.
+
+        Notes
+        -----
+        The caller supplies the random generator and controls its initial state.
+        Sample-major means one row per design and one column per coordinate.
         """
         ...
 
@@ -65,6 +80,13 @@ class BottomUpEvaluation(ImmutableArrayRecord):
     metadata : object, optional
         Collaborator evidence. Ordinary array/container evidence is snapshotted;
         opaque collaborator objects retain identity under value equality.
+
+    Notes
+    -----
+    A channel is one response group. Metadata is additional data returned by the
+    evaluator.
+    Ordinary containers include arrays, dictionaries, lists, and tuples. Custom objects
+    retain their original identity when equality is checked.
     """
 
     performance: FloatArray | None
@@ -105,7 +127,7 @@ def _evaluate_bottom_up(
     mapping: BottomUpMapping | Callable[[FloatArray], object],
     designs: FloatArray,
 ) -> BottomUpEvaluation:
-    """Normalize native mapping outputs and callable response batches.
+    """Normalize built-in mapping outputs and callable response batches.
 
     Parameters
     ----------
@@ -118,13 +140,19 @@ def _evaluate_bottom_up(
     Returns
     -------
     BottomUpEvaluation
-        Finite sample-major available channels with one row per design. Vector
+        Finite sample-major (one row per sample) available channels with one row per design. Vector
         responses become one column; None preserves an unavailable channel.
 
     Raises
     ------
     ValueError
         If tuple structure, numeric type, row alignment or finiteness is invalid.
+
+    Notes
+    -----
+    A callable is a function or object that supports a function call.
+    Each response channel is a response group, such as performance or physical
+    feasibility.
     """
 
     raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
@@ -164,12 +192,12 @@ def _validate_box_sample(
     *,
     expected_rows: int | None = None,
 ) -> FloatArray:
-    """Validate a finite sample-major batch against its requested box schema.
+    """Validate design rows against the requested box dimensions and inclusive bounds.
 
     Parameters
     ----------
     sample : array_like
-        Nonempty real numeric sample-major design batch.
+        Nonempty real numeric design matrix with one row per sample.
     design_space : Box
         Inclusive domain and required design width.
     expected_rows : int, optional
@@ -184,6 +212,12 @@ def _validate_box_sample(
     ------
     ValueError
         If numeric type, shape, row count, finiteness or membership is invalid.
+
+    Notes
+    -----
+    The box rules require the requested coordinate count and membership in every
+    inclusive coordinate interval.
+    Float64 is NumPy storage using 64 bits per floating-point value.
     """
     designs = _real_numeric_array(sample, name="sampling designs")
     if (
@@ -205,6 +239,10 @@ def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
     -----
     Represent each finite row as a row key and test membership in the retained design
     set. Exact matching avoids allocating a candidate-by-training comparison tensor.
+
+    Each row key represents one coordinate tuple. Set membership identifies exact
+    duplicates without comparing every pair of rows.
+    The comparison tensor would store a candidate-by-training-by-coordinate array.
     """
     known = {tuple(row) for row in existing}
     return np.asarray([tuple(row) in known for row in proposed], dtype=np.bool_)
@@ -222,7 +260,11 @@ def _stable_unique_rows(values: FloatArray) -> FloatArray:
 
 
 def _evaluation_limit(value: int | None, *, name: str = "max_evaluations") -> int | float:
-    """Validate a hard current run row or fit budget; None is unlimited."""
+    """Validate a hard current run row or fit budget; None is unlimited.
+
+    The budget is a maximum count of newly evaluated rows or model fits in the current
+    run.
+    """
     if value is None:
         return np.inf
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -247,7 +289,7 @@ def _model_training_data(model: RetainedPredictionModel) -> tuple[FloatArray, Fl
     Raises
     ------
     ValueError
-        If observations are unavailable, nonnumeric, empty, nonfinite or unpaired.
+        If observations are unavailable, nonnumeric, empty, NaN or infinite or unpaired.
 
     Notes
     -----

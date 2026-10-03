@@ -1,7 +1,9 @@
 """Test surrogate input handling, fitting metadata, uncertainty, and learning work limits.
 
-Controlled models and callbacks give analytic predictions and selected designs.
+Controlled models and callbacks give formula-based predictions and selected designs.
 Separate observed evidence, retained state, and optimizer convergence to check each public result.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -77,14 +79,14 @@ from designopt.surrogate.sampling import (
 
 
 class CoordinateSurrogate:
-    """Analytic coordinate predictor with higher uncertainty at smaller designs."""
+    """Formula-based coordinate predictor with higher uncertainty at smaller designs."""
 
     def __init__(self) -> None:
         self.design_samples: np.ndarray | None = None
         self.measures: np.ndarray | None = None
 
     def fit(self, designs: np.ndarray, measures: np.ndarray) -> Self:
-        """Retain paired observations without inferring the analytic prediction."""
+        """Retain paired observations without inferring the formula-based prediction."""
         self.design_samples = np.array(designs, dtype=float)
         self.measures = np.array(measures, dtype=float).reshape(designs.shape[0], -1)
         return self
@@ -101,7 +103,7 @@ class CoordinateSurrogate:
 
 
 class WrongRowsRegressor(RegressorMixin, BaseEstimator):
-    """Cloneable malformed estimator for adapter boundary rejection."""
+    """Estimator with copyable settings and deliberately wrong prediction row counts."""
 
     def __init__(self, delta: int = -1) -> None:
         self.delta = delta
@@ -143,7 +145,7 @@ class CoordinateClassifier:
 def coordinate_classifier_trainer(
     designs: np.ndarray, labels: np.ndarray, two_class: object, one_class: object
 ) -> CoordinateClassifier:
-    """Fit the controlled classifier without requiring a backend workspace."""
+    """Fit the controlled classifier without requiring another training implementation."""
     return CoordinateClassifier(designs, labels)
 
 
@@ -160,13 +162,13 @@ def paired_sampler(box: Box, count: int, rng: np.random.Generator, **options: ob
 def identity_optimizer(
     acquisition: Callable, box: Box, starts: np.ndarray, rng: np.random.Generator, **options: object
 ) -> np.ndarray:
-    """Return controlled starts so observable selection has an analytic answer."""
+    """Return controlled starts so observable selection has a formula-based answer."""
     return starts.copy()
 
 
 @pytest.mark.parametrize("delta", [-1, 1])
 def test_estimator_predictions_reject_wrong_query_rows(delta: int) -> None:
-    """Per-output backends cannot truncate or enlarge a query batch."""
+    """Per-output implementations cannot truncate or enlarge a query batch."""
     model = SklearnRegressorSurrogate(WrongRowsRegressor(delta)).fit([[0.0], [1.0]], [0.0, 1.0])
     with pytest.raises(ValueError, match="prediction_batch"):
         model.predict(np.array([[0.0], [0.5], [1.0]]))
@@ -205,7 +207,7 @@ def test_wrapped_regression_rejects_complex_without_losing_fit(
 
 
 def test_nonlinear_update_and_custom_response_reject_complex() -> None:
-    """Nonlinear update and fitted prediction callbacks retain real-valued contracts."""
+    """Nonlinear updates and fitted prediction functions require real inputs and results."""
     x = np.array([[-1.0], [0.0], [1.0]])
     model = NonlinearSurrogate().fit(x, [1.0, 0.0, 1.0])
     with pytest.raises(ValueError, match="real numeric"):
@@ -214,7 +216,7 @@ def test_nonlinear_update_and_custom_response_reject_complex() -> None:
     response_state = {"complex": False}
 
     def controlled_response(parameters: np.ndarray, designs: np.ndarray) -> np.ndarray:
-        """Return an analytic quadratic, with query dtype controlled by the fixture."""
+        """Return a formula-based quadratic using the numeric storage type selected by the test."""
         values = parameters[0] + parameters[1] * designs[:, 0] ** 2
         return values.astype(complex) if response_state["complex"] else values
 
@@ -229,8 +231,12 @@ def test_nonlinear_update_and_custom_response_reject_complex() -> None:
 
 
 def test_wrapped_models_return_known_width_empty_predictions() -> None:
-    """Fitted regression/support-vector machine (SVM) wrappers bypass backends for valid empty
+    """Fitted regression/support-vector machine (SVM) wrappers bypass implementations for valid
+    empty
     queries.
+
+    Support vectors are selected training points that define the fitted support-vector
+    machine boundary.
     """
     regression = SklearnRegressorSurrogate(LinearRegression()).fit(
         [[0.0], [1.0]], [[1.0, 2.0], [3.0, 4.0]]
@@ -289,7 +295,9 @@ def test_weighted_cv_subsets_training_and_diagnostic_weights(covariance: bool) -
 
 
 def test_fit_metadata_subsets_and_appends_actual_row_payloads() -> None:
-    """Row metadata remains aligned through selection and immutable concatenation."""
+    """Row metadata remains aligned through selection and immutable (cannot be changed)
+    concatenation.
+    """
     policy = FitMetadataPolicy(row_metadata={"offset": np.array([10.0, 20.0, 30.0])})
     selected = policy.subset(np.array([2, 0]), 3)
     appended = selected.appended(FitMetadataPolicy(row_metadata={"offset": np.array([40.0])}))
@@ -508,7 +516,10 @@ def test_bayesian_ranks_eligible_candidates_before_selecting(
 def test_off_cadence_budget_stop_retains_actual_preupdate_state(
     mode: SnapshotMode, retain_final: bool
 ) -> None:
-    """Snapshot retention follows the completed budget-limited final round."""
+    """Snapshot retention follows the completed budget-limited final round.
+
+    A snapshot is an independent saved copy of model state.
+    """
     policy = ActiveLearningSnapshotPolicy(
         mode,
         cadence=3,
@@ -548,7 +559,10 @@ def test_off_cadence_budget_stop_retains_actual_preupdate_state(
 
 
 def test_direct_snapshot_helper_preserves_preupdate_final_state() -> None:
-    """The snapshot helper retains independent pre-update data at actual finality."""
+    """The snapshot helper retains independent pre-update data at actual finality.
+
+    A snapshot is an independent saved copy of model state.
+    """
     model = CoordinateSurrogate().fit(np.array([[0.25]]), np.array([[0.25]]))
     policy = ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=3)
     parameters, snapshot = _capture_model_snapshot(policy, model, 1, 4, actual_final=True)
@@ -558,7 +572,7 @@ def test_direct_snapshot_helper_preserves_preupdate_final_state() -> None:
 
 
 def test_direct_geometry_helper_constructs_planar_isosurface() -> None:
-    """Extracted marching tetrahedra preserve an analytic plane's coordinate."""
+    """Extracted marching tetrahedra preserve a formula-based plane's coordinate."""
     x, y, z = np.meshgrid([0.0, 1.0], [0.0, 1.0], [0.0, 1.0], indexing="ij")
     faces = _marching_tetrahedra(x, y, z, x, 0.25)
     assert faces
@@ -595,7 +609,7 @@ def test_streamed_learning_matches_retained_learning_outcomes() -> None:
     streamed: list = []
 
     def run(policy: LearningWorkPolicy, sink: Callable | None = None) -> BayesianUncertaintyResult:
-        """Run the same analytic candidate problem with either evidence mode."""
+        """Run the same formula-based candidate problem with either evidence mode."""
         return train_bayesian_uncertainty(
             lambda x: x,
             Box([0.0], [1.0]),
@@ -690,7 +704,10 @@ def test_resumed_training_limit_is_independent_of_new_evaluation_budget() -> Non
 
 
 def test_top_down_selected_output_preserves_named_latent_uncertainty() -> None:
-    """Selected output metadata remains usable by a quantity-sensitive acquisition."""
+    """Selected output metadata remains usable by a quantity-sensitive acquisition.
+
+    Acquisition is a score used to choose the next expensive evaluation.
+    """
     strategy = LimitCandidateStrategy(
         number_candidates=2,
         sampler=lambda box, count, rng: np.array([[0.25], [0.75]]),
@@ -768,7 +785,7 @@ def test_model_selection_groups_and_weighted_loss_have_independent_expectations(
 
 
 def test_gp_output_weight_policy_changes_selected_basis_for_competing_outputs() -> None:
-    """Weighted selection targets the analytic linear output over a larger noisy one."""
+    """Weighted selection targets the formula-based linear output over a larger noisy one."""
     x = np.array([[-1.0], [-0.5], [0.5], [1.0]])
     y = np.column_stack((2.0 + x[:, 0], [10.0, -10.0, 10.0, -10.0]))
     options = dict(
@@ -807,7 +824,10 @@ def test_point_mapping_retains_practical_default_and_paired_initial_evidence() -
 
 
 def test_point_mapping_retains_effective_acquisition_candidate_override() -> None:
-    """The effective candidate count reflects the selected acquisition state."""
+    """The effective candidate count reflects the selected acquisition state.
+
+    Acquisition is a score used to choose the next expensive evaluation.
+    """
     result = train_top_down_mapping(
         lambda x: x,
         [0.0],
@@ -883,7 +903,10 @@ def test_uncertainty_search_query_boundary_precedes_expensive_evaluation() -> No
 def test_classifier_sparse_final_snapshot_follows_actual_stop(
     stop: str, mode: SnapshotMode
 ) -> None:
-    """Sparse classifier snapshots retain the actual final pre-update data."""
+    """Sparse classifier snapshots retain the actual final pre-update data.
+
+    Snapshots are independent saved copies of model state.
+    """
     policy = ActiveLearningSnapshotPolicy(
         mode,
         cadence=3,
@@ -956,7 +979,7 @@ def test_trace_preflight_rejects_retention_before_candidate_generation() -> None
 
 
 def test_retained_byte_cap_includes_ordinary_mapping_array_evidence() -> None:
-    """Owned arrays nested in ordinary metadata containers consume the evidence cap."""
+    """Retained arrays inside mapping metadata count toward the maximum retained bytes."""
     ledger = LearningLedger(LearningWorkPolicy(maximum_retained_bytes=16))
     with pytest.raises(OverflowError, match="maximum_retained_bytes"):
         ledger.retain({"observed": np.array([1.0, 2.0, 3.0])})
@@ -1046,7 +1069,10 @@ def test_direct_candidate_strategies_request_latent_gp_acquisition_quantity() ->
     starts = np.array([[0.3], [0.7]])
 
     def pool_sampler(box: Box, count: int, rng: np.random.Generator) -> np.ndarray:
-        """Return the controlled finite acquisition batch."""
+        """Return the controlled finite acquisition batch.
+
+        Acquisition is a score used to choose the next expensive evaluation.
+        """
         return starts
 
     exploration = ExplorationCandidateStrategy(
@@ -1127,7 +1153,10 @@ def test_builtin_optimizers_report_useful_iteration_limited_candidates(backend: 
     rng = np.random.default_rng(1)
 
     def acquisition(designs: np.ndarray) -> np.ndarray:
-        """Return a smooth acquisition whose optimum is away from the start."""
+        """Return a smooth acquisition whose optimum is away from the start.
+
+        Acquisition is a score used to choose the next expensive evaluation.
+        """
         return np.sin(8.0 * designs[:, 0])
 
     if backend == "uncertainty":
@@ -1168,7 +1197,7 @@ def test_cascade_factory_exposes_optimizer_and_scoped_controls() -> None:
     """The convenience factory can fit through a configured injected optimizer."""
 
     def optimizer(objective: Callable, initial: np.ndarray, **options: object) -> OptimizeResult:
-        """Select the all-zero analytic network using the explicit caller control."""
+        """Select the all-zero formula-based network using the explicit caller control."""
         if options["options"]["zero_parameters"] is not True:
             raise ValueError("zero_parameters")
         parameters = np.zeros_like(initial)

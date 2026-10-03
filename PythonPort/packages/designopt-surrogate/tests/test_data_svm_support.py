@@ -1,7 +1,14 @@
 """Test classifier decision boundaries and labeled training-data plots.
 
-Use public score and support-vector interfaces without requiring a fitted backend for every test.
+Use public score and support-vector interfaces without requiring a fitted implementation for every
+test.
 Controlled planes, labels, and support vectors define the expected plot geometry.
+
+Support vectors are selected training points that define the fitted support-vector
+machine boundary.
+Support vectors are selected training points that define the fitted classifier boundary.
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,10 +39,13 @@ class _PlanarClassifier:
 
 
 class ClassifierPlotTests(unittest.TestCase):
-    """Exercise protocol-only two- and three-dimensional boundaries."""
+    """Test two- and three-dimensional boundaries with a decision_function method.
+
+    The supplied object provides decision values without fitting a classifier.
+    """
 
     def test_two_dimensional_boundary_returns_configured_artists(self) -> None:
-        """Caller style reaches the analytically correct unit-sum contour."""
+        """The supplied plotting style preserves the contour where coordinate sums equal one."""
         figure, axes = plt.subplots()
         self.addCleanup(plt.close, figure)
         artists = plot_classifier_decision_boundary_2d(
@@ -56,7 +66,13 @@ class ClassifierPlotTests(unittest.TestCase):
             assert_allclose(artist.get_linewidths(), 2.0, atol=1e-12)
 
     def test_three_dimensional_boundary_returns_surface_collection(self) -> None:
-        """A styled surface retains its unit-cube sum plane on borrowed axes."""
+        """A styled surface retains its unit-cube sum plane on borrowed axes.
+
+        The caller creates the supplied axes and remains responsible for closing their
+        figure.
+        The caller creates the supplied figure or axes and remains responsible for
+        closing the figure.
+        """
         figure = plt.figure()
         self.addCleanup(plt.close, figure)
         axes = figure.add_subplot(projection="3d")
@@ -111,6 +127,9 @@ class ClassifierPlotTests(unittest.TestCase):
     ) -> None:
         """The support-vector machine (SVM) training-data routes keep labels and support points
         distinct.
+
+        Support vectors are selected training points that define the fitted support-
+        vector machine boundary.
         """
 
         samples_2d = np.array([[0.0, 0.0], [1.0, 1.0], [0.4, 0.6]])
@@ -148,7 +167,11 @@ class ClassifierPlotTests(unittest.TestCase):
             assert_allclose(np.column_stack(artist.get_data_3d()), expected, atol=1e-12)
 
     def test_training_plot_option_precedence_and_support_coordinates(self) -> None:
-        """Per-series styles override overall styles without moving support vectors."""
+        """Per-series styles override overall styles without moving support vectors.
+
+        Support vectors are selected training points that define the fitted classifier
+        boundary.
+        """
 
         samples = np.array([[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]])
         labels = np.array([False, True, True])

@@ -4,7 +4,12 @@ Use random pools, bounded line searches, or acquisition optimization.
 Maximin selection prefers the candidate farthest from its nearest observed design.
 The default ResourceBudgetPolicy limits known candidate arrays to 2,000,000 rows
 and 512 mebibytes (MiB) of estimated simultaneous storage.
-These checks exclude arbitrary optimizer and pairwise-distance backend workspace.
+These checks exclude arbitrary optimizer and pairwise-distance implementation workspace.
+
+An acquisition function assigns each design a score for choosing the next expensive
+evaluation.
+A ray starts at a design and extends in one direction; a chord joins two endpoints of a
+regional line segment.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +50,12 @@ type ConstraintFunction = Callable[[FloatArray], FloatArray]
 
 
 class LimitAcquisition(Protocol):
-    """Evaluate a limit acquisition with native keyword options."""
+    """Evaluate a limit acquisition with built-in keyword options.
+
+    An acquisition function assigns a score for choosing a new design near response
+    limits.
+    A Python Protocol specifies its call interface without requiring inheritance.
+    """
 
     def __call__(
         self,
@@ -82,7 +92,14 @@ class DirectionSamplingFunction(Protocol):
 
 
 class InternalAcquisitionOptimizer(Protocol):
-    """Optimize one acquisition start with an optional <=0 constraint."""
+    """Optimize one acquisition start with an optional <=0 constraint.
+
+    Acquisition scores rank designs for their next expensive evaluation.
+    A constraint residual at or below zero indicates that the candidate satisfies the
+    constraint.
+    A Python Protocol specifies the required call interface without requiring
+    inheritance.
+    """
 
     def __call__(
         self,
@@ -118,6 +135,11 @@ def random_initial_point_selector(
     -------
     ndarray of int, shape (number_selected,)
         Selected zero-based indices, potentially repeated.
+
+    Notes
+    -----
+    Zero-based indexing starts at zero. Sampling with replacement permits the same index
+    to appear more than once.
     """
 
     replace = options.pop("replace", True)
@@ -191,7 +213,7 @@ def scipy_internal_acquisition_optimizer(
     Parameters
     ----------
     acquisition : callable
-        Sample-major acquisition to maximize.
+        Sample-major (one row per sample) acquisition to maximize.
     design_space : Box
         Finite lower and upper design bounds.
     initial_design : ndarray of shape (n_dimensions,)
@@ -199,7 +221,8 @@ def scipy_internal_acquisition_optimizer(
     constraint : callable, optional
         Sample-major residual constrained to be nonpositive.
     rng : numpy.random.Generator
-        Accepted for optimizer protocol compatibility; this backend is deterministic.
+        Accepted for optimizer protocol compatibility; this implementation is deterministic
+        (reproducible for the same inputs).
     **options : object
         Optional SciPy ``method``, ``tol``, and nested ``options`` mapping.
 
@@ -208,6 +231,13 @@ def scipy_internal_acquisition_optimizer(
     AcquisitionOptimizationResult
         Useful bounded coordinates and negative acquisition with independent
         convergence/status and actual query/iteration work.
+
+    Notes
+    -----
+    Acquisition is a score maximized to choose the next evaluation. Negating it allows
+    use of a minimization algorithm.
+    A callable is a function or object supporting a function call. Convergence means the
+    optimizer met its stopping criteria.
     """
 
     del rng
@@ -515,6 +545,11 @@ def sample_limit_random(
     Grow and clip the training box, predict a candidate pool, and retain designs near
     either requested limit. Adapt the closeness threshold within its configured bounds,
     then maximize distance to the nearest training design.
+
+    The first output index is zero. Maximin chooses the candidate farthest from its
+    nearest training design.
+    A mapping stores option names and values. Tolerance controls how close predicted
+    responses must be to a limit.
     """
 
     count = _candidate_count(acquisition_parameters, resource_policy)
@@ -595,6 +630,11 @@ def sample_exploration_random(
     Classify candidate predictions against the requested region. Prefer the eligible
     candidate with the largest nearest-training distance; when no candidate is inside,
     use the closest predicted-region candidate.
+
+    The first output index is zero. Maximin chooses the candidate farthest from its
+    nearest training design.
+    A mapping stores option names and their values. The region is defined by predicted
+    responses, not confirmed new observations.
     """
 
     count = _candidate_count(acquisition_parameters, resource_policy)
@@ -764,6 +804,11 @@ def sample_limit_line_search(
     Choose starts and normalized directions, search both rays for response-limit
     crossings, and select the boundary candidate farthest from its nearest training
     design.
+
+    A ray starts at a training design and extends along one normalized direction.
+    Maximin chooses the candidate farthest from its nearest training design. The first
+    output index is zero.
+    A mapping stores option names and their values.
     """
 
     generator = np.random.default_rng() if rng is None else rng
@@ -894,6 +939,11 @@ def sample_exploration_line_search(
     Find predicted-region chord endpoints along sampled directions. Interpolate
     candidate points across the chords and choose the largest nearest-training distance
     within the region.
+
+    A chord is the segment joining predicted-region endpoints along a sampled line.
+    Maximin chooses the candidate farthest from its nearest training design. The first
+    output index is zero.
+    A mapping stores option names and their values.
     """
 
     generator = np.random.default_rng() if rng is None else rng
@@ -1046,6 +1096,12 @@ def sample_limit_optimal_acquisition(
     Choose the candidate with the lowest negative acquisition objective.
     Apply the configured policy to reported nonconvergence.
     This sampler does not exclude already observed designs.
+
+    Acquisition assigns a score for the next evaluation; the negative score becomes the
+    minimization objective.
+    The first output index is zero. A mapping stores option names and their values.
+    A stochastic optimizer uses random choices; its result depends on the supplied
+    random generator state.
     """
 
     _training(model, design_space, measure_index)
@@ -1183,6 +1239,12 @@ def sample_exploration_optimal_acquisition(
     Optimize acquisition with the requested predicted-region constraint. Select eligible
     bounded candidates by gain, retaining optimizer status separately from their
     usefulness.
+
+    Acquisition assigns a score for the next evaluation. A constraint residual at or
+    below zero indicates predicted-region membership.
+    The first output index is zero. A mapping stores option names and their values.
+    A stochastic optimizer uses random choices; its result depends on the supplied
+    random generator state.
     """
 
     del acquisition_parameters

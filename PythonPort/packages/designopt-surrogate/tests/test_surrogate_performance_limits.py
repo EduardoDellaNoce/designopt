@@ -1,6 +1,7 @@
 """Test bounded polynomial and Gaussian process calculations.
 
-Small analytic bases and paired prediction runs check mathematical equivalence under memory limits.
+Small formula-based bases and paired prediction runs check mathematical equivalence under memory
+limits.
 Oversized requests must fail before allocating the corresponding arrays.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -25,7 +26,11 @@ class PolynomialPerformanceLimitTests(TestCase):
     """Verify output-proportional basis generation and bounded feature tiles."""
 
     def test_direct_compositions_preserve_public_basis_order(self) -> None:
-        """A small manually calculated basis retains its documented graded ordering."""
+        """A small manually calculated basis keeps its total-degree grouping.
+
+        Total degree is the sum of a monomial's powers.
+        A monomial multiplies coordinates raised to integer powers.
+        """
 
         np.testing.assert_array_equal(
             polynomial_exponents(2, 2),
@@ -56,7 +61,10 @@ class PolynomialPerformanceLimitTests(TestCase):
             polynomial_features(samples, exponents, working_memory_bytes=7)
 
     def test_small_working_memory_matches_dense_feature_reference(self) -> None:
-        """A small public work budget preserves monomial feature values."""
+        """A small public work budget preserves monomial feature values.
+
+        A monomial multiplies coordinates raised to nonnegative integer powers.
+        """
 
         samples = np.linspace(-1.5, 2.0, 95).reshape(19, 5)
         exponents = polynomial_exponents(5, 3)
@@ -76,11 +84,16 @@ class PolynomialPerformanceLimitTests(TestCase):
 
 
 class GaussianProcessPerformanceLimitTests(TestCase):
-    """Verify two-dimensional kernels, chunk equivalence, and covariance caps."""
+    """Verify two-dimensional kernels, chunk equivalence, and covariance caps.
+
+    Kernels calculate covariance or similarity between designs.
+    """
 
     @staticmethod
     def _training_data() -> tuple[np.ndarray, np.ndarray]:
-        """Return deterministic multi-dimensional, multi-output Gaussian process (GP) data."""
+        """Return deterministic (reproducible for the same inputs) multi-dimensional, multi-output
+        Gaussian process (GP) data.
+        """
 
         samples = np.linspace(-1.0, 1.0, 36).reshape(12, 3)
         measures = np.column_stack(
@@ -92,7 +105,10 @@ class GaussianProcessPerformanceLimitTests(TestCase):
         return samples, measures
 
     def test_native_kernels_fit_and_predict_training_observations(self) -> None:
-        """Every public native-kernel option produces finite interpolating predictions."""
+        """Every public built-in-kernel option produces finite interpolating predictions.
+
+        A kernel calculates covariance or similarity between designs.
+        """
 
         training, measures = self._training_data()
         for kernel_name in (
@@ -138,7 +154,10 @@ class GaussianProcessPerformanceLimitTests(TestCase):
         )
 
     def test_callable_prediction_chunks_cross_and_self_covariance(self) -> None:
-        """Callable kernels receive bounded cross and diagonal blocks."""
+        """Callable kernels receive bounded cross and diagonal blocks.
+
+        Kernels calculate covariance or similarity between designs.
+        """
 
         training, measures = self._training_data()
         query = np.linspace(-1.5, 1.5, 180).reshape(60, 3)

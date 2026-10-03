@@ -4,6 +4,9 @@ Controlled regression models, classifiers, samplers, and mappings expose selecte
 callback options.
 Check limit and exploration routes, model updates, work counts, and retained histories.
 
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -52,7 +55,9 @@ type BoolArray = NDArray[np.bool_]
 
 @dataclass(slots=True)
 class StubSurrogate:
-    """Updatable deterministic multi-output model used by workflow tests."""
+    """Updatable deterministic (reproducible for the same inputs) multi-output model used by
+    workflow tests.
+    """
 
     mean_function: Callable[[FloatArray, int], FloatArray] | None = None
     deviation_function: Callable[[FloatArray, int], FloatArray] | None = None
@@ -100,7 +105,9 @@ class StubClassifier:
 
 
 class RecordingMapping:
-    """Return deterministic measures and retain each evaluation batch."""
+    """Return deterministic (reproducible for the same inputs) measures and retain each evaluation
+    batch.
+    """
 
     def __init__(self, *, two_performance_outputs: bool = False) -> None:
         self.two_performance_outputs = two_performance_outputs
@@ -125,7 +132,11 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
     """Test active-learning workflow behavior through the public interfaces."""
 
     def setUp(self) -> None:
-        """Create the common one-dimensional domain and fitted model."""
+        """Create the common one-dimensional domain and fitted model.
+
+        unittest calls setUp before each test to prepare controlled inputs and record
+        resources for later cleanup.
+        """
 
         self.original_figures = set(plt.get_fignums())
         self.box = Box(np.array([0.0]), np.array([1.0]))
@@ -135,13 +146,20 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
-        """Close figures created by progress-plot tests."""
+        """Close figures created by progress-plot tests.
+
+        unittest calls tearDown after each test to clean up resources, including after
+        test failures.
+        """
 
         for number in set(plt.get_fignums()) - self.original_figures:
             plt.close(number)
 
     def test_random_limit_and_exploration_routes_cover_regions_and_options(self) -> None:
-        """Random routes honor counts, vector limits, maximin, and fallbacks."""
+        """Random routes honor counts, vector limits, maximin, and fallbacks.
+
+        Maximin chooses the candidate farthest from its nearest observed design.
+        """
 
         candidates = np.array([[0.1], [0.25], [0.5], [0.75], [0.9]])
 
@@ -201,7 +219,10 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             )
 
     def test_point_model_exploration_bounds_pairwise_distance_blocks(self) -> None:
-        """Maximin fallback preserves exact scores without a full pairwise tensor."""
+        """Maximin fallback preserves exact scores without a full pairwise tensor.
+
+        Maximin chooses the candidate farthest from its nearest observed design.
+        """
 
         class PointSurrogate(StubSurrogate):
             def predict(self, design_samples: FloatArray) -> Prediction:
@@ -348,7 +369,10 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             self.assertTrue(relation(float(first[0, 0])))
 
     def test_optimal_routes_forward_callbacks_and_filter_exploration_region(self) -> None:
-        """Optimal routes select maximum acquisition and mask infeasible optima."""
+        """Optimal routes select maximum acquisition and mask infeasible optima.
+
+        Acquisition is a score used to choose the next expensive evaluation.
+        """
 
         starts = np.array([[0.2], [0.8]])
 
@@ -510,7 +534,10 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             BayesianUncertaintyOptions(batch_size=0)
 
     def test_bayesian_uncertainty_can_opt_into_model_snapshots(self) -> None:
-        """Model snapshots are retained only when the caller explicitly opts in."""
+        """Model snapshots are retained only when the caller explicitly opts in.
+
+        Snapshots are independent saved copies of model state.
+        """
 
         initial = StubSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
 
@@ -538,7 +565,11 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertIs(result.options.snapshot_policy.mode, SnapshotMode.FULL_MODELS)
 
     def test_bayesian_snapshot_cadence_retains_checkpoints_and_final_iteration(self) -> None:
-        """Bayesian checkpoints follow cadence and retain the off-cadence final model."""
+        """Bayesian checkpoints follow cadence and retain the off-cadence final model.
+
+        Cadence is the interval between the indicated kinds of training rounds.
+        Checkpoints save model-state copies at selected training rounds.
+        """
 
         initial = StubSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
 
@@ -780,6 +811,8 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
     def test_low_level_sampling_callbacks_receive_all_option_mappings(self) -> None:
         """Verify random, ray, acquisition, and optimizer callbacks receive their configured option
         mappings.
+
+        Acquisition is a score used to choose the next expensive evaluation.
         """
 
         calls: list[tuple[str, int]] = []
@@ -892,6 +925,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
     def test_training_and_validation_callbacks_receive_option_mappings(self) -> None:
         """Gaussian process and support-vector machine workflows forward options to their callbacks.
         Uncertainty validation does the same.
+
+        Support vectors are selected training points that define the fitted support-
+        vector machine boundary.
         """
 
         calls: list[tuple[str, int]] = []
@@ -1046,7 +1082,10 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertEqual([record.acquisition_parameters for record in result.iterations], [2, 22])
 
     def test_snapshot_policy_retention_is_exact_bounded_and_bool_compatible(self) -> None:
-        """Verify parameter, periodic checkpoint, final, and full-model retention policies."""
+        """Verify parameter, periodic checkpoint, final, and full-model retention policies.
+
+        A checkpoint saves a model-state copy at selected training rounds.
+        """
 
         with self.assertRaisesRegex(ValueError, "parameter_snapshotter"):
             ActiveLearningSnapshotPolicy(SnapshotMode.PARAMETERS)
@@ -1233,6 +1272,8 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
     def test_top_down_mapping_resume_update_options_and_empty_sampling(self) -> None:
         """Verify resumed training, acquisition-update keyword options, and iterations with no
         candidates.
+
+        Acquisition is a score used to choose the next expensive evaluation.
         """
 
         resumed_mapping = RecordingMapping()

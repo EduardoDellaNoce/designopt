@@ -3,6 +3,11 @@
 Policies choose metrics only, parameters, periodic model checkpoints, or every model.
 Capture pre-update state at retained iterations and keep the final fitted model in the result.
 
+A snapshot is an independent saved copy of model state. A checkpoint saves a complete
+model at selected rounds.
+A deep copy also copies nested data, which keeps later model updates from changing the
+saved state.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -16,7 +21,13 @@ from typing import Any, Protocol
 
 
 class ModelParameterSnapshotter[T](Protocol):
-    """Extract a bounded, replay-relevant parameter snapshot from a model."""
+    """Extract a bounded, replay-relevant parameter snapshot from a model.
+
+    A snapshot is a saved model-state copy. These parameters should describe state
+    relevant to later reconstruction.
+    A Python Protocol specifies the required call interface without requiring
+    inheritance.
+    """
 
     def __call__(self, model: T) -> object:
         """Return lightweight parameters describing ``model`` before update.
@@ -30,8 +41,13 @@ class ModelParameterSnapshotter[T](Protocol):
         Returns
         -------
         object
-            Parameter or state payload to retain in the iteration record. The
-            active-learning workflow deep-copies the payload before storing it.
+            Parameter or state data to retain in the iteration record. The
+            active-learning workflow deep-copies the data before storing it.
+
+        Notes
+        -----
+        A snapshot is saved state. A deep copy also copies nested data so later changes
+        do not alter that saved state.
         """
         ...
 
@@ -47,7 +63,8 @@ class SnapshotMode(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ActiveLearningSnapshotPolicy:
-    """Deterministic retention policy for pre-update active-learning state.
+    """Deterministic (reproducible for the same inputs) retention policy for pre-update
+    active-learning state.
 
     ``METRICS_ONLY`` retains no extra model state and is the memory-safe
     default. ``PARAMETERS`` calls ``parameter_snapshotter`` only at retained
@@ -65,6 +82,13 @@ class ActiveLearningSnapshotPolicy:
         post-update model is always present in the result independently.
     parameter_snapshotter : ModelParameterSnapshotter, optional
         Required only for ``PARAMETERS`` mode and rejected for other modes.
+
+    Notes
+    -----
+    A snapshot is an independent saved state copy. A checkpoint saves a complete model
+    at selected rounds.
+    A deep copy also copies nested data. Cadence is the interval between retained
+    rounds, counted from one.
     """
 
     mode: SnapshotMode = SnapshotMode.METRICS_ONLY
@@ -110,6 +134,11 @@ class ActiveLearningSnapshotPolicy:
         -------
         bool
             ``True`` when the configured policy retains this iteration.
+
+        Notes
+        -----
+        One-based numbering starts at one. The cadence is the configured interval
+        between saved rounds.
         """
 
         if (
@@ -185,6 +214,10 @@ def _capture_model_snapshot[T](
     Apply the selected mode and iteration interval before copying state. Actual-final
     handling retains the final pre-update state when configured, even after an early
     stop.
+
+    A snapshot is an independent saved state copy. A deep copy also copies nested data.
+    One-based round numbering starts at one. Copying before update keeps the earlier
+    model state available.
     """
 
     if not policy.retains_iteration(iteration, total_iterations, actual_final=actual_final):

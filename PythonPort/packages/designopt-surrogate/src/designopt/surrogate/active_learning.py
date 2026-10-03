@@ -4,6 +4,11 @@ Use predicted boundary risk or predictive deviation to rank candidates.
 Evaluate eligible designs, append observations, and refit the model after each accepted batch.
 Sampling, optimization, fitting, and history retention use explicit callback and work controls.
 
+A surrogate is a fitted approximation of an expensive response calculation.
+An acquisition score ranks designs for the next evaluation; larger scores receive
+priority here.
+A callback is a function supplied by the caller and called during training.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -72,19 +77,36 @@ SamplingFunction = Callable[
 
 
 class ModelFactory(Protocol):
-    """Construct a surrogate model from native keyword options."""
+    """Construct a surrogate model from built-in keyword options.
+
+    A factory is a function or callable object that creates a new model.
+    This Python Protocol specifies its call interface without requiring inheritance.
+    """
 
     def __call__(self, **options: object) -> SurrogateModel: ...
 
 
 def _gaussian_process_model_factory(**options: object) -> SurrogateModel:
-    """Build the native Gaussian-process default from forwarded options."""
+    """Build the built-in Gaussian-process default from forwarded options.
+
+    A Gaussian process predicts a response using covariance between observed and queried
+    designs.
+    The factory creates an unfitted model; keyword options are named constructor
+    arguments.
+    """
 
     return GaussianProcessSurrogate(**cast(dict[str, Any], options))
 
 
 class UncertaintyOptimizer(Protocol):
-    """Refine batch starts to maximize a scalar acquisition function."""
+    """Refine batch starts to maximize a scalar acquisition function.
+
+    Acquisition is a scalar score that ranks proposed designs for evaluation.
+    Each starting design begins a separate local search, which can reach a different
+    maximum.
+    This Python Protocol specifies the required call interface without requiring
+    inheritance.
+    """
 
     def __call__(
         self,
@@ -126,6 +148,10 @@ def uniform_design_box_sampler(
     -----
     Broadcast bound vectors to the requested sample shape and use the supplied generator
     for uniform draws.
+
+    The bounds form a box with sides parallel to the coordinate axes.
+    NumPy broadcasting repeats the bound vectors across rows without requiring caller-
+    created copies.
     """
 
     if options:
@@ -152,13 +178,15 @@ def scipy_uncertainty_optimizer(
     Parameters
     ----------
     acquisition : callable
-        Vectorized function returning one finite scalar per sample-major design.
+        Vectorized function returning one finite scalar per sample-major (one row per sample)
+        design.
     design_space : Box
         Bound constraints used for every local optimization.
     starts : numpy.ndarray
         Starting designs with shape ``(n_starts, design_space.dimension)``.
     rng : numpy.random.Generator
-        Accepted for the optimizer protocol; this deterministic implementation
+        Accepted for the optimizer protocol; this deterministic (reproducible for the same inputs)
+        implementation
         does not advance it.
     **options : object
         SciPy ``minimize`` controls ``method``, ``tol``, and nested ``options``.
@@ -175,6 +203,11 @@ def scipy_uncertainty_optimizer(
     Negate acquisition so SciPy minimization maximizes it. Run bounded local
     optimization independently from each start and keep convergence information separate
     from usable coordinates.
+
+    Acquisition is the score used to rank proposed designs. A vectorized function
+    accepts several designs in one call.
+    Convergence means the optimizer met its stopping criteria. A finite bounded result
+    can remain useful without convergence.
     """
 
     del rng
@@ -211,6 +244,11 @@ def scipy_uncertainty_optimizer(
             -------
             float
                 Negative finite acquisition value for ``point``.
+
+            Notes
+            -----
+            Negating the score lets a minimization algorithm search for the largest
+            acquisition value.
             """
             nonlocal predictor_rows
             predictor_rows += 1
@@ -272,6 +310,9 @@ def uniform_box_sampler(
     -----
     NumPy broadcasts the lower and upper vectors over sample rows. Each coordinate is
     drawn independently from its corresponding interval.
+
+    Sample-major means one row per design and one column per coordinate.
+    Broadcasting repeats each bound vector across the requested sample rows.
     """
 
     if isinstance(number_samples, bool) or number_samples <= 0:
@@ -323,6 +364,11 @@ def gaussian_misclassification_acquisition(
     Combine signed distance to the active response limits with the exploration-scaled
     standard deviation. Select the largest margin across outputs to target the most
     uncertain limit crossing.
+
+    An acquisition score ranks candidates for the next evaluation; it is not itself a
+    probability.
+    The Gaussian assumption models each uncertain response with a normal distribution.
+    A signed margin indicates which side of a response limit the prediction reaches.
     """
     if options:
         names = ", ".join(sorted(options))
@@ -380,7 +426,7 @@ def gaussian_misclassification_probability(
     Parameters
     ----------
     prediction : Prediction
-        Sample-major surrogate prediction being transformed or scored.
+        Sample-major (one row per sample) surrogate prediction being transformed or scored.
     lower_limits : FloatArray
         One lower limit per predicted measure.
     upper_limits : FloatArray
@@ -403,6 +449,11 @@ def gaussian_misclassification_probability(
     For an outside mean prediction, return the probability that every output is inside.
     Combine output probabilities under the independent-Gaussian assumption.
     Stable tail and complement formulas preserve small representable probabilities.
+
+    Misclassification means the uncertain response can have a different inside-or-
+    outside label from its predicted mean.
+    The Gaussian assumption models each uncertain response with a normal distribution.
+    Multiplying output probabilities requires the stated independence assumption.
     """
 
     mean = prediction.mean
@@ -440,7 +491,11 @@ def gaussian_misclassification_probability(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ActiveLearningIteration(ImmutableArrayRecord):
-    """One selected design and the candidate-pool acquisition values."""
+    """One selected design and the candidate-pool acquisition values.
+
+    Acquisition values are scores used to rank proposed designs for the next expensive
+    evaluation.
+    """
 
     iteration: int
     selected_design: FloatArray
@@ -452,7 +507,10 @@ class ActiveLearningIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ActiveLearningResult(ImmutableArrayRecord):
-    """Final model, accumulated training data, and complete selection trace."""
+    """Final model, accumulated training data, and complete selection trace.
+
+    The selection trace is the sequence of saved records for completed training rounds.
+    """
 
     model: SurrogateModel
     design_samples: FloatArray
@@ -498,7 +556,7 @@ def train_active(
         Vectorized evaluator returning one finite measure row per
         supplied design; vectors are promoted to one output column.
     initial_designs : array_like
-        Nonempty sample-major starting design matrix.
+        Nonempty sample-major (one row per sample) starting design matrix.
     lower_bounds, upper_bounds : array_like
         Ordered vectors with one entry per design column, passed to the sampling
         function.
@@ -533,7 +591,7 @@ def train_active(
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
         Limit known candidate counts and estimated arrays. If explicitly supplied,
-        also limit expensive evaluations. Exclude custom backend workspace.
+        also limit expensive evaluations. Exclude custom implementation workspace.
     work_policy : LearningWorkPolicy, optional
         Operation-wide predictor/round/training/trace limits and no-progress
         stopping. Omission uses default controls and a resource-derived byte cap.
@@ -562,6 +620,12 @@ def train_active(
     acquisition score. Evaluate that design, append the observed response, and create a
     fresh fitted model. Work limits can stop proposals, fits, predictions, or evaluation
     rows independently.
+
+    A model factory creates a fresh model. Acquisition assigns each candidate a score
+    for the next evaluation.
+    A mapping of options stores option names as keys and their settings as values.
+    The trace is the sequence of completed-round records. A trace sink receives each
+    record as it completes.
     """
     if iterations < 0 or candidate_count < 1:
         raise ValueError("iterations must be nonnegative and candidate_count positive")
@@ -715,7 +779,11 @@ def train_active(
 
 @dataclass(frozen=True, slots=True)
 class BayesianUncertaintyOptions:
-    """Configuration retained with a Bayesian active-learning result."""
+    """Configuration retained with a Bayesian active-learning result.
+
+    Bayesian learning uses a probability model for unknown responses. The saved options
+    describe the requested training rounds.
+    """
 
     iterations: int = 30
     number_initial_evaluations: int = 10
@@ -746,7 +814,11 @@ class BayesianUncertaintyOptions:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BayesianMeasureSelection(ImmutableArrayRecord):
-    """Optimization starts and final selection for one output measure."""
+    """Optimization starts and final selection for one output measure.
+
+    Each starting design begins a local search. The largest eligible predicted standard
+    deviation selects the new design.
+    """
 
     measure_index: int
     starts: FloatArray
@@ -758,7 +830,11 @@ class BayesianMeasureSelection(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BayesianUncertaintyIteration(ImmutableArrayRecord):
-    """One multi-output Bayesian uncertainty-training iteration."""
+    """One multi-output Bayesian uncertainty-training iteration.
+
+    Bayesian learning uses a probability model for unknown responses. This record stores
+    one completed training round.
+    """
 
     iteration: int
     model_before_update: SurrogateModel | None
@@ -774,7 +850,13 @@ class BayesianUncertaintyIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BayesianUncertaintyResult(ImmutableArrayRecord):
-    """Final Gaussian-process model and a reproducible training trace."""
+    """Final Gaussian-process model and a reproducible training trace.
+
+    A Gaussian process predicts responses from covariance between observed and queried
+    designs.
+    The trace stores training-round records, and the saved generator state describes the
+    random source before training.
+    """
 
     model: SurrogateModel
     design_samples: FloatArray
@@ -831,7 +913,7 @@ def train_bayesian_uncertainty(
     ----------
     bottom_up_mapping : BottomUpMapping or callable
         Evaluator returning performance and/or physical-feasibility measures for
-        sample-major designs.
+        sample-major (one row per sample) designs.
     design_space : Box
         Inclusive domain for initial samples, optimization starts, and selected
         designs.
@@ -890,7 +972,7 @@ def train_bayesian_uncertainty(
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
         Limit known candidate counts and estimated arrays. If explicitly supplied,
-        also limit expensive evaluations. Exclude custom backend workspace.
+        also limit expensive evaluations. Exclude custom implementation workspace.
     work_policy : LearningWorkPolicy, optional
         Operation-wide predictor/round/training/trace limits and no-progress
         stopping. Optimizer calls are charged to the same predictor-row cap.
@@ -918,7 +1000,7 @@ def train_bayesian_uncertainty(
         If nonconvergence="error" rejects a reported optimizer outcome.
 
     One independently optimized design is proposed per model output on every
-    iteration. Callbacks and options are native Python callables and keyword
+    iteration. Callbacks and options are built-in Python callables and keyword
     mappings.
 
     Notes
@@ -927,6 +1009,14 @@ def train_bayesian_uncertainty(
     eligible bounded proposals. Evaluate the selected bottom-up response group and
     update the model with actual observations. Retain work information even when model
     snapshots or iteration records are omitted.
+
+    A Gaussian process models unknown responses using covariance between observed and
+    queried designs.
+    A model factory creates a new model. A mapping stores option names and their values.
+    A snapshot is a saved independent copy of model state. A checkpoint saves that state
+    at selected rounds.
+    The trace is the sequence of completed-round records; a trace sink receives each
+    record as it completes.
     """
 
     if nonconvergence not in {"use_candidate", "error"}:
@@ -1053,7 +1143,7 @@ def train_bayesian_uncertainty(
                     Parameters
                     ----------
                     candidates : numpy.ndarray
-                        Sample-major designs evaluated by the optimizer.
+                        Sample-major (one row per sample) designs evaluated by the optimizer.
                     index : int, optional
                         Captured zero-based output column for the current selection.
                     current_model : SurrogateModel, optional
@@ -1064,6 +1154,11 @@ def train_bayesian_uncertainty(
                     numpy.ndarray
                         Predictive standard deviation for ``index`` at every
                         candidate row.
+
+                    Notes
+                    -----
+                    The first output index is zero. Greater standard deviation indicates
+                    more uncertainty under the fitted model.
                     """
                     prediction = validate_prediction_batch(
                         CountedPredictionModel(current_model, ledger).predict(candidates),
