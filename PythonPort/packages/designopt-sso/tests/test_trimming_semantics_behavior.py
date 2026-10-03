@@ -1,4 +1,4 @@
-"""Regression tests for trimming-order and leanness semantics.
+"""Test trimming-order and leanness behavior.
 
 The tests cover two rules. The default trimming order is the two-direction score
 order: ascending score, then its reversal. Component leanness trimming never removes

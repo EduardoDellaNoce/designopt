@@ -1,4 +1,4 @@
-"""Behavioral family witness, streaming and proposal-budget regressions.
+"""Test family shared-design witnesses, result streams, and proposal limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

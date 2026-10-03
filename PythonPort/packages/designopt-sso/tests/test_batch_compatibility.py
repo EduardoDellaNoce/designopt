@@ -1,4 +1,4 @@
-"""Batch table and end-to-end SSO compatibility tests.
+"""Test batch tables and complete solution-space optimization (SSO) runs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -59,7 +59,7 @@ class BatchEvaluator:
 
 
 class BatchCompatibilityTests(unittest.TestCase):
-    """Verify rich table parsing and CamelCase-named SSO orchestration."""
+    """Check rich table parsing and named solution-space optimization (SSO) entry points."""
 
     def setUp(self) -> None:
         """Register cleanup of figures created by this test."""
@@ -591,7 +591,7 @@ class BatchCompatibilityTests(unittest.TestCase):
         plt.close(projection_figure)
 
     def test_component_save_all_and_common_sampler_are_consumed(self) -> None:
-        """Component facade routes the common sampler through padding and candidates."""
+        """Component interface routes the common sampler through padding and candidates."""
 
         def sampler(
             box: Box,

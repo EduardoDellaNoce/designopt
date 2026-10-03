@@ -1,4 +1,4 @@
-"""Real XLSX formula-cache, actual extent and bounded consumption regressions.
+"""Test formula caches, actual worksheet dimensions, and bounded Excel workbook (XLSX) reading.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -75,7 +75,9 @@ def _book(
 
 
 def _rewrite(path: Path, transform: Callable[[str, bytes], bytes]) -> None:
-    """Rewrite controlled worksheet XML while retaining every unrelated ZIP member."""
+    """Rewrite controlled worksheet Extensible Markup Language (XML) while retaining every unrelated
+    ZIP member.
+    """
     replacement = path.with_name("replacement.xlsx")
     with ZipFile(path) as source, ZipFile(replacement, "w") as destination:
         for member in source.infolist():
@@ -145,7 +147,9 @@ def test_cached_formula_limit_is_read_as_the_numeric_requirement(tmp_path: Path)
 def test_real_worksheet_data_survives_missing_or_understated_dimensions(
     tmp_path: Path, dimension: str
 ) -> None:
-    """XML coordinates preserve rows and columns that read-only metadata underreports."""
+    """Extensible Markup Language (XML) coordinates preserve rows and columns that read-only
+    metadata underreports.
+    """
     path = tmp_path / "dimensions.xlsx"
     _book(path)
 
@@ -165,7 +169,9 @@ def test_real_worksheet_data_survives_missing_or_understated_dimensions(
 
 
 def test_sparse_far_coordinate_is_rejected_before_reader_expansion(tmp_path: Path) -> None:
-    """Actual XML coordinates cannot evade a column cap with a small declaration."""
+    """Actual Extensible Markup Language (XML) coordinates cannot evade a column cap with a small
+    declaration.
+    """
     path = tmp_path / "sparse.xlsx"
     _book(path)
 

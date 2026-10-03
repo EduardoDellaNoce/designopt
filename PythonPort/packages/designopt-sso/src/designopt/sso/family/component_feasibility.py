@@ -1,4 +1,9 @@
-"""Shared-design feasibility evaluation for component product families.
+"""Find and evaluate designs shared by component-family regions.
+
+The search checks known sample rows before optional score optimization.
+Region membership and user constraints determine feasibility. Region scores rank candidate designs.
+A feasible point is a witness for the intersection. A bounded search miss does not prove an empty
+intersection.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,6 +43,9 @@ ScoreFunction = Callable[[FloatArray], FloatArray]
 @dataclass(frozen=True, slots=True, eq=False)
 class ConstraintPenaltyPolicy(ImmutableArrayRecord):
     """Quadratic exterior-penalty weight and positive constraint divisors.
+
+    Normalize each constraint residual by a positive divisor. Sum the squares of positive normalized
+    residuals and multiply by weight. Satisfied nonpositive residuals contribute zero.
 
     Parameters
     ----------
@@ -115,7 +123,11 @@ def _validate_search_controls(
 
 
 class CommonDesignFinder(Protocol):
-    """Injected shared-design evaluator used by cached family searches."""
+    """Injected shared-design evaluator used by cached family searches.
+
+    Accept a region collection and return a CommonDesignResult. The result distinguishes a verified
+    feasible witness from a proven empty intersection or an unresolved search miss.
+    """
 
     def __call__(self, regions: Sequence[CandidateRegion]) -> CommonDesignResult:
         """Find one design shared by all supplied regions."""
@@ -123,7 +135,11 @@ class CommonDesignFinder(Protocol):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CommonDesignOptions(ImmutableArrayRecord):
-    """Complete native-Python configuration for a shared-design search.
+    """Configure known-design checks, score optimization, constraints, and search limits.
+
+    Known designs can supply a verified witness before continuous optimization. Otherwise the solver
+    searches for a nonpositive cumulative score. Membership and user constraints independently
+    determine whether the candidate is feasible.
 
     Attributes
     ----------
@@ -142,15 +158,15 @@ class CommonDesignOptions(ImmutableArrayRecord):
     score_optimizer_options : Mapping[str, object] | None
         Keyword arguments forwarded to the score optimizer.
     use_variant_score : bool
-        Whether each region's variant score replaces its ordinary score.
+        Whether to apply the shared deficit-to-variant-score transform before aggregation.
     constraint_function : Callable[..., object] | None
-        Optional nonpositive-feasible constraint callable.
+        Optional constraint function. Values at or below zero are feasible.
     constraint_options : Mapping[str, object] | None
         Keyword arguments forwarded to the constraint callable.
     rng : np.random.Generator | None
         Random generator used by stochastic operations.
     maximum_iterations : int
-        Maximum continuous common-design optimization iterations.
+        Maximum generations for the default differential-evolution score optimizer.
     constraint_penalty : ConstraintPenaltyPolicy
         Owned weight and positive divisors for the default exterior penalty.
     maximum_evaluations : int or None
@@ -186,26 +202,22 @@ class CommonDesignOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def bind(self) -> CommonDesignFinder:
-        """Bind these options into a finder accepted by every grouping workflow.
+        """Return a finder that uses this options object for every region collection.
+
+        The closure retains these settings and exposes them as common_design_options. Cache binding
+        can inspect that configuration to distinguish different search policies.
 
         Returns
         -------
         CommonDesignFinder
-            Callable with this assignment scheme fixed as its first argument.
+            Callable that accepts regions and returns their common-design search result.
         """
 
         def finder(regions: Sequence[CandidateRegion]) -> CommonDesignResult:
-            """Invoke the configured common-design search for candidate regions.
+            """Search the supplied regions with the bound options.
 
-            Parameters
-            ----------
-            regions : Sequence[CandidateRegion]
-                Candidate regions in component order.
-
-            Returns
-            -------
-            CommonDesignResult
-                Callable that searches for a common design for supplied region indices.
+            Forward the region collection and saved configuration to find_common_design. The
+            returned CommonDesignResult describes the search outcome rather than another callable.
             """
             return _find_common_design_with_options(regions, self)
 
@@ -234,6 +246,11 @@ def find_common_design(
 ) -> CommonDesignResult:
     """Find a point contained in all regions.
 
+    Accept a design only after checking membership in every region, its aggregate score, and
+    optional user constraints. A low score guides the search but does not replace membership
+    validation. Failure within a finite budget remains a search miss unless bounds prove an empty
+    intersection.
+
     Existing active/definition samples are pooled and ranked by their worst
     region score before the optional continuous score search.  Callback option
     mappings are expanded as keyword arguments.
@@ -245,26 +262,27 @@ def find_common_design(
     known_designs : FloatArray | None
         Optional previously evaluated full-design rows used before optimization.
     score_function : ScoreFunction | None
-        Scalar or row-aligned score values used for ranking.
+        Optional function that returns one ranking score per candidate design row.
     check_existing_samples : bool
-        Sample data or sampling control in sample-major convention.
+        Check known and retained region samples before continuous optimization.
     stop_when_existing_feasible : bool
         Whether an already feasible known design ends the search.
     check_score_optimization : bool
-        Scalar or row-aligned score values used for ranking.
+        Run continuous score optimization after checking existing samples.
     score_optimizer : Callable[..., OptimizationResult] | None
-        Scalar or row-aligned score values used for ranking.
+        Optional bounded optimizer for the common-design score search. ``None`` selects the default
+        optimizer.
     score_optimizer_options : Mapping[str, object] | None
         Keyword options forwarded only to ``score_optimizer``.
     use_variant_score : bool
         Whether to convert per-region deficits to the standard variant score.
     constraint_function : Callable[..., object] | None
-        Optional nonpositive-feasible constraint callable.
+        Optional constraint function. Values at or below zero are feasible.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
     maximum_iterations : int
         Maximum differential-evolution generations when using the default optimizer.
     constraint_penalty : ConstraintPenaltyPolicy
@@ -322,10 +340,13 @@ def find_common_design(
     def feasibility(designs: FloatArray) -> NDArray[np.bool_]:
         """Return the Boolean feasibility mask for candidate designs.
 
+        Require every row to lie inside the common bounds and every selected region. This geometric
+        mask is independent of the ranking score and optional user residuals.
+
         Parameters
         ----------
         designs : FloatArray
-            Sample-major design values; rows index candidate designs.
+            Design values with one candidate design per row.
 
         Returns
         -------
@@ -343,7 +364,16 @@ def find_common_design(
         )
 
     def objective(design: FloatArray) -> float:
-        """Score one row within the budget and retain a verified incumbent."""
+        """Score one row within the budget and retain a verified incumbent.
+
+        Check cancellation and the score-row cap before evaluating one row. Prefer a verified
+        feasible design over an infeasible incumbent, then compare scores among equally feasible
+        candidates. This preserves usable evidence when search stops.
+
+
+
+
+        """
         nonlocal evaluations, best_design, best_score
         if cancellation is not None and cancellation():
             raise _CommonDesignLimitError("cancelled")
@@ -395,7 +425,16 @@ def find_common_design(
         return _constraint_values(constraint_function(design, **constraint_kwargs))
 
     def stopped_result(reason: str) -> CommonDesignResult:
-        """Return the best evaluated candidate without claiming infeasibility."""
+        """Return the best evaluated candidate without claiming infeasibility.
+
+        Recheck the retained candidate and return FEASIBLE only if its membership, score, and user
+        constraints still pass. Otherwise return SEARCH_MISS. A resource stop supplies no
+        empty-intersection proof.
+
+
+
+
+        """
         feasible = bool(
             best_design is not None
             and best_score <= 0
@@ -583,6 +622,9 @@ def component_cumulative_score(
 ) -> FloatArray:
     """Aggregate candidate-region scores for each supplied design.
 
+    Return one value per design row. Direct mode takes the worst region score. Variant-score mode
+    converts region deficits through the shared good/bad transform before aggregation.
+
     With ``use_variant_score=True``, individual region scores are interpreted
     as deficits and converted using the toolbox's standard good/bad scoring
     rule.  Otherwise the worst region score is returned directly.
@@ -590,11 +632,11 @@ def component_cumulative_score(
     Parameters
     ----------
     designs : object
-        Sample-major design values; rows index candidate designs.
+        Design values with one candidate design per row.
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     use_variant_score : bool
-        Whether to use the standard variant-score transform; ``None`` selects the default.
+        Whether to apply the standard variant-score transform; default True.
 
     Returns
     -------
@@ -625,7 +667,11 @@ def _run_bounded_optimizer(
     constraint: Callable[[FloatArray], FloatArray] | None,
     options: Mapping[str, object] | None,
 ) -> OptimizationResult:
-    """Run the internal bounded optimizer step."""
+    """Invoke a bounded optimizer with the objective, initial design, bounds, and constraint.
+
+    Expand the options mapping as keyword arguments. The injected optimizer receives the same design
+    and residual conventions as the default adapter.
+    """
     configurable_optimizer = cast(Callable[..., OptimizationResult], optimizer)
     return configurable_optimizer(
         objective,
@@ -641,7 +687,11 @@ def _find_common_design_with_options(
     regions: Sequence[CandidateRegion],
     options: CommonDesignOptions,
 ) -> CommonDesignResult:
-    """Find common design with options for the current candidate data."""
+    """Run a common-design search with one complete options object.
+
+    Forward each owned setting to find_common_design. This keeps bound finder behavior consistent
+    with direct calls.
+    """
     return find_common_design(
         regions,
         known_designs=options.known_designs,

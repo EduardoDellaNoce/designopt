@@ -1,8 +1,9 @@
-"""Public engine façade for Box X-Ray configuration, computation and export.
+"""Expose Box X-Ray configuration, computation, and export through one public module.
 
-The implementation is partitioned by capability: typed policies, validated
-configuration, runtime/session computation, workbook input, and export
-serialization. Existing imports from :mod:`designopt.sso.xray` remain stable.
+Separate modules validate configuration, maintain runtime sessions, read workbooks, and serialize
+exports.
+This module re-exports their public names so existing import paths resolve to the same
+implementations.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

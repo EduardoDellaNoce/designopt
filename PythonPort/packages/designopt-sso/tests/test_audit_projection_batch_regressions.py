@@ -1,4 +1,4 @@
-"""Projection geometry, export containment, and batch preflight regressions.
+"""Test projection geometry, export containment, and batch validation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

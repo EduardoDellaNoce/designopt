@@ -1,4 +1,4 @@
-"""Regression tests for Box X-Ray behavior.
+"""Test Box X-Ray workbook behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -356,7 +356,9 @@ def test_excel_parser_validates_all_mutable_targets_before_io(tmp_path: Path) ->
 
 
 def test_xray_workbook_resource_limits_precede_reader_allocation(tmp_path: Path) -> None:
-    """Workbook bytes, declared worksheet shape, and theme XML are bounded."""
+    """Workbook bytes, declared worksheet shape, and theme Extensible Markup Language (XML) are
+    bounded.
+    """
 
     filename = tmp_path / "oversized.xlsx"
     filename.write_bytes(b"more than four bytes")

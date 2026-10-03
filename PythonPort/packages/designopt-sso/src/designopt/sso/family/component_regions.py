@@ -1,4 +1,8 @@
-"""Candidate-region capability and normalization for component families.
+"""Validate region capabilities and normalize component-family inputs.
+
+Family algorithms require bounded membership queries from each region.
+Built-in candidate regions and family-only adapters provide this contract.
+Numeric validation checks samples, bounds, labels, and constraint residuals before search work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,6 +23,9 @@ from designopt.sso.regions.base import RegionClassification, RegionQuery, _binar
 @runtime_checkable
 class FamilyRegionQuery(Protocol):
     """Alternative family-only bounds/contains membership query contract.
+
+    Expose finite lower and upper bounds plus row-aligned membership through contains. These
+    capabilities support bounded intersection search without requiring region sampling or trimming.
 
     Native box, hull, planar, corner and analytical regions implement RegionQuery
     directly. User adapters may instead provide these lower/upper and contains
@@ -53,7 +60,7 @@ class FamilyRegionQuery(Protocol):
         Parameters
         ----------
         designs : FloatArray
-            Sample-major design values; rows index candidate designs.
+            Design values with one candidate design per row.
 
         Returns
         -------
@@ -65,7 +72,11 @@ class FamilyRegionQuery(Protocol):
 
 @runtime_checkable
 class ScoredFamilyRegionQuery(FamilyRegionQuery, Protocol):
-    """Family adapter that additionally supplies its own geometric ranking score."""
+    """Family adapter that additionally supplies its own geometric ranking score.
+
+    Add classify to the family membership contract. Its returned score preserves the adapter's own
+    geometric ranking instead of the fallback bounding-box score.
+    """
 
     def classify(self, samples: object) -> RegionClassification | tuple[object, object]:
         """Return row-aligned membership and score, preserving the adapter's ranking."""
@@ -78,6 +89,10 @@ type CandidateRegion = RegionQuery | FamilyRegionQuery
 
 def common_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray, FloatArray] | None:
     """Return the axis-aligned intersection of region bounds.
+
+    Take the largest lower bound and smallest upper bound in each coordinate. If any interval is
+    empty, return None. For nonconvex regions, a nonempty outer intersection box does not prove a
+    common design.
 
     Parameters
     ----------
@@ -102,6 +117,9 @@ def common_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray, Float
 def all_inclusive_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray, FloatArray]:
     """Return the smallest axis-aligned box containing every region bound.
 
+    Take the smallest lower bound and largest upper bound in each coordinate. The resulting envelope
+    supports sampling across all regions but can contain points outside every region.
+
     Parameters
     ----------
     regions : Sequence[CandidateRegion]
@@ -124,7 +142,12 @@ def _region_classification(
     region: CandidateRegion,
     designs: FloatArray,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
-    """Return normalized classification data for a candidate region."""
+    """Return a membership mask and score for every design row.
+
+    Use classify when the region provides it. Otherwise use contains and a normalized bounding-box
+    score. Force fallback scores nonpositive for inside rows and positive for outside rows. Validate
+    that both arrays match the design row count.
+    """
     candidate = region
     if isinstance(candidate, (RegionQuery, ScoredFamilyRegionQuery)):
         result = candidate.classify(designs)
@@ -153,7 +176,12 @@ def _region_classification(
 
 
 def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
-    """Construct or evaluate internal matrix data."""
+    """Return finite candidate designs with one design per row.
+
+    Convert a one-dimensional design to one row and preserve an empty matrix with the required
+    width. Reject mismatched widths or nonfinite values so region operations use consistent
+    coordinates.
+    """
     candidates = as_float_array(value, name=name)
     if candidates.ndim == 2 and candidates.shape[1] != dimension:
         raise ValueError(f"{name} width must match the region dimension")
@@ -167,7 +195,11 @@ def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
 
 
 def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
-    """Construct or evaluate internal vector data."""
+    """Return a finite one-dimensional vector with the required length.
+
+    Reject other shapes rather than flattening them. This preserves the expected design-coordinate
+    layout at optimizer boundaries.
+    """
     vector = as_float_array(value, name=name)
     if vector.ndim != 1 or vector.size != size or np.any(~np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector of length {size}")
@@ -175,7 +207,11 @@ def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
 
 
 def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatArray:
-    """Return retained definition rows labeled as inside."""
+    """Return retained definition samples marked inside the region.
+
+    Validate sample width and the row-aligned membership labels. If the region has no retained
+    sample definition, return an empty matrix with the requested width.
+    """
 
     candidate = region
     definition = getattr(candidate, "definition", None)
@@ -193,7 +229,7 @@ def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatAr
 
 
 def _constraint_values(value: object) -> FloatArray:
-    """Normalize finite family constraints to nonpositive-feasible residuals.
+    """Normalize finite family constraints to residuals that are feasible at or below zero.
 
     Plain arrays represent inequalities. A two-item tuple represents inequality
     and equality arrays; equality is feasible within absolute tolerance 1e-8.
@@ -224,7 +260,11 @@ def _constraint_values(value: object) -> FloatArray:
 
 
 def _region_bounds(region: CandidateRegion) -> tuple[FloatArray, FloatArray]:
-    """Return normalized bounds data for a candidate region."""
+    """Return finite ordered lower and upper region bounds.
+
+    Read lower_bounds and upper_bounds from family adapters, or bounds from native region-query
+    objects. Require equal vector shapes so every coordinate has one valid interval.
+    """
     candidate = region
     if isinstance(candidate, FamilyRegionQuery):
         lower = as_float_array(candidate.lower_bounds, name="region lower_bounds")
@@ -246,7 +286,11 @@ def _region_bounds(region: CandidateRegion) -> tuple[FloatArray, FloatArray]:
 
 
 def _validate_regions(regions: Sequence[CandidateRegion]) -> None:
-    """Validate regions and raise on contract violations."""
+    """Require all supplied regions to use the same coordinate dimension.
+
+    Read and validate each region's bounds before comparing widths. Shared-design searches can
+    intersect regions only in one common design space.
+    """
     dimension: int | None = None
     for region in regions:
         lower, _ = _region_bounds(region)

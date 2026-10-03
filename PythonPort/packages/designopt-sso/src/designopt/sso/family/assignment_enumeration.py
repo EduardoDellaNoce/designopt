@@ -1,4 +1,9 @@
-"""Bounded assignment and commonality enumeration for product families.
+"""Enumerate product-family assignments and sharing patterns within configured limits.
+
+Functions return complete collections or yield results one at a time.
+Assignments are set partitions: each group identifies variants that share one component design.
+Bell and Stirling numbers count these partitions. Restricted searches discard partial groups that
+cannot match allowed patterns.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,10 +30,10 @@ from designopt.sso.family.assignment_models import (
 type OrderMode = Literal["by_groups", "rgs", "byComponentVariants", "byGroups"]
 
 DEFAULT_MAXIMUM_SCHEMES = 100_000
-"""Default maximum number of eagerly materialized assignment schemes."""
+"""Maximum assignment schemes built in memory by default."""
 
 DEFAULT_MAXIMUM_PATTERNS = 100_000
-"""Default maximum number of eagerly materialized commonality patterns."""
+"""Maximum commonality patterns built in memory by default."""
 
 _ORDER_MODE_ALIASES: dict[str, Literal["by_groups", "rgs"]] = {
     "by_groups": "by_groups",
@@ -40,6 +45,10 @@ _ORDER_MODE_ALIASES: dict[str, Literal["by_groups", "rgs"]] = {
 
 def _normalize_order_mode(order: str) -> Literal["by_groups", "rgs"]:
     """Fold CamelCase and Python ``OrderMode`` spellings onto the two sort modes.
+
+    Return one of the two supported assignment-order identifiers. Only the documented spellings
+    are accepted. Group-count order and restricted-growth string (RGS)
+    order preserve the same set of assignments.
 
     Parameters
     ----------
@@ -62,13 +71,21 @@ def _normalize_order_mode(order: str) -> Literal["by_groups", "rgs"]:
 
 
 def _validate_nonnegative_integer(value: int, name: str) -> None:
-    """Validate nonnegative integer and raise on contract violations."""
+    """Require a nonnegative Python integer.
+
+    Reject Boolean values although Python treats bool as an integer subclass. Counts must represent
+    discrete quantities rather than logical flags.
+    """
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"{name} must be a nonnegative integer")
 
 
 def _validate_work_limit(value: int | None, name: str) -> int | None:
-    """Return a positive eager-work limit or an explicit unlimited override."""
+    """Return a validated positive work limit or None.
+
+    None disables the limit. Reject zero, negative values, Boolean values, and nonintegers so each
+    finite limit permits a positive amount of work.
+    """
 
     if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
         raise ValueError(f"{name} must be a positive integer or None")
@@ -76,14 +93,22 @@ def _validate_work_limit(value: int | None, name: str) -> int | None:
 
 
 def _enforce_work_limit(count: int, maximum: int | None, operation: str) -> None:
-    """Fail before eager work when its exact output count exceeds a limit."""
+    """Raise an error if the measured work count exceeds a finite limit.
+
+    If the limit is None, permit the count. Enumeration and search callers supply counts at their
+    own allocation or operation boundaries.
+    """
 
     if maximum is not None and count > maximum:
         raise OverflowError(f"{operation} would create {count} items; limit is {maximum}")
 
 
 def compute_bell_number(n_elements: int) -> BellNumberResult:
-    """Compute a Bell number and the complete Stirling triangle up to it.
+    """Return a Bell number, its final Stirling row, and the preceding rows.
+
+    Return the partition count, final Stirling row, and table for the requested set size. Stirling
+    numbers count partitions into a fixed number of nonempty groups. Summing the final row gives the
+    Bell number.
 
     For zero elements, the conventional ``S(0, 0) = B(0) = 1`` is returned
     as a one-entry row and table.
@@ -96,7 +121,7 @@ def compute_bell_number(n_elements: int) -> BellNumberResult:
     Returns
     -------
     BellNumberResult
-        Bell number counting partitions of a set of size ``number``.
+        Partition count for n_elements, with its Stirling row and table.
     """
 
     _validate_nonnegative_integer(n_elements, "n_elements")
@@ -123,6 +148,9 @@ def compute_bell_number(n_elements: int) -> BellNumberResult:
 def stirling_numbers(n_elements: int) -> tuple[int, ...]:
     """Return ``S(n, k)`` for every possible number of nonempty groups.
 
+    Return the final row from compute_bell_number. Its entries count partitions into one through
+    n_elements nonempty groups. The zero-element case uses the single entry S(0, 0) = 1.
+
     Parameters
     ----------
     n_elements : int
@@ -131,7 +159,7 @@ def stirling_numbers(n_elements: int) -> tuple[int, ...]:
     Returns
     -------
     tuple[int, ...]
-        Stirling-number table through the requested order.
+        Final Stirling row for the requested set size.
     """
 
     return compute_bell_number(n_elements).stirling_row
@@ -139,6 +167,9 @@ def stirling_numbers(n_elements: int) -> tuple[int, ...]:
 
 def bell_number(n_elements: int) -> int:
     """Return the number of set partitions of ``n_elements``.
+
+    Return the sum of the final Stirling row from compute_bell_number. This counts every set
+    partition regardless of its number of groups.
 
     Parameters
     ----------
@@ -155,7 +186,15 @@ def bell_number(n_elements: int) -> int:
 
 
 def _bell_number_with_limit(n_elements: int, maximum: int | None) -> int:
-    """Return a Bell number while stopping once a finite limit is exceeded."""
+    """Return a Bell number while stopping once a finite limit is exceeded.
+
+    Build successive Stirling rows and sum each row. If an intermediate Bell count exceeds the
+    limit, stop before counting or allocating the full assignment collection.
+
+
+
+
+    """
 
     if maximum is None:
         return bell_number(n_elements)
@@ -185,8 +224,11 @@ def all_assignment_schemes(
 ) -> tuple[AssignmentScheme, ...]:
     """Enumerate set partitions exactly once as restricted-growth strings.
 
-    The conservative default prevents accidental Bell-number materialization;
-    pass ``None`` only as an explicit unlimited override.
+    Check the Bell-number count before building the result tuple. The default limit prevents storing
+    too many assignments in memory. Pass None to disable that limit explicitly.
+
+    The default count limit protects against building an excessively large assignment collection.
+    Pass ``None`` to disable the limit explicitly.
 
     Parameters
     ----------
@@ -196,7 +238,7 @@ def all_assignment_schemes(
         ``"by_groups"`` sorts by group count then labels; ``"rgs"`` keeps
         restricted-growth generation order.
     maximum_schemes : int | None, default=100000
-        Maximum eager result count; ``None`` explicitly disables the guard.
+        Maximum number of results built in memory. If ``None``, disable this limit.
 
     Returns
     -------
@@ -223,13 +265,15 @@ def iter_assignment_schemes(
     order: OrderMode = "by_groups",
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
 ) -> Iterator[AssignmentScheme]:
-    """Yield set partitions without eagerly materializing the result.
+    """Yield set partitions without storing the complete result.
 
-    Unlike :func:`all_assignment_schemes`, this iterator does not calculate a
-    Bell number before yielding.  A caller can therefore safely consume a
-    small prefix of a very large search space.  A finite ``maximum_schemes``
-    remains a fail-closed stream budget: requesting one more item raises
-    :class:`OverflowError`.
+    Generate labels with an iterative depth-first search and yield one canonical assignment at a
+    time. Streaming avoids storing the complete partition collection, but the finite stream limit
+    still bounds emitted results.
+
+    The iterator does not calculate a Bell number before yielding.
+    Consume only the prefix needed for the current search.
+    If a request would exceed maximum_schemes, raise OverflowError before yielding that item.
 
     Parameters
     ----------
@@ -276,7 +320,7 @@ def iter_assignment_schemes(
         yield AssignmentScheme(prefix)
 
     def _iter_rgs_prefixes() -> Iterator[tuple[int, ...]]:
-        """Yield restricted-growth strings with O(n) iterative state.
+        """Yield restricted-growth strings with iterative state proportional to the variant count.
 
         Yields
         ------
@@ -348,6 +392,9 @@ def all_binary_vectors(
 ) -> BoolArray:
     """Enumerate binary rows with exactly ``n_ones`` active entries.
 
+    Choose every combination of n_ones coordinate indices and mark those entries true. Check both
+    row count and total Boolean-entry limits before allocating the output.
+
     Parameters
     ----------
     n_elements : int
@@ -355,7 +402,7 @@ def all_binary_vectors(
     n_ones : int
         Required number of true entries in each binary vector.
     maximum_vectors : int | None, default=100000
-        Maximum eager result count; ``None`` explicitly disables the guard.
+        Maximum number of results built in memory. If ``None``, disable this limit.
     maximum_elements : int | None, default=100000
         Maximum Boolean entries in the eager output; ``None`` explicitly
         disables the allocation-size guard.
@@ -389,6 +436,9 @@ def iter_binary_vectors(
     maximum_elements: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> Iterator[BoolArray]:
     """Yield fixed-cardinality binary vectors with bounded streaming work.
+
+    Generate combinations of active coordinate indices and allocate one independent Boolean row per
+    result. The stream-count limit and per-row size limit bound different resources.
 
     Parameters
     ----------
@@ -433,7 +483,15 @@ def _commonality_pattern_count_with_limit(
     maximum_patterns: int | None,
     operation: str = "commonality-pattern enumeration",
 ) -> int:
-    """Return a binary-pattern count while stopping at a finite work limit."""
+    """Return a binary-pattern count while stopping at a finite work limit.
+
+    Count the eligible nonempty variant subsets before enumeration. If the finite pattern limit is
+    exceeded, raise before allocating the complete pattern matrix.
+
+
+
+
+    """
 
     if maximum_patterns is None:
         return (1 << n_variants) - 1 - (n_variants if exclude_singletons else 0)
@@ -461,6 +519,10 @@ def all_commonality_patterns(
 ) -> BoolArray:
     """Enumerate nonempty binary sharing patterns.
 
+    Return all nonempty subsets of product variants as Boolean rows. Every selected subset
+    represents variants that may share one component. Optional singleton removal excludes sharing
+    patterns with only one member.
+
     Parameters
     ----------
     n_variants : int
@@ -472,7 +534,7 @@ def all_commonality_patterns(
         If true, stably order rows by decreasing number of selected variants;
         otherwise retain binary-product enumeration order.
     maximum_patterns : int | None, default=100000
-        Maximum eager result count; ``None`` explicitly disables the guard.
+        Maximum number of results built in memory. If ``None``, disable this limit.
 
     Returns
     -------
@@ -507,7 +569,10 @@ def iter_commonality_patterns(
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
     maximum_elements: int | None = DEFAULT_MAXIMUM_PATTERNS,
 ) -> Iterator[BoolArray]:
-    """Yield nonempty sharing patterns without power-set materialization.
+    """Yield nonempty sharing patterns without building all subsets in memory.
+
+    Yield one subset-membership row at a time. Coordinate combinations provide the requested
+    cardinality order without allocating all subset rows.
 
     Parameters
     ----------
@@ -563,7 +628,7 @@ def iter_commonality_patterns(
         yield vector
 
     def _iter_cardinality_active(cardinality: int) -> Iterator[tuple[int, ...]]:
-        """Yield active indices in Boolean-product order with O(n) state.
+        """Yield active indices in binary order with state proportional to the variant count.
 
         Parameters
         ----------
@@ -602,15 +667,19 @@ def restricted_assignment_schemes(
 ) -> tuple[AssignmentScheme, ...]:
     """Return restricted assignments for one component type.
 
+    Keep a partial group only while it can still match an allowed sharing-pattern row. Exact
+    membership matching at completed assignments prevents unsupported component sharing.
+
     Parameters
     ----------
     allowed_patterns : BoolArray
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     order : Literal['by_groups', 'rgs']
         ``"by_groups"`` sorts by group count then labels; ``"rgs"`` keeps
         restricted-growth generation order.
     maximum_schemes : int | None, default=100000
-        Maximum eager result count; ``None`` explicitly disables the guard.
+        Maximum number of results built in memory. If ``None``, disable this limit.
 
     Returns
     -------
@@ -630,15 +699,19 @@ def restricted_assignment_schemes(
 ) -> ComponentAssignmentSchemes:
     """Return restricted assignments for multiple component types.
 
+    Keep a partial group only while it can still match an allowed sharing-pattern row. Exact
+    membership matching at completed assignments prevents unsupported component sharing.
+
     Parameters
     ----------
     allowed_patterns : Sequence[object]
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     order : Literal['by_groups', 'rgs']
         ``"by_groups"`` sorts by group count then labels; ``"rgs"`` keeps
         restricted-growth generation order.
     maximum_schemes : int | None, default=100000
-        Maximum aggregate eager result count; ``None`` disables the guard.
+        Maximum total number of results built in memory; ``None`` disables the guard.
 
     Returns
     -------
@@ -657,25 +730,30 @@ def restricted_assignment_schemes(
 ) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
     """Generate schemes whose every membership is explicitly allowed.
 
+    Keep a partial group only while it can still match an allowed sharing-pattern row. Exact
+    membership matching at completed assignments prevents unsupported component sharing.
+
     A single matrix preserves the original tuple return.  A sequence of
     matrices is treated as independent component types and returns an
     explicit :class:`ComponentAssignmentSchemes` aggregate.
 
     Schemes are built directly by a pruned backtracking (depth-first) search
-    over restricted-growth strings: a partial scheme is abandoned as soon as
-    one of its groups can no longer grow into any allowed pattern, so the
-    complete set of Bell(``n``) schemes is never enumerated.  Allowed patterns
+    over restricted-growth strings: Discard a partial scheme as soon as a group cannot grow into an
+    allowed pattern.
+    This skips the complete Bell(``n``) partition collection for infeasible branches.  Allowed
+    patterns
     are normalized first by dropping empty and duplicate rows.
 
     Parameters
     ----------
     allowed_patterns : object
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     order : Literal['by_groups', 'rgs']
         ``"by_groups"`` sorts by group count then labels; ``"rgs"`` keeps
         restricted-growth generation order.
     maximum_schemes : int | None, default=100000
-        Maximum eager result count across returned components; ``None``
+        Maximum number of results built in memory across returned components; ``None``
         explicitly disables the guard.
 
     Returns
@@ -741,13 +819,11 @@ def _generate_allowed_assignment_schemes(
 ) -> list[tuple[int, ...]]:
     """Enumerate restricted-growth strings by pruned depth-first search.
 
-    Each partially built group keeps the bit set of allowed rows that still
-    contain every one of its variants.  A branch dies as soon as a group has
-    no compatible row left, or no compatible row large enough to cover the
-    group once the current variant joins it, so complete schemes are never
-    materialized for infeasible branches.  A finished scheme is accepted only
-    when every group matches one allowed row exactly, which the leaf test
-    checks by requiring a compatible row of exactly the group cardinality.
+    Track the allowed pattern rows that contain each partial group's members.
+    If no such row can fit the expanded group, discard that search branch.
+    At a completed assignment, require every group to match an allowed row exactly.
+    The implementation stores candidate rows as a bit set, which encodes their indices in integer
+    bits.
 
     Parameters
     ----------
@@ -788,9 +864,9 @@ def _generate_allowed_assignment_schemes(
     compatible: list[int] = [column_masks[0]]
     group_size: list[int] = [1]
 
-    # Each frame stores the state of one recursive call plus the mutation that
-    # entered it. Existing groups are explored in ascending order, followed by
-    # a new group, so the explicit stack preserves the prior RGS ordering.
+    # Each frame stores one search state and the change that entered it.
+    # Explore existing groups in ascending order, then the new group.
+    # This stack preserves restricted-growth string generation order.
     type _Frame = tuple[int, int, int, int | None, int, int, bool]
     stack: list[_Frame] = [(1, 1, 0, None, 0, 0, False)]
     visited_states = 0
@@ -876,7 +952,15 @@ def _restricted_assignment_schemes_single(
     order: OrderMode,
     maximum_schemes: int | None,
 ) -> tuple[AssignmentScheme, ...]:
-    """Generate restricted schemes for one component type."""
+    """Generate restricted schemes for one component type.
+
+    Normalize allowed rows, generate assignments by pruning incompatible partial groups, and apply
+    the requested order. Every completed group must exactly match an allowed row.
+
+
+
+
+    """
 
     order = _normalize_order_mode(order)
     patterns = _pattern_matrix(allowed_patterns, "allowed_patterns")
@@ -896,10 +980,13 @@ def _restricted_assignment_schemes_single(
 def canonicalize_assignment(groups: IntArray) -> AssignmentScheme:
     """Relabel arbitrary group identifiers in first-occurrence order.
 
+    Assign the next group label when an input label first appears. Repeated input labels keep the
+    same canonical label. This removes label-name differences without changing group membership.
+
     Parameters
     ----------
     groups : IntArray
-        Zero-based restricted-growth group labels in variant order.
+        Nonnegative integer group labels in variant order. Input labels need not be canonical.
 
     Returns
     -------
@@ -965,6 +1052,9 @@ def canonicalize_assignment_with_arrays(
 ) -> tuple[AssignmentScheme, tuple[np.ndarray, ...]]:
     """Canonicalize group labels and reorder matching block-column arrays.
 
+    Relabel groups by first appearance and apply the same permutation to the arrays' final-axis
+    blocks. Keeping the label and block permutations aligned preserves each group's design data.
+
     Each additional array is interpreted as equal-width blocks indexed by the
     original group labels.  The returned blocks follow first-appearance order.
     Arbitrary leading dimensions are preserved.
@@ -972,7 +1062,7 @@ def canonicalize_assignment_with_arrays(
     Parameters
     ----------
     groups : object
-        Zero-based restricted-growth group labels in variant order.
+        Nonnegative integer group labels in variant order. Input labels need not be canonical.
     *grouped_arrays : object
         Ordered grouped arrays retained for downstream processing.
 

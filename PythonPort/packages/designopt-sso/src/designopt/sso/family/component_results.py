@@ -1,4 +1,9 @@
-"""Result records shared by component-family grouping strategies.
+"""Store component-family grouping results and align their evidence.
+
+Results associate each group with a verified design and an outer bounding box.
+Group relabeling also reorders designs and bounds, preserving their association with the original
+product variants.
+An outer bounding box does not prove membership in a nonconvex intersection.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -44,6 +49,10 @@ def _canonical_group_evidence(
 @dataclass(frozen=True, slots=True, eq=False)
 class CliqueGroupingResult(ImmutableArrayRecord):
     """Deterministic feasible-clique cover and its search evidence.
+
+    Each design is a verified witness shared by all variants in its group. Bounds describe outer
+    envelopes. Partial results map covered entries to original variants and list unresolved variants
+    separately.
 
     Attributes
     ----------
@@ -112,19 +121,22 @@ class CliqueGroupingResult(ImmutableArrayRecord):
 class CommonalityValidationResult(ImmutableArrayRecord):
     """Feasible and explicitly failed partial commonality patterns.
 
+    Each accepted sharing-pattern row has a corresponding witness and outer intersection bounds.
+    Failed rows record subsets rejected by the search. Row alignment keeps geometry associated with
+    the pattern that produced it.
+
     Attributes
     ----------
     patterns : NDArray[np.bool_]
-        Canonical commonality/group-membership data.
+        Sharing-pattern rows with one variant per column.
     designs : FloatArray
-        One feasible witness vector per canonical group: designs[g] belongs to
-        every variant with assignment.groups[v] == g.
+        One witness design per accepted pattern row, shape (n_patterns, n_variables).
     lower_bounds : FloatArray
-        Lower limit, scalar or aligned by variable/requirement.
+        Outer intersection lower bounds aligned with accepted pattern rows.
     upper_bounds : FloatArray
-        Upper limit, scalar or aligned by variable/requirement.
+        Outer intersection upper bounds aligned with accepted pattern rows.
     failed_patterns : NDArray[np.bool_]
-        Canonical commonality/group-membership data.
+        Rejected sharing-pattern rows with one variant per column.
     cache : SearchCache
         Search cache shared across compatible subproblems.
     """

@@ -1,4 +1,8 @@
-"""Convex-hull candidate regions defined by vertices and facet equations.
+"""Represent candidate regions with convex hull vertices and facet equations.
+
+The hull fits retained inside samples. Classification checks each facet and the outer design bounds.
+Each facet equation defines a half-space. Their intersection contains the hull.
+Optional unit-domain fitting improves scaling before equations return to physical coordinates.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -44,13 +48,13 @@ class ConvexHullRegion(ImmutableArrayRecord):
     bounds : Box
         Immutable outer design bounds.
     vertices : FloatArray | None
-        Row-aligned collection of vertices.
+        Hull vertex coordinates with one vertex per row.
     equations : FloatArray | None
         Hull half-space equations with shape ``(n_facets, dimension + 1)``.
     volume : float | None
         Convex-hull volume, or ``None`` when no full-dimensional hull exists.
     definition : RegionDefinition | None
-        Retained region evidence; ``None`` means not yet generated.
+        Retained region data. ``None`` means the region has not been generated.
     sampling_box_slack : float
         Fraction used to relax the tight evidence box toward outer bounds.
     normalize_variables : bool
@@ -85,7 +89,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         _validate_design_bounds(self.bounds)
         if self.classification_tolerance is not None and (
             isinstance(self.classification_tolerance, bool)
@@ -173,7 +177,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         bounds : Box
             Lower and upper design bounds.
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object
             Boolean membership mask with exactly one entry per sample row.
         sampling_box_slack : float
@@ -258,7 +262,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Returns
         -------
         float | None
-            Geometric measure, or ``None`` when no measure is available.
+            Geometric measure. If unavailable, return ``None``.
         """
         return self.volume
 
@@ -285,10 +289,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object | None
-            Boolean membership label per sample row; ``None`` labels every
-            supplied sample as inside.
+            One Boolean membership label per sample row. If ``None``, label every supplied sample as
+            inside.
 
         Returns
         -------
@@ -323,10 +327,10 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object | None
-            Boolean membership label per sample row; ``None`` labels every
-            supplied sample as inside.
+            One Boolean membership label per sample row. If ``None``, label every supplied sample as
+            inside.
 
         Returns
         -------
@@ -351,12 +355,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object | None
-            Boolean membership label per sample row; ``None`` labels every
-            supplied sample as inside.
+            One Boolean membership label per sample row. If ``None``, label every supplied sample as
+            inside.
         trimming_information : object | None
-            Structured trimming information consumed by ``update_candidate_space``.
+            Trimming data used by ``update_candidate_space``.
 
         Returns
         -------
@@ -374,7 +378,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
 
         Returns
         -------
@@ -430,7 +434,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         remove_index : int
             Zero-based rejected-row index within samples.
         is_keep : object
-            Binary mask identifying retained evidence in the supplied rows.
+            Binary mask selecting retained data from the supplied rows.
 
         Returns
         -------
@@ -464,12 +468,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         is_inside : object
             Membership labels after the selected removals.
         information : sequence of object
-            Payloads previously returned by this region's proposal operation.
+            Geometry data returned by this region's previous proposal operation.
 
         Returns
         -------
         ConvexHullRegion
-            Updated region retaining its validated object configuration.
+            Updated region with the same validated configuration.
         """
         points = _points(samples, self.bounds.dimension)
         labels = _binary_labels(is_inside, points.shape[0])

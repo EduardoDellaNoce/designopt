@@ -1,9 +1,10 @@
-"""Matplotlib primitives for solution-space geometry and optimization results.
+"""Draw solution-space geometry and optimization results with Matplotlib.
 
-Functions draw into caller-owned Matplotlib axes and do not call ``show``.
-Design arrays are sample major, projection indices are zero based, and only
-one-, two-, and three-dimensional views are rendered.  Labels and units remain
-caller supplied because numerical design coordinates do not carry units.
+Functions draw into supplied axes and do not call ``show``. Arrays contain one design sample per
+row.
+Projection indices are zero based. Views support one, two, or three dimensions.
+The caller supplies labels and units because numeric design coordinates do not identify physical
+units.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -119,7 +120,8 @@ _DEFAULT_SLICE_PLOT_POLICY = SlicePlotPolicy()
 def _slice_grid_size(
     dimension: int, plot_dimension: int, step_size: float, policy: SlicePlotPolicy
 ) -> int:
-    """Preflight slice allocations using overflow-safe Python integer products.
+    """Check slice allocations before work starts. Use Python integer products to avoid fixed-width
+    overflow.
 
     Parameters
     ----------
@@ -230,7 +232,7 @@ def plot_candidate_space_1d(
     Parameters
     ----------
     axes : Axes
-        Caller-owned Matplotlib axes to draw into.
+        Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
         Candidate region to query or update.
     step_size : float
@@ -286,7 +288,7 @@ def plot_candidate_space_2d(
     Parameters
     ----------
     axes : Axes
-        Caller-owned Matplotlib axes to draw into.
+        Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
         Candidate region to query or update.
     step_size : float
@@ -342,7 +344,7 @@ def plot_candidate_space_3d(
     Parameters
     ----------
     axes : Axes
-        Caller-owned Matplotlib axes to draw into.
+        Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
         Candidate region to query or update.
     step_size : float
@@ -403,7 +405,7 @@ def plot_region(
     Parameters
     ----------
     axes : Axes
-        Caller-owned Matplotlib axes to draw into.
+        Matplotlib axes supplied by the caller. The function draws into these axes.
     region : CandidateRegion
         Candidate region to query or update.
     dimensions : tuple[int, ...] | None
@@ -622,11 +624,11 @@ def evaluate_selective_projection(
     Parameters
     ----------
     evaluator : DesignEvaluator | BottomUpMapping
-        Evaluator or callable following the sample-major evaluation contract.
+        Evaluator or callable following the evaluation contract with one sample per row.
     solution_box : Box
         Axis-aligned lower and upper limits in design-variable order.
     design_space : Box
-        Axis-aligned lower/upper design bounds.
+        Lower and upper bounds for each design coordinate.
     desired_pairs : tuple[tuple[int, int], ...] | None
         Zero-based design-variable pairs selected for projection plots.
     number_samples : int
@@ -635,13 +637,14 @@ def evaluate_selective_projection(
     requirement_space : RequirementSpace
         Policy used to combine performance and feasibility labels.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator used for sampling. Sampling advances its state.
     sampling_method : Callable[..., object] | None
         Optional projection sampler; ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
     marker_colors_criterion : Literal['worst', 'random']
-        Matplotlib-compatible color value or aligned color sequence.
+        Use the worst violated requirement or a randomly selected violated requirement to color each
+        unacceptable sample.
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for acceptable
         labels and violation indices; ``None`` selects every column.
@@ -651,13 +654,13 @@ def evaluate_selective_projection(
         Boolean vector selecting physical-deficit columns for feasibility
         labels; ``None`` selects every column.
     performance_measure_lower_limit : float | FloatArray | None
-        Lower limit, scalar or broadcast-compatible array.
+        One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
-        Upper limit, scalar or broadcast-compatible array.
+        One upper limit or an array that broadcasts to the data shape.
     physical_feasibility_lower_limit : float | FloatArray
-        Lower limit, scalar or broadcast-compatible array.
+        One lower limit or an array that broadcasts to the data shape.
     physical_feasibility_upper_limit : float | FloatArray
-        Upper limit, scalar or broadcast-compatible array.
+        One upper limit or an array that broadcasts to the data shape.
 
     maximum_evaluation_batch_size : int
         Hard rows per evaluator call; callback channels must be row-wise.
@@ -667,7 +670,7 @@ def evaluate_selective_projection(
         Conservative owned sample/channel allocation cap, excluding callback internals.
     retain_full_evidence : bool
         False keeps only projected coordinates, labels and violation diagnostics;
-        raw channels and unrelated coordinates are explicitly unavailable.
+        raw evaluation channels and unrelated coordinates are explicitly unavailable.
 
     Returns
     -------
@@ -891,13 +894,13 @@ def plot_projection(
     Parameters
     ----------
     axes : Axes
-        Caller-owned Matplotlib axes to draw into.
+        Matplotlib axes supplied by the caller. The function draws into these axes.
     projection : ProjectionEvaluation
         Evaluated two-variable projection to render.
     axes_labels : tuple[str, str] | None
         Display labels aligned with the corresponding axes labels entries.
     requirement_colors : Sequence[object] | object
-        Matplotlib-compatible color value or aligned color sequence.
+        A Matplotlib color or a color sequence aligned with the plotted series.
     plot_intervals : bool
         Draw vertical and horizontal guides at the projected solution-box
         lower and upper limits.
@@ -1038,11 +1041,11 @@ def plot_selective_projection(
     Parameters
     ----------
     evaluator : DesignEvaluator | BottomUpMapping
-        Evaluator or callable following the sample-major evaluation contract.
+        Evaluator or callable following the evaluation contract with one sample per row.
     solution_box : Box
         Axis-aligned lower and upper limits in design-variable order.
     design_space : Box
-        Axis-aligned lower/upper design bounds.
+        Lower and upper bounds for each design coordinate.
     desired_pairs : tuple[tuple[int, int], ...] | None
         Zero-based design-variable pairs selected for projection plots.
     number_samples : int
@@ -1062,13 +1065,14 @@ def plot_selective_projection(
     requirement_space : RequirementSpace
         Policy used to combine performance and feasibility labels.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator used for sampling. Sampling advances its state.
     sampling_method : Callable[..., object] | None
         Optional projection sampler; ``None`` selects uniform sampling.
     sampling_options : Mapping[str, object] | None
         Keyword options forwarded only to the configured sampler.
     marker_colors_criterion : Literal['worst', 'random']
-        Matplotlib-compatible color value or aligned color sequence.
+        Use the worst violated requirement or a randomly selected violated requirement to color each
+        unacceptable sample.
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for acceptable
         labels and violation indices; ``None`` selects every column.
@@ -1078,13 +1082,13 @@ def plot_selective_projection(
         Boolean vector selecting physical-deficit columns for feasibility
         labels; ``None`` selects every column.
     performance_measure_lower_limit : float | FloatArray | None
-        Lower limit, scalar or broadcast-compatible array.
+        One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
-        Upper limit, scalar or broadcast-compatible array.
+        One upper limit or an array that broadcasts to the data shape.
     physical_feasibility_lower_limit : float | FloatArray
-        Lower limit, scalar or broadcast-compatible array.
+        One lower limit or an array that broadcasts to the data shape.
     physical_feasibility_upper_limit : float | FloatArray
-        Upper limit, scalar or broadcast-compatible array.
+        One upper limit or an array that broadcasts to the data shape.
     columns : int
         Number of subplot columns when ``plot_grid`` is omitted.
     plot_grid : tuple[int, int] | None
@@ -1113,7 +1117,7 @@ def plot_selective_projection(
         Directory in which the projection figure is saved as
         ``SelectiveDesignSpaceProjection``; ``None`` disables saving.
     close_after_saving : bool
-        Whether the figure is closed after a successful save.
+        Close the figure after saving succeeds.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -1506,14 +1510,14 @@ def _metric_views(
     owned: list[Figure] = []
 
     def start(ylabel: str | None = None, xlabel: str = "iteration step") -> tuple[Figure, Axes]:
-        """Create one metric axes with the shared iteration-step abscissa.
+        """Create one metric axes with the shared iteration-step horizontal coordinate.
 
         Parameters
         ----------
         ylabel : str or None, optional
-            Label for the ordinate; omitted when the view sets it itself.
+            Label for the vertical coordinate; omitted when the view sets it itself.
         xlabel : str, optional
-            Label for the abscissa, defaulting to ``iteration step``.
+            Label for the horizontal coordinate, defaulting to ``"iteration step"``.
 
         Returns
         -------
@@ -1769,12 +1773,12 @@ def plot_box_metrics(
         Box optimization history to postprocess, or precomputed cumulative
         evaluations, measure, purity, growth, and elapsed-time metrics.
     line_options : Mapping[str, Any] | None
-        Matplotlib keyword options applied to plotted lines.
+        Matplotlib keyword options for the plotted lines.
     save_folder : str | Path | None
         Directory in which figures are saved under their view names;
         ``None`` disables saving.
     close_after_saving : bool
-        Whether figures are closed after a successful save.
+        Close the figures after saving succeeds.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -1825,12 +1829,12 @@ def plot_component_metrics(
         cumulative evaluations, measure, purity, growth, padding, sampling,
         and elapsed-time metrics.
     line_options : Mapping[str, Any] | None
-        Matplotlib keyword options applied to plotted lines.
+        Matplotlib keyword options for the plotted lines.
     save_folder : str | Path | None
         Directory in which figures are saved under their view names;
         ``None`` disables saving.
     close_after_saving : bool
-        Whether figures are closed after a successful save.
+        Close the figures after saving succeeds.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -1899,9 +1903,9 @@ def plot_component_evolution(
         Retained component indices, design-space bounds, and per-iteration
         region states, evaluated samples, and classification labels.
     component_indices : Sequence[int] | None
-        Zero-based selector into the corresponding array or component sequence.
+        Zero-based indices selecting entries from the corresponding array or component sequence.
     iteration_indices : Sequence[int] | None
-        Zero-based selector into the corresponding array or component sequence.
+        Zero-based indices selecting entries from the corresponding array or component sequence.
     grid_style : str
         Grid selection: ``"major"``, ``"minor"``, or ``"both"``.
     plot_title : bool
@@ -1922,23 +1926,23 @@ def plot_component_evolution(
         from the previous iteration when there is one; consolidation geometry
         before trimming is identified without claiming it was grown.
     acceptable_points_color : object
-        Matplotlib-compatible color value or aligned color sequence.
+        A Matplotlib color or a color sequence aligned with the plotted series.
     unacceptable_points_color : object
-        Matplotlib-compatible color value or aligned color sequence.
+        A Matplotlib color or a color sequence aligned with the plotted series.
     scatter_point_size : float
-        Nonnegative count controlling scatter point size.
+        Scatter marker area in square points.
     scatter_options : Mapping[str, Any] | None
-        Matplotlib keyword options applied to scatter artists.
+        Matplotlib keyword options for the scatter graphics.
     initial_options : Mapping[str, Any] | None
-        Candidate-region artist properties for the initial region.
+        Graphics properties for the initial candidate region.
     grown_options : Mapping[str, Any] | None
-        Candidate-region artist properties for the grown region.
+        Graphics properties for the grown candidate region.
     trimmed_options : Mapping[str, Any] | None
-        Candidate-region artist properties for the trimmed region.
+        Graphics properties for the trimmed candidate region.
     save_folder : str | Path | None
         Directory in which figures are saved; ``None`` disables saving.
     close_after_saving : bool
-        Whether figures are closed after a successful save.
+        Close the figures after saving succeeds.
     save_options : Mapping[str, Any] | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves

@@ -1,4 +1,4 @@
-"""Regression tests for mapping and evaluator composition.
+"""Test mapping and evaluator composition through performance and physical deficits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,7 +24,7 @@ from designopt.sso import (
 
 
 class MappingEvaluatorBehaviorTests(unittest.TestCase):
-    """Behavior owned by this package."""
+    """Check the public behavior provided by this package."""
 
     def test_mapping_object_preserves_separate_measures_and_metadata(self) -> None:
         """A BottomUpMapping object keeps performance, physical, and metadata separate."""

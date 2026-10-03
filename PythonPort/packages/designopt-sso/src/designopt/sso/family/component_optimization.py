@@ -1,4 +1,9 @@
-"""Continuous and discrete optimization orchestration for component families.
+"""Optimize component-family designs and discrete assignments.
+
+Exhaustive search evaluates allowed assignments. The metaheuristic searches their reduced integer
+representation.
+Continuous subproblems find shared component designs. Verified cached results prevent repeated
+subproblem work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -77,16 +82,20 @@ def component_product_family_constraints(
 ) -> FloatArray:
     """Build component-region and optional user inequality constraints.
 
+    Split each design row into one block per assignment group. Append the group's cumulative region
+    score and optional user residuals. A shared block must satisfy the constraints for its selected
+    variants.
+
     Parameters
     ----------
     designs : object
-        Sample-major design values; rows index candidate designs.
+        Design values with one candidate design per row.
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     assignment : AssignmentScheme
         Restricted-growth assignment selecting a region group for each variant.
     constraint_function : VariantConstraint | None
-        Optional nonpositive-feasible constraint callable.
+        Optional constraint function. Values at or below zero are feasible.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     use_variant_score : bool
@@ -161,6 +170,10 @@ def optimize_component_product_family_exhaustive(
 ) -> ExhaustiveFamilyResult:
     """Optimize every feasible component-family assignment scheme.
 
+    Evaluate assignments in order and solve their continuous design subproblems. Common-design
+    witnesses initialize group blocks, and independent validation checks returned candidates before
+    caching or comparison.
+
     The continuous cost solver and commonality-search solver have independent
     callbacks and option mappings.  The two cache mappings can likewise be
     supplied independently for reuse across related searches.
@@ -172,7 +185,7 @@ def optimize_component_product_family_exhaustive(
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
-        Bounded B-space optimization strategy.
+        Bounded continuous optimization strategy.
     optimizer_options : Mapping[str, object] | None
         Keyword options forwarded only to the continuous family optimizer.
     assignment_schemes : Sequence[AssignmentScheme] | None
@@ -180,9 +193,9 @@ def optimize_component_product_family_exhaustive(
     assignment_bounds : Sequence[tuple[object, object]] | None
         Optional lower/upper continuous bounds aligned with ``assignment_schemes``.
     initial_designs : Sequence[object] | None
-        Design-variable values in the package's sample-major convention for initial designs.
+        Optional initial continuous design vector for each assignment scheme.
     constraint_function : VariantConstraint | None
-        Optional nonpositive-feasible constraint callable.
+        Optional constraint function. Values at or below zero are feasible.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     use_variant_score : bool | None
@@ -198,12 +211,13 @@ def optimize_component_product_family_exhaustive(
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     subproblem_optimization_cache : MutableMapping[tuple[int, ...], OptimizationResult] | None
-        Mutable cache of subproblem optimization cache reused across subproblems.
+        Mutable cache of verified continuous optimization results, keyed by the subproblem
+        assignment.
     partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
         Reusable common-design results keyed by sorted region-index tuples.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
     maximum_schemes : int | None, default=100000
         Maximum assignment subproblems optimized; ``None`` explicitly
         disables the guard.
@@ -355,7 +369,11 @@ def optimize_component_product_family_metaheuristic(
 ) -> MetaheuristicFamilyResult:
     """Run an integer metaheuristic over cached component subproblems.
 
-    With no outer solver supplied, an elitist integer GA is used with the
+    Search integer group labels while solving the corresponding continuous shared-design
+    subproblems. Canonical labels make equivalent groupings reuse the same cache entry, which
+    reduces repeated optimization.
+
+    With no outer solver supplied, an elitist integer genetic algorithm (GA) is used with the
     defaults of ten candidates and one hundred generations.
     Injected three-argument metaheuristics remain fully supported; a mapping
     in ``metaheuristic_options`` is expanded as keyword arguments for them.
@@ -371,11 +389,11 @@ def optimize_component_product_family_metaheuristic(
     metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
         Native genetic options or keywords for an injected assignment solver.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
-        Bounded B-space optimization strategy.
+        Bounded continuous optimization strategy.
     optimizer_options : Mapping[str, object] | None
         Keyword options forwarded only to the continuous family optimizer.
     constraint_function : VariantConstraint | None
-        Optional nonpositive-feasible constraint callable.
+        Optional constraint function. Values at or below zero are feasible.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     use_variant_score : bool | None
@@ -391,12 +409,13 @@ def optimize_component_product_family_metaheuristic(
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     subproblem_optimization_cache : MutableMapping[tuple[int, ...], OptimizationResult] | None
-        Mutable cache of subproblem optimization cache reused across subproblems.
+        Mutable cache of verified continuous optimization results, keyed by the subproblem
+        assignment.
     partial_commonality_pattern_cache : MutableMapping[tuple[int, ...], CommonDesignResult] | None
         Reusable common-design results keyed by sorted region-index tuples.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
 
     Returns
     -------
@@ -548,7 +567,12 @@ def _optimize_component_assignment(
     precomputed_bounds: tuple[object, object] | None = None,
     precomputed_initial: object | None = None,
 ) -> OptimizationResult:
-    """Optimize the internal component assignment subproblem."""
+    """Optimize one assignment's continuous shared-component design.
+
+    Reuse a cached result for the same problem. Otherwise obtain a feasible witness and bounds for
+    every group, concatenate the design blocks, and run the bounded optimizer. Independently
+    validate its result and retain a better feasible initial design when available.
+    """
     if len(assignment.groups) != len(regions):
         raise ValueError("assignment width must match the number of product variants")
     cache.bind_problem(
@@ -683,12 +707,16 @@ def _component_constraint(
     constraint_options: Mapping[str, object] | None,
     use_variant_score: bool,
 ) -> Callable[[FloatArray], FloatArray]:
-    """Compute internal component constraint data."""
+    """Build a constraint callback for each assignment-group design block.
+
+    For every group, append the cumulative region score and optional user residuals. Nonpositive
+    values satisfy the resulting constraint. The block order follows canonical assignment labels.
+    """
     dimension = _region_bounds(regions[0])[0].size
     constraint_kwargs = dict(constraint_options or {})
 
     def evaluate(design: FloatArray) -> FloatArray:
-        """Evaluate candidate data using the enclosing workflow contract.
+        """Evaluate region scores and user constraints for each assignment-group design block.
 
         Parameters
         ----------
@@ -726,7 +754,11 @@ def _validated_optimization_result(
     upper_bounds: FloatArray,
     constraint: Callable[[FloatArray], FloatArray],
 ) -> OptimizationResult:
-    """Validate an injected optimizer result before using its design and cost."""
+    """Return an independently checked optimization proposal.
+
+    If the design is unavailable, preserve backend output and set its cost to infinity. Otherwise
+    validate design width, bounds, finite cost, and constraint residuals before reuse.
+    """
     if result.design is None:
         return OptimizationResult(None, np.inf, result.output)
     return _validate_optimizer_candidate(result, lower_bounds, upper_bounds, constraint)
@@ -738,7 +770,12 @@ def _assignment_from_metaheuristic(
     lower_bounds: NDArray[np.int64],
     upper_bounds: NDArray[np.int64],
 ) -> AssignmentScheme:
-    """Construct internal assignment from metaheuristic data."""
+    """Convert bounded integer search values to a canonical assignment.
+
+    Accept either all variant labels or the reduced labels with the first variant omitted. For
+    reduced labels, enforce the supplied bounds and prepend zero. Relabel groups by first appearance
+    so equivalent label vectors share one assignment.
+    """
     raw = np.asarray(values)
     if raw.ndim != 1 or np.iscomplexobj(raw) or not np.all(np.isfinite(raw)):
         raise ValueError("metaheuristic assignments must be a finite real vector")

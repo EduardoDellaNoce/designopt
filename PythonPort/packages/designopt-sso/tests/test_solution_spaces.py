@@ -1,4 +1,4 @@
-"""Behavior tests for stochastic solution-space optimization.
+"""Test stochastic solution-space optimization.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -881,7 +881,7 @@ class UtilityTests(unittest.TestCase):
         self.assertTrue(set(row[header.index("classification")] for row in body) <= {"Good", "Bad"})
 
     def test_xray_export_limits_preserve_an_existing_destination(self) -> None:
-        """Row preflight rejects output before opening or replacing its destination."""
+        """Validate the row limit before opening or replacing the output file."""
 
         session = self._xray_session()
         session.evaluate_projections(number_samples=3, rng=np.random.default_rng(55))
@@ -933,7 +933,7 @@ class UtilityTests(unittest.TestCase):
             XRaySession(domain).evaluate_projections(number_samples=5)
 
     def test_xray_work_plan_covers_evaluations_figures_memory_and_exports(self) -> None:
-        """Preflight and effective plans preserve work units and bound retained output."""
+        """Initial and effective plans preserve work units and limit retained output."""
 
         domain = XRayDomain(
             CircleEvaluator(),
@@ -1129,7 +1129,9 @@ class UtilityTests(unittest.TestCase):
     def test_spreadsheet_text_policy_covers_all_formula_prefixes_and_csv_round_trips(
         self,
     ) -> None:
-        """Every dangerous prefix is escaped without corrupting ordinary Unicode CSV text."""
+        """Every dangerous prefix is escaped without corrupting ordinary Unicode comma-separated
+        values (CSV) text.
+        """
 
         dangerous = (
             "=formula()",

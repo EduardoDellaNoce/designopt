@@ -1,11 +1,12 @@
-"""Interval and box commonality for product families.
+"""Find box commonality and optimize shared product-family designs.
 
-The helpers compare one interval/box per product variant, group equal bounds,
-derive canonical assignment schemes, and exhaustively optimize shared box
-variables for admissible commonality patterns.  Box arrays have shape
-``(2, n_dimensions, n_variants)``: the first axis selects lower/upper bounds
-and the final axis selects product variants.  Assignment group labels and all
-variable/component indices are zero based.
+The functions compare intervals or boxes for each product variant and derive normalized assignment
+schemes.
+Optimization uses the common box intersection for each assignment group.
+Box arrays have shape ``(2, n_dimensions, n_variants)``. The first axis selects lower or upper
+bounds.
+The last axis selects product variants. Group labels and variable and component indices are zero
+based.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -52,6 +53,9 @@ from designopt.sso.family.search_state import (
 class IntervalGrouping(ImmutableArrayRecord):
     """Assignment and shared scalar interval bounds.
 
+    Equal assignment labels identify intervals with a nonempty common intersection. The bounds store
+    that intersection in canonical group order.
+
     Attributes
     ----------
     assignment : AssignmentScheme
@@ -68,14 +72,17 @@ class IntervalGrouping(ImmutableArrayRecord):
 class BoxCommonality(ImmutableArrayRecord):
     """Feasible sharing patterns and their multidimensional intersections.
 
+    Each retained pattern selects variants whose component boxes have a nonempty coordinate-wise
+    intersection. The bound rows correspond to the same retained pattern rows.
+
     Attributes
     ----------
     patterns : BoolArray
-        Canonical commonality/group-membership data.
+        Feasible sharing rows, shape (n_patterns, n_variants).
     lower_bounds : FloatArray
-        Lower limit, scalar or aligned by variable/requirement.
+        Intersection lower bounds, shape (n_patterns, n_component_variables).
     upper_bounds : FloatArray
-        Upper limit, scalar or aligned by variable/requirement.
+        Intersection upper bounds with the same shape as lower_bounds.
     """
 
     patterns: BoolArray
@@ -86,6 +93,9 @@ class BoxCommonality(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, eq=False)
 class BoxGrouping(ImmutableArrayRecord):
     """Assignment and shared box bounds for one component.
+
+    Each assignment group shares one component design inside the stored box intersection. Group
+    relabeling also reorders the bounds.
 
     Attributes
     ----------
@@ -107,10 +117,14 @@ def interval_commonality(
 ) -> tuple[BoolArray, FloatArray]:
     """Evaluate nonempty sharing patterns against interval intersections.
 
+    For each pattern, take the largest selected lower bound and smallest selected upper bound. If
+    lower exceeds upper, the intersection is empty and containing patterns are also infeasible.
+
     Parameters
     ----------
     intervals : FloatArray
-        Ordered intervals retained for downstream processing.
+        Finite ordered interval bounds with shape (2, n_variants).
+        Row 0 contains lower bounds; row 1 contains upper bounds.
     patterns : BoolArray | None
         Boolean sharing rows with one column per variant; ``None`` enumerates all.
     maximum_patterns : int | None, default=100000
@@ -162,10 +176,15 @@ def interval_commonality(
 def group_intervals(intervals: FloatArray) -> IntervalGrouping:
     """Greedily find the minimum stabbing-point grouping for intervals.
 
+    Select the largest remaining lower endpoint and group all remaining intervals that contain it.
+    Repeating this endpoint rule gives a minimum interval grouping with a shared stabbing point in
+    each group.
+
     Parameters
     ----------
     intervals : FloatArray
-        Ordered intervals retained for downstream processing.
+        Finite ordered interval bounds with shape (2, n_variants).
+        Row 0 contains lower bounds; row 1 contains upper bounds.
 
     Returns
     -------
@@ -206,12 +225,18 @@ def group_boxes(
 ) -> tuple[BoxGrouping, ...]:
     """Greedily group intersecting product boxes for each component.
 
+    Apply coordinate-wise endpoint grouping to each selected component. Every accepted group has a
+    nonempty box intersection. This multidimensional greedy rule does not guarantee a minimum number
+    of groups.
+
     Parameters
     ----------
     boxes : object
-        Ordered box collection aligned with the corresponding variants or runs.
+        Finite ordered bounds with shape (2, n_dimensions, n_variants).
+        Axis 0 selects lower or upper bounds.
     component_indices : tuple[tuple[int, ...], ...] | None
-        Zero-based selector into the corresponding array or component sequence.
+        Coordinate-index tuples selecting each component.
+        If omitted or empty, treat each coordinate as a separate component.
 
     Returns
     -------
@@ -265,12 +290,18 @@ def box_commonality(
 ) -> tuple[BoxCommonality, ...]:
     """Find patterns whose boxes intersect for every variable of a component.
 
+    Intersect the selected intervals in every component coordinate. A pattern is feasible only when
+    every coordinate intersection is nonempty, because an axis-aligned box is their Cartesian
+    product.
+
     Parameters
     ----------
     boxes : FloatArray
-        Ordered box collection aligned with the corresponding variants or runs.
+        Finite ordered bounds with shape (2, n_dimensions, n_variants).
+        Axis 0 selects lower or upper bounds.
     component_indices : tuple[tuple[int, ...], ...] | None
-        Zero-based selector into the corresponding array or component sequence.
+        Coordinate-index tuples selecting each component.
+        If omitted or empty, treat each coordinate as a separate component.
     patterns : BoolArray | None
         Boolean sharing rows with one column per variant; ``None`` enumerates all.
     maximum_patterns : int | None, default=100000
@@ -279,7 +310,7 @@ def box_commonality(
     Returns
     -------
     tuple[BoxCommonality, ...]
-        Feasible-pattern masks and intersection bounds for each component.
+        Feasible pattern rows and aligned intersection bounds for each component.
     """
     values = as_float_array(boxes, name="boxes")
     if (
@@ -337,6 +368,9 @@ def optimize_box_product_family_exhaustive(
 ) -> BoxExhaustiveResult:
     """Optimize every assignment scheme independently for each box component.
 
+    Intersect member boxes for each assignment group, concatenate the group design blocks, and
+    optimize the family cost. Empty intersections reject assignments before continuous optimization.
+
     ``boxes`` has shape ``(2, n_dimensions, n_product_variants)``. Each
     component selects one or more dimensions, and each assignment membership
     contributes one flattened common-intersection design block.
@@ -344,21 +378,25 @@ def optimize_box_product_family_exhaustive(
     Parameters
     ----------
     cost_function : FamilyCostFunction
-        Callable used by ``optimize_box_product_family_exhaustive`` for cost function operations.
+        Function that receives a continuous design and its assignment scheme, then returns the
+        scalar family cost.
     boxes : object
-        Ordered box collection aligned with the corresponding variants or runs.
+        Finite ordered bounds with shape (2, n_dimensions, n_variants).
+        Axis 0 selects lower or upper bounds.
     optimizer : BoundedOptimizer | Callable[..., OptimizationResult]
-        Bounded B-space optimization strategy.
+        Bounded continuous optimization strategy.
     optimizer_options : Mapping[str, object] | None
         Keyword options forwarded to the bounded continuous optimizer.
     component_indices : tuple[tuple[int, ...], ...] | None
-        Zero-based selector into the corresponding array or component sequence.
+        Coordinate-index tuples selecting each component.
+        If omitted or empty, treat each coordinate as a separate component.
     assignment_schemes_by_component : Sequence[Sequence[AssignmentScheme]] | None
-        Component data in layout order.
+        Assignment schemes for each component, in ``component_indices`` order. ``None`` generates
+        the schemes.
     assignment_bounds_by_component : Sequence[Sequence[tuple[object, object]]] | None
-        Component data in layout order.
+        Lower and upper bound pairs for each component assignment scheme, in the same order.
     constraint_function : VariantConstraint | None
-        Optional nonpositive-feasible constraint callable.
+        Optional constraint function. Values at or below zero are feasible.
     constraint_options : Mapping[str, object] | None
         Keyword options forwarded only to ``constraint_function``.
     maximum_schemes : int | None, default=100000
@@ -573,7 +611,12 @@ def _box_assignment_bounds(
     component: tuple[int, ...],
     assignment: AssignmentScheme,
 ) -> tuple[FloatArray, FloatArray] | None:
-    """Normalize or compute internal box assignment bounds data."""
+    """Return concatenated intersection bounds for one component assignment.
+
+    For each group, take the largest lower bound and smallest upper bound in every selected
+    coordinate. If any interval is empty, return None. Otherwise concatenate group bounds in
+    assignment-label order.
+    """
     lower_parts: list[FloatArray] = []
     upper_parts: list[FloatArray] = []
     dimensions = np.asarray(component, dtype=np.int64)
@@ -594,13 +637,18 @@ def _box_constraint(
     constraint_function: VariantConstraint | None,
     constraint_options: Mapping[str, object] | None,
 ) -> Callable[[FloatArray], FloatArray] | None:
-    """Normalize or compute internal box constraint data."""
+    """Build a constraint callback for the assignment's design blocks.
+
+    If no user constraint is supplied, return None. Otherwise split each design into one block per
+    group and concatenate normalized user residuals. Each group receives the same constraint
+    options.
+    """
     if constraint_function is None:
         return None
     constraint_kwargs = dict(constraint_options or {})
 
     def evaluate(design: FloatArray) -> FloatArray:
-        """Evaluate candidate data using the enclosing workflow contract.
+        """Evaluate user constraints for each assignment-group design block.
 
         Parameters
         ----------
@@ -631,7 +679,11 @@ def _box_constraint(
 
 
 def _validate_components(components: tuple[tuple[int, ...], ...], dimension: int) -> None:
-    """Validate components and raise on contract violations."""
+    """Require nonempty coordinate selections with unique in-range indices.
+
+    Validate each component independently. A component may share coordinates with another component,
+    but it cannot repeat a coordinate within its own selection.
+    """
     for component in components:
         if (
             not component

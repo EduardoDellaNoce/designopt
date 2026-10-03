@@ -1,4 +1,4 @@
-"""Behavioral checks for component shape augmentation within current bounds.
+"""Test component shape augmentation within current bounds.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

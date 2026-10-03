@@ -1,4 +1,7 @@
-"""Solution-space optimization, X-Ray computation, and product-family design.
+"""Expose solution-space optimization, Box X-Ray, and product-family design.
+
+The package provides box and component searches, evaluation adapters, and plotting functions.
+Solution-space searches use sampled requirement deficits to grow and trim acceptable design regions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

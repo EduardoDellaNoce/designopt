@@ -1,4 +1,8 @@
-"""Contained figure exports shared by batch and individual plot facades.
+"""Save batch and individual figures within selected output folders.
+
+Resolve requested formats before saving. Apply formatting before saving.
+If closing is requested, close figures after all requested saves succeed.
+The shared exporter keeps output paths under the selected save folder.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

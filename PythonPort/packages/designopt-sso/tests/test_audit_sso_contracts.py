@@ -1,4 +1,4 @@
-"""Behavioral regression cases for shared SSO scoring and resource contracts.
+"""Test scoring and work limits in solution-space optimization (SSO).
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -524,7 +524,7 @@ def test_allocation_admission_rejects_large_batch_before_sampling_or_model(compo
     """A requested batch beyond the scoped row cap performs no generated or evaluated work."""
 
     def unexpected(*args: object, **kwargs: object) -> object:
-        """Fail if preflight reaches either collaborator."""
+        """Fail if initial validation calls either collaborator."""
         raise AssertionError("unexpected allocation or model work")
 
     common = dict(

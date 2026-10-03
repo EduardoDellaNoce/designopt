@@ -1,4 +1,11 @@
-"""Export and serialization capabilities for Box X-Ray sessions.
+"""Export Box X-Ray results and portable session records.
+
+Write projection tables and compressed NumPy archives from retained session evidence.
+
+Notes
+-----
+Freshness and resource checks run before output publication. Tagged values distinguish
+unavailable evidence from nonfinite numbers and unsupported metadata.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +29,16 @@ from .models import BoxOptimizationResult, BoxSsoOptions, DesignEvaluation, Proj
 
 
 class _ExportSession(Protocol):
-    """Structural session view needed by serialization capabilities."""
+    """Define the session fields required by export helpers.
+
+    Provide configuration, retained results, revisions, identities, work plans, and
+    operation metadata.
+
+    Notes
+    -----
+    A structural protocol lets export helpers use sessions without requiring a concrete
+    runtime class.
+    """
 
     domain: XRayDomain
     projections: tuple[ProjectionEvaluation, ...]
@@ -38,12 +54,33 @@ class _ExportSession(Protocol):
     projection_evaluation_options: Mapping[str, object] | None
 
     def session_record(self) -> dict[str, object]:
-        """Return portable JSON-compatible evidence metadata."""
+        """Return session evidence compatible with JavaScript Object Notation (JSON).
+
+        Include portable configuration and completion metadata.
+
+        Notes
+        -----
+        Tag unavailable and nonfinite values so strict serialization does not confuse them or
+        require executable callback reconstruction.
+        """
         ...
 
 
 def _session_record(session: _ExportSession) -> dict[str, object]:
-    """Describe configuration and retained completion using tagged JSON values."""
+    """Return configuration and result status as a portable session record.
+
+    Describe current inputs, completed projections, optimization completion, effective
+    options, generator states, and resource policy.
+
+    Notes
+    -----
+    Compare retained identities and revisions with the accepted domain to label results
+    current, stale, or unavailable.
+    Tagged values preserve nonfinite and unavailable states for strict JavaScript Object
+    Notation (JSON) output.
+    Callback names identify model references but cannot establish reproducible hidden
+    state or a hard execution deadline.
+    """
     from dataclasses import asdict, fields
 
     domain = session.domain
@@ -125,7 +162,18 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
 def _portable_value(
     value: object, _budget: dict[str, int] | None = None, _depth: int = 0
 ) -> object:
-    """Tag unavailable and nonfinite numbers independently in portable records."""
+    """Convert a value to a bounded portable representation.
+
+    Tag None, nonfinite numbers, oversized values, and unsupported objects separately.
+    Preserve supported finite scalar values.
+
+    Notes
+    -----
+    Recursively convert mappings, sequences, arrays, and public dataclass fields. A shared
+    element budget and depth limit bound traversal.
+    The result is compatible with strict JavaScript Object Notation (JSON) without
+    reconstructing arbitrary objects.
+    """
     from collections.abc import Mapping
     from dataclasses import fields, is_dataclass
 
@@ -172,7 +220,15 @@ def _portable_value(
 
 
 def _callback_record(callback: object | None) -> dict[str, object]:
-    """Identify a callback for inspection without claiming portable replay."""
+    """Return a callback reference and its hidden-state limitation.
+
+    Return unavailable status for None. Otherwise, record its module and qualified name.
+
+    Notes
+    -----
+    Names support inspection but do not reproduce closure state or mutable object
+    internals. Mark that state unverifiable.
+    """
     if callback is None:
         return {"state": "unavailable"}
     return {
@@ -183,7 +239,18 @@ def _callback_record(callback: object | None) -> dict[str, object]:
 
 
 def _export_npz(session: _ExportSession, filename: str | Path) -> Path:
-    """Serialize one evaluated session to a compressed NumPy archive."""
+    """Write retained session data to a compressed NumPy archive.
+
+    Validate result freshness, row limits, destination restrictions, and the estimated
+    output size before writing. Return the destination path.
+
+    Notes
+    -----
+    Store bounds, named arrays, classifications, and a portable session record in the .npz
+    archive. Include retained optimization arrays when available.
+    Write a temporary sibling file and replace the destination only after serialization
+    succeeds. Always remove the temporary file.
+    """
     path = session.domain.resource_limits.validate_output_destination(filename)
     _validate_export_rows(session, "NPZ export")
     data: dict[str, object] = {
@@ -238,7 +305,16 @@ def _export_npz(session: _ExportSession, filename: str | Path) -> Path:
 
 
 def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
-    """Flatten the retained optimization result into archive arrays."""
+    """Return archive arrays for retained optimization results.
+
+    Return an empty mapping when optimization is unavailable. Include candidate bounds,
+    completion, effective options, generator state, and iteration diagnostics.
+
+    Notes
+    -----
+    Flatten each diagnostic across iterations. For unavailable numeric entries, store a
+    separate availability mask so NaN remains distinguishable from absence.
+    """
     optimization = session.optimization
     if optimization is None:
         return {}
@@ -294,8 +370,8 @@ def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
     for name, value in tuple(arrays.items()):
         array = np.asarray(value)
         if array.dtype.hasobject:
-            # Retain unavailable numeric iteration diagnostics with a separate
-            # validity mask; NaN alone cannot distinguish unavailable evidence.
+            # Mark unavailable numeric iteration values with a separate availability mask.
+            # NaN alone cannot distinguish unavailable evidence from a nonfinite value.
             available = np.asarray([item is not None for item in array.flat]).reshape(array.shape)
             arrays[name] = np.asarray(value, dtype=float)
             arrays[f"{name}_available"] = available
@@ -303,7 +379,15 @@ def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
 
 
 def _optimization_completion(session: _ExportSession) -> object:
-    """Retain native termination/outcome fields separately from inputs and trace."""
+    """Return optimizer completion fields separately from inputs and iterations.
+
+    Return unavailable status when no result exists.
+
+    Notes
+    -----
+    Select result dataclass fields that are not inputs, candidate bounds, generator state,
+    or iteration trace. Convert the remaining outcomes to portable values.
+    """
     from dataclasses import fields
 
     result = session.optimization
@@ -327,7 +411,18 @@ def _optimization_completion(session: _ExportSession) -> object:
 
 
 def _export_results_table(session: _ExportSession, filename: str | Path) -> Path:
-    """Write all evaluated samples and classifications to a safe CSV file."""
+    """Write evaluated samples and classifications as comma-separated values (CSV).
+
+    Require retained projections. Validate freshness, row limits, output size, and the
+    destination before replacing the output file.
+
+    Notes
+    -----
+    Stream design values, raw measures, deficits, and classifications in projection order.
+    Protect headings from spreadsheet formula interpretation.
+    Write a temporary sibling file and replace the destination after successful writing.
+    Always remove temporary output.
+    """
     if not session.projections:
         raise RuntimeError(
             "export_results_table requires evaluated projections; call evaluate_projections first"
@@ -350,14 +445,30 @@ def _export_results_table(session: _ExportSession, filename: str | Path) -> Path
 
 
 def _projection_row_count(session: _ExportSession) -> int:
-    """Return exact retained projection rows without constructing output data."""
+    """Return the exact number of retained projection sample rows.
+
+    Return zero when no projections are retained.
+
+    Notes
+    -----
+    Sum existing sample-array row counts without constructing export data.
+    """
     return sum(int(projection.samples.shape[0]) for projection in session.projections)
 
 
 def _validate_export_rows(
     session: _ExportSession, operation: str, *, include_optimization: bool = True
 ) -> int:
-    """Reject oversized exports before opening a destination file."""
+    """Reject stale results or projection row counts above the export limit.
+
+    Check projection identity and revision. If include_optimization is True, also check
+    retained optimization identity and revision. Return admitted rows.
+
+    Notes
+    -----
+    Results belong to the configuration that produced them. Comparing identities and
+    revisions prevents later edits from being exported as current evidence.
+    """
     if session.projections and (
         session.projection_revision != session.domain.revision
         or session.projection_domain_identity != session.domain.identity
@@ -383,7 +494,15 @@ def _validate_export_rows(
 
 
 def _require_output_bytes(session: _ExportSession, estimate: int, operation: str) -> None:
-    """Reject a conservative serialization estimate above the output budget."""
+    """Reject an estimated output size above the configured byte limit.
+
+    Use operation to identify the rejected export in the error.
+
+    Notes
+    -----
+    Compare the conservative serialization estimate with maximum_output_bytes before
+    opening output files.
+    """
     maximum = session.domain.resource_limits.maximum_output_bytes
     if estimate > maximum:
         raise ValueError(
@@ -393,7 +512,18 @@ def _require_output_bytes(session: _ExportSession, estimate: int, operation: str
 
 
 def _csv_header(session: _ExportSession) -> list[str]:
-    """Build safe CSV headings after row-count preflight."""
+    """Build unique headings for a projection results table.
+
+    Align variable, raw measure, deficit, and classification headings with retained
+    channel widths. Reject inconsistent schemas.
+
+    Notes
+    -----
+    Use declared quantity names when available. Name extra deficit columns as model
+    validity columns and unnamed channels as performance columns.
+    Append numeric suffixes to repeated headings using case-insensitive comparison. The
+    writer later protects headings against spreadsheet formula interpretation.
+    """
     variable_names = session.domain.get_design_variable_names()
     quantity_names = session.domain.get_quantities_of_interest_names()
     widths = {
@@ -432,7 +562,7 @@ def _csv_header(session: _ExportSession) -> list[str]:
         "is_physically_feasible",
         "is_good_and_feasible",
     ]
-    # Reserve all semantic headings and disambiguate user names case-insensitively.
+    # Give every heading a unique name, comparing names without letter case.
     used: set[str] = set()
     output: list[str] = []
     for name in names:
@@ -447,7 +577,16 @@ def _csv_header(session: _ExportSession) -> list[str]:
 
 
 def _iter_csv_rows(session: _ExportSession) -> Iterator[list[object]]:
-    """Yield projection CSV rows without retaining an output-sized list."""
+    """Yield one projection results row at a time.
+
+    Include design coordinates, raw performance measures, deficits, and performance and
+    feasibility classifications. Reject channels that do not align with sample rows.
+
+    Notes
+    -----
+    Iterate retained projection arrays directly instead of storing an additional
+    output-sized row list.
+    """
     for index, projection in enumerate(session.projections):
         deficit = None
         if index < len(session.evaluation_data):
@@ -474,7 +613,15 @@ def _iter_csv_rows(session: _ExportSession) -> Iterator[list[object]]:
 
 
 def _metadata_channel(evaluation: object, name: str) -> object | None:
-    """Read an optional named channel without inventing unavailable quantities."""
+    """Return a named metadata channel or None when unavailable.
+
+    Support mapping metadata and attribute-based metadata.
+
+    Notes
+    -----
+    Optional lookup preserves the difference between absent evidence and a numeric value
+    such as zero.
+    """
     from collections.abc import Mapping
 
     metadata = getattr(evaluation, "metadata", None)
@@ -484,7 +631,16 @@ def _metadata_channel(evaluation: object, name: str) -> object | None:
 
 
 def _channel_matrix(evaluation: object, name: str, rows: int) -> np.ndarray:
-    """Validate row association of a retained optional raw channel."""
+    """Return a validated numeric metadata matrix for the requested rows.
+
+    If the channel is unavailable, return an array with shape ``(rows, 0)``. Otherwise,
+    require a two-dimensional row-aligned array.
+
+    Notes
+    -----
+    Floating-point conversion normalizes numeric data. An empty column dimension preserves
+    channel absence without inventing values.
+    """
     value = _metadata_channel(evaluation, name)
     if value is None:
         return np.empty((rows, 0))
@@ -495,7 +651,16 @@ def _channel_matrix(evaluation: object, name: str, rows: int) -> np.ndarray:
 
 
 def _csv_export_size(header: list[str], rows: Iterable[list[object]]) -> int:
-    """Return exact UTF-8 CSV bytes using only one temporary row buffer."""
+    """Return exact encoded bytes for comma-separated values (CSV) output.
+
+    Count the protected header and every supplied row using the writer format and UTF-8
+    encoding.
+
+    Notes
+    -----
+    Reuse one temporary text buffer per row. This measures serialized size without
+    retaining a complete output string.
+    """
     total = 0
     stream = StringIO(newline="")
     writer = csv.writer(stream)
@@ -511,14 +676,23 @@ def _csv_export_size(header: list[str], rows: Iterable[list[object]]) -> int:
 
 
 def _npz_export_size(data: dict[str, object]) -> int:
-    """Conservatively bound NPZ bytes without serializing an in-memory archive."""
-    total = 22  # empty ZIP end record
+    """Return a conservative byte bound for a compressed NumPy archive.
+
+    Reject object-dtype arrays. Count array bytes, array headers, compression expansion,
+    and archive records.
+
+    Notes
+    -----
+    The compression bound includes possible zlib expansion rather than assuming
+    compression reduces size. No in-memory archive is created.
+    """
+    total = 22  # Account for the empty archive end record.
     for name, value in data.items():
         array = np.asarray(value)
         if array.dtype.hasobject:
             raise TypeError(f"NPZ export field {name!r} has unsupported object dtype")
-        raw = int(array.nbytes) + 512  # NPY header and shape/dtype text
-        # zlib's documented worst-case expansion plus local/central ZIP records.
+        raw = int(array.nbytes) + 512  # Include the NumPy array header, shape, and dtype text.
+        # Bound zlib expansion and include local and central archive records.
         compressed_bound = raw + (raw >> 12) + (raw >> 14) + (raw >> 25) + 13
         filename_bytes = len(f"{name}.npy".encode())
         total += compressed_bound + 76 + 2 * filename_bytes

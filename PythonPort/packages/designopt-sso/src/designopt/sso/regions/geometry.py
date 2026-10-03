@@ -1,4 +1,10 @@
-"""Canonical bounded geometry and normalized candidate-set comparisons.
+"""Compare candidate geometry and construct deterministic keys for ties.
+
+Coordinates are normalized to their declared design domains. Convex comparisons use boundary
+vertices and bounded optimization.
+Corner comparisons use exposed rectangular faces or partition cells.
+Work limits prevent unbounded geometry enumeration. Unsupported comparisons raise an error instead
+of certifying a result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -292,7 +298,7 @@ def geometry_key(
 
 
 def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
-    """Compute vertex-to-convex-set L-infinity distance with bounded LPs."""
+    """Compute vertex-to-convex-set L-infinity distance with bounded linear programs (LPs)."""
     if not source.size or not target.size:
         return 0.0 if source.shape == target.shape else 1.0
     n, dimension = target.shape
@@ -377,7 +383,7 @@ def geometry_is_subset(
 ) -> bool:
     """Prove callback containment for convex or same-kind corner candidates.
 
-    Convex comparisons allow the normalized LP feasibility tolerance of 1e-9.
+    Convex comparisons allow the normalized linear programming (LP) feasibility tolerance of 1e-9.
     Corner comparisons check every cell and face in the common axis partition,
     within the explicit point-work cap. Mixed corner/convex containment is an
     unsupported callback contract rather than an unproved containment claim.

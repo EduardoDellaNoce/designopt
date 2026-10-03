@@ -1,4 +1,11 @@
-"""Defensive workbook input and theme parsing for Box X-Ray.
+"""Read and validate Box X-Ray workbooks and color themes.
+
+Parse the five required worksheets into domain records and a runtime session.
+
+Notes
+-----
+Bound archive, worksheet, text, and literal work before model updates. Defensive
+parsers read workbook metadata and theme definitions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,7 +21,8 @@ from numbers import Real
 from pathlib import Path
 from typing import Any, cast
 
-# Only SAX exception and handler APIs are imported; parsing uses defusedxml.sax.
+# Import only parser exceptions and handlers here.
+# Use defusedxml.sax for Simple API for XML (SAX) parsing.
 from xml.sax import SAXParseException  # nosec B406
 from xml.sax.handler import ContentHandler  # nosec B406
 from zipfile import BadZipFile, ZipFile, ZipInfo
@@ -57,29 +65,38 @@ def parse_xray_workbook(
     *,
     evaluator: Evaluator | None = None,
 ) -> tuple[XRayDomain, XRaySession]:
-    """Parse the Box X-Ray five-sheet ``.xlsx`` workbook.
+    """Read a Box X-Ray five-sheet .xlsx workbook.
 
-    The ``io`` optional dependency supplies the workbook reader. Explicit
-    color text, packed Excel colors, and direct RGB cell fills are supported;
-    no Excel installation or Windows COM automation is required.  Existing
-    domain and runtime objects retain identity and are updated only after the
-    complete workbook validates successfully.
+    Return the validated domain and runtime session. Update supplied objects only after
+    the complete workbook validates.
+    Support explicit color text, packed Excel colors, and cell fills. The optional io
+    dependencies provide the reader; Excel automation is unnecessary.
 
     Parameters
     ----------
     filename : str | Path
-        Input or output path.
+        Input workbook path.
     domain_configuration : XRayDomain | None
-        Structured domain configuration consumed by ``parse_xray_workbook``.
+        Existing domain to update after the complete workbook validates.
     gui_runtime_state : XRaySession | None
-        Structured gui runtime state consumed by ``parse_xray_workbook``.
+        Existing graphical user interface (GUI) runtime session to reset after successful
+        parsing.
     evaluator : Evaluator | None
-        Evaluator or callable following the sample-major evaluation contract.
+        Optional evaluator override that accepts one design per row.
 
     Returns
     -------
     tuple[XRayDomain, XRaySession]
-        X-Ray domain reconstructed from the workbook configuration.
+        Validated domain and its reset or newly created runtime session.
+
+    Notes
+    -----
+    Read the required sheets, construct a temporary XRayDomain, and validate its complete
+    configuration.
+    Retain supplied object identities while replacing validated fields. Reset
+    model-dependent runtime state and preserve its save directory.
+    If no evaluator override is supplied, retain the existing evaluator when an existing
+    domain is given.
     """
 
     if domain_configuration is not None and not isinstance(domain_configuration, XRayDomain):
@@ -141,7 +158,15 @@ def parse_xray_workbook(
 
 
 def _xlsx_path(filename: str | Path, limits: XRayResourceLimits) -> Path:
-    """Validate and normalize an Excel workbook path."""
+    """Return a validated absolute workbook path.
+
+    Append .xlsx when no suffix is supplied. Reject other suffixes, missing files,
+    oversized files, or invalid archives.
+
+    Notes
+    -----
+    File size and archive checks run before the workbook reader allocates worksheet data.
+    """
     if not isinstance(filename, (str, Path)):
         raise TypeError("filename must be a path or string")
     path = Path(filename)
@@ -163,7 +188,15 @@ def _xlsx_path(filename: str | Path, limits: XRayResourceLimits) -> Path:
 
 
 def _validate_xlsx_archive(path: Path, limits: XRayResourceLimits) -> None:
-    """Reject malformed, encrypted, or oversized XLSX containers before OpenPyXL."""
+    """Validate the workbook archive before opening worksheets.
+
+    Reject malformed, encrypted, or oversized .xlsx containers through the archive checks.
+
+    Notes
+    -----
+    Read member metadata and apply the shared archive policy. Convert malformed ZIP
+    containers to a workbook-specific ValueError.
+    """
     try:
         with ZipFile(path) as archive:
             members = archive.infolist()
@@ -177,7 +210,9 @@ def _validate_xlsx_members(
     members: Sequence[ZipInfo],
     limits: XRayResourceLimits,
 ) -> None:
-    """Validate ZIP metadata and bounded worksheet dimensions.
+    """Validate workbook archive members and worksheet declarations.
+
+    Apply member limits, theme byte limits, and declared worksheet count limits.
 
     Parameters
     ----------
@@ -187,6 +222,11 @@ def _validate_xlsx_members(
         ZIP-member metadata returned by :meth:`ZipFile.infolist`.
     limits : XRayResourceLimits
         Workbook and worksheet resource policy.
+
+    Notes
+    -----
+    Inspect archive metadata before the workbook reader runs. Shared checks bound expanded
+    sizes and compression ratios; streaming metadata counts declared sheets.
     """
     validate_archive_members(members, limits)
     theme_members = [
@@ -216,7 +256,18 @@ def _validate_workbook_sheet_count(
     member: ZipInfo,
     limits: XRayResourceLimits,
 ) -> None:
-    """Stream workbook metadata and bound declared sheets before OpenPyXL."""
+    """Count declared workbook sheets without building a document tree.
+
+    Reject a sheet count above the configured limit or malformed workbook metadata.
+    Require the defensive parser dependency.
+
+    Notes
+    -----
+    A Simple API for XML (SAX) handler counts sheet elements from streamed Extensible
+    Markup Language (XML).
+    Ignore namespace prefixes when matching element names and forbid document type
+    definitions during parsing.
+    """
     try:
         from defusedxml import sax as defensive_sax
         from defusedxml.common import DefusedXmlException
@@ -226,26 +277,57 @@ def _validate_workbook_sheet_count(
         ) from error
 
     class _SheetLimitError(ValueError):
-        """Signal that workbook sheet declarations exceed policy."""
+        """Report a workbook sheet count above the configured limit.
+
+        Raise this ValueError subtype from the streaming sheet counter.
+
+        Notes
+        -----
+        A distinct subtype preserves the limit error instead of converting it to a
+        malformed-document error.
+        """
 
     class _SheetCountHandler(ContentHandler):
-        """Count workbook sheet declarations without retaining an XML tree."""
+        """Count workbook sheet elements as the parser streams them.
+
+        Retain only a scalar count and reject values above the enclosing resource limit.
+
+        Notes
+        -----
+        A Simple API for XML (SAX) handler observes each Extensible Markup Language (XML)
+        start element without retaining a document tree.
+        """
 
         def __init__(self) -> None:
-            """Initialize an empty sheet count."""
+            """Initialize a sheet parser handler with a zero count.
+
+            Initialize the parent handler before setting the count.
+
+            Notes
+            -----
+            Only the count is retained; sheet elements need no in-memory document tree.
+            """
             super().__init__()
             self.count = 0
 
         def startElement(self, name: str, attributes: object) -> None:  # noqa: N802
-            """Count one unprefixed or namespace-prefixed sheet element.
+            """Count a workbook sheet start element and enforce the limit.
+
+            Ignore attributes and non-sheet elements. Raise the sheet-limit error when the count
+            exceeds policy.
 
             Parameters
             ----------
             name : str
-                Qualified XML element name supplied by the SAX parser.
+                Qualified element name supplied by the streaming parser.
             attributes : object
-                SAX attribute collection for the element. Workbook sheet
+                Parser attribute collection for the element. Workbook sheet
                 counting does not inspect attributes.
+
+            Notes
+            -----
+            Match the local element name after removing any namespace prefix. Count each streamed
+            declaration independently.
             """
             del attributes
             if name.rsplit(":", maxsplit=1)[-1] != "sheet":
@@ -279,7 +361,15 @@ type _WorkbookRow = tuple[dict[str, object], dict[str, object]]
 
 @dataclass(frozen=True, slots=True)
 class _WorksheetData:
-    """Store worksheet values and cell-style metadata used during workbook parsing."""
+    """Store normalized worksheet rows and color metadata.
+
+    Keep header names, value and cell pairs, and the resolved theme color sequence.
+
+    Notes
+    -----
+    The immutable wrapper lets row parsers read values and fill styles from the same row
+    without reopening the workbook.
+    """
 
     headers: frozenset[str]
     rows: tuple[_WorkbookRow, ...]
@@ -290,7 +380,16 @@ def _read_workbook(
     path: Path,
     limits: XRayResourceLimits,
 ) -> dict[str, _WorksheetData]:
-    """Read and normalize workbook."""
+    """Read all required worksheets and their theme colors.
+
+    Require the optional workbook reader dependency and every required sheet. Return
+    normalized worksheet data keyed by sheet name.
+
+    Notes
+    -----
+    Preflight worksheet dimensions, open the workbook read-only, and use cached formula
+    values. Always close it after row extraction.
+    """
     try:
         from openpyxl import load_workbook
     except ImportError as error:
@@ -331,7 +430,9 @@ _NUMERIC_WORKBOOK_HEADERS = frozenset(
 
 
 def _reader_limits(limits: XRayResourceLimits) -> WorkbookReadLimits:
-    """Adapt X-Ray workbook admission to the shared bounded reader policy.
+    """Translate X-Ray workbook limits into shared reader limits.
+
+    Return matching file, archive, worksheet, and cell text bounds.
 
     Parameters
     ----------
@@ -342,6 +443,11 @@ def _reader_limits(limits: XRayResourceLimits) -> WorkbookReadLimits:
     -------
     WorkbookReadLimits
         Matching scoped reader limits without relaxing any X-Ray bound.
+
+    Notes
+    -----
+    Copy relevant limits directly, so the shared reader cannot admit work beyond the X-Ray
+    policy.
     """
     return WorkbookReadLimits(
         maximum_file_bytes=limits.maximum_workbook_bytes,
@@ -362,7 +468,18 @@ def _worksheet_rows(
     *,
     info: WorksheetXMLInfo | None = None,
 ) -> _WorksheetData:
-    """Extract worksheet rows metadata from the workbook representation."""
+    """Return normalized worksheet headers, nonempty rows, and cell metadata.
+
+    Use bounded row iteration and require unique normalized nonempty headers. Reject
+    numeric formula cells without usable cached results.
+
+    Notes
+    -----
+    The first row defines field names. Later rows pair values with their original cells,
+    preserving fill metadata.
+    Skip rows whose named values are all empty. Theme colors accompany the result for
+    later fill resolution.
+    """
     sheet = cast(Any, worksheet)
     resource_limits = XRayResourceLimits() if limits is None else limits
     rows = cast(
@@ -422,7 +539,15 @@ def _worksheet_rows(
 
 
 def _canonical_header(value: object) -> str:
-    """Return the canonical header representation."""
+    """Return a lowercase letters-and-digits worksheet field name.
+
+    Convert the cell to text, then remove every other character.
+
+    Notes
+    -----
+    Normalized names match workbook columns regardless of spaces, punctuation, or
+    capitalization.
+    """
     return re.sub(r"[^a-z0-9]", "", _text(value).casefold())
 
 
@@ -431,7 +556,14 @@ def _require_headers(
     required: Sequence[str],
     sheet: str,
 ) -> None:
-    """Require valid headers before continuing."""
+    """Reject a worksheet missing required normalized columns.
+
+    Use sheet to identify the rejected worksheet in the error.
+
+    Notes
+    -----
+    Compare each required name with the retained header set before parsing records.
+    """
     missing = [name for name in required if name not in data.headers]
     if missing:
         raise ValueError(f"{sheet} sheet is missing columns: {', '.join(missing)}")
@@ -440,7 +572,17 @@ def _require_headers(
 def _variables_from_rows(
     data: _WorksheetData,
 ) -> tuple[DesignVariable, ...]:
-    """Parse variables records from worksheet rows."""
+    """Build design variable records from worksheet rows.
+
+    Require names, outer bounds, and all required columns. Require at least one variable.
+    When a solution bound is absent, use the corresponding endpoint of the central half of
+    the design interval.
+
+    Notes
+    -----
+    The midpoint and quarter-width formulas produce default solution bounds.
+    DesignVariable construction validates finite ordered bounds and containment.
+    """
     required = (
         "variablename",
         "displayname",
@@ -483,7 +625,16 @@ def _variables_from_rows(
 def _parameters_from_rows(
     data: _WorksheetData,
 ) -> tuple[DesignParameter, ...]:
-    """Parse parameters records from worksheet rows."""
+    """Build constant parameter records from worksheet rows.
+
+    Require parameter columns and preserve workbook row order. An empty worksheet yields
+    an empty parameter tuple.
+
+    Notes
+    -----
+    Convert numeric entries and display metadata before record construction checks each
+    required name and finite value.
+    """
     required = ("variablename", "displayname", "description", "unit", "value")
     _require_headers(data, required, "Constant Parameters")
     return tuple(
@@ -502,7 +653,16 @@ def _quantities_from_rows(
     data: _WorksheetData,
     limits: XRayResourceLimits | None = None,
 ) -> tuple[QuantityOfInterest, ...]:
-    """Parse quantities records from worksheet rows."""
+    """Build quantity of interest records from worksheet rows.
+
+    Require names and quantity columns. Missing lower and upper limits become negative and
+    positive infinity. Mark each imported quantity active.
+
+    Notes
+    -----
+    Read violation colors using explicit values or cell styles. QuantityOfInterest
+    construction validates limit order and color components.
+    """
     required = (
         "variablename",
         "displayname",
@@ -543,7 +703,16 @@ def _quantities_from_rows(
 def _pairs_from_rows(
     data: _WorksheetData,
 ) -> tuple[tuple[str, str], ...]:
-    """Parse pairs records from worksheet rows."""
+    """Return named projection pairs from the desired plots worksheet.
+
+    Require horizontal and vertical variable columns. Preserve row order and pair
+    orientation.
+
+    Notes
+    -----
+    Convert cell values to text. Domain construction later resolves those names to
+    validated zero-based variable indices.
+    """
     required = ("designvariablexaxis", "designvariableyaxis")
     _require_headers(data, required, "Desired Plots")
     return tuple(
@@ -556,7 +725,17 @@ def _options_from_rows(
     data: _WorksheetData,
     limits: XRayResourceLimits | None = None,
 ) -> dict[str, object]:
-    """Parse options records from worksheet rows."""
+    """Read workbook options with bounded literal parsing and domain defaults.
+
+    Require description and value columns. Ignore rows without descriptions and reject
+    duplicate normalized option names.
+
+    Notes
+    -----
+    Parse nonempty values under text, nesting, and element limits. Empty values use the
+    corresponding XRayDomain field default or default factory.
+    Return original option names for later canonicalization and domain validation.
+    """
     required = ("description", "value")
     _require_headers(data, required, "Other Options")
     resource_limits = XRayResourceLimits() if limits is None else limits
@@ -601,7 +780,16 @@ def _options_from_rows(
 
 
 def _numeric_entry(value: object) -> float:
-    """Coerce and validate numeric entry as a numeric value."""
+    """Return a numeric workbook value as a float.
+
+    Return NaN for absent or blank cells. Reject Boolean values. Accept real numbers or
+    numeric text with comma decimal separators.
+
+    Notes
+    -----
+    Replace commas with decimal points before text conversion. Callers interpret NaN
+    according to each column's missing-value contract.
+    """
     if _is_empty(value):
         return np.nan
     if isinstance(value, bool):
@@ -617,7 +805,14 @@ def _numeric_entry(value: object) -> float:
 
 
 def _is_empty(value: object) -> bool:
-    """Return whether a workbook cell is absent or blank."""
+    """Return whether a workbook value is absent or blank text.
+
+    Only None and strings containing no non-whitespace characters are empty.
+
+    Notes
+    -----
+    Numeric zero remains a supplied value rather than an absence signal.
+    """
     return value is None or (isinstance(value, str) and not value.strip())
 
 
@@ -627,7 +822,16 @@ def _workbook_color(
     theme_colors: tuple[str, ...],
     limits: XRayResourceLimits | None = None,
 ) -> tuple[float, float, float]:
-    """Extract workbook color metadata from the workbook representation."""
+    """Return a quantity violation color from workbook values or cell fills.
+
+    Prefer an explicit color value, then a packed background color, then the cell fill.
+    Use red when none is available.
+
+    Notes
+    -----
+    Explicit text uses bounded literal parsing or named and hexadecimal color conversion.
+    Fill conversion resolves indexed and theme colors when possible.
+    """
     explicit = row.get("colorofpointswhereviolated")
     if not _is_empty(explicit):
         if isinstance(explicit, str):
@@ -660,7 +864,16 @@ def _cell_fill_rgb(
     cell: object | None,
     theme_colors: tuple[str, ...],
 ) -> tuple[float, float, float] | None:
-    """Extract cell fill rgb metadata from the workbook representation."""
+    """Return a cell fill as a red-green-blue (RGB) tuple when available.
+
+    Support direct RGB, indexed palette, and theme fills. Return None when the fill is
+    absent or cannot be resolved.
+
+    Notes
+    -----
+    Resolve hexadecimal color data from the fill source. Theme colors also apply the
+    stored Excel tint.
+    """
     if cell is None:
         return None
     source = cast(Any, cell)
@@ -700,7 +913,16 @@ def _theme_colors(
     *,
     maximum_bytes: int = 1024 * 1024,
 ) -> tuple[str, ...]:
-    """Extract theme colors metadata from the workbook representation."""
+    """Return theme colors from bounded workbook theme data.
+
+    Accept text or bytes. Return an empty tuple for absent, unsupported, malformed, or
+    missing color schemes. Reject themes above maximum_bytes.
+
+    Notes
+    -----
+    Parse Extensible Markup Language (XML) with the defensive parser. Read valid six-digit
+    hexadecimal color entries in scheme order.
+    """
     if raw_theme is None:
         return ()
     if isinstance(raw_theme, str):
@@ -740,7 +962,15 @@ def _theme_colors(
 
 
 def _apply_excel_tint(rgb: FloatArray, tint: float) -> FloatArray:
-    """Apply Excel's HLS luminance tint convention to one RGB row."""
+    """Return one tinted red-green-blue (RGB) color.
+
+    Adjust only luminance using Excel's hue-luminance-saturation (HLS) convention.
+
+    Notes
+    -----
+    Negative tint scales luminance toward black. Nonnegative tint blends luminance toward
+    white. Convert the adjusted HLS value back to RGB.
+    """
 
     red, green, blue = (float(item) for item in rgb)
     hue, luminance, saturation = rgb_to_hls(red, green, blue)

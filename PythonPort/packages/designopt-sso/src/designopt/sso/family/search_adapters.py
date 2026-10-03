@@ -1,4 +1,8 @@
-"""Continuous optimizer protocol and adapters for family searches.
+"""Adapt continuous optimizers to product-family search contracts.
+
+Adapters return a bounded candidate design, its cost, and backend diagnostics.
+Candidate validation independently checks finite values, bounds, and constraint feasibility before
+accepting the result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,7 +24,12 @@ type InequalityConstraint = Callable[[FloatArray], FloatArray]
 
 
 class BoundedOptimizer(Protocol):
-    """Injected continuous optimizer used by exhaustive and nested searches."""
+    """Injected continuous optimizer used by exhaustive and nested searches.
+
+    Accept a scalar objective, initial vector, coordinate bounds, and optional nonpositive-feasible
+    constraint. Return a proposed design, cost, and backend output for independent validation by the
+    family workflow.
+    """
 
     def __call__(
         self,
@@ -45,20 +54,24 @@ def scipy_bounded_optimizer(
     tolerance: float | None = None,
     jacobian: Callable[[FloatArray], FloatArray] | str | None = None,
 ) -> OptimizationResult:
-    """Use SciPy SLSQP as the default bounded continuous optimizer.
+    """Use SciPy Sequential Least Squares Programming (SLSQP) as the default bounded continuous
+
+    Run the bounded solver, then evaluate and validate its proposed design independently. Negate
+    nonpositive toolbox residuals before passing them to SciPy's nonnegative inequality convention.
+    optimizer.
 
     Parameters
     ----------
     objective : ScalarObjective
         Callable evaluating the scalar objective or its row-aligned values.
     initial_design : FloatArray
-        Design-variable values in the package's sample-major convention for initial design.
+        Initial continuous design vector. Its entries correspond to the supplied variable bounds.
     lower_bounds : FloatArray
-        Lower limit, scalar or broadcast-compatible array.
+        One lower limit or an array that broadcasts to the data shape.
     upper_bounds : FloatArray
-        Upper limit, scalar or broadcast-compatible array.
+        One upper limit or an array that broadcasts to the data shape.
     constraint : InequalityConstraint | None
-        Callable returning nonpositive-feasible residuals for one design.
+        Callable returning residuals that are feasible at or below zero for one design.
     options : mapping or None
         SLSQP controls: maxiter (positive integer), ftol, eps, finite_diff_rel_step
         (positive finite values) and disp (Boolean). Unknown settings raise.
@@ -159,6 +172,10 @@ def _validate_optimizer_candidate(
     constraint: Callable[[FloatArray], FloatArray] | None,
 ) -> OptimizationResult:
     """Accept a finite, in-bounds family optimizer candidate satisfying its constraints.
+
+    Require a finite design and cost, matching width, tolerated bounds, and satisfied residuals. An
+    invalid proposal becomes an unavailable design with infinite cost while its backend output
+    remains available for diagnosis.
 
     Parameters
     ----------

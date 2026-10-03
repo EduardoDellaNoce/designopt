@@ -1,11 +1,12 @@
-"""Typed contracts and immutable records shared by SSO algorithms.
+"""Define options, callback contracts, and records for solution-space optimization (SSO).
 
-The models in this module define the data exchanged by box and component
-optimization, including strategy callback protocols, option objects, retained
-iteration state, and postprocessed metric series.  Unless stated otherwise,
-design arrays are sample major with shape ``(n_samples, n_variables)`` and
-per-sample arrays have shape ``(n_samples,)``.  Frozen records copy NumPy array
-payloads and mark them read-only so a saved trace is a reproducible snapshot.
+Box and component workflows exchange these option objects, iteration records, and processed metric
+series.
+Unless stated otherwise, design arrays have shape ``(n_samples, n_variables)``, with one sample per
+row.
+Per-sample arrays have shape ``(n_samples,)``.
+Frozen records copy NumPy arrays and make them read-only. This prevents later array edits from
+changing saved traces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -223,18 +224,18 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     dimensions : tuple[int, int]
         Ordered unique zero-based coordinates shown on the axes.
     samples : FloatArray
-        Sample-major values; rows index designs or observations.
+        Design values with one sample per row.
     score : FloatArray
-        Scalar or row-aligned ranking score.
+        One ranking score or one score per row.
     is_good : np.ndarray
-        Boolean state or row-aligned classification mask.
+        One Boolean state or one Boolean classification per sample row.
     is_feasible : np.ndarray
-        Boolean state or row-aligned classification mask.
+        One Boolean state or one Boolean classification per sample row.
     requirement_violated : np.ndarray
         One-based performance-requirement index assigned to each unacceptable
         sample; zero marks rows with no selected performance violation.
     design_space : Box
-        Axis-aligned lower/upper design bounds.
+        Lower and upper bounds for each design coordinate.
     solution_box : Box
         Axis-aligned lower and upper limits in design-variable order.
     """
@@ -258,7 +259,7 @@ class ProjectionEvaluation(ImmutableArrayRecord):
 
 
 class OptimizationPhase(StrEnum):
-    """Exploration or consolidation phase of stochastic SSO."""
+    """Exploration or consolidation phase of stochastic solution-space optimization (SSO)."""
 
     EXPLORATION = "exploration"
     CONSOLIDATION = "consolidation"
@@ -336,7 +337,8 @@ class DesignLabels(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class IterationTimings:
-    """Wall-clock contributions recorded for one SSO iteration, in seconds.
+    """Wall-clock contributions recorded for one solution-space optimization (SSO) iteration, in
+    seconds.
 
     Attributes
     ----------
@@ -390,7 +392,8 @@ class IterationTimings:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SsoIterationRecord(ImmutableArrayRecord):
-    """Common retained state and metrics for one stochastic SSO iteration.
+    """Common retained state and metrics for one stochastic solution-space optimization (SSO)
+    iteration.
 
     Count and measure fields are always populated.  Optional arrays and
     evaluation objects are ``None`` when their corresponding save option was
@@ -431,15 +434,15 @@ class SsoIterationRecord(ImmutableArrayRecord):
     evaluation_output : object | None
         Raw evaluator output retained for this iteration, or ``None`` when disabled.
     design_score : FloatArray | None
-        Finite scalar or row-aligned score used for ranking candidates.
+        One finite ranking score or one finite score per candidate row.
     is_good_performance : BoolArray | None
-        Boolean state or row-aligned classification mask.
+        One Boolean state or one Boolean classification per sample row.
     is_physically_feasible : BoolArray | None
-        Boolean state or row-aligned classification mask.
+        One Boolean state or one Boolean classification per sample row.
     is_acceptable : BoolArray | None
-        Boolean state or row-aligned classification mask.
+        One Boolean state or one Boolean classification per sample row.
     is_useful : BoolArray | None
-        Boolean state or row-aligned classification mask.
+        One Boolean state or one Boolean classification per sample row.
     timings : IterationTimings
         Wall-clock contributions in seconds.
     trimming_search_complete : bool | None
@@ -479,7 +482,8 @@ class SsoIterationRecord(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BoxIterationRecord(SsoIterationRecord):
-    """One box-SSO iteration with candidate geometry before and after trimming.
+    """One box-solution-space optimization (SSO) iteration with candidate geometry before and after
+    trimming.
 
     Attributes
     ----------
@@ -503,7 +507,8 @@ class BoxIterationRecord(SsoIterationRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ComponentIterationRecord(SsoIterationRecord):
-    """One component-SSO iteration with per-component and padding diagnostics.
+    """One component-solution-space optimization (SSO) iteration with per-component and padding
+    diagnostics.
 
     Attributes
     ----------
@@ -512,17 +517,17 @@ class ComponentIterationRecord(SsoIterationRecord):
     component_measure_after_trim : FloatArray
         Post-trim measure for each component, in layout order.
     padding_samples : FloatArray | None
-        Sample-major rejected or auxiliary padding designs.
+        Rejected or auxiliary padding designs with one sample per row.
     sampling_box_before_trim : Box | None
         Axis-aligned lower and upper limits in design-variable order.
     sampling_box_after_trim : Box | None
         Axis-aligned lower and upper limits in design-variable order.
     candidate_regions_before_trim : tuple[object, ...] | None
-        Row-aligned collection of candidate regions before trim.
+        Component regions before trimming, in component order.
     candidate_regions_after_trim : tuple[object, ...] | None
-        Row-aligned collection of candidate regions after trim.
+        Component regions after trimming, in component order.
     trimming_diagnostics : tuple[CutDiagnostics, ...]
-        Structured trimming diagnostics consumed by ``ComponentIterationRecord``.
+        Consequences recorded for the candidate cuts applied during this iteration.
     number_padding_samples_generated : int
         Padding rows available after maximum/minimum adjustment in this iteration.
         Sampler proposal counters separately report discarded sampling work.
@@ -573,9 +578,9 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     Attributes
     ----------
     initial_design : object
-        Design-variable values in the package's sample-major convention for initial design.
+        Initial design or region specification supplied to the optimization.
     design_space : Box
-        Axis-aligned lower/upper design bounds.
+        Lower and upper bounds for each design coordinate.
     options : CommonSsoOptions
         Validated or pending scoped workflow options.
     initial_rng_state : Mapping[str, Any]
@@ -583,7 +588,7 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     iterations : tuple[SsoIterationRecord, ...]
         Chronological immutable optimization iteration records.
     model_work : ModelWorkSummary
-        Actual leaf-model row totals for the operation, separately from logical
+        Actual underlying-model row totals for the operation, separately from logical
         evaluated-design counts and optional retained evaluator output.
     """
 
@@ -636,7 +641,7 @@ class ComponentOptimizationResult(SsoOptimizationResult):
     Attributes
     ----------
     candidate_regions : tuple[object, ...]
-        Row-aligned collection of candidate regions.
+        Final candidate regions in component order.
     component_indices : tuple[IntArray, ...]
         Zero-based design-variable indices for each candidate region, in the
         same component order as ``candidate_regions``.
@@ -701,7 +706,7 @@ class CommonSsoOptions:
         Immutable channel ranking policies. Satisfaction labels are derived
         directly from deficits, independently of callback score signs.
     model_work : ModelWorkPolicy
-        Hard operation-total actual leaf-model row policy. Logical design
+        Hard operation-total actual underlying-model row policy. Logical design
         budgets remain separate; the unrestricted default is preserved.
     resources : SsoResourcePolicy
         Scoped dense allocation, proposal, trimming, reuse, and history bounds.
@@ -776,7 +781,7 @@ class CommonSsoOptions:
     logging_level: str | int = "info"
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         for name in ("performance_scoring", "physical_scoring"):
             if not isinstance(getattr(self, name), DeficitScoringPolicy):
                 raise TypeError(f"{name} must be DeficitScoringPolicy")
@@ -1069,12 +1074,14 @@ class BoxSsoOptions(CommonSsoOptions):
     trimming_passes : TrimmingPasses
         Single, reduced-anchor, or full-anchor search policy.
     measure : Callable[[Box, float], float] | None
-        Geometric or estimated candidate-space measure.
+        Function that receives the candidate box and useful-sample fraction, then returns its finite
+        nonnegative measure.
     sampler : Callable[[Box, int, np.random.Generator], FloatArray] | None
         Optional box sampler returning ``(n_samples, n_variables)`` designs;
         ``None`` selects uniform sampling.
     trimmer : BoxTrimmingStrategy | None
-        Callable used by ``BoxSsoOptions`` for trimmer operations.
+        Optional strategy that removes excluded sample rows from the candidate box while protecting
+        viable rows.
     save_candidate_box_before_trim : bool
         Whether each iteration retains the candidate box before trimming.
     save_candidate_box_after_trim : bool
@@ -1090,7 +1097,7 @@ class BoxSsoOptions(CommonSsoOptions):
     save_candidate_box_after_trim: bool = False
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         super(BoxSsoOptions, self).__post_init__()
         object.__setattr__(
             self,
@@ -1126,7 +1133,7 @@ class ComponentSsoOptions(CommonSsoOptions):
         Hard total full-design padding row maximum. All resolved minimum and
         maximum entries must be ordered, including repeat-last tails.
     maximum_shape_samples : int | None, default=100000
-        Maximum generated shape rows, preflighted by the built-in shape sampler.
+        Maximum generated shape rows, checked by the built-in shape sampler before construction.
     use_padding : bool
         If true, include generated padding rows as acceptable, non-useful
         evidence during component trimming.
@@ -1171,7 +1178,7 @@ class ComponentSsoOptions(CommonSsoOptions):
         bounds and returns a configured region whose initialize_from_box method
         applies the numeric seed. None uses PlanarRegion with default settings.
     trimmer : ComponentTrimmingStrategy | None
-        Callable used by ``ComponentSsoOptions`` for trimmer operations.
+        Optional strategy that trims component regions while preserving viable full-design rows.
     optimal_choice : OptimalComponentChoiceStrategy | None
         Optional strategy for choosing among eligible trimming candidates.
     cut_cost : CutCostStrategy | None
@@ -1217,7 +1224,7 @@ class ComponentSsoOptions(CommonSsoOptions):
     save_trimming_diagnostics: bool = False
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         super(ComponentSsoOptions, self).__post_init__()
         if not isinstance(self.geometry_work, GeometryWorkPolicy):
             raise TypeError("geometry_work must be GeometryWorkPolicy")
@@ -1393,7 +1400,7 @@ class BoxRunMetrics(ImmutableArrayRecord):
     phase : tuple[OptimizationPhase, ...]
         Exploration or consolidation phase for the record.
     evaluations : IntArray
-        Ordered evaluations retained for downstream processing.
+        Number of design samples evaluated at each recorded iteration.
     cumulative_evaluations : IntArray
         Cumulative evaluation count at each recorded iteration.
     purity : FloatArray

@@ -1,4 +1,4 @@
-"""Analytic geometry and family-search regressions from the September audit.
+"""Test analytic geometry and family searches from the September audit.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

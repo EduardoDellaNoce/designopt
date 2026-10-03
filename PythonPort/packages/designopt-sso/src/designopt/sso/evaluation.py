@@ -1,13 +1,12 @@
-"""Evaluation normalization, deficit scoring, and evaluator adapters.
+"""Normalize evaluation results, score deficits, and adapt model interfaces.
 
-SSO algorithms consume :class:`~designopt.core.DesignEvaluation` objects with
-sample-major performance and physical-feasibility deficit matrices.  This
-module normalizes several convenient evaluator result forms to that contract
-and provides mapping, surrogate, multi-fidelity, and compensation adapters.
-A deficit at or below zero satisfies its requirement; positive values denote
-violations.  Empty matrices of shape ``(n_samples, 0)`` represent the verified
-absence of that requirement type, whereas ``None`` is reserved for optional
-metadata or data that was not retained.
+Solution-space optimization (SSO) consumes :class:`~designopt.core.DesignEvaluation` objects.
+Performance and physical-feasibility deficit matrices have one sample per row.
+This module converts evaluator outputs to that contract and provides mapping, surrogate,
+multi-fidelity, and compensation adapters.
+A deficit at or below zero satisfies its requirement. A positive deficit indicates a violation.
+An empty matrix with shape ``(n_samples, 0)`` confirms that no requirements of that type exist.
+``None`` indicates optional metadata or data that was not retained.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -52,7 +51,7 @@ from .models import (
 
 @runtime_checkable
 class DesignEvaluator(Protocol):
-    """Protocol for sample-major design evaluators returning portable data."""
+    """Contract for evaluators that return portable data with one sample per row."""
 
     def evaluate(self, samples: FloatArray) -> object:
         """Evaluate candidate data using the enclosing workflow contract.
@@ -60,7 +59,7 @@ class DesignEvaluator(Protocol):
         Parameters
         ----------
         samples : FloatArray
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
 
         Returns
         -------
@@ -72,11 +71,11 @@ class DesignEvaluator(Protocol):
 
 @runtime_checkable
 class CompositeDesignEvaluator(DesignEvaluator, Protocol):
-    """Advertise logical aggregation with separately counted leaf-model rows.
+    """Advertise logical aggregation with separately counted rows evaluated by the underlying model.
 
     Implementations set ``model_work_is_composite=True`` and route every actual
     model call through :func:`evaluate`. An operation-wide ``ModelWorkPolicy``
-    then rejects calls before leaf work, including nested composite adapters.
+    then rejects calls before underlying model evaluation, including nested composite adapters.
     """
 
     model_work_is_composite: ClassVar[bool]
@@ -187,11 +186,11 @@ def evaluate(
     ----------
     evaluator : DesignEvaluator or callable
         Object with ``evaluate(samples)`` or callable accepting the same
-        sample-major matrix.
+        matrix with one sample per row.
     samples : numpy.ndarray, shape (n_samples, n_variables)
         Designs to evaluate.
     model_work : ModelWorkPolicy, optional
-        Actual leaf-model row cap for this operation, shared by nested
+        Actual underlying-model row cap for this operation, shared by nested
         composite calls. Ordinary evaluators charge their requested rows.
 
     Returns
@@ -202,7 +201,7 @@ def evaluate(
     Raises
     ------
     ModelWorkLimitError
-        If a leaf-model batch would exceed the actual-work cap. Its summary
+        If a underlying-model batch would exceed the actual-work cap. Its summary
         reports prior attempted model rows; rejected rows do not consume work.
     """
 
@@ -273,9 +272,11 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     weight : object
         Positive scalar or per-measure weight applied to normalized deficits.
     weight_lower_limit : object | None
-        Lower limit, scalar or aligned by variable/requirement.
+        Weight applied to violations of each lower requirement limit. A scalar applies to every
+        requirement.
     weight_upper_limit : object | None
-        Upper limit, scalar or aligned by variable/requirement.
+        Weight applied to violations of each upper requirement limit. A scalar applies to every
+        requirement.
     normalize_with_measure : bool
         Whether deficits are normalized by the corresponding region measure.
     """
@@ -287,7 +288,7 @@ class MeasureDeficitOptions(ImmutableArrayRecord):
     normalize_with_measure: bool = False
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         if not isinstance(self.normalize_with_measure, bool):
             raise TypeError("normalize_with_measure must be a boolean")
         ImmutableArrayRecord.__post_init__(self)
@@ -512,15 +513,15 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     performance_model : Predictor | Callable[[FloatArray], object] | None
         Optional fitted performance predictor; ``None`` selects configured defaults.
     performance_lower : float | FloatArray
-        Lower limit, scalar or aligned by variable/requirement.
+        One lower limit or limits aligned with variables or requirements.
     performance_upper : float | FloatArray
-        Upper limit, scalar or aligned by variable/requirement.
+        One upper limit or limits aligned with variables or requirements.
     physical_model : Predictor | Callable[[FloatArray], object] | None
         Optional fitted physical-feasibility predictor.
     physical_lower : float | FloatArray
-        Lower limit, scalar or aligned by variable/requirement.
+        One lower limit or limits aligned with variables or requirements.
     physical_upper : float | FloatArray
-        Upper limit, scalar or aligned by variable/requirement.
+        One upper limit or limits aligned with variables or requirements.
     performance_deficit_options : MeasureDeficitOptions
         Normalization and weighting policy for performance measures.
     physical_deficit_options : MeasureDeficitOptions
@@ -556,7 +557,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
     empty_prediction_range_policy: Literal["error", "reject_all"] = "error"
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         if not isinstance(self.treat_designs_outside_prediction_range_as_bad, bool):
             raise TypeError("treat_designs_outside_prediction_range_as_bad must be a boolean")
         if self.empty_prediction_range_policy not in ("error", "reject_all"):
@@ -575,7 +576,7 @@ class FastForwardEvaluator(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def evaluate(self, samples: FloatArray) -> DesignEvaluation:
-        """Predict and convert a sample-major design array to deficits.
+        """Predict and convert a design array with one sample per row to deficits.
 
         Parameters
         ----------
@@ -727,7 +728,7 @@ class MultiFidelityOutput(ImmutableArrayRecord):
     Attributes
     ----------
     is_uncertain : BoolArray
-        Boolean state or row-aligned classification mask.
+        One Boolean state or one Boolean classification per sample row.
     low_output : object | None
         Raw auxiliary output returned by the low-fidelity evaluator.
     high_output : object | None
@@ -813,7 +814,7 @@ Callable[[DesignEvaluation], BoolArray]
         Parameters
         ----------
         samples : FloatArray
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
 
         Returns
         -------
@@ -1081,7 +1082,7 @@ class CompensationOptimizationStep(ImmutableArrayRecord):
     evaluation : DesignEvaluation
         Aligned performance and physical-feasibility deficits.
     score : float
-        Scalar or row-aligned ranking score.
+        One ranking score or one score per row.
     optimizer_output : object | None
         Optional backend-specific optimization result.
     """
@@ -1257,7 +1258,7 @@ def scipy_compensation_optimizer(
         Initial B-space design.
     lower_bound, upper_bound : numpy.ndarray, shape (n_b,)
         Componentwise bounds.
-    method : str, default="SLSQP"
+    method : str, default="Sequential Least Squares Programming (SLSQP)"
         SciPy minimization method.  ``SLSQP`` supports the generated physical
         feasibility constraints.
     minimize_options : mapping, optional
@@ -1487,15 +1488,15 @@ class CompensationEvaluator:
     a_space_mask : BoolArray
         Boolean full-design mask; true columns belong to caller-supplied A space.
     design_space_lower : FloatArray
-        Lower limit, scalar or aligned by variable/requirement.
+        One lower limit or limits aligned with variables or requirements.
     design_space_upper : FloatArray
-        Upper limit, scalar or aligned by variable/requirement.
+        One upper limit or limits aligned with variables or requirements.
     b_space_initial_design : FloatArray | None
         Optional initial vector for optimized B-space variables.  A full-design
         vector is accepted as well and is split by ``a_space_mask``, its A-space
         part being exposed through ``a_space_initial_design``.
     optimizer : Callable[..., CompensationOptimizationStep]
-        Bounded B-space optimization strategy.
+        Bounded optimization strategy for the compensating B variables.
     optimizer_options : Mapping[str, object]
         Keyword arguments forwarded to the bounded optimizer.
     a_space_order_passes : int | None
@@ -1549,13 +1550,13 @@ class CompensationEvaluator:
     save_number_initial_evaluations : bool
         Whether per-sample initial evaluation counts are retained.
     precomputed_optimal_sample : FloatArray | None
-        Optional sample-major compensated designs that bypass optimization.
+        Optional compensated design rows that bypass optimization.
     additional_initial_designs : FloatArray | None
         Additional B-space starting rows tried for every A-space point.
     component_index : Sequence[Sequence[int]] | None
         Optional full-design component partition, given as zero-based variable
         indices per component.  It is remapped into A-space coordinates by
-        ``a_space_component_index`` for downstream component SSO.
+        ``a_space_component_index`` for downstream component solution-space optimization (SSO).
     scoring : CompensationScoring
         One policy for initial ranking, built-in objective, final ranking and
         retained score. Satisfaction checks use deficits independently of scores.
@@ -1636,7 +1637,7 @@ class CompensationEvaluator:
     )
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         if not isinstance(self.model_work, ModelWorkPolicy):
             raise TypeError("model_work must be ModelWorkPolicy")
         if self.requirement_widths is not None and (

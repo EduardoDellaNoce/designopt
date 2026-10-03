@@ -1,4 +1,8 @@
-"""Assignment-aligned value vectorization for product families.
+"""Pack pattern values into product-family assignment vectors.
+
+Each assignment group selects its matching sharing-pattern row. The functions concatenate the
+selected value blocks.
+Multiple component types and value matrices retain their component and input grouping.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,10 +42,14 @@ def vectors_for_assignment_scheme(
 ) -> tuple[np.ndarray, ...]:
     """Pack one component type for one assignment scheme.
 
+    Select each group's exact membership row from the pattern matrix, then concatenate its value
+    block. Matching memberships preserves the assignment's component-sharing structure.
+
     Parameters
     ----------
     patterns : BoolArray
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     assignment : AssignmentScheme
         Canonical scheme whose memberships select pattern rows.
     *pattern_values : object
@@ -65,10 +73,14 @@ def vectors_for_assignment_scheme(
 ) -> ComponentAssignmentVectorization:
     """Pack multiple component types for one assignment each.
 
+    Select each group's exact membership row from the pattern matrix, then concatenate its value
+    block. Matching memberships preserves the assignment's component-sharing structure.
+
     Parameters
     ----------
     patterns : Sequence[object]
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     assignment : Sequence[AssignmentScheme]
         One canonical scheme for each component pattern matrix.
     *pattern_values : object
@@ -90,6 +102,9 @@ def vectors_for_assignment_scheme(
 ) -> tuple[np.ndarray, ...] | ComponentAssignmentVectorization:
     """Pack values for one assignment per represented component type.
 
+    Select each group's exact membership row from the pattern matrix, then concatenate its value
+    block. Matching memberships preserves the assignment's component-sharing structure.
+
     Single-component inputs preserve the tuple-of-arrays return.  For a
     sequence of component pattern matrices, every pattern-value input must be
     a sequence with one matrix per component and the result is explicitly
@@ -98,7 +113,8 @@ def vectors_for_assignment_scheme(
     Parameters
     ----------
     patterns : object
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     assignment : AssignmentScheme | Sequence[AssignmentScheme]
         One scheme for a single pattern matrix, or one scheme per component.
     *pattern_values : object
@@ -147,7 +163,12 @@ def _vectors_for_assignment_scheme_single(
     assignment: AssignmentScheme,
     *pattern_values: object,
 ) -> tuple[np.ndarray, ...]:
-    """Pack pattern values for one component and one assignment."""
+    """Pack one component's value rows in assignment-group order.
+
+    Match each group membership to one unique binary pattern row. Concatenate its values for each
+    input matrix independently. Reject duplicate patterns or memberships absent from the pattern
+    matrix.
+    """
 
     binary = _pattern_matrix(patterns)
     if binary.shape[1] != len(assignment.groups):
@@ -177,7 +198,11 @@ def _pattern_values_by_component(
     pattern_values: tuple[object, ...],
     number_components: int,
 ) -> tuple[tuple[object, ...], ...]:
-    """Validate the outer component dimension of every pattern-value input."""
+    """Return each value input as a tuple of component matrices.
+
+    Require one outer entry per component and preserve input order. This keeps independent component
+    data separate during packing.
+    """
 
     normalized: list[tuple[object, ...]] = []
     for value in pattern_values:
@@ -201,14 +226,18 @@ def vectors_for_assignment_schemes(
 ) -> AssignmentVectorization:
     """Pack one component type for several assignments.
 
+    Pack every selected scheme independently. If schemes are omitted, generate those whose group
+    memberships occur in the supplied pattern rows.
+
     Parameters
     ----------
     patterns : BoolArray
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     assignments : Sequence[AssignmentScheme] | None
         Schemes to pack; ``None`` generates every scheme supported by ``patterns``.
     maximum_schemes : int | None, default=100000
-        Maximum eager scheme count; ``None`` explicitly disables the guard.
+        Maximum number of schemes built in memory; ``None`` explicitly disables the guard.
     *pattern_values : object
         Matrices with one value row per pattern, packed in assignment-membership order.
 
@@ -232,14 +261,18 @@ def vectors_for_assignment_schemes(
 ) -> ComponentAssignmentVectorization:
     """Pack multiple component types for several assignments each.
 
+    Pack every selected scheme independently. If schemes are omitted, generate those whose group
+    memberships occur in the supplied pattern rows.
+
     Parameters
     ----------
     patterns : Sequence[object]
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     assignments : object
         Optional schemes grouped by component; ``None`` generates supported schemes.
     maximum_schemes : int | None, default=100000
-        Maximum aggregate eager scheme count; ``None`` disables the guard.
+        Maximum total number of schemes built in memory; ``None`` disables the guard.
     *pattern_values : object
         Matrices with one value row per pattern, packed in assignment-membership order.
 
@@ -263,6 +296,9 @@ def vectors_for_assignment_schemes(
 ) -> AssignmentVectorization | ComponentAssignmentVectorization:
     """Pack pattern values for supplied or automatically generated schemes.
 
+    Pack every selected scheme independently. If schemes are omitted, generate those whose group
+    memberships occur in the supplied pattern rows.
+
     When ``assignments`` is omitted, every scheme whose memberships exactly
     match rows in ``patterns`` is generated.  Each pattern-value input is
     transformed independently for every scheme.
@@ -270,11 +306,12 @@ def vectors_for_assignment_schemes(
     Parameters
     ----------
     patterns : object
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     assignments : object
         Optional flat or component-grouped schemes; omitted entries are generated.
     maximum_schemes : int | None, default=100000
-        Maximum eager scheme count across returned components; ``None``
+        Maximum number of schemes built in memory across returned components; ``None``
         explicitly disables the guard.
     *pattern_values : object
         Matrices with one value row per pattern, packed in assignment-membership order.
@@ -328,7 +365,11 @@ def _vectors_for_assignment_schemes_single(
     assignments: Sequence[AssignmentScheme] | None,
     maximum_schemes: int | None,
 ) -> AssignmentVectorization:
-    """Pack pattern values for all selected schemes of one component type."""
+    """Pack one component's values for the selected assignment schemes.
+
+    If schemes are absent or empty, generate schemes supported by the pattern rows. Check the result
+    limit, then pack every input matrix independently for each scheme.
+    """
 
     normalized = _pattern_matrix(patterns)
     selected = (

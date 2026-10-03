@@ -1,4 +1,9 @@
-"""Cached search-state and proof orchestration for component families.
+"""Reuse verified component-family searches and track their work.
+
+Successful designs and infeasibility proofs can be cached for the same problem.
+A failed-pattern proof rejects every containing group because adding regions cannot enlarge their
+intersection.
+Bounded search misses remain eligible for later searches.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,7 +47,12 @@ def _common_problem_key(
     finder: CommonDesignFinder | None,
     score_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
 ) -> tuple[object, ...]:
-    """Snapshot geometry and policy; mutable callback state needs cache.reset()."""
+    """Return a snapshot key for region geometry and common-design policy.
+
+    Include region identity, revision, bounds, retained definitions, cuts, and scoring
+    configuration. Keep callback identity in the key. If callback-internal state changes, reset the
+    cache explicitly.
+    """
     settings = getattr(finder, "common_design_options", None)
     return (
         tuple(
@@ -67,7 +77,11 @@ def _bind_common_cache(
     finder: CommonDesignFinder | None,
     score_factory: Callable[[tuple[int, ...]], ScoreFunction] | None = None,
 ) -> None:
-    """Bind every public grouping cache to its complete problem context."""
+    """Bind cached answers to the complete common-design problem.
+
+    Reset answers when the geometry or policy snapshot changes. Retain region and callback
+    references so their identities remain valid while the cache owns the key.
+    """
     cache.bind_problem(_common_problem_key(regions, finder, score_factory))
     cache._problem_owners = (tuple(regions), finder, score_factory)
 
@@ -77,7 +91,11 @@ def _resolve_search_cache(
     subproblems: MutableMapping[tuple[int, ...], OptimizationResult] | None,
     commonality: MutableMapping[tuple[int, ...], CommonDesignResult] | None,
 ) -> SearchCache:
-    """Resolve search cache from explicit and default inputs."""
+    """Return a cache using the supplied independent mappings.
+
+    If no cache exists, construct one from the mappings. If a cache is supplied, require explicit
+    mappings to be the mappings it already owns. This prevents conflicting answer stores.
+    """
     if cache is None:
         return SearchCache(
             common_designs={} if commonality is None else commonality,
@@ -100,7 +118,11 @@ def _configured_subproblem_finder(
     use_variant_score: bool,
     rng: np.random.Generator,
 ) -> CommonDesignFinder | None:
-    """Configure subproblem finder for the current workflow."""
+    """Return an injected finder or a finder bound to the selected search settings.
+
+    Reject conflicting finder and commonality-optimizer inputs. Otherwise combine native settings
+    with the workflow's constraint, score, and generator policy before binding the finder.
+    """
     if finder is not None:
         if options is not None or optimizer is not None or optimizer_options is not None:
             raise ValueError(
@@ -131,7 +153,12 @@ def _evaluate_common_pattern(
     rng: np.random.Generator,
     work: GroupingWorkState | None = None,
 ) -> CommonDesignResult:
-    """Evaluate one internal candidate while preserving sample-major shape."""
+    """Return a checked common-design result for one variant subset.
+
+    Count the pattern query, then reuse a cached conclusion or a proven-infeasible subset. If
+    necessary, invoke the finder and count its evaluated rows. Independently verify every claimed
+    feasible design against region membership, bounds, constraints, and score before caching it.
+    """
     if work is not None:
         work.before_pattern()
     cached = cache.get_common_design(members)
@@ -209,7 +236,11 @@ def _result_bounds(
     result: CommonDesignResult,
     regions: Sequence[CandidateRegion],
 ) -> tuple[FloatArray, FloatArray]:
-    """Extract bounds from an optimization result."""
+    """Return stored common-design bounds or compute the region-bound intersection.
+
+    If no intersection exists, raise an error. A feasible witness requires a nonempty outer
+    intersection box, although that box alone does not establish region membership.
+    """
     if result.lower_bounds is not None and result.upper_bounds is not None:
         return result.lower_bounds, result.upper_bounds
     bounds = common_bounds(regions)

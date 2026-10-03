@@ -1,103 +1,133 @@
 # designopt-sso
 
-Independently installable and versioned `sso` component of DesignOpt.
-Use the existing `designopt.sso` Python imports.
+This package provides DesignOpt solution-space optimization (SSO), product-family design, and Box X-Ray computation.
+Install and version it independently. Use the existing `designopt.sso` Python imports.
 
-After publication, install with `python -m pip install designopt-sso`. From the source
-workspace, use `uv sync --package designopt-sso`. To install the complete family,
-including X-Ray and optional workbook and palette support, use `designopt`.
+After publication, install it with `python -m pip install designopt-sso`.
+In the source workspace, use `uv sync --package designopt-sso`.
+For the complete package family, including X-Ray and optional workbook and palette support, install `designopt`.
 
-See the [workspace documentation](../../README.md) for development and release workflows.
+See the [workspace documentation](../../README.md) for development and release procedures.
 
-## Family witnesses and bounded work
+## Shared-design searches and work limits
 
-All grouping paths bind `SearchCache` to region geometry and the configured
-finder, score, solver and constraints. Verified witnesses and certified failures
-are reusable; bounded search misses remain retryable. Call `cache.reset()` after
-changing mutable callback or region state that has no revision signal. Common
-search refinement and continuous family optimization preserve an established
-feasible incumbent when a solver returns an invalid or worse proposal. Accepted
-costs are recomputed from the objective.
+Grouping functions bind `SearchCache` to the region geometry, finder, score, solver, and constraints.
+Reuse verified shared designs and failures supported by an infeasibility proof.
+A bounded search that finds no design remains unresolved and can be retried.
+If mutable callbacks or regions change without a revision signal, call `cache.reset()`.
+The cache cannot detect internal state changes that have no observable revision.
 
-Box and component exhaustive optimizers accept `evaluation_budget`,
-`result_budget` and `cancellation_function`. These are operation totals across
-assignments and components, checked between subproblems; they do not bound calls
-inside a continuous solver. Setting a cooperative control enables lazy partial
-execution. Each `ExhaustiveFamilyResult` reports `complete` and `stop_reason` and
-keeps useful verified candidates; partial output is not durable resume state.
-`maximum_schemes` remains the existing fail-closed preflight guard for complete
-execution and an additional operation limit in partial execution.
+Common-design refinement and continuous family optimization keep an established feasible candidate when a solver proposal is invalid or worse.
+They recompute accepted costs with the objective function.
+This preserves verified designs instead of treating every solver return as a new valid result.
+A shared design, also called a witness, lies inside every region in its group.
 
-Rejection refills request the remaining needed rows and proposal allowance.
-`maximum_evaluations` is a hard operation proposal total for both all-feasible
-and individual-feasible sampling, including fresh padding fillers. Independent
-sampling additionally accepts `maximum_evaluations_per_component`. Optional
-padding retention is reduced when its completion would exceed an allowance.
+Exhaustive box and component family optimizers accept `evaluation_budget`, `result_budget`, and `cancellation_function`.
+These limits apply across assignments and components in one operation.
+The optimizer checks them between subproblems. They do not limit calls inside a continuous solver.
+If a cooperative control is set, the optimizer can return partial results without generating all assignments first.
+Each `ExhaustiveFamilyResult` reports `complete` and `stop_reason` and retains useful verified candidates.
+Partial results do not contain durable state for resuming the search.
 
+For complete execution, `maximum_schemes` checks the required assignment count before work starts and rejects an excessive count.
+For partial execution, it also limits assignments during the operation.
+These rules prevent construction of an unexpectedly large complete assignment set.
 
-## Candidate geometry and stochastic optimization
+Rejection samplers request only the remaining rows and unused proposal allowance.
+For both all-feasible and individual-feasible sampling, `maximum_evaluations` limits all generated proposals in the operation.
+The count includes fresh rows used to fill padding.
+Independent component sampling also accepts `maximum_evaluations_per_component`.
+If completing optional padding would exceed a limit, retain less padding.
 
-Undefined bounded candidates classify within their declared domain or explicit
-seed proposal envelope while retaining an unavailable (`None`) region measure.
-`generate_candidate_space` replaces geometry and evidence; `update_candidate_space`
-adds evidence incrementally. Expansion grows the proposal envelope inside the
-design domain, including point seeds. Component optimization accepts planar,
-corner, bounding-box and convex-hull candidates. Analytical regions remain query
-fixtures with unsupported expansion/update operations.
+## Candidate geometry
 
-Default component cut ranking preserves the full product's jointly acceptable
-and useful designs, then removes excluded designs, followed by local removal and
-retention counts. Exact ranking ties compare normalized geometry in declared
-variable order: interleaved lower/upper endpoints, then canonical convex vertices
-or merged exposed rectilinear faces. Redundant descriptions produce the same key;
-component boundary descriptors have separators. Box trimming maximizes the
-configured finite measure and uses the same endpoint rule on exact measure ties.
-Explicit ascending/descending score orders preserve input order for equal scores.
+Before geometry is generated, a bounded candidate classifies designs within its domain or explicit initial proposal envelope.
+Its region measure remains unavailable as `None`.
+`generate_candidate_space` replaces geometry and retained evidence. `update_candidate_space` adds evidence to the existing definition.
+Expansion grows the proposal envelope within the design domain, including an envelope initialized from a point.
 
-Exploration convergence requires `exploration_purity` (default 0.95) and normalized
-geometry change at most `exploration_geometry_tolerance` (default 0.01). Convex
-geometry uses symmetric L-infinity Hausdorff distance to the convex set, including
-cut changes and translations. Corner geometry compares canonical exposed faces;
-a topology change conservatively reports one. Canonical coordinates are rounded
-to twelve decimals. Geometry construction is limited to 100000 candidate cells or
-vertices by default; unsupported analytical/custom comparisons raise an error.
-Consolidation accepts a sufficiently pure candidate before trimming. Useful shape
-rows serve intermediate construction, and final/per-iteration leanness protects
-only jointly viable evaluated rows. Rollback retains accepted-candidate evidence.
+Component optimization accepts planar, corner, bounding-box, and convex-hull candidate regions.
+Analytical regions support query fixtures. They do not support expansion or update operations.
+An immutable outer domain bounds all supported candidate growth.
+Retained labels and geometry determine membership within that domain.
 
-`maximum_function_evaluations` is a hard total of evaluated sample rows across both
-phases. `maximum_exploration_evaluations` and `maximum_consolidation_evaluations` are
-additional phase caps. Complete iterations must fit the remaining allowance;
-padding and shape rows are not evaluated. `maximum_trimming_passes` caps each trim
-search, and `maximum_shape_samples` preflights constructed shape rows (default
-100000). These controls do not bound every solver operation or total elapsed time.
-Zero growth and zero geometry tolerance are supported; purity endpoints that
-would divide by zero during adaptation require `adaptive_growth=False`.
+## Trimming and candidate selection
 
-`BoxTrimResult` exposes selected box/measure, `passes_completed`, `search_complete`
-and `residual_exclusions`; unpacking yields its two geometric outputs.
-`ComponentTrimResult` exposes the corresponding component search facts. Iteration
-records retain these facts when available. Custom callbacks may omit search
-work facts (`None`); residual exclusions are derived from returned geometry.
-Termination reasons and sampled purity describe observed stopping/evidence;
-they do not certify unsampled feasibility. `final_measure` measures returned
-geometry after final leanness, independently of the sampled before/after history.
-Unknown final geometry remains unavailable; undefined normalization is `NaN`,
-and consolidation growth is `None` in records (`NaN` in numeric metric series).
+Default component cut ranking first preserves full-product designs that are both acceptable and useful.
+It then prioritizes excluded-design removal, followed by component-local removal and retention counts.
+A design belongs to the full product only when it belongs to every component region.
+These joint counts explain why a locally attractive cut may lose to another component's proposal.
 
-Planar/corner `estimate_measure` returns value, sample count, evaluations, seed,
-cache-hit status and plug-in standard error. An immutable geometry owns its cache;
-changing sample count/seed refines independently of the configured scalar
-`measure` property. Estimates use a local generator and a default 100000-row cap,
-leaving the optimizer/caller generator untouched. Sampling error is not a
-feasibility certificate.
+For an exact ranking tie, compare normalized geometry in declared variable order.
+The comparison key starts with interleaved lower and upper endpoints.
+It then uses canonical convex vertices or merged exposed rectilinear faces.
+Equivalent redundant descriptions produce the same key. Separators distinguish component boundary descriptions.
+Box trimming maximizes its configured finite measure and uses the same endpoint rule for exact measure ties.
+Ascending and descending score orders preserve input order when scores are equal.
 
-Custom evaluated samplers must return the requested finite real rows inside the
-active candidate. Custom trimmers must return finite nonnegative measures and
-contained supported geometry; convex subset checks use normalized LP tolerance
-1e-9, corner subset checks use the bounded exact cell/face partition. Mixed
-corner/convex callback containment is unsupported. Contained component subdomains
-are supported. Default shape rows come from retained region definitions; an
-injected shape sampler may also run on the first enabled iteration and must
-respect the active proposal bounds and shape-row limit. Ranking scores must be
-finite; negative infinity is not a supported sentinel.
+Consolidation accepts a sufficiently pure candidate before trimming.
+Useful shape rows support intermediate construction.
+Final and per-iteration leanness remove unsupported geometry while preserving jointly viable evaluated rows.
+If an iteration rolls back, it retains evidence from the accepted candidate.
+
+## Convergence and stopping
+
+Exploration convergence requires `exploration_purity`, which defaults to 0.95.
+It also requires normalized geometry change no greater than `exploration_geometry_tolerance`, which defaults to 0.01.
+Purity is the fraction of evaluated designs labeled acceptable.
+
+For convex geometry, change uses symmetric L-infinity Hausdorff distance between the convex sets.
+This distance measures the largest normalized coordinate displacement needed to reach the other set in either direction.
+It includes cut changes and translations.
+Corner geometry compares canonical exposed faces. If face topology changes, it conservatively reports change as one.
+Canonical coordinates are rounded to twelve decimals.
+Geometry construction defaults to a limit of 100000 candidate cells or vertices.
+Unsupported analytical or custom comparisons raise an error.
+
+`maximum_function_evaluations` limits evaluated sample rows across exploration and consolidation.
+`maximum_exploration_evaluations` and `maximum_consolidation_evaluations` add phase-specific limits.
+A complete iteration must fit its remaining allowance. Padding and shape rows are not evaluated.
+`maximum_trimming_passes` limits each trimming search.
+`maximum_shape_samples` checks constructed shape rows before sampling and defaults to 100000.
+These controls do not limit every solver operation or total elapsed time.
+
+Zero growth and zero geometry tolerance are supported.
+If purity endpoints would cause division by zero during growth adaptation, set `adaptive_growth=False`.
+Growth adaptation uses ratios of observed and target purity or rejected volume.
+The endpoint restriction follows from those denominators.
+
+## Results and unavailable data
+
+`BoxTrimResult` reports the selected box and measure, `passes_completed`, `search_complete`, and `residual_exclusions`.
+Unpacking it yields the box and measure.
+`ComponentTrimResult` reports the corresponding component search data.
+Iteration records retain these values when available.
+Custom callbacks may omit search-work data as `None`.
+The returned geometry determines residual exclusions, independently of missing callback diagnostics.
+
+Termination reasons and sampled purity describe observed work and stopping.
+They do not prove feasibility at unsampled designs.
+`final_measure` measures the returned geometry after final leanness, independently of the sampled before-and-after history.
+Unknown final geometry remains unavailable.
+Undefined normalization is `NaN`.
+Consolidation growth is `None` in iteration records and `NaN` in numeric metric series.
+
+Planar and corner `estimate_measure` methods return the value, sample count, evaluations, seed, cache status, and estimated standard error.
+Each immutable geometry has its own cache.
+Changing the requested sample count or seed refines the estimate independently of the configured scalar `measure` property.
+Estimates use a local random generator and default to a 100000-row limit.
+They leave the optimizer's or caller's generator unchanged.
+The standard error estimates sampling uncertainty. It does not prove feasibility.
+
+## Custom callbacks
+
+A custom evaluated sampler must return the requested number of finite real rows inside the active candidate.
+A custom trimmer must return a finite nonnegative measure and contained, supported geometry.
+Convex containment checks use linear programming with normalized feasibility tolerance 1e-9.
+Corner containment checks use an exact bounded cell-and-face partition.
+Mixed corner and convex callback containment is unsupported. Contained component subdomains are supported.
+
+Default shape rows come from retained region definitions.
+An injected shape sampler can also run on the first enabled iteration.
+It must respect the active proposal bounds and shape-row limit.
+Ranking scores must be finite. Negative infinity is not a supported sentinel value.

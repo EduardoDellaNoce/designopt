@@ -1,4 +1,4 @@
-"""Behavioral tests for product-family combinatorics and batch factories.
+"""Test product-family combinatorics and batch factories.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -223,7 +223,7 @@ class ProductFamilyScoreHeuristicCompletionTests(unittest.TestCase):
         self.assertEqual(set(markers), {17})
 
     def test_reliable_exhaustive_score_search_remains_the_default(self) -> None:
-        """The compatibility façade defaults to the explicitly named native search."""
+        """The public interface defaults to the explicitly named native search."""
 
         regions = (IntervalRegion(0.0, 1.0), IntervalRegion(0.5, 1.5))
         default = score_compatible_groups(regions, rng=np.random.default_rng(4))
@@ -245,7 +245,7 @@ class BatchFactoryCompletionTests(unittest.TestCase):
 
     @staticmethod
     def _runner(*, evaluator: MinimalEvaluator, rng: np.random.Generator) -> str:
-        """Return factory identity while accepting the generic batch RNG."""
+        """Return factory identity. Accept the generic batch random number generator (RNG)."""
 
         del rng
         return evaluator.marker
@@ -290,7 +290,7 @@ class BatchFactoryCompletionTests(unittest.TestCase):
         """An invalid later case prevents any partial batch."""
 
         def forbidden_runner(**kwargs: object) -> None:
-            """Fail if preflight permits a partial run."""
+            """Fail if initial validation permits a partial run."""
             raise AssertionError("runner was called for an invalid case sequence")
 
         cases = (BatchCase("one", "", {}),)

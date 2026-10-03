@@ -1,4 +1,4 @@
-"""Evaluator, configuration, and export regressions for the September audit.
+"""Test evaluator, configuration, and export behavior from the September audit.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -267,7 +267,7 @@ def test_domain_edits_require_refresh_before_export(tmp_path: Path) -> None:
 
 
 def test_qoi_activation_masks_normalized_object_evaluators() -> None:
-    """Disabling a declared deficit QOI changes actual performance labels."""
+    """Disabling a declared deficit quantity of interest (QOI) changes actual performance labels."""
 
     class Violating:
         """Supply already normalized positive performance deficits."""

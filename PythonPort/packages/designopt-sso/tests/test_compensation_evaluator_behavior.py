@@ -1,4 +1,4 @@
-"""Behavioral tests for compensation-evaluator start and result policies.
+"""Test compensation evaluator starting-point and result-selection policies.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,10 +1,11 @@
-"""Reproducible batch execution for solution-space studies.
+"""Run reproducible batches of solution-space studies.
 
-Batch tables follow one workbook convention: exact ``ID`` and
-``ReferenceID`` columns identify cases and every remaining cell is an option.
-Python snake-case option names and public CamelCase names are normalized
-to typed SSO option objects.  Each case receives an independent generator at
-the same initial state, enabling controlled sensitivity/comparison studies.
+Batch tables use exact ``ID`` and ``ReferenceID`` columns to identify cases. Every remaining cell is
+an option.
+Python snake-case names and public CamelCase names map to typed solution-space optimization
+(SSO) options.
+Each case receives a separate random generator with the same initial state.
+This shared initial state supports controlled comparisons and sensitivity studies.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -93,7 +94,7 @@ class BatchCase(ImmutableArrayRecord):
     options: Mapping[str, object]
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("batch case ID must not be empty")
         if not isinstance(self.reference_id, str):
@@ -160,7 +161,7 @@ class BatchSsoResult(ImmutableArrayRecord):
     """Full batch output: cases, solution spaces, metrics, and optimization results.
 
     All tuple fields are aligned by case order.  ``solution_spaces`` contains
-    boxes for box SSO and region tuples for component SSO.
+    boxes for box solution-space optimization (SSO) and region tuples for component SSO.
 
     Attributes
     ----------
@@ -169,7 +170,7 @@ class BatchSsoResult(ImmutableArrayRecord):
     solution_spaces : tuple[object, ...]
         Ordered box collection aligned with the corresponding variants or runs.
     metrics : tuple[SsoMetrics, ...]
-        Structured metrics consumed by ``BatchSsoResult``.
+        Processed metrics aligned with the batch cases.
     optimization_results : tuple[SsoResult, ...]
         Ordered optimization results retained for downstream processing.
     """
@@ -193,7 +194,9 @@ def _csv_rows(
     path: Path,
     limits: WorkbookReadLimits,
 ) -> tuple[list[str], list[dict[str, object]]]:
-    """Read a UTF-8-with-BOM-compatible CSV into headers and row mappings."""
+    """Read a UTF-8-with-byte order mark (BOM)-compatible comma-separated values (CSV) into headers
+    and row mappings.
+    """
     with path.open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
         headers = list(reader.fieldnames or [])
@@ -283,7 +286,7 @@ def read_batch_cases(
     *,
     limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
 ) -> tuple[BatchCase, ...]:
-    """Read cases from a CSV or Excel batch table.
+    """Read cases from a comma-separated values (CSV) or Excel batch table.
 
     Parameters
     ----------
@@ -408,7 +411,8 @@ def run_batch(
     evaluator_factory: BatchEvaluatorFactory | None = None,
     seed: int | None = None,
 ) -> BatchResult:
-    """Run generic cases with isolated evaluators and identical RNG starts.
+    """Run generic cases with isolated evaluators and identical random number generator (RNG)
+    starts.
 
     ``case.options`` overrides ``fixed_options``.  ``runner`` is called with
     keyword arguments ``evaluator`` and ``rng`` plus the merged options.  A new
@@ -424,11 +428,12 @@ def run_batch(
     cases : Sequence[BatchCase]
         Batch cases in execution and output order.
     runner : Callable[..., object]
-        Callable used by ``run_batch`` for runner operations.
+        Function called once per case with ``evaluator``, ``rng``, and the merged option keywords.
     fixed_options : Mapping[str, object] | None
         Options applied to every batch case before case-specific overrides.
     evaluator_factory : BatchEvaluatorFactory | None
-        Callable used by ``run_batch`` for evaluator factory operations.
+        Optional factory that creates an evaluator per case. It can accept no arguments or the
+        current case.
     seed : int | None
         Random-state input used to make stochastic operations reproducible.
     """
@@ -719,7 +724,7 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
             save_is_physically_feasible=True,
             save_is_acceptable=True,
             save_is_useful=True,
-            # Preserve the earlier facade's grouped inspection values.
+            # Preserve the earlier interface's grouped inspection values.
             save_samples=True,
             save_evaluation=True,
             save_labels=True,
@@ -750,7 +755,8 @@ def sso_stochastic_options(
     options: Mapping[str, object] | None = None,
     **keywords: object,
 ) -> BoxSsoOptions | ComponentSsoOptions:
-    """Build validated box or component SSO options from either naming style.
+    """Build validated box or component solution-space optimization (SSO) options from either naming
+    style.
 
     Python field names and public CamelCase names are both accepted.
     Callback ``...Options`` payloads are bound into closures, keeping the
@@ -924,7 +930,7 @@ def _configure_callback(
         Parameters
         ----------
         mapping : dict[str, object]
-            Structured mapping consumed by ``bind_nested``.
+            Option mapping in which a nested callback and its keyword options are bound.
 
         Returns
         -------
@@ -1016,7 +1022,7 @@ def batch_sso_stochastic_analysis(
     input_limits: WorkbookReadLimits | ResourceBudgetPolicy | None = None,
     seed: int | None = None,
 ) -> BatchSsoResult:
-    """Run a reproducible batch of box or component SSO analyses.
+    """Run a reproducible batch of box or component solution-space optimization (SSO) analyses.
 
     Parameters
     ----------
@@ -1044,7 +1050,7 @@ def batch_sso_stochastic_analysis(
     component_postprocessor : callable
         Converts each component optimization result to its batch metrics.
     input_limits : WorkbookReadLimits or ResourceBudgetPolicy or None, optional
-        Resource limits used only when ``cases`` is a CSV or workbook path.
+        Resource limits used only when ``cases`` is a comma-separated values (CSV) or workbook path.
     seed : int, optional
         Explicit identical seed for every case.
 

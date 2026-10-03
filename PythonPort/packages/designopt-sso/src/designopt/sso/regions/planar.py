@@ -1,4 +1,9 @@
-"""Planar-trimming candidate regions and their cut pruning rules.
+"""Represent candidate regions with a design box and planar cuts.
+
+Membership requires each point to satisfy every retained half-space and the applicable bounds.
+Cut normals define the retained side of each plane. Growth moves the boundaries within the outer
+design domain.
+Redundancy checks remove cuts only under the configured proof procedure.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,7 +67,7 @@ class PlanarCut(ImmutableArrayRecord):
     normalization: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         anchor = as_vector(self.anchor, name="anchor")
         normal = as_vector(self.inward_normal, name="inward_normal")
         normalization = as_vector(self.normalization, name="normalization")
@@ -269,9 +274,9 @@ class PlanarRegion(ImmutableArrayRecord):
     cuts : tuple[PlanarCut, ...]
         Selected or accumulated planar/corner cuts in component order.
     definition : RegionDefinition | None
-        Retained region evidence; ``None`` means not yet generated.
+        Retained region data. ``None`` means the region has not been generated.
     tolerance : float | None
-        Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+        Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
     measure_samples : int | None
         Monte Carlo row count; ``None`` uses the configured factor times evidence rows.
     sampling_bounds : Box | None
@@ -307,11 +312,12 @@ class PlanarRegion(ImmutableArrayRecord):
     growth_direction_type : str
         Strategy identifier selecting the growth direction type behavior.
     compute_variant_score : bool
-        Finite scalar or row-aligned score used for ranking candidates.
+        Convert geometric deficits to the standard variant score. Otherwise use the largest
+        geometric deficit.
     redundancy_batch_size : int
-        Nonnegative count controlling redundancy batch size.
+        Positive number of projection rows processed in each detailed redundancy-check batch.
     redundancy_check_count : int
-        Nonnegative count controlling redundancy check count.
+        Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : PlanarTrimmingOptions
         Immutable validated removal-proposal settings owned by this region.
     """
@@ -349,7 +355,7 @@ class PlanarRegion(ImmutableArrayRecord):
     _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         _validate_design_bounds(self.bounds)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
@@ -467,7 +473,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Returns
         -------
         float | None
-            Geometric measure, or ``None`` when no measure is available.
+            Geometric measure. If unavailable, return ``None``.
 
         The Monte Carlo estimate uses a local generator seeded with
         :data:`MEASURE_ESTIMATION_SEED` rather than an injected one, so
@@ -494,7 +500,8 @@ class PlanarRegion(ImmutableArrayRecord):
 
         Each immutable geometry owns its cache. Changing the requested sample
         count or seed refines independently without changing the scalar
-        ``measure`` property's configured estimate. No caller RNG is consumed.
+        ``measure`` property's configured estimate. No caller random number generator (RNG) is
+        consumed.
         """
         return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 
@@ -505,7 +512,7 @@ class PlanarRegion(ImmutableArrayRecord):
         *,
         distance_to_plane_tolerance: float | None = None,
     ) -> RegionClassification:
-        """Classify sample-major points against cuts and optional tight bounds.
+        """Classify sample rows against cuts and optional tight bounds.
 
         ``distance_to_plane_tolerance`` is a nonnegative additive tolerance in
         projected plane coordinates.  If omitted, the configured tolerance or
@@ -514,7 +521,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         include_bounding_box : bool
             If true, also restrict membership to the tight box around retained
             definition evidence; if false, apply only outer bounds and cuts.
@@ -583,9 +590,9 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         trimming_information : Sequence[PlanarCut] | None
-            Structured trimming information consumed by ``generated``.
+            Planar cuts for the new region. ``None`` applies no cuts.
 
         Returns
         -------
@@ -615,9 +622,9 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         trimming_information : Sequence[PlanarCut] | None
-            Structured trimming information consumed by ``generate_candidate_space``.
+            Planar cuts for the new region. ``None`` applies no cuts.
 
         Returns
         -------
@@ -638,12 +645,12 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object | None
             Planar geometry determines labels from cuts; supplied labels do
             not replace geometric membership.
         trimming_information : Sequence[PlanarCut] | None
-            Structured trimming information consumed by ``update_candidate_space``.
+            Trimming data used by ``update_candidate_space``.
 
         Returns
         -------
@@ -771,7 +778,7 @@ class PlanarRegion(ImmutableArrayRecord):
         remove_index : int
             Zero-based rejected-row index within samples.
         is_keep : object
-            Binary mask identifying retained evidence in the supplied rows.
+            Binary mask selecting retained data from the supplied rows.
 
         Returns
         -------
@@ -805,12 +812,12 @@ class PlanarRegion(ImmutableArrayRecord):
         is_inside : object
             Membership labels after the selected removals.
         information : sequence of object
-            Payloads previously returned by this region's proposal operation.
+            Geometry data returned by this region's previous proposal operation.
 
         Returns
         -------
         PlanarRegion
-            Updated region retaining its validated object configuration.
+            Updated region with the same validated configuration.
         """
         if not all(isinstance(item, PlanarCut) for item in information):
             raise TypeError("information must contain PlanarCut payloads")
@@ -945,7 +952,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         tolerance : float
-            Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+            Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
         fixed_variables : object | None
             Optional variable values used to lift a lower-dimensional hull.
         maximum_candidates : int | None
@@ -1045,7 +1052,7 @@ class PlanarRegion(ImmutableArrayRecord):
         Parameters
         ----------
         tolerance : float
-            Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+            Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
         fixed_variables : object | None
             Optional variable values used to lift a lower-dimensional hull.
 

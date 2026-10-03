@@ -1,4 +1,12 @@
-"""Typed records and resource policies for Box X-Ray.
+"""Define immutable Box X-Ray records and resource limits.
+
+Store design data, projection and optimization work estimates, and workbook and output
+limits.
+
+Notes
+-----
+Record validation preserves interval and workload invariants. Mandatory caps prevent
+overrides from removing resource bounds.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,12 +35,23 @@ _SPREADSHEET_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 class XRayEvaluationCancelledError(RuntimeError):
-    """Raised when a projection evaluation observes a cancellation request."""
+    """Report a requested cancellation observed during projection evaluation.
+
+    Raise this RuntimeError subtype when a cancellation callback returns True.
+
+    Notes
+    -----
+    Cooperative checks stop between work units; they do not interrupt arbitrary evaluator
+    code during a call.
+    """
 
 
 @dataclass(frozen=True, slots=True)
 class XRayWorkPlan:
-    """Immutable pre-allocation estimate for one Box X-Ray workload.
+    """Store an immutable estimate for one projection workload.
+
+    Describe pairs, sample and evaluator rows, display panels, numeric memory, and
+    combined table and archive output.
 
     Attributes
     ----------
@@ -52,7 +71,8 @@ class XRayWorkPlan:
     export_row_count : int
         Maximum data rows in a projection-table export, excluding its header.
     export_byte_estimate : int
-        Conservative combined CSV/NPZ byte estimate for evaluated projection
+        Conservative combined table and compressed NumPy archive byte estimate for
+        evaluated projection
         data. Evaluator-owned arbitrary metadata is intentionally excluded.
     numeric_channel_layout : tuple[tuple[str, int, int], ...]
         Effective numeric channel names, column widths and dtype bytes per
@@ -62,6 +82,13 @@ class XRayWorkPlan:
         Effective numeric-channel retention and aggregation working-set bytes,
         excluding samples/labels covered by the base estimate. Zero before
         the evaluator schema becomes available.
+
+    Notes
+    -----
+    Counts derive from selected pairs and samples per pair. Validation compares those
+    counts and estimates with mandatory resource limits.
+    Channel layout becomes available only after a validated evaluator batch. Arbitrary
+    evaluator-owned metadata remains outside numeric estimates.
     """
 
     pairs: tuple[tuple[int, int], ...]
@@ -77,7 +104,16 @@ class XRayWorkPlan:
     temporary_numeric_bytes: int = 0
 
     def __post_init__(self) -> None:
-        """Validate internal consistency without allocating workload arrays."""
+        """Validate work plan consistency without allocating sample arrays.
+
+        Require nonnegative counts, a positive sample count per pair, valid pair indices, and
+        valid numeric channel descriptions.
+
+        Notes
+        -----
+        Total sample and evaluator rows must equal pairs times samples per pair. Panel count
+        matches pair count; export rows match sample count.
+        """
         normalized_pairs = tuple(tuple(pair) for pair in self.pairs)
         if any(
             len(pair) != 2
@@ -115,93 +151,132 @@ class XRayWorkPlan:
 
     @property
     def selected_pair_count(self) -> int:
-        """Return the number of selected projections.
+        """Return the selected projection count.
 
         Returns
         -------
         int
             Number of projection pairs in this plan.
+
+        Notes
+        -----
+        Count stored projection pairs without constructing a new pair list.
         """
         return len(self.pairs)
 
     @property
     def samples(self) -> int:
-        """Return the total projection-sample count.
+        """Return the total sample row count.
 
         Returns
         -------
         int
             Total sample rows across all projection pairs.
+
+        Notes
+        -----
+        Read the validated ``sample_count`` field without recomputing the workload.
         """
         return self.sample_count
 
     @property
     def evaluations(self) -> int:
-        """Return the total evaluator-row count.
+        """Return the total evaluator row count.
 
         Returns
         -------
         int
             Total evaluator rows requested by this plan.
+
+        Notes
+        -----
+        Read the validated ``evaluation_count`` field without recomputing the workload.
         """
         return self.evaluation_count
 
     @property
     def figures(self) -> int:
-        """Return the projection-figure count.
+        """Return the projection panel count.
 
         Returns
         -------
         int
             Number of projection panels represented by the plan.
+
+        Notes
+        -----
+        Read the validated ``figure_count`` field without recomputing the workload.
         """
         return self.figure_count
 
     @property
     def memory_bytes(self) -> int:
-        """Return the conservative allocation estimate.
+        """Return the conservative allocation estimate in bytes.
 
         Returns
         -------
         int
             Estimated X-Ray-owned peak bytes.
+
+        Notes
+        -----
+        Read the validated ``memory_estimate_bytes`` field without recomputing the workload.
         """
         return self.memory_estimate_bytes
 
     @property
     def export_rows(self) -> int:
-        """Return the maximum projection-export row count.
+        """Return the maximum projection table row count.
 
         Returns
         -------
         int
             Maximum data rows written by a projection-table export.
+
+        Notes
+        -----
+        Read the validated ``export_row_count`` field without recomputing the workload.
         """
         return self.export_row_count
 
     @property
     def export_bytes(self) -> int:
-        """Return the conservative projection-export byte estimate.
+        """Return the combined table and archive byte estimate.
 
         Returns
         -------
         int
-            Estimated combined CSV and NPZ output bytes.
+            Estimated combined comma-separated values table and compressed NumPy archive
+            bytes.
+
+        Notes
+        -----
+        Read the validated ``export_byte_estimate`` field without recomputing the workload.
         """
         return self.export_byte_estimate
 
     def as_mapping(self) -> Mapping[str, object]:
-        """Return a read-only representation for previews and audit logs.
+        """Return a read-only mapping for previews and records.
+
+        Include the complete work plan fields and their scalar or tuple values.
 
         Returns
         -------
         collections.abc.Mapping
             Stable plan field names and immutable scalar/tuple values.
+
+        Notes
+        -----
+        Convert the dataclass to a dictionary and wrap it with MappingProxyType. Callers
+        cannot assign new mapping entries.
         """
         return MappingProxyType(asdict(self))
 
     def validate(self, limits: XRayResourceLimits) -> XRayWorkPlan:
-        """Validate every estimated work dimension against ``limits``.
+        """Check every planned work dimension against resource limits.
+
+        Reject an invalid policy type or any estimate above its limit. Return this plan when
+        all checks pass.
 
         Parameters
         ----------
@@ -212,6 +287,11 @@ class XRayWorkPlan:
         -------
         XRayWorkPlan
             This immutable plan, for convenient validated chaining.
+
+        Notes
+        -----
+        Compare pair, sample, evaluation, panel, memory, and output counts independently. This
+        checks the plan before allocation, display, or export.
         """
         if not isinstance(limits, XRayResourceLimits):
             raise TypeError("limits must be XRayResourceLimits")
@@ -255,7 +335,10 @@ class XRayWorkPlan:
 
 @dataclass(frozen=True, slots=True)
 class XRayOptimizationWorkPlan:
-    """Immutable preflight estimate for one Box-SSO optimization.
+    """Store an immutable workload estimate for box solution space optimization.
+
+    Include exploration and consolidation iterations, total evaluator rows, largest batch,
+    estimated memory, and deadline capability.
 
     Parameters
     ----------
@@ -272,7 +355,14 @@ class XRayOptimizationWorkPlan:
     hard_deadline_enforced : bool
         Whether the execution boundary can terminate arbitrary evaluator code.
         The in-process application worker reports ``False`` and treats its
-        deadline as supervisory; publication policy can therefore fail closed.
+        deadline as supervisory. Applications can reject requests that require an enforced deadline.
+
+    Notes
+    -----
+    Separate phase counts describe both search stages. Resource validation checks total
+    evaluations and memory before optimization.
+    An in-process worker uses a supervisory deadline and cannot guarantee termination of
+    arbitrary evaluator code.
     """
 
     exploration_iterations: int
@@ -283,7 +373,15 @@ class XRayOptimizationWorkPlan:
     hard_deadline_enforced: bool = False
 
     def __post_init__(self) -> None:
-        """Validate scalar consistency without allocating optimizer arrays."""
+        """Validate optimization counts without allocating solver arrays.
+
+        Require nonnegative integer counts and a Boolean deadline flag. Nonzero evaluator work
+        requires a positive largest batch.
+
+        Notes
+        -----
+        These scalar checks establish a consistent estimate before policy limits are applied.
+        """
         for item in fields(self):
             value = getattr(self, item.name)
             if item.name == "hard_deadline_enforced":
@@ -302,43 +400,65 @@ class XRayOptimizationWorkPlan:
         -------
         int
             Exploration plus consolidation iterations.
+
+        Notes
+        -----
+        Add exploration and consolidation iteration counts.
         """
         return self.exploration_iterations + self.consolidation_iterations
 
     @property
     def evaluations(self) -> int:
-        """Return the maximum evaluator-row count.
+        """Return the maximum evaluator row count.
 
         Returns
         -------
         int
             Evaluator rows admitted by the optimization preflight.
+
+        Notes
+        -----
+        Read the admitted evaluation_count field without expanding phase schedules.
         """
         return self.evaluation_count
 
     @property
     def memory_bytes(self) -> int:
-        """Return the conservative optimizer allocation estimate.
+        """Return the conservative optimizer memory estimate.
 
         Returns
         -------
         int
             Estimated optimizer-owned peak and retained bytes.
+
+        Notes
+        -----
+        Read memory_estimate_bytes for retained and temporary optimizer arrays.
         """
         return self.memory_estimate_bytes
 
     def as_mapping(self) -> Mapping[str, object]:
-        """Return a read-only representation for evidence records.
+        """Return a read-only mapping of the optimization plan.
+
+        Include scalar plan values for evidence records.
 
         Returns
         -------
         collections.abc.Mapping
             Stable optimization-plan field names and scalar values.
+
+        Notes
+        -----
+        Convert the dataclass to a dictionary and wrap it with MappingProxyType to prevent
+        entry assignment.
         """
         return MappingProxyType(asdict(self))
 
     def validate(self, limits: XRayResourceLimits) -> XRayOptimizationWorkPlan:
-        """Validate optimization work against the X-Ray policy.
+        """Check optimization work against the resource policy.
+
+        Reject an invalid policy type, excessive evaluator rows, or excessive estimated
+        memory. Return this plan when accepted.
 
         Parameters
         ----------
@@ -349,6 +469,11 @@ class XRayOptimizationWorkPlan:
         -------
         XRayOptimizationWorkPlan
             This immutable validated plan.
+
+        Notes
+        -----
+        Evaluate the two limits independently before optimizer submission. The plan does not
+        include arbitrary evaluator-internal allocation.
         """
         if not isinstance(limits, XRayResourceLimits):
             raise TypeError("limits must be XRayResourceLimits")
@@ -367,13 +492,31 @@ class XRayOptimizationWorkPlan:
 
 
 def _spreadsheet_safe_text(value: str) -> str:
-    """Return text that spreadsheet programs will not interpret as a formula."""
+    """Return text protected against spreadsheet formula interpretation.
+
+    If the text begins with a formula-triggering character after leading spaces, prepend
+    an apostrophe. Otherwise, return it unchanged.
+
+    Notes
+    -----
+    The apostrophe marks spreadsheet text while preserving the supplied content. Trigger
+    detection also covers tab and newline prefixes.
+    """
     candidate = value.lstrip(" ")
     return f"'{value}" if candidate.startswith(_SPREADSHEET_FORMULA_PREFIXES) else value
 
 
 def _validated_evaluator(value: object | None) -> Evaluator | None:
-    """Validate an optional evaluator and return its callable protocol view."""
+    """Return an evaluator that satisfies the accepted interface check.
+
+    Accept None, callables, or objects with evaluate or response attributes. Reject other
+    values.
+
+    Notes
+    -----
+    This is a structural interface check. It does not invoke the evaluator or verify its
+    eventual output schema.
+    """
     if value is None:
         return None
     if callable(value) or hasattr(value, "evaluate") or hasattr(value, "response"):
@@ -382,7 +525,16 @@ def _validated_evaluator(value: object | None) -> Evaluator | None:
 
 
 def _nonempty_name(value: object, kind: str) -> str:
-    """Coerce a required public name to a nonempty string."""
+    """Return a required nonempty string name without changing it.
+
+    Reject non-string values and strings containing only whitespace. Use kind to identify
+    the rejected record category.
+
+    Notes
+    -----
+    Trimming is used only for the emptiness check. The original spelling and surrounding
+    whitespace remain stored.
+    """
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{kind} name must be nonempty text")
     return value
@@ -390,12 +542,15 @@ def _nonempty_name(value: object, kind: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class DesignVariable:
-    """One design variable and its design-space and solution-box bounds.
+    """Store one design variable and its nested bound intervals.
+
+    Require finite scalar bounds. The design space must have positive width, and the
+    solution interval must lie inside it.
 
     Attributes
     ----------
     name : str
-        Stable programmatic or human-readable name.
+        Required name used by code or displayed to users.
     lower : float
         Design-space lower bound for this variable.
     upper : float
@@ -410,9 +565,14 @@ class DesignVariable:
         Display label shown in plots and exports; defaults to ``name`` when
         left unset.
     description : str
-        Human-readable explanation for displays and exported metadata.
+        Description for displays and exported metadata.
     unit : str
-        Human-readable physical unit label; empty means unspecified.
+        Physical unit label. Empty text means no unit is specified.
+
+    Notes
+    -----
+    An immutable record keeps each variable name, display metadata, and accepted bounds
+    together. Missing display names default to the required name.
     """
 
     name: str
@@ -425,7 +585,16 @@ class DesignVariable:
     unit: str = ""
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate the variable name and four bounds at construction.
+
+        Convert real numeric scalar bounds to float. Reject nonfinite bounds, reversed
+        intervals, or a solution interval outside the design space.
+
+        Notes
+        -----
+        The ordered containment check enforces lower <= box_lower <= box_upper <= upper. Set a
+        missing display name to name.
+        """
         _nonempty_name(self.name, "design-variable")
         for name in ("lower", "upper", "box_lower", "box_upper"):
             value = np.asarray(getattr(self, name))
@@ -445,12 +614,15 @@ class DesignVariable:
 
 @dataclass(frozen=True, slots=True)
 class QuantityOfInterest:
-    """One performance quantity, its active limits, and display metadata.
+    """Store a performance quantity, inclusive limits, and display metadata.
+
+    An active quantity violates its requirement below lower or above upper. Infinite
+    limits disable the corresponding interval endpoint.
 
     Attributes
     ----------
     name : str
-        Stable programmatic or human-readable name.
+        Required name used by code or displayed to users.
     lower : float
         Lower limit below which this quantity is classified as violating,
         when ``active``.
@@ -463,14 +635,19 @@ class QuantityOfInterest:
         Display label shown in plots and exports; defaults to ``name`` when
         left unset.
     description : str
-        Human-readable explanation for displays and exported metadata.
+        Description for displays and exported metadata.
     unit : str
-        Human-readable physical unit label; empty means unspecified.
+        Physical unit label. Empty text means no unit is specified.
     violation_color : tuple[float, float, float]
-        RGB triple, each component in [0, 1], used to mark samples that
-        violate this quantity's limits.
+        Red-green-blue triple with each component in [0, 1]. Mark samples
+        that violate this quantity's limits.
     violation_text : str
         Label displayed when the quantity violates an active limit.
+
+    Notes
+    -----
+    An immutable record keeps requirement order aligned with evaluator columns. Validate
+    the Boolean active flag and red-green-blue (RGB) violation color.
     """
 
     name: str
@@ -484,7 +661,16 @@ class QuantityOfInterest:
     violation_text: str = "violated"
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate quantity limits, activation, and violation color at construction.
+
+        Allow infinite ordered limits but reject NaN. Require a Boolean active flag and three
+        finite color components in [0, 1].
+
+        Notes
+        -----
+        Store numeric limits as floats and the color as an immutable tuple. Set a missing
+        display name to the required name.
+        """
         _nonempty_name(self.name, "quantity-of-interest")
         for name in ("lower", "upper"):
             value = np.asarray(getattr(self, name))
@@ -505,21 +691,28 @@ class QuantityOfInterest:
 
 @dataclass(frozen=True, slots=True)
 class DesignParameter:
-    """One constant parameter passed to a function-style system mapping.
+    """Store one constant scalar parameter for a function evaluator.
+
+    Keep its required name, finite value, and optional display metadata.
 
     Attributes
     ----------
     name : str
-        Stable programmatic or human-readable name.
+        Required name used by code or displayed to users.
     value : float
         Current scalar design-parameter value shown by the X-Ray controls.
     display_name : str | None
         Display label shown in plots and exports; defaults to ``name`` when
         left unset.
     description : str
-        Human-readable explanation for displays and exported metadata.
+        Description for displays and exported metadata.
     unit : str
-        Human-readable physical unit label; empty means unspecified.
+        Physical unit label. Empty text means no unit is specified.
+
+    Notes
+    -----
+    Immutable parameter records preserve function argument order. A missing display name
+    defaults to the parameter name.
     """
 
     name: str
@@ -529,7 +722,15 @@ class DesignParameter:
     unit: str = ""
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate a constant parameter name and finite value.
+
+        Store the value as a float. Set a missing display name to the required parameter name.
+
+        Notes
+        -----
+        The finiteness check prevents unavailable or unbounded numbers from becoming fixed
+        model parameters.
+        """
         _nonempty_name(self.name, "design-parameter")
         if not np.isfinite(self.value):
             raise ValueError("design-parameter value must be finite")
@@ -540,7 +741,10 @@ class DesignParameter:
 
 @dataclass(frozen=True, slots=True)
 class XRayResourceLimits:
-    """Bound workbook-driven X-Ray input, computation, and output work.
+    """Bound Box X-Ray workbook, computation, and export workloads.
+
+    Require finite positive limits within mandatory absolute caps. Raising defaults
+    requires the explicit trusted override method and confirmation.
 
     Parameters
     ----------
@@ -567,15 +771,15 @@ class XRayResourceLimits:
     maximum_wall_time_seconds : float
         Supervising wall-time limit used by application background jobs.
     maximum_sheets : int
-        Maximum worksheets admitted by one XLSX container.
+        Maximum worksheets admitted by one .xlsx workbook archive.
     maximum_workbook_bytes : int
         Maximum compressed workbook file size.
     maximum_archive_members : int
-        Maximum members in the XLSX ZIP container.
+        Maximum members in the .xlsx ZIP archive.
     maximum_archive_expanded_bytes : int
-        Maximum total uncompressed bytes declared by XLSX members.
+        Maximum total uncompressed bytes declared by workbook archive members.
     maximum_archive_compression_ratio : float
-        Maximum declared uncompressed-to-compressed ratio for one XLSX member.
+        Maximum declared uncompressed-to-compressed ratio for one workbook archive member.
     maximum_worksheet_rows : int
         Maximum rows read from one required worksheet, including its header.
     maximum_worksheet_columns : int
@@ -583,7 +787,8 @@ class XRayResourceLimits:
     maximum_worksheet_cells : int
         Maximum row-column cells read from one required worksheet.
     maximum_theme_bytes : int
-        Maximum workbook-theme XML bytes passed to the defensive parser.
+        Maximum workbook theme bytes passed to the defensive Extensible Markup Language
+        (XML) parser.
     maximum_string_length : int
         Maximum characters accepted by one workbook literal cell.
     maximum_literal_depth : int
@@ -591,13 +796,15 @@ class XRayResourceLimits:
     maximum_literal_elements : int
         Maximum scalar elements produced by one workbook literal.
 
+
     Notes
     -----
-    Use :meth:`with_trusted_advanced_override` for a reviewed exceptional
-    workload that needs to raise a default. Raising output limits additionally
-    binds the policy to an explicit destination. Mandatory absolute caps
-    remain enforced and limits cannot be disabled with ``None`` or an
-    environment variable.
+    Validate estimated work before allocation and output creation. Limit workbook archive
+    size, worksheet dimensions, and literal expansion independently.
+    If output limits are raised, bind the policy to an explicit destination. Limits cannot
+    be disabled with None or an environment variable.
+    The wall-time limit supervises background jobs; it does not guarantee interruption of
+    arbitrary code.
     """
 
     TRUSTED_ADVANCED_CONFIRMATION: ClassVar[str] = (
@@ -658,7 +865,16 @@ class XRayResourceLimits:
     _trusted_destination: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        """Validate that every limit is finite and strictly positive."""
+        """Validate positive resource limits and any raised-default authorization.
+
+        Require integer limits except for wall time and compression ratio. Reject values above
+        absolute caps.
+
+        Notes
+        -----
+        Raised defaults require the exact trusted confirmation. Raised output limits also
+        require a destination, so the override remains bounded.
+        """
         for item in fields(self):
             if item.name.startswith("_trusted_"):
                 continue
@@ -697,7 +913,9 @@ class XRayResourceLimits:
 
     @classmethod
     def from_policy(cls, policy: ResourceBudgetPolicy) -> XRayResourceLimits:
-        """Adapt a shared policy without broadening conservative X-Ray defaults.
+        """Apply a shared resource policy while retaining stricter X-Ray defaults.
+
+        Reject a non-ResourceBudgetPolicy input. Return a new X-Ray policy.
 
         Parameters
         ----------
@@ -708,6 +926,11 @@ class XRayResourceLimits:
         -------
         XRayResourceLimits
             X-Ray-specific policy bounded by both sets of defaults.
+
+        Notes
+        -----
+        For each shared field, take the smaller of its value and the X-Ray default. Fields
+        without shared counterparts retain their defaults.
         """
         if not isinstance(policy, ResourceBudgetPolicy):
             raise TypeError("policy must be ResourceBudgetPolicy")
@@ -747,7 +970,10 @@ class XRayResourceLimits:
         confirmation: str,
         destination: str | Path | None = None,
     ) -> XRayResourceLimits:
-        """Return reviewed higher limits while retaining mandatory hard caps.
+        """Return a resource policy with explicitly confirmed replacement limits.
+
+        Require the exact confirmation text and known limit names. Require a destination when
+        output limits rise above defaults.
 
         Parameters
         ----------
@@ -762,6 +988,11 @@ class XRayResourceLimits:
         -------
         XRayResourceLimits
             New immutable limits carrying the reviewed override evidence.
+
+        Notes
+        -----
+        Resolve the destination and construct a new immutable policy. Its constructor still
+        enforces finite positive values and mandatory absolute caps.
         """
         if confirmation != self.TRUSTED_ADVANCED_CONFIRMATION:
             raise ValueError("trusted advanced override confirmation text does not match")
@@ -783,7 +1014,9 @@ class XRayResourceLimits:
         return replace_limits(self, **changes)
 
     def validate_output_destination(self, filename: str | Path) -> Path:
-        """Validate one export path against the trusted destination.
+        """Validate an export path against any trusted destination boundary.
+
+        Return the input as a Path. If a trusted destination exists, reject paths outside it.
 
         Parameters
         ----------
@@ -794,6 +1027,11 @@ class XRayResourceLimits:
         -------
         pathlib.Path
             The input path normalized to :class:`~pathlib.Path`.
+
+        Notes
+        -----
+        Resolve the prospective path without requiring it to exist. Compare it with the
+        destination and its descendants to enforce the configured boundary.
         """
         path = Path(filename)
         if self._trusted_destination is None:

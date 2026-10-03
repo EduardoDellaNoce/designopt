@@ -1,4 +1,9 @@
-"""Convergence policy for component SSO.
+"""Check stopping rules for component solution-space optimization (SSO).
+
+Exploration stops only after trimming, sufficient sample purity, and small normalized geometric
+change.
+Consolidation uses its configured purity threshold. Fixed-iteration settings disable early stopping.
+Purity is the fraction of evaluated designs labeled acceptable.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

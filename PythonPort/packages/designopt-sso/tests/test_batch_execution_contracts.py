@@ -1,4 +1,4 @@
-"""Observable batch export and sampled-versus-returned measure contracts.
+"""Test batch exports and differences between sampled and returned geometry measures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,7 +62,7 @@ def metrics(final_measure: float | None = None) -> dict[str, Any]:
 
 
 def test_invalid_later_case_options_fail_before_factory_with_case_identity() -> None:
-    """The complete option preflight identifies its bad case without beginning model work."""
+    """Validate all options and identify the invalid case before model evaluation."""
 
     class ControlledEvaluator:
         """Provide the required model protocol without allowing expensive execution."""

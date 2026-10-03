@@ -1,4 +1,8 @@
-"""Commonality-based assignment filtering for product families.
+"""Select product-family assignments that satisfy commonality restrictions.
+
+Sharing patterns identify which product variants may use the same component.
+Filters reject prohibited sharing and can require listed patterns.
+The pruned search rejects invalid partial groups before it constructs complete assignments.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -46,10 +50,15 @@ def assignment_schemes_from_commonality(
 ) -> tuple[AssignmentScheme, ...]:
     """Filter assignment schemes for one component type.
 
+    A sharing pattern is satisfied when its selected variants all have one group label. Invalid
+    patterns therefore reject any assignment containing that shared subset. If unspecified patterns
+    are invalid, every nonsingleton subset inside a group must also be listed.
+
     Parameters
     ----------
     patterns : BoolArray
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     is_valid : object | None
         Optional Boolean mask selecting valid commonality patterns.
     assignment_schemes : Sequence[AssignmentScheme] | None
@@ -58,12 +67,11 @@ def assignment_schemes_from_commonality(
         If true, reject schemes satisfying any unlisted nonsingleton pattern;
         if false, unlisted patterns impose no restriction.
     cadence_removal : int
-        Compatibility batch cadence; eager Python filtering preserves the
-        same result for every nonnegative value.
+        Positive batch-cadence value. It does not change the filtering result.
     order : Literal['by_groups', 'rgs']
         Ordering used when candidate schemes must be generated automatically.
     maximum_schemes : int | None, default=100000
-        Maximum eager scheme count; ``None`` explicitly disables the guard.
+        Maximum number of schemes built in memory; ``None`` explicitly disables the guard.
     maximum_patterns : int | None, default=100000
         Maximum pattern work count; ``None`` explicitly disables the guard.
 
@@ -93,10 +101,15 @@ def assignment_schemes_from_commonality(
 ) -> ComponentAssignmentSchemes:
     """Filter assignment schemes for multiple component types.
 
+    A sharing pattern is satisfied when its selected variants all have one group label. Invalid
+    patterns therefore reject any assignment containing that shared subset. If unspecified patterns
+    are invalid, every nonsingleton subset inside a group must also be listed.
+
     Parameters
     ----------
     patterns : Sequence[object]
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     is_valid : object | None
         Optional Boolean mask selecting valid commonality patterns.
     assignment_schemes : object
@@ -106,12 +119,11 @@ def assignment_schemes_from_commonality(
         If true, reject schemes satisfying any unlisted nonsingleton pattern;
         if false, unlisted patterns impose no restriction.
     cadence_removal : int
-        Compatibility batch cadence; eager Python filtering preserves the
-        same result for every nonnegative value.
+        Positive batch-cadence value. It does not change the filtering result.
     order : Literal['by_groups', 'rgs']
         Ordering used when candidate schemes must be generated automatically.
     maximum_schemes : int | None, default=100000
-        Maximum aggregate eager scheme count; ``None`` disables the guard.
+        Maximum total number of schemes built in memory; ``None`` disables the guard.
     maximum_patterns : int | None, default=100000
         Maximum aggregate pattern work count; ``None`` disables the guard.
 
@@ -141,6 +153,10 @@ def assignment_schemes_from_commonality(
 ) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
     """Filter assignment schemes using valid and invalid sharing patterns.
 
+    A sharing pattern is satisfied when its selected variants all have one group label. Invalid
+    patterns therefore reject any assignment containing that shared subset. If unspecified patterns
+    are invalid, every nonsingleton subset inside a group must also be listed.
+
     A pattern is satisfied when all selected product variants use the same
     component variant.  Patterns marked invalid therefore reject an assignment.
     When ``unspecified_are_invalid`` is true, every non-singleton sharing pattern
@@ -150,7 +166,8 @@ def assignment_schemes_from_commonality(
     Parameters
     ----------
     patterns : object
-        Boolean sharing rows with one variant per column; sequences group matrices by component.
+        Boolean sharing patterns with one variant per column. A sequence contains one matrix per
+        component.
     is_valid : object | None
         Optional Boolean mask selecting valid commonality patterns.
     assignment_schemes : object
@@ -160,12 +177,11 @@ def assignment_schemes_from_commonality(
         If true, reject schemes satisfying any unlisted nonsingleton pattern;
         if false, unlisted patterns impose no restriction.
     cadence_removal : int
-        Compatibility batch cadence; eager Python filtering preserves the
-        same result for every nonnegative value.
+        Positive batch-cadence value. It does not change the filtering result.
     order : Literal['by_groups', 'rgs']
         Ordering used when candidate schemes must be generated automatically.
     maximum_schemes : int | None, default=100000
-        Maximum eager scheme count across returned components; ``None``
+        Maximum number of schemes built in memory across returned components; ``None``
         explicitly disables the guard.
     maximum_patterns : int | None, default=100000
         Maximum pattern work count across returned components; ``None``
@@ -228,7 +244,11 @@ def _validity_by_component(
     is_valid: object | None,
     number_components: int,
 ) -> tuple[object | None, ...]:
-    """Normalize shared or per-component validity arrays."""
+    """Return a validity input for each component.
+
+    Repeat a shared vector or preserve component-specific entries. Empty inputs become None, which
+    marks every supplied pattern valid. Reject a component count mismatch.
+    """
 
     if is_valid is None:
         return (None,) * number_components
@@ -267,7 +287,12 @@ def _assignment_schemes_from_commonality_single(
     maximum_patterns: int | None,
     maximum_states: int | None,
 ) -> tuple[AssignmentScheme, ...]:
-    """Filter assignment schemes for one component type."""
+    """Return one component's assignments that satisfy sharing restrictions.
+
+    If candidates are absent, prune invalid partial groups during generation. Otherwise test the
+    supplied candidates. A group cannot contain a forbidden sharing subset; optional
+    unspecified-pattern restrictions also apply.
+    """
 
     if (
         isinstance(cadence_removal, bool)
@@ -352,12 +377,11 @@ def _pruned_commonality_schemes(
     maximum_schemes: int | None,
     maximum_states: int | None,
 ) -> list[tuple[int, ...]]:
-    """Enumerate assignments while forbidden subsets prune partial groups.
+    """Generate complete assignments while rejecting invalid partial groups.
 
-    The emitted-result and explored-state caps have separate units. A partial
-    group is rejected as soon as it contains a forbidden pattern or lacks a
-    required specified subset, so sparse restrictions never require the Bell
-    universe to be materialized first.
+    Maintain partial group memberships in a depth-first stack. Reject a group when it contains a
+    forbidden subset or omits a required listed subset. Check explored-state and emitted-result
+    limits separately. This avoids storing every partition counted by the Bell number.
     """
     n_variants = patterns.shape[1]
     invalid = [frozenset(np.flatnonzero(row).tolist()) for row in patterns[~valid]]

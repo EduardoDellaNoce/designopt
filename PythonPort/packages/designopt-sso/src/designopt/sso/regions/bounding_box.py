@@ -1,4 +1,8 @@
-"""Axis-aligned bounding-box candidate regions.
+"""Represent candidate regions with axis-aligned bounding boxes.
+
+Inside sample rows fit the candidate box. Classification also enforces the outer design bounds.
+A box uses the minimum and maximum retained coordinate on each axis.
+The proposal box can relax these limits toward evidence or design bounds for sampling.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +49,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     box : Box | None
         Current axis-aligned candidate bounds; ``None`` means uninitialized.
     definition : RegionDefinition | None
-        Retained region evidence; ``None`` means not yet generated.
+        Retained region data. ``None`` means the region has not been generated.
     sampling_box_slack : float
         Fraction used to relax the tight evidence box toward outer bounds.
     trimming_options : PlanarTrimmingOptions
@@ -59,7 +63,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         _validate_design_bounds(self.bounds)
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
@@ -114,7 +118,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Returns
         -------
         float | None
-            Geometric measure, or ``None`` when no measure is available.
+            Geometric measure. If unavailable, return ``None``.
         """
         return None if self.box is None else float(np.prod(self.box.lengths))
 
@@ -143,7 +147,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     ) -> BoundingBoxRegion:
         """Fit the tight bounding box of labeled inside samples.
 
-        Parameters are sample-major and ``is_inside`` must align by row.  At
+        Samples have one point per row. ``is_inside`` must have one label per row. At
         least one inside sample is required.
 
         Parameters
@@ -151,7 +155,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         bounds : Box
             Lower and upper design bounds.
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object
             Boolean membership label for each sample row.
         sampling_box_slack : float
@@ -197,10 +201,10 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object | None
-            Boolean membership label per sample row; ``None`` labels every
-            supplied sample as inside.
+            One Boolean membership label per sample row. If ``None``, label every supplied sample as
+            inside.
 
         Returns
         -------
@@ -232,10 +236,10 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object | None
-            Boolean membership label per sample row; ``None`` labels every
-            supplied sample as inside.
+            One Boolean membership label per sample row. If ``None``, label every supplied sample as
+            inside.
 
         Returns
         -------
@@ -260,12 +264,12 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object | None
-            Boolean membership label per sample row; ``None`` labels every
-            supplied sample as inside.
+            One Boolean membership label per sample row. If ``None``, label every supplied sample as
+            inside.
         trimming_information : object | None
-            Structured trimming information consumed by ``update_candidate_space``.
+            Trimming data used by ``update_candidate_space``.
 
         Returns
         -------
@@ -283,7 +287,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
 
         Returns
         -------
@@ -324,7 +328,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         remove_index : int
             Zero-based rejected-row index within samples.
         is_keep : object
-            Binary mask identifying retained evidence in the supplied rows.
+            Binary mask selecting retained data from the supplied rows.
 
         Returns
         -------
@@ -358,12 +362,12 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         is_inside : object
             Membership labels after the selected removals.
         information : sequence of object
-            Payloads previously returned by this region's proposal operation.
+            Geometry data returned by this region's previous proposal operation.
 
         Returns
         -------
         BoundingBoxRegion
-            Updated region retaining its validated object configuration.
+            Updated region with the same validated configuration.
         """
         seed = (
             self.generated(self.box.as_array())

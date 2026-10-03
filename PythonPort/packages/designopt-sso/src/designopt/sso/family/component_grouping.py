@@ -1,4 +1,8 @@
-"""Sampling and clique grouping strategies for component product families.
+"""Group product variants that have a verified common component design.
+
+Random sampling counts observed compatible subsets. Clique search uses pairwise compatibility and
+checks group intersections.
+Pairwise compatibility alone cannot prove a common design for the complete group.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,14 +57,14 @@ def uniform_grouping_sampler(
     Parameters
     ----------
     lower_bounds : FloatArray
-        Lower limit, scalar or broadcast-compatible array.
+        One lower limit or an array that broadcasts to the data shape.
     upper_bounds : FloatArray
-        Upper limit, scalar or broadcast-compatible array.
+        One upper limit or an array that broadcasts to the data shape.
     number_samples : int
         Number of independent designs to draw; determines the first dimension
-        of the returned sample-major array.
+        of the returned array with one sample per row.
     rng : np.random.Generator
-        Random generator whose state is advanced by stochastic operations.
+        Random generator used for sampling. Sampling advances its state.
 
     Returns
     -------
@@ -76,7 +80,12 @@ def uniform_grouping_sampler(
 
 
 class CliqueSelectionMethod(StrEnum):
-    """Search depth used when constructing feasible compatibility cliques."""
+    """Select compatible subsets for common-design verification.
+
+    A clique is a graph subset whose members are all pairwise connected. The modes choose which such
+    subsets receive geometric searches. A feasible common-design witness is required before a group
+    is accepted.
+    """
 
     AUTO = "auto"
     PURE_BACKTRACKING = "pure-backtracking"
@@ -88,12 +97,15 @@ class CliqueSelectionMethod(StrEnum):
 class CliqueSearchOptions:
     """Selection method and automatic problem-size thresholds.
 
+    Automatic mode selects a search depth from the variant-count thresholds. Pattern and finder-call
+    limits count separate operations, so cached queries consume only the pattern limit.
+
     Attributes
     ----------
     method : CliqueSelectionMethod
         Requested grouping or search strategy name.
     auto_repeat_search_maximum_variants : int
-        Nonnegative count controlling auto repeat search maximum variants.
+        Largest variant count assigned to repeat search in AUTO mode.
     auto_depth_level_maximum_variants : int
         Largest variant count assigned to depth-level search by AUTO.
     maximum_pattern_checks : int | None
@@ -115,7 +127,7 @@ class CliqueSearchOptions:
     maximum_work_bytes: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         for name in (
             "maximum_pattern_checks",
             "maximum_common_design_evaluations",
@@ -147,7 +159,7 @@ class CliqueSearchOptions:
         Parameters
         ----------
         number_variants : int
-            Count or limit controlling number variants.
+            Number of product variants that need a common-component grouping.
 
         Returns
         -------
@@ -167,6 +179,9 @@ class CliqueSearchOptions:
 @dataclass(frozen=True, slots=True)
 class RandomGroupingOptions:
     """Options for random maximum-coverage component grouping.
+
+    Sampling searches for designs inside many remaining regions at once. Row-region classification
+    limits bound membership work, while byte estimates bound owned temporary arrays.
 
     Attributes
     ----------
@@ -189,7 +204,7 @@ class RandomGroupingOptions:
     cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         for name in ("maximum_classification_cells", "maximum_work_bytes"):
             value = getattr(self, name)
             if value is not None and (
@@ -214,6 +229,10 @@ def greedy_compatible_groups(
 ) -> tuple[AssignmentScheme, tuple[FloatArray, ...]]:
     """Build feasible groups by repeated maximum compatible-set search.
 
+    Select a largest verified compatible subset, remove its members, and repeat on the remaining
+    variants. Each selected witness establishes joint feasibility; pairwise compatibility alone is
+    insufficient.
+
     Pairwise compatibility alone is insufficient for nonconvex regions, so
     every proposed group is verified with :func:`find_common_design`.
 
@@ -222,9 +241,10 @@ def greedy_compatible_groups(
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
-        Scalar or row-aligned score values used for ranking.
+        Optional function that receives group member indices and returns that group's design-scoring
+        function.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator used for sampling. Sampling advances its state.
 
     Returns
     -------
@@ -251,6 +271,10 @@ def clique_compatible_groups(
 ) -> CliqueGroupingResult:
     """Cover variants with deterministic feasible cliques and backtracking.
 
+    Build a pairwise compatibility graph, then select subsets using the requested search mode.
+    Independently verify their common designs. A feasible clique cover need not minimize the total
+    number of groups.
+
     Pairwise compatibility builds the graph. A maximum-degree seed and stable
     candidate ordering produce a greedy clique; if its complete intersection
     is infeasible, subsets are tried in descending size and lexical order.
@@ -260,17 +284,19 @@ def clique_compatible_groups(
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
-        Scalar or row-aligned score values used for ranking.
+        Optional function that receives group member indices and returns that group's design-scoring
+        function.
     common_design_finder : CommonDesignFinder | None
-        Callable used by ``clique_compatible_groups`` for common design finder operations.
+        Optional function that searches for a design inside every selected region and returns its
+        feasibility status.
     common_design_options : CommonDesignOptions | None
         Native common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
     options : CliqueSearchOptions | None
         Clique selection method and variant-count thresholds used to resolve
         automatic repeat, depth-level, or pure-backtracking search.
@@ -404,6 +430,10 @@ def random_compatible_groups(
 ) -> CliqueGroupingResult:
     """Group variants by repeated random maximum-coverage sampling.
 
+    Sample from the envelope of remaining regions and rank the observed membership patterns. Choose
+    a pattern with maximum coverage, then remove its variants and repeat. A finite sample miss does
+    not prove an empty intersection.
+
     Ties in coverage are resolved by the most frequently observed membership
     pattern and then by the smallest worst candidate-region score.
 
@@ -415,10 +445,10 @@ def random_compatible_groups(
         Samples per coverage attempt and maximum number of resampling attempts
         allowed for each remaining variant set.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
     sampler : GroupingSampler
-        Sample data or sampling control in sample-major convention.
+        Function that generates full design rows within the supplied bounds.
     sampler_options : Mapping[str, object] | None
         Keyword options forwarded only to ``sampler``.
 
@@ -557,7 +587,12 @@ def _select_feasible_clique(
     method: CliqueSelectionMethod,
     work: GroupingWorkState,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Select feasible clique using validated indices or policy options."""
+    """Return a verified group using the selected clique-search method.
+
+    Repeat search tests pairwise-compatible subsets from largest to smallest. Other modes search
+    within a deterministic greedy clique. Every accepted group still requires a common-design
+    witness.
+    """
     if method is CliqueSelectionMethod.REPEAT_SEARCH:
         for size in range(len(remaining), 0, -1):
             for members in combinations(remaining, size):
@@ -610,7 +645,12 @@ def _greedy_clique(
     remaining: tuple[int, ...],
     compatibility: NDArray[np.bool_],
 ) -> tuple[int, ...]:
-    """Run the greedy clique clique-search strategy."""
+    """Build a deterministic group whose members are pairwise compatible.
+
+    Start with the highest-degree remaining vertex, breaking ties by variant index. Add each
+    candidate only if it connects to every current member. A graph clique alone does not prove a
+    common geometric intersection.
+    """
     degrees = {index: int(np.sum(compatibility[index, list(remaining)])) for index in remaining}
     seed = min(remaining, key=lambda index: (-degrees[index], index))
     clique = [seed]
@@ -634,7 +674,11 @@ def _pure_backtracking_clique(
     rng: np.random.Generator,
     work: GroupingWorkState,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Run the pure backtracking clique clique-search strategy."""
+    """Find a feasible group by repeatedly shortening a greedy clique.
+
+    Test the whole clique first. If it has no verified common design, remove the last added member
+    and retry. Return the first verified subset or the singleton fallback.
+    """
     clique = _greedy_clique(remaining, compatibility)
     while clique:
         result = _evaluate_common_pattern(
@@ -667,7 +711,11 @@ def _depth_level_clique(
     rng: np.random.Generator,
     work: GroupingWorkState,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
-    """Run the depth level clique clique-search strategy."""
+    """Find a feasible subset that retains the greedy clique's seed.
+
+    Test subsets from largest to smallest, preserving the seed in each candidate. Verify each
+    candidate with the common-design search. This restricts subset work to one greedy clique.
+    """
     clique = _greedy_clique(remaining, compatibility)
     seed = clique[0]
     alternatives = tuple(clique[1:])

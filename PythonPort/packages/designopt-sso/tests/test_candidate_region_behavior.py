@@ -1,4 +1,4 @@
-"""Behavior tests for candidate-space geometry and sampling.
+"""Test candidate-region geometry and sampling behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

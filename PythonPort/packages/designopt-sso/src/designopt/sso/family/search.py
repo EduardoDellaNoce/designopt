@@ -1,8 +1,8 @@
-"""Compatibility facade for product-family search capabilities.
+"""Expose product-family search operations through one public module.
 
-Proof/cache state, integer genetic search, and continuous optimizer adapters
-live in separate modules. Existing imports from
-:mod:`designopt.sso.family.search` remain stable.
+Separate modules provide proof and cache records, integer genetic search, and continuous optimizer
+adapters.
+Their public names remain available from :mod:`designopt.sso.family.search`.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

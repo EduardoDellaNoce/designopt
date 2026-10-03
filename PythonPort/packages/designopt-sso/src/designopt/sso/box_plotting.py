@@ -1,8 +1,9 @@
-"""One-, two-, and three-dimensional box visualization.
+"""Draw one-, two-, and three-dimensional box views.
 
-Renderers accept ``Box`` objects or two-row lower/upper bound matrices.
-Dimension selections are zero based.  Functions mutate caller-owned axes and
-return created artists; they never display or close a figure.
+Functions accept ``Box`` objects or two-row arrays with lower and upper bound rows.
+Dimension indices are zero based. Functions update supplied axes and return the created graphics
+objects.
+They do not display or close figures. Box vertices and intervals define the displayed geometry.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -55,11 +56,11 @@ def plot_box(
     Parameters
     ----------
     axes : Axes
-        Caller-owned Matplotlib axes to draw into.
+        Matplotlib axes supplied by the caller. The function draws into these axes.
     box : object
-        Axis-aligned lower/upper design bounds.
+        Lower and upper bounds for each design coordinate.
     color : str | None
-        Matplotlib-compatible color value or aligned color sequence.
+        A Matplotlib color or a color sequence aligned with the plotted series.
     alpha : float
         Matplotlib opacity in the inclusive range ``[0, 1]``.
     line_width : float
@@ -70,7 +71,7 @@ def plot_box(
     **kwargs : object
         Matplotlib line, patch, or collection properties. These override the
         generated color, opacity, and line-width defaults; ``y_value`` (or
-        ``YValue``) sets the ordinate of a one-dimensional box.
+        ``YValue``) sets the vertical coordinate of a one-dimensional box.
 
     Returns
     -------
@@ -187,11 +188,11 @@ def plot_intervals(
     Parameters
     ----------
     axes : Axes
-        Caller-owned Matplotlib axes to draw into.
+        Matplotlib axes supplied by the caller. The function draws into these axes.
     boxes : Sequence[object] | object
         Ordered box collection aligned with the corresponding variants or runs.
     domain : object | None
-        Validated Box X-Ray domain configuration.
+        Outer design-space box or a two-row array of lower and upper bounds.
     labels : Sequence[str] | None
         Display labels aligned with the corresponding labels entries.
     normalize : bool
@@ -210,14 +211,14 @@ def plot_intervals(
     label_options : dict[str, Any] | None
         Matplotlib keyword options applied to interval labels.
     text_formatting : str
-        Structured text formatting consumed by ``plot_intervals``.
+        Numeric format string for the interval annotations.
     text_options : dict[str, Any] | None
         Matplotlib keyword options applied to interval annotations.
     plot_corridor : bool
         Draw lines connecting the lower and upper interval endpoints across
         variables in the single-box view.
     line_options : dict[str, Any] | None
-        Matplotlib keyword options applied to plotted lines.
+        Matplotlib keyword options for the plotted lines.
     corridor_options : dict[str, Any] | None
         Matplotlib keyword options applied to corridor patches.
     design_space_options : dict[str, Any] | None

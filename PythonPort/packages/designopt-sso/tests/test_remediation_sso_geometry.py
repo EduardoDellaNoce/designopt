@@ -1,4 +1,4 @@
-"""Controlled geometry, trimming and orchestration contract regressions.
+"""Test candidate geometry, trimming, and optimization workflow contracts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

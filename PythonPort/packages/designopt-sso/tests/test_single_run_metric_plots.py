@@ -1,4 +1,4 @@
-"""Tests for the single-run metric figure sets and their save hooks.
+"""Test single-run metric plots, supplied formatting, and saved figure outputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

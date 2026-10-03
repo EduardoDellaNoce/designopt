@@ -1,6 +1,7 @@
 """Candidate-region geometry, lifecycle operations, and sampling algorithms.
 
-Component SSO represents each component by an independent region embedded in
+Component solution-space optimization (SSO) represents each component by an independent region
+embedded in
 the full design domain.  This package provides bounding-box, convex-hull,
 planar-cut, and corner-removal implementations, a test-only analytical region,
 and uniform and hit-and-run samplers behind the shared

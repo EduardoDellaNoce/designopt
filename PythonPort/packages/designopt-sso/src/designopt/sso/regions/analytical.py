@@ -1,4 +1,9 @@
-"""Test-only candidate regions defined by analytical score functions.
+"""Provide analytical candidate regions for tests and demonstrations.
+
+A caller-supplied score function classifies each point. Scores at or below zero indicate inside
+points.
+Optional proposal-box checks constrain membership. These query fixtures do not support geometry
+updates or expansion.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,15 +34,15 @@ type AnalyticalScoreFunction = Callable[..., object]
 class AnalyticalRegion(ImmutableArrayRecord):
     """Analytical candidate region for tests and demonstrations only.
 
-    The score function receives sample-major points followed by
-    ``score_parameters`` and must return one score per row. Nonpositive scores
+    The score function receives a point matrix followed by ``score_parameters``.
+    Each row is one sample. Return one score per row. Nonpositive scores
     are inside. The optional sampling box also constrains membership when
     ``consider_sampling_box`` is true.
 
-    This class intentionally cannot update or expand its geometry and is not a
-    component-SSO region. It implements :class:`CandidateRegion` so query,
-    sampling, plotting, and product-family consumers can use simple analytical
-    fixtures without a second sample-pool test class.
+    This class cannot update or expand its geometry. Do not use it in component solution-space
+    optimization (SSO).
+    Its :class:`CandidateRegion` interface supports query, sampling, plotting, and product-family
+    test fixtures.
 
     Parameters
     ----------
@@ -122,7 +127,7 @@ class AnalyticalRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Finite sample-major points with one column per design variable.
+            Finite point matrix with one sample per row and one column per design variable.
 
         Returns
         -------

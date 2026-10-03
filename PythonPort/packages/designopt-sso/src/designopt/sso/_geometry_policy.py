@@ -1,4 +1,7 @@
-"""Scoped limits for geometric comparison and canonicalization.
+"""Limit the cells examined during geometric comparison.
+
+Immutable policies carry a positive integer limit for each comparison.
+The comparison checks this limit before enumerating geometry cells.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

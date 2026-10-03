@@ -1,9 +1,9 @@
-"""Batch-analysis plots for box and component solution spaces.
+"""Plot batch results for box and component solution spaces.
 
-Cases and metric objects are aligned by position.  Plot functions return
-figure collections and do not call ``show``.  Iteration times are seconds,
-normalized measures and ratios are dimensionless, and case ``reference_id``
-values drive reference/test comparisons.
+Cases and metric objects must have the same positional order. Functions return figure collections
+without calling ``show``.
+Iteration times use seconds. Normalized measures and ratios have no units.
+Case ``reference_id`` values select the reference and test cases for comparisons.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -387,7 +387,7 @@ def plot_batch_box_metrics(
         Trusted output root; case IDs and option names are encoded as portable
         components below this root. ``None`` disables saving.
     close_after_saving : bool
-        Whether figures are closed after a successful save.
+        Close the figures after saving succeeds.
     save_options : PlotOptions | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -398,7 +398,7 @@ def plot_batch_box_metrics(
     collated_options : PlotOptions | None
         Keyword options applied to the collated metric plot.
     scatter_options : PlotOptions | None
-        Matplotlib keyword options applied to scatter artists.
+        Matplotlib keyword options for the scatter graphics.
     sensitivity_all_options : PlotOptions | None
         Options for the aggregate sensitivity plot.
     sensitivity_individual_options : PlotOptions | None
@@ -502,7 +502,7 @@ def plot_batch_component_metrics(
         Trusted output root; case IDs and option names are encoded as portable
         components below this root. ``None`` disables saving.
     close_after_saving : bool
-        Whether figures are closed after a successful save.
+        Close the figures after saving succeeds.
     save_options : PlotOptions | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -513,7 +513,7 @@ def plot_batch_component_metrics(
     collated_options : PlotOptions | None
         Keyword options applied to the collated metric plot.
     scatter_options : PlotOptions | None
-        Matplotlib keyword options applied to scatter artists.
+        Matplotlib keyword options for the scatter graphics.
     sensitivity_all_options : PlotOptions | None
         Options for the aggregate sensitivity plot.
     sensitivity_individual_options : PlotOptions | None
@@ -697,12 +697,12 @@ def plot_sso_comparison_box_component_metrics(
     box_results : Sequence[BoxMetricsInput]
         Ordered box collection aligned with the corresponding variants or runs.
     component_results : Sequence[ComponentMetricsInput]
-        Component data in layout order.
+        Component metrics or optimization results in plotted run order.
     save_folder : str | Path | None
         Trusted output root; case IDs and option names are encoded as portable
         components below this root. ``None`` disables saving.
     close_after_saving : bool
-        Whether figures are closed after a successful save.
+        Close the figures after saving succeeds.
     save_options : PlotOptions | None
         Keyword options forwarded to the figure save operation. A
         ``"formats"`` entry (iterable of suffixes, or one suffix) saves
@@ -711,19 +711,19 @@ def plot_sso_comparison_box_component_metrics(
     box_labels : Sequence[str] | None
         Display labels aligned with the corresponding box labels entries.
     component_labels : Sequence[str] | None
-        Component data in layout order.
+        Display labels aligned with the component runs.
     box_colors : Sequence[object] | None
-        Matplotlib-compatible color value or aligned color sequence.
+        A Matplotlib color or a color sequence aligned with the plotted series.
     component_colors : Sequence[object] | None
-        Component data in layout order.
+        Matplotlib colors aligned with the component runs.
     box_markers : Sequence[str] | str | None
         Marker styles used for the box-run series.
     component_markers : Sequence[str] | str | None
-        Component data in layout order.
+        One marker style or marker styles aligned with the component runs.
     box_line_styles : Sequence[str] | str | None
         Line styles used for the box-run series.
     component_line_styles : Sequence[str] | str | None
-        Component data in layout order.
+        One line style or line styles aligned with the component runs.
     general_options : PlotOptions | None
         Plot options shared by the box and component series.
     box_options : PlotOptions | None
@@ -778,7 +778,7 @@ def plot_sso_comparison_box_component_metrics(
         figure : Figure
             Matplotlib figure being formatted, saved, or retained.
         axes : object
-            Caller-owned Matplotlib axes to draw into.
+            Matplotlib axes supplied by the caller. The function draws into these axes.
         name : str
             Stable programmatic name used for lookup and serialization.
         """

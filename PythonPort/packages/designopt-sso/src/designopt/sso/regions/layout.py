@@ -1,4 +1,9 @@
-"""Component layout mapping for candidate-region sampling and optimization.
+"""Map local component coordinates to full design vectors.
+
+Each component has ordered zero-based column indices. Layout validation rejects overlapping or
+invalid indices.
+Complete layouts cover every design variable. Explicit partial layouts leave uncovered columns
+unavailable.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -37,7 +42,7 @@ class ComponentLayout(ImmutableArrayRecord):
     require_complete: bool = True
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         dimension = np.asarray(self.dimension)
         if (
             dimension.ndim != 0

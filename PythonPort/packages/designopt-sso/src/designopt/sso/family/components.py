@@ -1,8 +1,8 @@
-"""Compatibility facade for component product-family capabilities.
+"""Expose component product-family operations through one public module.
 
-Implementations are separated into region contracts, feasibility evaluation,
-cached search-state orchestration, grouping, and optimization modules. Existing
-imports from :mod:`designopt.sso.family.components` remain stable.
+Separate modules provide region contracts, feasibility checks, cached search state, grouping, and
+optimization.
+Their public names remain available from :mod:`designopt.sso.family.components`.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

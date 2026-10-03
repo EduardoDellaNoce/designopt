@@ -1,8 +1,7 @@
-"""Compatibility facade for product-family assignment capabilities.
+"""Expose product-family assignment operations through one public module.
 
-Assignment records, bounded enumeration, commonality filtering, and value
-vectorization live in narrowly scoped modules. Existing imports from
-:mod:`designopt.sso.family.common` remain stable.
+Separate modules store assignments, enumerate bounded results, filter commonality, and pack values.
+Their public names remain available from :mod:`designopt.sso.family.common`.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -10,8 +9,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from itertools import product as product
 
-# Retain the historical module bindings for tests and callers that monkeypatch
-# enumeration backends; they are compatibility hooks, not members of __all__.
+# Keep private enumeration bindings available for controlled backend replacement.
+# These bindings are excluded from the public __all__ list.
 import numpy as np  # noqa: F401
 
 from designopt.core.arrays import BoolArray as BoolArray

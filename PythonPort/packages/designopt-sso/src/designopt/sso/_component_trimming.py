@@ -1,4 +1,9 @@
-"""Component trimming strategies, mask state, and leanness passes.
+"""Trim component regions and record cut outcomes.
+
+Removal masks describe which sample rows each proposed cut excludes. Ordered criteria select cuts
+and complete passes.
+Leanness removes unsupported geometry while preserving every kept sample.
+The Cartesian product requires a row to lie inside every component region.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -100,7 +105,7 @@ class CutDiagnostics(ImmutableArrayRecord):
     nonexcluded_inside : int
         Number of nonexcluded samples remaining inside.
     component_measure : float
-        Region measure for each component, in layout order.
+        Geometric measure of the proposed component region after this cut.
     total_measure : float
         Product of the component-region measures after the cut.
     component_viable_inside, component_excluded_removed, component_nonexcluded_inside : int
@@ -125,7 +130,9 @@ class CutCostStrategy(Protocol):
     """Rank cuts proposed within one component; larger values are preferred."""
 
     def __call__(self, diagnostic: CutDiagnostics) -> tuple[float, ...]:
-        """Return a larger-is-better lexicographic ranking for one proposed cut."""
+        """Rank one proposed cut by ordered criteria. At the first unequal criterion, prefer the
+        larger value.
+        """
         ...
 
 
@@ -133,7 +140,7 @@ class ComponentChoiceStrategy(Protocol):
     """Rank the best proposals from different components."""
 
     def __call__(self, diagnostic: CutDiagnostics) -> tuple[float, ...]:
-        """Return a larger-is-better ranking for a component-level cut proposal."""
+        """Rank one component cut proposal. Prefer larger values."""
         ...
 
 
@@ -155,7 +162,7 @@ def _diagnostic_ranking(
     *,
     volume: float,
 ) -> tuple[float, ...]:
-    """Translate named minimum-cost criteria to larger-is-better ranks."""
+    """Convert minimum-cost criteria to ranks where larger values are preferred."""
 
     values = {
         "numberinsideviable": float(diagnostic.viable_inside),
@@ -198,7 +205,7 @@ def preserve_viable_cut_cost(
     selection_criteria : sequence of str or callable, optional
         Named criteria or scalar custom costs.  Custom costs
         are negated because named criteria are costs while returned rankings
-        use larger-is-better ordering.
+        prefer larger ranks.
 
     Returns
     -------
@@ -236,14 +243,15 @@ def balanced_component_choice(
     Parameters
     ----------
     diagnostic : CutDiagnostics
-        Structured diagnostic consumed by ``balanced_component_choice``.
+        Consequences of the proposed cut, used to rank component choices.
     selection_criteria : Sequence[SelectionCriterion] | None
-        Prioritized named criteria or custom scalar cost callables.
+        Ordered named criteria or custom functions that return scalar costs.
 
     Returns
     -------
     tuple[float, ...]
-        Finite larger-is-better lexicographic ranking: global viable retention,
+        Finite rank values, compared in listed order with larger values preferred: global viable
+        retention,
         global excluded removal, local excluded removal, local viable retention,
         then local nonexcluded retention under the default policy.
     """
@@ -289,7 +297,7 @@ def choose_component_trim_result(
     candidate : ComponentTrimResult
         Candidate result being compared with the incumbent.
     selection_criteria : Sequence[SelectionCriterion]
-        Prioritized named criteria or custom scalar cost callables.
+        Ordered named criteria or custom functions that return scalar costs.
     """
 
     def ranking(result: ComponentTrimResult) -> tuple[float, ...]:
@@ -480,11 +488,11 @@ def component_trimming_cost(
     Parameters
     ----------
     samples : object
-        Sample-major values; the leading dimension indexes samples.
+        Values with samples on the first axis.
     is_viable : object
         Boolean mask identifying viable sample rows.
     is_exclude : object
-        Boolean mask identifying sample rows eligible for exclusion.
+        Boolean mask selecting sample rows that may be excluded.
     is_inside_component : object
         One-dimensional Boolean membership mask with shape ``(n_samples,)``
         for the component being trimmed.
@@ -496,7 +504,7 @@ def component_trimming_cost(
         Boolean mask with one entry per removal candidate; ``None`` creates an
         all-false mask so every candidate is eligible.
     selection_criteria : Sequence[SelectionCriterion]
-        Prioritized named criteria or custom scalar cost callables.
+        Ordered named criteria or custom functions that return scalar costs.
 
     Returns
     -------
@@ -527,7 +535,7 @@ def component_trimming_cost(
         Parameters
         ----------
         criterion : SelectionCriterion
-            Strategy identifier selecting the criterion behavior.
+            Name or callable that selects the criterion.
         active : np.ndarray
             One-dimensional zero-based indices of candidates still tied under
             preceding criteria.
@@ -584,22 +592,23 @@ def component_trimming_component_choice(
     Parameters
     ----------
     samples : object
-        Sample-major values; the leading dimension indexes samples.
+        Values with samples on the first axis.
     component_indices : Sequence[object]
-        Zero-based selector into the corresponding array or component sequence.
+        Zero-based indices selecting entries from the corresponding array or component sequence.
     is_viable : object
         Boolean mask identifying viable sample rows.
     is_exclude : object
-        Boolean mask identifying sample rows eligible for exclusion.
+        Boolean mask selecting sample rows that may be excluded.
     is_inside_component : object
         Boolean matrix with shape ``(n_samples, n_components)``.
     component_removal : object
-        Component data in layout order.
+        Boolean removal matrix with shape ``(n_samples, n_components)``. Each column describes one
+        component proposal.
     ineligible_candidate : object | None
         Boolean mask with one entry per component candidate; ``None`` creates
         an all-false mask so every component is eligible.
     selection_criteria : Sequence[SelectionCriterion]
-        Prioritized named criteria or custom scalar cost callables.
+        Ordered named criteria or custom functions that return scalar costs.
 
     Returns
     -------
@@ -631,7 +640,7 @@ def component_trimming_component_choice(
         Parameters
         ----------
         criterion : SelectionCriterion
-            Strategy identifier selecting the criterion behavior.
+            Name or callable that selects the criterion.
         active : np.ndarray
             One-dimensional zero-based indices of candidates still tied under
             preceding criteria.
@@ -685,17 +694,17 @@ def component_trimming_optimal_choice(
     Parameters
     ----------
     samples : object
-        Sample-major values; the leading dimension indexes samples.
+        Values with samples on the first axis.
     component_indices : Sequence[object]
-        Zero-based selector into the corresponding array or component sequence.
+        Zero-based indices selecting entries from the corresponding array or component sequence.
     is_viable : object
         Boolean mask identifying viable sample rows.
     is_exclude : object
-        Boolean mask identifying sample rows eligible for exclusion.
+        Boolean mask selecting sample rows that may be excluded.
     is_inside_component : Sequence[object]
         One Boolean ``(n_samples, n_components)`` matrix per trimming-pass candidate.
     selection_criteria : Sequence[SelectionCriterion]
-        Prioritized named criteria or custom scalar cost callables.
+        Ordered named criteria or custom functions that return scalar costs.
 
     Returns
     -------
@@ -728,7 +737,7 @@ def component_trimming_optimal_choice(
         Parameters
         ----------
         criterion : SelectionCriterion
-            Strategy identifier selecting the criterion behavior.
+            Name or callable that selects the criterion.
         active : np.ndarray
             One-dimensional zero-based indices of candidates still tied under
             preceding criteria.
@@ -799,7 +808,7 @@ def _apply_region_trimming(
     labels: BoolArray,
     information: Sequence[object],
 ) -> CandidateRegion | None:
-    """Apply an owned proposal, returning unavailable for unrepresentable geometry."""
+    """Apply a region proposal. If geometry is unrepresentable, return an unavailable result."""
     try:
         return cast(TrimmableCandidateRegion, region).apply_trimming(points, labels, information)
     except TrimmingGeometryUnavailableError:
@@ -811,7 +820,7 @@ def _refresh_region_evidence(
     local_points: Sequence[FloatArray],
     initial_inside: BoolArray,
 ) -> tuple[CandidateRegion, ...]:
-    """Ingest evidence before ranking while preserving initial observed memberships.
+    """Update region data before ranking. Preserve each supplied row's initial membership.
 
     An empty-payload update is accepted only when its geometry is representable,
     its outer domain is unchanged, and it preserves every supplied row's initial
@@ -1278,15 +1287,15 @@ def component_trimming_leanness(
     Parameters
     ----------
     samples : object
-        Sample-major values; the leading dimension indexes samples.
+        Values with samples on the first axis.
     is_keep : object
-        Boolean mask with one entry per sample; true rows must be retained.
+        One Boolean entry per sample. Retain rows whose entries are true.
     order : object
         Zero-based sample-priority order used when computing leanness.  A
         two-dimensional order uses its first column only; leanness takes a
         single removal order.
     component_indices : ComponentLayout | Sequence[object]
-        Zero-based selector into the corresponding array or component sequence.
+        Zero-based indices selecting entries from the corresponding array or component sequence.
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     resources : SsoResourcePolicy, optional

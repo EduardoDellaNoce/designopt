@@ -1,4 +1,4 @@
-"""Regression tests for strict immutable candidate-region value objects.
+"""Test strict immutable candidate-region value objects.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

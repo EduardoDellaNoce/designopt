@@ -1,4 +1,4 @@
-"""Tests for commonality enumeration and shared component design.
+"""Test commonality enumeration and shared component design.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

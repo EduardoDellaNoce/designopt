@@ -1,8 +1,9 @@
-"""Product-family design with explicit commonality and assignment models.
+"""Group product variants that can share one verified component design.
 
-Concrete box, hull, planar, corner and analytical regions are accepted through
-``RegionQuery``. A family-only adapter may instead implement the distinctly
-named ``FamilyRegionQuery`` bounds/contains contract. For three variants::
+Accept native bounded regions through RegionQuery. Family adapters can instead expose
+FamilyRegionQuery bounds and contains queries.
+A witness is a design that belongs to every variant region in its assignment group.
+For three variants::
 
     from designopt.core.geometry import Box
     from designopt.sso.regions import BoundingBoxRegion
@@ -16,18 +17,24 @@ named ``FamilyRegionQuery`` bounds/contains contract. For three variants::
         witness = result.designs[group]
         assert regions[variant].classify(witness[None, :]).is_inside[0]
 
-A witness belongs to every variant in its group. Its ``bounds[group]`` are an
-outer envelope; arbitrary points in that envelope need not lie in a nonconvex
-intersection. A bounded clique result maps covered labels to original variants
-using ``variant_indices`` and reports ``unresolved_variants`` explicitly.
+Each result design belongs to every variant in its group. Its bounds are an outer envelope.
+For nonconvex regions, arbitrary points inside that envelope can lie outside the shared
+intersection.
+Partial covers use variant_indices to map covered entries to the original variants and list
+unresolved_variants separately.
 
-Clique AUTO uses repeat search through eight variants, depth-level through
-thirty, and pure backtracking above thirty. Repeat search explores larger
-subsets exhaustively; depth-level restricts the greedy seed; pure backtracking
-shrinks its greedy clique. Their witness checks are equally authoritative;
-these strategies do not promise a globally minimum cover. Pattern-check and
-common-design budgets count separate operations and cancellation is cooperative.
-
+A clique is a graph subset whose members are all pairwise connected.
+Pairwise compatibility selects candidate groups; a common-design witness verifies the complete
+group's geometric intersection.
+With default thresholds, automatic selection uses repeat search for at most eight variants.
+For nine through thirty variants, it uses depth-level search. For larger inputs, it uses pure
+backtracking.
+Repeat search tests remaining compatible subsets from largest to smallest.
+Depth-level search retains the greedy clique's seed while testing its subsets.
+Pure backtracking repeatedly removes the greedy clique's last member.
+These deterministic strategies do not guarantee a globally minimum cover.
+Pattern-query and finder-call budgets count separate operations. Cooperative cancellation stops work
+at the next operation boundary.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,4 @@
-"""Analytic region geometry, family witnesses and scoped work-policy regressions.
+"""Test analytic region geometry, family witnesses, and scoped work limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,11 @@
-"""QOI activation for evaluators that already return normalized deficits.
+"""Apply quantity activation and evaluate projection samples in batches.
+
+Preserve sample alignment for normalized deficits and supported numeric metadata.
+
+Notes
+-----
+Active masks disable selected performance columns. Bounded batches limit library-owned
+temporary arrays while preserving sample order.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,17 +37,33 @@ KNOWN_NUMERIC_CHANNELS = (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class QoiMaskEvaluator(ImmutableArrayRecord):
-    """Apply positional QOI activation without inferring new measure limits.
+    """Disable inactive quantity of interest deficit columns.
 
-    An empty mask permits unnamed deficit columns. A nonempty QOI schema must
-    match the evaluator width. The underlying evaluator remains caller-owned.
+    An empty active mask leaves the evaluation unchanged. A declared mask must match the
+    performance or raw performance width.
+
+    Notes
+    -----
+    Columns correspond to declared quantities by position. Setting inactive deficits to
+    negative infinity removes their requirement violations.
+    The underlying evaluator remains caller owned. This adapter does not infer or change
+    measure limits.
     """
 
     evaluator: DesignEvaluator = field(metadata={"immutable": "opaque"})
     active: np.ndarray
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-        """Return aligned deficits with inactive performance columns disabled."""
+        """Return evaluation data with inactive performance columns disabled.
+
+        Evaluate the sample rows first. Preserve physical feasibility deficits and metadata.
+        Reject a mask that does not match the declared width.
+
+        Notes
+        -----
+        Copy performance deficits and set inactive positions to negative infinity. Appended
+        model validity columns remain outside the declared activation mask.
+        """
         result = evaluate(self.evaluator, samples)
         if self.active.size == 0:
             return result
@@ -68,12 +91,21 @@ def evaluate_projection_batches(
     admit_channels: Callable[[Mapping[str, tuple[int, int]]], None] | None = None,
     cancel_requested: Callable[[], bool] | None = None,
 ) -> DesignEvaluation:
-    """Evaluate row-wise projection channels in bounded, validated chunks.
+    """Evaluate sample rows in bounded batches and combine aligned results.
 
-    Each chunk is checked before concatenation. Named raw numeric channels
-    retain row association; arbitrary callback output remains an ordered tuple
-    associated with chunk lengths. Batch-dependent collaborator arithmetic is
-    outside the row-wise projection contract.
+    Require consistent deficit widths and supported numeric metadata across batches. Check
+    cancellation before each batch.
+    Call admit_channels with each validated numeric schema before retaining its arrays.
+    Return one aligned DesignEvaluation.
+
+    Notes
+    -----
+    Copy supported numeric channels into read-only arrays. Broadcast normalization factors
+    to sample rows and normalize validity columns.
+    Concatenate numeric channels in sample order. Preserve arbitrary mapping outputs as a
+    tuple associated with chunk lengths.
+    If only one batch is evaluated, retain its metadata representation. Batch-dependent
+    evaluator arithmetic is outside the row-wise contract.
     """
     pieces: list[DesignEvaluation] = []
     raw: dict[str, list[np.ndarray | None]] = {name: [] for name in KNOWN_NUMERIC_CHANNELS}

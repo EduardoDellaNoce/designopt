@@ -1,4 +1,4 @@
-"""Domain-bound transactions and portable X-Ray evidence contracts.
+"""Test domain-bound transactions and portable X-Ray evidence contracts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -87,7 +87,9 @@ def test_same_domain_snapshot_can_commit_complete_evidence() -> None:
 
 
 def test_raw_measures_deficits_and_serializable_record_survive_export(tmp_path: Path) -> None:
-    """Archive and CSV retain raw measures, normalized deficits and unavailable provenance."""
+    """Archive and comma-separated values (CSV) retain raw measures, normalized deficits and
+    unavailable provenance.
+    """
     domain = _domain()
     domain.configure(
         sampling_method=lambda box, count, rng, **options: np.tile([0.25, 0.75], (count, 1))

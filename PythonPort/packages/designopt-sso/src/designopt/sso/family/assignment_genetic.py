@@ -1,4 +1,9 @@
-"""Integer genetic search for product-family assignments.
+"""Search bounded integer product-family assignments with a genetic algorithm.
+
+The solver returns its best assignment variables, objective value, and search trace.
+Selection, crossover, and mutation create each generation. Elitism preserves selected best
+candidates.
+The nested objective normalizes group labels and caches component subproblems.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +27,7 @@ class AssignmentMetaheuristicResult(ImmutableArrayRecord):
     Attributes
     ----------
     assignment_values : IntArray
-        Best restricted-growth chromosome in product-variant order.
+        Selected bounded integer assignment values in product-variant order.
     output : object | None
         Optional raw output returned by the underlying optimizer or metaheuristic.
     """
@@ -31,7 +36,7 @@ class AssignmentMetaheuristicResult(ImmutableArrayRecord):
     output: object | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         raw = np.asarray(self.assignment_values)
         if raw.ndim != 1:
             raise ValueError("assignment_values must be one-dimensional")
@@ -51,7 +56,12 @@ class AssignmentMetaheuristicResult(ImmutableArrayRecord):
 
 
 class AssignmentMetaheuristic(Protocol):
-    """Dependency-free facade for a genetic algorithm or other integer search."""
+    """Dependency-free interface for a genetic algorithm or other integer search.
+
+    Implement a callable that receives an objective and integer bounds, then returns selected
+    assignment values. This interface lets the family workflow use native or injected discrete
+    search.
+    """
 
     def __call__(
         self,
@@ -66,6 +76,9 @@ class AssignmentMetaheuristic(Protocol):
 class AssignmentGeneticOptions:
     """Controls for the native integer assignment genetic search.
 
+    A chromosome is a vector of integer assignment values. Selection favors low-cost chromosomes,
+    crossover combines parents, mutation changes entries, and elitism retains the best candidates.
+
     The defaults use a population of 10 candidates and 100 generations.  The
     remaining controls expose the selection, crossover, mutation, elitism,
     and early-stopping choices needed by a production outer search.
@@ -73,7 +86,7 @@ class AssignmentGeneticOptions:
     Attributes
     ----------
     population_size : int
-        Nonnegative count controlling population size.
+        Number of candidate assignments in each generation. Must be at least two.
     generations : int
         Maximum number of genetic-search generations.
     crossover_fraction : float
@@ -81,11 +94,13 @@ class AssignmentGeneticOptions:
     mutation_probability : float | None
         Per-gene mutation probability; ``None`` uses the reciprocal chromosome length.
     elite_count : int
-        Nonnegative count controlling elite count.
+        Number of best candidates copied directly to the next generation. Must be below
+        ``population_size``.
     tournament_size : int
         Number of candidates competing in each selection tournament.
     stall_generations : int | None
-        Nonnegative count controlling stall generations.
+        Maximum consecutive generations without sufficient improvement. ``None`` disables this
+        stopping rule.
     function_tolerance : float
         Nonnegative objective improvement threshold for stall detection.
     """
@@ -100,7 +115,7 @@ class AssignmentGeneticOptions:
     function_tolerance: float = 0.0
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         for name, value, minimum in (
             ("population_size", self.population_size, 2),
             ("generations", self.generations, 1),
@@ -133,24 +148,24 @@ class AssignmentGeneticOptions:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class AssignmentGeneticOutput(ImmutableArrayRecord):
-    """Trace and termination metadata from the native assignment GA.
+    """Trace and termination metadata from the native assignment genetic algorithm (GA).
 
     Attributes
     ----------
     generations : int
         Number of generations completed before termination.
     evaluations : int
-        Ordered evaluations retained for downstream processing.
+        Number of assignment objective evaluations performed by the genetic search.
     best_cost : float
         Lowest objective cost found across all evaluated chromosomes.
     best_cost_history : FloatArray
         Best population cost recorded after each generation.
     final_population : IntArray
-        Row-aligned collection of final population.
+        Final assignment population with one chromosome per row.
     final_costs : FloatArray
         Cost of every chromosome in ``final_population``.
     termination_reason : str
-        Strategy identifier selecting the termination reason behavior.
+        Identifier describing why the search stopped.
     """
 
     generations: int
@@ -170,7 +185,11 @@ def genetic_assignment_metaheuristic(
     options: AssignmentGeneticOptions | None = None,
     rng: np.random.Generator | None = None,
 ) -> AssignmentMetaheuristicResult:
-    """Minimize a bounded integer assignment objective with an elitist GA.
+    """Minimize a bounded integer assignment objective with an elitist genetic algorithm (GA).
+
+    Evaluate bounded integer chromosomes, then evolve the population through selection, crossover,
+    mutation, and elitism. Group-label normalization belongs to the supplied objective, so
+    equivalent chromosomes can reuse the same component subproblem.
 
     This solver operates on the reduced assignment representation used by
     :func:`optimize_component_product_family_metaheuristic`: the first
@@ -181,22 +200,22 @@ def genetic_assignment_metaheuristic(
     Parameters
     ----------
     objective : Callable[[IntArray], float]
-        Callable evaluating the scalar objective or its row-aligned values.
+        Function that receives one integer chromosome and returns one scalar cost.
     lower_bounds : IntArray
-        Lower limit, scalar or broadcast-compatible array.
+        Integer lower-bound vector with one entry per search variable.
     upper_bounds : IntArray
-        Upper limit, scalar or broadcast-compatible array.
+        Integer upper-bound vector with the same shape as lower_bounds.
     options : AssignmentGeneticOptions | None
         Population, generation, variation, elitism, and stall controls for the
         native integer genetic search; ``None`` uses their defaults.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
 
     Returns
     -------
     AssignmentMetaheuristicResult
-        Best restricted-growth chromosome and complete genetic-search output.
+        Selected bounded integer values and complete genetic-search output.
     """
 
     settings = options or AssignmentGeneticOptions()
@@ -208,12 +227,15 @@ def genetic_assignment_metaheuristic(
     evaluations = 0
 
     def evaluate(population: IntArray) -> FloatArray:
-        """Evaluate candidate data using the enclosing workflow contract.
+        """Evaluate one objective cost per candidate chromosome.
+
+        Call the objective with a copy of each chromosome and count the evaluated rows. Reject NaN
+        costs so tournament comparisons have defined outcomes.
 
         Parameters
         ----------
         population : IntArray
-            Row-aligned collection of population.
+            Candidate chromosomes with one candidate per row.
 
         Returns
         -------
@@ -267,7 +289,11 @@ def genetic_assignment_metaheuristic(
     )
 
     def tournament() -> IntArray:
-        """Select parent indices by tournament from the current population.
+        """Select a parent chromosome by tournament from the current population.
+
+        Sample competitor indices and return the lowest-cost competitor's chromosome. Sampling can
+        select an index more than once; selection favors lower cost without requiring a full
+        population ranking.
 
         Returns
         -------

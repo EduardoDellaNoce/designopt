@@ -1,8 +1,9 @@
-"""Public compatibility façade for component-wise solution-space optimization.
+"""Expose component solution-space optimization through one public module.
 
-The implementation is partitioned into region operations, trimming and mask
-state, convergence policy, and optimization orchestration. Existing imports
-from :mod:`designopt.sso.component` remain stable.
+The implementation uses separate modules for region operations, trimming, convergence, and
+optimization.
+This module re-exports their public names so existing import paths resolve to the same
+implementations.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,4 @@
-"""Bounded projection evidence and row-wise chunk association.
+"""Test bounded projection evidence and row-wise chunk association.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,7 +28,7 @@ def _analytic(samples: np.ndarray) -> DesignEvaluation:
 
 @pytest.mark.parametrize("batch_size", [1, 2, 7])
 def test_affine_channels_are_chunk_invariant(batch_size: int) -> None:
-    """Aligned raw channels and deficits satisfy their analytic relation."""
+    """Aligned raw evaluation channels and deficits satisfy their analytic relation."""
     (projection,) = evaluate_selective_projection(
         _analytic,
         Box([0, 0], [1, 1]),
@@ -72,7 +72,7 @@ def test_total_work_cap_precedes_sampling() -> None:
     """Bounded chunks do not permit unbounded total projection work."""
 
     def forbidden(*args: object, **kwargs: object) -> np.ndarray:
-        """Fail loudly if preflight reaches the sampler."""
+        """Fail if initial validation calls the sampler."""
         raise AssertionError("sampler ran before work validation")
 
     with pytest.raises(ValueError, match="maximum_total_samples"):

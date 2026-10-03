@@ -1,4 +1,9 @@
-"""Corner-removal candidate regions, corner cuts, and corner enumeration.
+"""Represent candidate regions by removing oriented corners from a design box.
+
+Corner anchors and direction flags identify the open regions to exclude. Cut boundaries remain
+included.
+Membership combines these exclusions with design bounds and configured evidence bounds.
+Bounded redundancy proofs retain all cuts when the configured proof limit is insufficient.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -50,7 +55,7 @@ class CornerCut(ImmutableArrayRecord):
     corner_direction: BoolArray
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         anchor = as_vector(self.anchor, name="anchor")
         direction = np.asarray(self.corner_direction)
         if direction.dtype != np.bool_:
@@ -86,7 +91,7 @@ def prune_corner_cuts(
     cuts : Sequence[CornerCut]
         Selected or accumulated planar/corner cuts in component order.
     tolerance : float
-        Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+        Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
 
     Returns
     -------
@@ -220,8 +225,9 @@ def _detach_corner_cuts(
 class CornerRemovalRegion(ImmutableArrayRecord):
     """Candidate region formed by removing oriented corner orthants.
 
-    Each :class:`CornerCut` anchor and Boolean direction identifies one open
-    corner to remove.  The retained region also intersects the design bounds
+    Each :class:`CornerCut` anchor and Boolean direction identifies one open corner to remove.
+    This corner is an orthant: it extends from the anchor in one selected direction on every axis.
+    The retained region also intersects the design bounds
     and, by default, the tight definition box.  ``measure`` is a deterministic
     Monte Carlo estimate.  ``definition=None`` denotes an uninitialized region.
 
@@ -232,7 +238,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     cuts : tuple[CornerCut, ...]
         Selected or accumulated planar/corner cuts in component order.
     definition : RegionDefinition | None
-        Retained region evidence; ``None`` means not yet generated.
+        Retained region data. ``None`` means the region has not been generated.
     measure_samples : int | None
         Monte Carlo row count; ``None`` uses the configured factor times evidence rows.
     sampling_bounds : Box | None
@@ -265,7 +271,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     redundancy_maximum_cells : int
         Maximum rectilinear proof points; insufficient work retains every cut.
     redundancy_batch_size : int
-        Nonnegative count controlling redundancy batch size.
+        Positive number of projection rows processed in each detailed redundancy-check batch.
     perform_detailed_redundancy_check : bool
         If true, run geometric corner-cut redundancy pruning after the cheap
         checks when growth or cadence permits it.
@@ -277,9 +283,10 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     use_3d_operations : bool
         Whether three-dimensional vectorized corner operations are enabled.
     compute_variant_score : bool
-        Finite scalar or row-aligned score used for ranking candidates.
+        Convert geometric deficits to the standard variant score. Otherwise use the largest
+        geometric deficit.
     redundancy_check_count : int
-        Nonnegative count controlling redundancy check count.
+        Number of completed growth or update checks since the detailed-check cadence restarted.
     trimming_options : CornerTrimmingOptions
         Immutable validated removal-proposal settings owned by this region.
     """
@@ -318,7 +325,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         _validate_design_bounds(self.bounds)
         if not isinstance(self.trimming_options, CornerTrimmingOptions):
             raise TypeError("trimming_options must be CornerTrimmingOptions")
@@ -417,7 +424,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Returns
         -------
         float | None
-            Geometric measure, or ``None`` when no measure is available.
+            Geometric measure. If unavailable, return ``None``.
 
         The Monte Carlo estimate uses a local generator seeded with
         :data:`MEASURE_ESTIMATION_SEED` rather than an injected one, so
@@ -444,7 +451,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
         Each immutable geometry owns its cache. Changing the requested sample
         count or seed refines independently without changing the scalar
-        ``measure`` property's configured estimate. No caller RNG is consumed.
+        ``measure`` property's configured estimate. No caller random number generator (RNG) is
+        consumed.
         """
         return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 
@@ -458,7 +466,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         include_bounding_box : bool
             If true, also restrict membership to the tight box around retained
             definition evidence; if false, apply only outer bounds and cuts.
@@ -521,9 +529,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         trimming_information : Sequence[CornerCut] | None
-            Structured trimming information consumed by ``generated``.
+            Corner cuts for the new region. ``None`` applies no cuts.
 
         Returns
         -------
@@ -558,9 +566,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         trimming_information : Sequence[CornerCut] | None
-            Structured trimming information consumed by ``generate_candidate_space``.
+            Corner cuts for the new region. ``None`` applies no cuts.
 
         Returns
         -------
@@ -581,12 +589,12 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
         is_inside : object | None
             Corner geometry determines labels from cuts; supplied labels do
             not replace geometric membership.
         trimming_information : Sequence[CornerCut] | None
-            Structured trimming information consumed by ``update_candidate_space``.
+            Trimming data used by ``update_candidate_space``.
 
         Returns
         -------
@@ -716,7 +724,7 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         remove_index : int
             Zero-based rejected-row index within samples.
         is_keep : object
-            Binary mask identifying retained evidence in the supplied rows.
+            Binary mask selecting retained data from the supplied rows.
 
         Returns
         -------
@@ -750,12 +758,12 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         is_inside : object
             Membership labels after the selected removals.
         information : sequence of object
-            Payloads previously returned by this region's proposal operation.
+            Geometry data returned by this region's previous proposal operation.
 
         Returns
         -------
         CornerRemovalRegion
-            Updated region retaining its validated object configuration.
+            Updated region with the same validated configuration.
         """
         if not all(isinstance(item, CornerCut) for item in information):
             raise TypeError("information must contain CornerCut payloads")
@@ -902,7 +910,7 @@ def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
     Parameters
     ----------
     dimension : int
-        Nonnegative count controlling dimension.
+        Number of design coordinates. Each direction has one Boolean entry per coordinate.
 
     Returns
     -------

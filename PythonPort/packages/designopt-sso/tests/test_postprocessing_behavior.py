@@ -1,4 +1,4 @@
-"""Literal trace fixtures for box and component postprocessing behavior.
+"""Test box and component postprocessing with controlled trace records.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

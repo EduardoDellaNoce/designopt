@@ -1,4 +1,9 @@
-"""Shared growth, bounded collaborator, and stopping policies for SSO.
+"""Adapt growth and apply stopping and trimming limits in solution-space optimization (SSO).
+
+Growth factors use observed sample purity and estimated acceptable added volume.
+Whole scheduled evaluation batches must fit their limits. Work diagnostics distinguish complete and
+incomplete trimming searches.
+Specific stopping outcomes take precedence over a general evaluation-limit outcome.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -156,7 +161,7 @@ def _require_trimmer_budget(trimmer: Callable[..., object], maximum_passes: int 
 
     A custom strategy must declare ``maximum_passes`` and return completed-pass
     and completion evidence. Signature failure is an owned configuration error;
-    no sample generation or evaluation should precede this preflight.
+    Run this validation before generating or evaluating samples.
     """
     if maximum_passes is None:
         return

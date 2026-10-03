@@ -1,4 +1,4 @@
-"""Behavioral coverage for X-Ray domain configuration and atomic updates.
+"""Test Box X-Ray domain configuration and atomic updates.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -64,7 +64,9 @@ def test_solution_box_copy_and_column_selection_preserve_source() -> None:
     ["update_quantities_of_interest_lower_limits", "update_quantities_of_interest_upper_limits"],
 )
 def test_quantity_limit_updates_allow_infinity_and_roll_back_invalid_batch(method: str) -> None:
-    """Open QOI bounds are allowed while a reversed interval rejects the whole update."""
+    """Open quantity of interest (QOI) bounds are allowed while a reversed interval rejects the
+    whole update.
+    """
     domain = _domain()
     setter = getattr(domain, method)
     lower = method.endswith("lower_limits")

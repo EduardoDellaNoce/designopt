@@ -1,8 +1,9 @@
-"""Immutable proposal settings and sample-driven candidate trimming geometry.
+"""Construct sample-based cuts with immutable proposal settings.
 
-Proposal functions return one removal-mask column and one geometry payload per
-candidate. Region objects own these settings; component coordinators only rank
-the resulting candidates.
+Each proposal returns one geometry payload and one removal-mask column. Rows identify the affected
+samples.
+Region objects store the proposal settings. Component coordinators rank the resulting candidates.
+Planar and corner cuts use retained sample geometry to protect kept rows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class TrimmingWorkPlan:
-    """Preflight proposal dimensions and owned peak array allocation estimate.
+    """Check proposal dimensions and peak array allocation estimates before constructing proposals.
 
     Attributes
     ----------
@@ -347,13 +348,14 @@ def planar_trimming_candidates(
     Parameters
     ----------
     samples : object
-        Sample-major values; the leading dimension indexes samples.
+        Values with samples on the first axis.
     remove_index : int
-        Zero-based selector into the corresponding array or component sequence.
+        Zero-based index of the sample row to exclude.
     is_keep : object
-        Boolean mask with one entry per sample; true rows must be retained.
+        One Boolean entry per sample. Retain rows whose entries are true.
     reference_designs : str
-        Design-variable values in the package's sample-major convention for reference designs.
+        Reference selector: ``all``, ``keep``, ``boundary``, ``boundary-center``, or ``center``. The
+        kept-row center is always included.
     trimming_slack : float
         Fractional cut interpolation between rejected and retained evidence.
     consider_only_keep_in_slack : bool
@@ -363,7 +365,7 @@ def planar_trimming_candidates(
         If true, divide planar distances by the retained rows' per-variable
         spans before constructing and positioning the cuts.
     tolerance : float | None
-        Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
+        Nonnegative numerical tolerance. If ``None``, use a default based on the numeric scale.
 
     maximum_candidates, maximum_work_bytes : int | None
         Optional proposal-count and owned peak-array byte caps, checked before
@@ -495,11 +497,11 @@ def corner_removal_candidates(
     Parameters
     ----------
     samples : object
-        Sample-major values; the leading dimension indexes samples.
+        Values with samples on the first axis.
     remove_index : int
-        Zero-based selector into the corresponding array or component sequence.
+        Zero-based index of the sample row to exclude.
     is_keep : object
-        Boolean mask with one entry per sample; true rows must be retained.
+        One Boolean entry per sample. Retain rows whose entries are true.
     corners_to_test : str
         Corner enumeration mode, such as testing all corners or a restricted subset.
     trimming_slack : float
@@ -586,7 +588,7 @@ def corner_removal_candidates(
         Parameters
         ----------
         current_anchors : FloatArray
-            Row-aligned collection of current anchors.
+            Corner anchor coordinates with one anchor per row.
 
         Returns
         -------

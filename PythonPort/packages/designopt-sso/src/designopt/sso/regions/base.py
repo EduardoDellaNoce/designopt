@@ -1,10 +1,9 @@
-"""Region protocols, shared records, and validation helpers.
+"""Define region contracts, evidence records, and input validation.
 
-Every candidate-region implementation in this package builds on the contracts
-defined here: the :class:`CandidateRegion` and :class:`SamplingMethod`
-protocols, the :class:`RegionDefinition` evidence record, the
-:class:`RegionClassification` result, and the coercion helpers that validate
-sample-major point arrays and design bounds.
+Membership queries return aligned inside labels and scores for point matrices. Each row is one
+sample.
+The shared records preserve region evidence, classification results, and measure estimates.
+Validation checks dimensions and values before region algorithms use them.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -216,7 +215,7 @@ class RegionClassification(ImmutableArrayRecord):
     is_inside : BoolArray
         Row-aligned inclusive region-membership mask.
     score : FloatArray
-        Scalar or row-aligned ranking score.
+        One ranking score or one score per row.
     """
 
     is_inside: BoolArray
@@ -247,7 +246,7 @@ def _estimate_measure(
     maximum_evaluations: int | None,
     refresh: bool,
 ) -> MeasureEstimate:
-    """Estimate one immutable region without changing caller RNG state."""
+    """Estimate one immutable region without changing caller random number generator (RNG) state."""
     seed = _integer(seed, "seed")
     count = (
         _positive_integer(number_samples, "number_samples")
@@ -289,7 +288,7 @@ def _estimate_measure(
 
 
 class SamplingMethod(Protocol):
-    """Generate sample-major points from a box with scoped keyword options."""
+    """Generate samples from a box with scoped keyword options. Each row is one point."""
 
     def __call__(
         self,
@@ -298,7 +297,7 @@ class SamplingMethod(Protocol):
         rng: np.random.Generator,
         **options: object,
     ) -> object:
-        """Generate the requested number of sample-major points inside a box."""
+        """Generate the requested number of points inside a box. Each row is one sample."""
         ...
 
 
@@ -307,7 +306,7 @@ class RegionQuery(Protocol):
     """Read-only bounded membership contract accepted by region and family APIs.
 
     Built-in box, planar, corner, hull and analytical regions implement this
-    contract. Classification uses sample-major rows and authoritative inclusive
+    contract. Classification uses rows containing one sample each and authoritative inclusive
     membership labels. Sampling and trimming are independent capabilities.
     """
 
@@ -317,7 +316,7 @@ class RegionQuery(Protocol):
         ...
 
     def classify(self, samples: object) -> RegionClassification:
-        """Return row-aligned membership and nonpositive-inside geometric scores."""
+        """Return row-aligned membership and geometric scores at or below zero for inside points."""
         ...
 
 
@@ -328,7 +327,7 @@ class GeometryComparable(Protocol):
     Hooks accept a scoped ``policy`` keyword, honor its maximum cell-work cap,
     and raise when a proof cannot be completed. Keys represent geometry rather
     than evidence; change is a finite nonnegative normalized distance; subset
-    returns a proof-backed Boolean.
+    returns a Boolean result supported by a containment proof.
     """
 
     def geometry_key(self, *, policy: GeometryWorkPolicy) -> Sequence[float]:
@@ -406,7 +405,7 @@ class CandidateRegion(RegionQuery, Protocol):
         Parameters
         ----------
         samples : object
-            Sample-major values; the leading dimension indexes samples.
+            Values with samples on the first axis.
 
         Returns
         -------
@@ -479,7 +478,7 @@ class RegionDefinition(ImmutableArrayRecord):
     is_shape: BoolArray | None = None
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Validate constructor fields, normalize their values, and copy mutable data."""
         samples = as_samples(self.samples, name="definition samples")
         if not np.all(np.isfinite(samples)):
             raise ValueError("definition samples must be finite")

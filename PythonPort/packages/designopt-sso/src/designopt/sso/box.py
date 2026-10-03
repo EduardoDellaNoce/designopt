@@ -1,12 +1,9 @@
-"""Axis-aligned stochastic solution-space optimization.
+"""Grow, sample, evaluate, and trim axis-aligned solution spaces.
 
-This module implements the box variant of the Solution Space Optimization
-(SSO) workflow.  A candidate hyperrectangle is repeatedly grown inside the
-design domain, sampled, evaluated, and trimmed to exclude unacceptable
-designs.  Arrays use sample-major shape ``(n_samples, n_variables)`` and all
-indices are zero based.  Geometric values inherit the units of the design
-variables; products of lengths therefore have the corresponding compound
-units.
+Solution-space optimization (SSO) keeps each candidate hyperrectangle inside the design domain.
+Sampled requirement labels determine which unacceptable designs to exclude.
+Arrays have shape ``(n_samples, n_variables)``, with one sample per row. All indices are zero based.
+Lengths use the design-variable units. Products of lengths use the corresponding product of units.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -71,7 +68,7 @@ BoxMeasure = Callable[[Box, float], float]
 
 @dataclass(frozen=True, slots=True)
 class BoxTrimResult:
-    """Selected box/measure and honest bounded-search diagnostics.
+    """Selected box/measure and diagnostics that report actual bounded-search work.
 
     Iteration yields the selected box and measure for geometric callers.
     Search completeness and residual requested exclusions are separate facts;
@@ -744,7 +741,7 @@ def optimize_box(
     Parameters
     ----------
     evaluator : DesignEvaluator or callable
-        Evaluates a sample-major design matrix and returns a value accepted by
+        Evaluates a design matrix with one sample per row and returns a value accepted by
         :func:`designopt.sso.evaluation.coerce_evaluation`.
     initial_box : Box or array-like
         Initial viable design or hyperrectangle.  A point has shape ``(n_variables,)``. A

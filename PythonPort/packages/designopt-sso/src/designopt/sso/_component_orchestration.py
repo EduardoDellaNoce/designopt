@@ -1,4 +1,9 @@
-"""Component SSO preparation, optimization orchestration, and postprocessing.
+"""Prepare, run, and summarize component solution-space optimization (SSO).
+
+Exploration grows component regions before sampling. Consolidation samples their current geometry.
+Evaluated labels guide trimming of the Cartesian product. Shape and padding rows support its
+construction.
+Retained records preserve selected arrays and timing data for later analysis.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -473,12 +478,13 @@ def optimize_components(
     options: ComponentSsoOptions | None = None,
     rng: np.random.Generator | None = None,
 ) -> ComponentOptimizationResult:
-    """Approximate a Cartesian component solution space with stochastic SSO.
+    """Approximate a Cartesian component solution space with stochastic solution-space optimization
+    (SSO).
 
     Parameters
     ----------
     evaluator : DesignEvaluator or callable
-        Evaluates full sample-major designs and returns coercible deficits.
+        Evaluates full design rows, with one sample per row and returns coercible deficits.
     initial_design : Box, array-like, or sequence of CandidateRegion
         Initial full-design point/box or one initialized/uninitialized region
         per component.  A bound array uses shape ``(2, n_variables)``.
@@ -495,7 +501,8 @@ def optimize_components(
     Returns
     -------
     ComponentOptimizationResult
-        Final candidate-region tuple, component indices, initial RNG state,
+        Final candidate-region tuple, component indices, initial random number generator (RNG)
+        state,
         effective options, and chronological iteration records.
 
     Notes

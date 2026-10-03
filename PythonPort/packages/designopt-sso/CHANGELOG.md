@@ -2,31 +2,28 @@
 
 ## Unreleased
 
-- Give blank batch cells explicit fixed-policy inheritance, preserve literal
-  limits, reject missing IDs, and stream CSV/XLSX under one header-inclusive
-  row/cell contract with public workbook preflight APIs.
-- Preserve configured callback signatures and intersect bound/caller hard caps;
-  keep diagnostic history opt-in and generic batch records immutable by value.
-- Preserve active-only projection margins with neutral inactive requirements,
-  share scoring/work preflight, bound axes and all slice embeddings, and classify
-  slices in bounded batches. Close complete owned metric figure suites on failure.
-
-- Reject contradictory padding schedules before work and enforce their hard
-  maximum; preserve Python-integer phase budgets and consistent stopping reasons.
-- Share immutable deficit scoring across SSO workflows and threshold decisions;
-  retain deficit-derived labels independently of ranking scores.
-- Preserve trimming caps for configured native collaborators, rank component
-  outcomes by final population counts, and bound candidate work and optional
-  history with compact work summaries.
-- Enforce actual composite model-row caps independently of logical design
-  budgets; snapshot FastForward numeric configuration and preserve compensation
-  domain/schema contracts and owned deterministic evaluation reuse.
-- Separate neutral projection records from plotting. X-Ray snapshots option
-  and scalar state, admits per-channel numeric memory plans, exposes raw
-  conversion and physical limits, and records channel freshness, optimizer
-  options, outcomes, RNG state, and work-plan evidence.
-
+- Let blank batch cells inherit the fixed policy. Preserve literal limits and reject missing identifiers.
+  Read comma-separated values (CSV) and Excel workbook (XLSX) data under one row-and-cell limit, including headers.
+  Check workbooks through their public APIs before reading their contents.
+- Preserve configured callback signatures. Apply the smaller of bound callback limits and caller limits.
+  Retain diagnostic history only when requested. Copy generic batch records into immutable values.
+- Compute projection margins from active requirements and give inactive requirements neutral values.
+  Share scoring and work checks. Limit axes and embedded slice designs. Classify slice rows in bounded batches.
+  If figure processing fails, close the full metric figure set created by the operation.
+- Reject contradictory padding schedules before work starts. Enforce their maximum values.
+  Use Python integer arithmetic for phase budgets and preserve consistent stopping reasons.
+- Share immutable deficit scoring across solution-space optimization (SSO) workflows and threshold decisions.
+  Keep deficit-derived labels independent of ranking scores.
+- Preserve trimming limits for configured native callbacks. Rank component results by final population counts.
+  Limit candidate work and optional history. Keep compact work summaries when history is omitted.
+- Limit actual model rows in composite evaluators independently of logical design-row budgets.
+  Copy FastForward numeric configuration. Preserve compensation domain and requirement-schema contracts.
+  Reuse deterministic evaluations within the operation that owns them.
+- Store projection records independently of plotting.
+  Box X-Ray copies option and scalar state and checks numeric memory plans for each channel before work starts.
+  Expose raw conversion and physical limits.
+  Record channel freshness, optimizer options, outcomes, random number generator (RNG) state, and work plans.
 - Restore independent distribution with the current implementation and tests.
-
-- Established `designopt.sso`, including product-family design and the reusable X-Ray engine.
-- Split `designopt.sso.regions` into per-region-family submodules and narrowed the package root to entry points, options, and results.
+- Establish `designopt.sso`, including product-family design and the reusable X-Ray engine.
+- Split `designopt.sso.regions` into modules for individual region types.
+  Keep entry points, options, and results at the package root.

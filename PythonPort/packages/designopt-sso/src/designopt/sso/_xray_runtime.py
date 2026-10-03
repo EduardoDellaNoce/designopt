@@ -1,4 +1,12 @@
-"""Headless Box X-Ray session computation and mutable runtime state.
+"""Compute Box X-Ray results and retain session state without a display.
+
+Provide projection sampling, optimization, result commitment, work plans, and export
+entry points.
+
+Notes
+-----
+Compute against copied domain inputs. Bind completed results to an identity and
+revision before replacing accepted session evidence.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -37,7 +45,10 @@ from .models import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class XRayProjectionResult(ImmutableArrayRecord):
-    """Projection data produced against an isolated session snapshot.
+    """Store projection results and the configuration that produced them.
+
+    Keep projection and evaluation records in pair order, with effective options,
+    generator state, and the admitted work plan.
 
     Attributes
     ----------
@@ -49,12 +60,18 @@ class XRayProjectionResult(ImmutableArrayRecord):
         Base estimate admitted before sampling, refined to account for known
         response schemas before retaining or aggregating evaluator channels.
     domain_identity, domain_revision : str, int
-        Originating configuration binding required by atomic commitment.
+        Identity and revision of the inputs that produced this result. Commitment checks both
+        values.
     initial_rng_state : Mapping[str, object]
         Owning generator state before projection sampling began.
     evaluation_options : Mapping[str, object]
         Resolved sample count, chunk size and requirement space used by this
         operation, independently of configured defaults.
+
+    Notes
+    -----
+    Immutable numeric records separate computation from session updates. Identity and
+    revision checks prevent a later configuration from accepting earlier results.
     """
 
     projections: tuple[ProjectionEvaluation, ...]
@@ -68,18 +85,26 @@ class XRayProjectionResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class XRayOptimizationResult(ImmutableArrayRecord):
-    """Optimization result and proposed solution box from a snapshot session.
+    """Store completed optimization and its proposed solution box.
+
+    Include the admitted work plan and originating domain identity and revision.
 
     Attributes
     ----------
     optimization : BoxOptimizationResult
-        Completed box-SSO result.
+        Completed box solution space optimization result.
     solution_box : Box
         Candidate box proposed by the completed optimization.
     work_plan : XRayOptimizationWorkPlan
         Validated estimate that preceded optimizer submission.
     domain_identity, domain_revision : str, int
-        Originating configuration binding required by atomic commitment.
+        Identity and revision of the inputs that produced this result. Commitment checks both
+        values.
+
+    Notes
+    -----
+    The result remains separate from accepted domain bounds until commitment validates
+    ownership and applies the candidate box.
     """
 
     optimization: BoxOptimizationResult
@@ -91,7 +116,10 @@ class XRayOptimizationResult(ImmutableArrayRecord):
 
 @dataclass(slots=True)
 class XRaySession:
-    """Domain-bound computational evidence, model selection and save destination.
+    """Retain model results, selected values, and the save directory for one domain.
+
+    Evaluate projections or optimize a solution box from accepted domain inputs. Keep
+    result records and their producing configuration identifiers.
 
     Attributes
     ----------
@@ -117,6 +145,15 @@ class XRaySession:
         Generator state captured before the committed projection operation.
     projection_evaluation_options : Mapping[str, object] | None
         Resolved inputs of the committed projection operation.
+
+    Notes
+    -----
+    Computation uses domain snapshots. Commitment checks identity and revision before
+    storing results.
+    Separating computation from commitment supports background work without partially
+    replacing retained evidence.
+    The save directory survives a domain reset; model-dependent results and selections do
+    not.
     """
 
     domain: XRayDomain
@@ -137,7 +174,16 @@ class XRaySession:
     optimization_domain_identity: str | None = None
 
     def bind_domain(self, domain: XRayDomain) -> None:
-        """Bind a domain, clearing old evidence before a different-domain computation."""
+        """Bind the requested domain to this session.
+
+        Reject non-domain inputs. If its identity differs, clear old results and selection
+        state while retaining the save directory.
+
+        Notes
+        -----
+        Domain identity distinguishes a replacement model from a copied view of the same
+        model. Matching identities keep retained evidence for freshness checks.
+        """
         if not isinstance(domain, XRayDomain):
             raise TypeError("domain must be XRayDomain")
         if domain.identity != self.domain.identity:
@@ -146,12 +192,20 @@ class XRaySession:
             self.domain = domain
 
     def reset_for_new_domain(self, domain: XRayDomain | None = None) -> None:
-        """Clear domain-dependent state while retaining the save directory.
+        """Clear model-dependent state and retain the save directory.
+
+        If a domain is supplied, bind it. Remove projection, optimization, selection, work
+        plan, and operation metadata.
 
         Parameters
         ----------
         domain : XRayDomain | None
             Validated Box X-Ray domain configuration.
+
+        Notes
+        -----
+        Results from the earlier model cannot be associated with replacement inputs.
+        Preserving the save directory keeps the user's output preference.
         """
 
         if domain is not None:
@@ -171,11 +225,15 @@ class XRaySession:
         self.selected_quantities.clear()
 
     def discard_optimization(self) -> None:
-        """Discard retained optimizer evidence while preserving manual geometry and projections.
+        """Remove retained optimization results without changing accepted bounds or projections.
 
-        This operation changes no domain configuration or projection revision.
-        A combined archive can then contain the current projection evidence
-        without representing an obsolete optimization as current.
+        Clear optimization ownership and its work plan. Keep manual edits and projection
+        revisions.
+
+        Notes
+        -----
+        A later combined archive can include current projections without also including
+        obsolete optimization evidence.
         """
         self.optimization = None
         self.optimization_revision = None
@@ -192,7 +250,10 @@ class XRaySession:
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> tuple[ProjectionEvaluation, ...]:
-        """Evaluate configured two-variable projections using domain sampling options.
+        """Evaluate configured variable-pair projections and commit the complete result.
+
+        Use domain sampling settings and the requested count, batch size, requirement space,
+        and random generator.
 
         Parameters
         ----------
@@ -218,6 +279,11 @@ class XRaySession:
         -------
         tuple[ProjectionEvaluation, ...]
             Projection evaluations in the selected variable-pair order.
+
+        Notes
+        -----
+        compute_projections returns a complete result before commit_result replaces retained
+        evidence. Errors or cancellation keep previous session results unchanged.
         """
 
         result = self.compute_projections(
@@ -241,13 +307,25 @@ class XRaySession:
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
     ) -> XRayProjectionResult:
-        """Compute an atomic projection result without replacing retained state.
+        """Compute complete projection results without replacing session evidence.
 
-        Numeric value configuration is snapshotted before work. Known raw and
-        deficit channels are validated in bounded row chunks. Arbitrary callback
-        allocations and hidden mutable state remain caller-owned. The completed
-        result binds domain identity and revision; ``commit_result`` rejects a
-        different or edited domain before replacing any retained evidence.
+        Copy numeric configuration before sampling. Evaluate each selected pair, retain
+        aligned channels, and return a configuration-bound result.
+        Use the requested count or domain count, then 3,000. Check cancellation around
+        projections and batches; report completed pairs through progress_callback.
+
+        Notes
+        -----
+        For each pair, sample its coordinates over the design space and remaining coordinates
+        within the solution box.
+        Validate numeric channels in bounded row batches. Refine allocation estimates from the
+        first response schema before retaining arrays.
+        Label performance and physical feasibility with the selected requirement space. Record
+        the worst violated requirement as a one-based index.
+        The result records the initial random number generator state, effective options,
+        identity, and revision.
+        commit_result rejects a different or edited domain. Arbitrary callback allocations and
+        hidden mutable state remain caller owned.
         """
         domain = self.domain.snapshot()
         count = domain.number_samples_per_plot if number_samples is None else number_samples
@@ -276,7 +354,16 @@ class XRaySession:
         channel_schema: dict[str, tuple[int, int]] | None = None
 
         def admit_channels(schema: Mapping[str, tuple[int, int]]) -> None:
-            """Admit supported numeric retention before storing or aggregating chunks."""
+            """Validate numeric channel retention before copying or combining batches.
+
+            Require every later batch schema to match the first. Refine work_plan using widths,
+            element sizes, and existing retained arrays.
+
+            Notes
+            -----
+            Conservative multipliers cover coexisting chunk results, combined arrays, and
+            immutable copies. Revalidate the enlarged plan before retention.
+            """
             nonlocal work_plan, channel_schema
             if channel_schema is not None:
                 if schema != channel_schema:
@@ -284,9 +371,9 @@ class XRaySession:
                 return
             channel_schema = dict(schema)
             numeric_per_row = sum(width * itemsize for width, itemsize in schema.values())
-            # Chunk results, aggregation buffers and immutable deficit copies
-            # may coexist. Four full numeric sets plus two returned chunks
-            # conservatively bound those owned copies across all pairs.
+            # Batch results, combined arrays, and immutable deficit copies can coexist.
+            # Count four full numeric sets and two returned batches to conservatively
+            # bound library-owned copies across all projection pairs.
             numeric_bytes = numeric_per_row * work_plan.sample_count
             chunk_bytes = numeric_per_row * min(count, batch_size)
             work_plan = replace(
@@ -370,7 +457,9 @@ class XRaySession:
         self,
         number_samples: int | None = None,
     ) -> XRayWorkPlan:
-        """Return the immutable validated plan for a projection evaluation.
+        """Return a validated projection evaluation plan without sampling.
+
+        Optionally override samples per pair for this request.
 
         Parameters
         ----------
@@ -382,6 +471,11 @@ class XRaySession:
         -------
         XRayWorkPlan
             Work estimate validated before any sample arrays are allocated.
+
+        Notes
+        -----
+        The domain planner checks all selected pairs and its resource policy before any
+        projection arrays are allocated.
         """
         return self.domain.plan_workload(number_samples)
 
@@ -391,12 +485,15 @@ class XRaySession:
         options: BoxSsoOptions | None = None,
         rng: np.random.Generator | None = None,
     ) -> BoxOptimizationResult:
-        """Run box SSO with active QOI limits and update the owned domain.
+        """Run solution space optimization and commit the candidate solution box.
+
+        Use active quantity requirements and the selected options. Return the completed
+        optimization result after updating accepted domain bounds.
 
         Parameters
         ----------
         options : BoxSsoOptions | None
-            Box-SSO controls for this run. ``None`` reuses the domain's
+            Box solution space optimization controls. ``None`` reuses the domain's
             configured ``BoxSsoOptions`` or converts its option mapping.
         rng : np.random.Generator | None
             Random generator whose state is advanced by stochastic operations.
@@ -405,6 +502,11 @@ class XRaySession:
         -------
         BoxOptimizationResult
             Optimization result including the best design and retained diagnostics.
+
+        Notes
+        -----
+        compute_optimization separates solver work from commitment. The commit validates the
+        producing domain identity and revision before replacing bounds.
         """
 
         result = self.compute_optimization(options=options, rng=rng)
@@ -417,7 +519,16 @@ class XRaySession:
         options: BoxSsoOptions | None = None,
         rng: np.random.Generator | None = None,
     ) -> XRayOptimizationResult:
-        """Compute an optimization result without changing the owned domain."""
+        """Compute an optimization proposal without changing accepted domain bounds.
+
+        Copy the domain, resolve options, validate the work plan, and run the box optimizer.
+        Return its result and validated candidate box.
+
+        Notes
+        -----
+        The proposal carries its producing domain identity and revision. Commitment can reject
+        stale work before it changes the accepted session.
+        """
         domain = self.domain.snapshot()
         selected_options = self._selected_optimization_options(options)
         work_plan = self.plan_optimization(selected_options)
@@ -434,10 +545,17 @@ class XRaySession:
         )
 
     def commit_result(self, result: XRayProjectionResult | XRayOptimizationResult) -> None:
-        """Commit completed model work on the session owner's thread.
+        """Apply a complete projection or optimization result to the session.
 
-        Background callers check ownership and the originating domain revision
-        before applying. Computation errors or cancellation never reach here.
+        Reject unsupported results, changed domain identities or revisions, and work plans
+        that exceed current limits. Call this method on the session owner's thread.
+
+        Notes
+        -----
+        Projection commitment replaces aligned results and operation metadata. Optimization
+        commitment validates and installs candidate bounds before recording the result.
+        All freshness checks run before mutation. Background callers separately enforce thread
+        ownership; this method does not create synchronization primitives.
         """
         if not isinstance(result, (XRayProjectionResult, XRayOptimizationResult)):
             raise TypeError("result must be an XRay engine result")
@@ -466,7 +584,12 @@ class XRaySession:
         self,
         options: BoxSsoOptions | None = None,
     ) -> XRayOptimizationWorkPlan:
-        """Build and validate the optimizer plan before job submission.
+        """Validate the box optimization workload before submission.
+
+        Estimate evaluation rows, the largest batch, and retained and temporary memory for
+        exploration and consolidation.
+        Reject arbitrary evaluation metadata retention or calculated work above the configured
+        policy.
 
         Parameters
         ----------
@@ -477,13 +600,22 @@ class XRaySession:
         Returns
         -------
         XRayOptimizationWorkPlan
-            Bounded evaluation and memory estimate for both Box-SSO phases.
+            Bounded evaluation and memory estimate for exploration and consolidation.
 
         Raises
         ------
         ValueError
             If arbitrary evaluation metadata retention prevents deterministic
             memory accounting or a calculated limit is exceeded.
+
+        Notes
+        -----
+        Expand phase sample schedules by repeating their final entry when needed. Sum phase
+        evaluations and bound the largest batch.
+        Account for selected retained samples, labels, scores, and interval diagnostics.
+        Evaluator-internal allocation remains outside library ownership.
+        The plan reports no enforced hard deadline because in-process workers cannot terminate
+        arbitrary evaluator code.
         """
         selected = self._selected_optimization_options(options)
         if selected.save_evaluation or selected.save_evaluation_output:
@@ -500,7 +632,15 @@ class XRaySession:
             )
 
         def _phase_estimate(phase: OptimizationPhase, iterations: int) -> tuple[int, int]:
-            """Return total evaluations and largest batch for one phase."""
+            """Return evaluator rows and the largest sample batch for one phase.
+
+            Return two zeros when the phase has no iterations.
+
+            Notes
+            -----
+            Use the phase schedule or the common sample count. Repeat the last schedule entry
+            beyond its length and sum admitted iteration counts.
+            """
             if iterations == 0:
                 return 0, 0
             schedule = (
@@ -529,9 +669,9 @@ class XRaySession:
         largest_batch = max(exploration_batch, consolidation_batch)
         variables = len(self.domain.variables)
         quantities = len(self.domain.quantities_of_interest)
-        # Samples, evaluator arrays, labels, trimming copies, and retained
-        # interval diagnostics. Evaluator-internal allocations are outside the
-        # library's ownership boundary and are not included.
+        # Estimate samples, evaluator result arrays, labels, trimming copies,
+        # and retained interval diagnostics. Do not include arrays allocated inside
+        # the evaluator, because the library does not own them.
         temporary_bytes = largest_batch * (64 * (variables + quantities + 8))
         iterations = exploration + consolidation
         retained_bytes = iterations * (1_024 + 32 * variables)
@@ -562,7 +702,15 @@ class XRaySession:
         self,
         options: BoxSsoOptions | None,
     ) -> BoxSsoOptions:
-        """Resolve explicit, domain-mapped, and default optimization options."""
+        """Resolve explicit, configured, or default box optimization options.
+
+        Explicit options must be BoxSsoOptions. Otherwise, use configured typed options,
+        convert a configured mapping, or construct defaults.
+
+        Notes
+        -----
+        A fixed precedence gives planning and optimization the same effective option values.
+        """
         if options is not None:
             if not isinstance(options, BoxSsoOptions):
                 raise TypeError("options must be BoxSsoOptions or None")
@@ -577,7 +725,9 @@ class XRaySession:
         return BoxSsoOptions()
 
     def export_npz(self, filename: str | Path) -> Path:
-        """Save bounds, evaluations, and optimization data to an NPZ archive.
+        """Export bounds and retained results to a compressed NumPy archive.
+
+        Return the destination path after successful writing.
 
         Parameters
         ----------
@@ -588,13 +738,21 @@ class XRaySession:
         -------
         Path
             Path of the compressed NumPy archive written to disk.
+
+        Notes
+        -----
+        The export helper checks freshness, output limits, and destination restrictions. It
+        stages output before replacing the destination.
         """
         from ._xray_export import _export_npz
 
         return _export_npz(self, filename)
 
     def validate_export(self, *, include_optimization: bool = True) -> None:
-        """Require current evidence for each channel a prospective export consumes.
+        """Validate freshness and row limits for a proposed export.
+
+        For projection tables, set include_optimization to False. For combined archives,
+        include retained optimization in the checks.
 
         Parameters
         ----------
@@ -605,44 +763,69 @@ class XRaySession:
         ------
         ValueError
             If a consumed channel is stale or retained projection rows exceed policy.
+
+        Notes
+        -----
+        Compare each consumed result identity and revision with the accepted domain. Count
+        retained projection rows without building output data.
         """
         from ._xray_export import _validate_export_rows
 
         _validate_export_rows(self, "export", include_optimization=include_optimization)
 
     def session_record(self) -> dict[str, object]:
-        """Return a serializable configuration and completion record.
+        """Return a portable configuration and completion record.
 
-        The record describes native engine evidence and unavailable channels.
-        It does not claim portable replay of arbitrary callback hidden state.
+        Include producing-input status, native results, effective options, and unavailable
+        channels.
+
+        Notes
+        -----
+        Tagged values distinguish absence from nonfinite numbers. Callback references describe
+        names but cannot reproduce hidden mutable state.
         """
         from ._xray_export import _session_record
 
         return _session_record(self)
 
     def _optimization_arrays(self) -> dict[str, object]:
-        """Flatten the retained box-optimization result into archive arrays."""
+        """Return archive arrays for retained box optimization results.
+
+        Return an empty mapping when optimization is unavailable.
+
+        Notes
+        -----
+        The export helper flattens iteration diagnostics and keeps separate availability masks
+        for missing numeric values.
+        """
         from ._xray_export import _optimization_arrays
 
         return _optimization_arrays(self)
 
     def export_results_table(self, filename: str | Path) -> Path:
-        """Write evaluated design samples and classifications as safe CSV.
+        """Export evaluated samples and classifications as comma-separated values (CSV).
+
+        Require retained projections and return the destination path after writing.
 
         Parameters
         ----------
         filename : str | Path
-            Output CSV path.
+            Output comma-separated values table path.
 
         Returns
         -------
         Path
-            Path of the CSV file written to disk.
+            Path of the comma-separated values file written to disk.
 
         Raises
         ------
         RuntimeError
             If no projections have been evaluated yet.
+
+        Notes
+        -----
+        The export helper checks freshness and output budgets, protects spreadsheet headings,
+        and stages the file before replacement.
         """
         from ._xray_export import _export_results_table
 
@@ -656,7 +839,16 @@ class XRaySession:
         *,
         domain: XRayDomain,
     ) -> FloatArray:
-        """Generate or validate internal sampling sample data."""
+        """Return samples inside the requested projection box.
+
+        Use uniform sampling when no sampler is configured. Otherwise, call the sampler with
+        the box, count, generator, and sampling options.
+
+        Notes
+        -----
+        Custom samples must have shape ``(count, box.dimension)``, contain finite values, and
+        stay within inclusive box bounds.
+        """
         sampler = domain.sampling_method
         if sampler is None:
             return rng.uniform(box.lower, box.upper, (count, box.dimension))
@@ -672,7 +864,10 @@ class XRaySession:
 def _retained_projection_numeric_bytes(
     projections: tuple[ProjectionEvaluation, ...], evaluations: tuple[object, ...]
 ) -> int:
-    """Count existing numeric buffers that coexist with an atomic replacement.
+    """Count retained numeric arrays that coexist with a replacement result.
+
+    Include sample coordinates, scores, labels, requirement indices, deficits, and
+    supported numeric metadata. Count each array object once.
 
     Parameters
     ----------
@@ -686,6 +881,12 @@ def _retained_projection_numeric_bytes(
     int
         Array bytes, counting duplicate array objects once. Opaque callback
         metadata and nonnumeric frontend state remain outside this estimate.
+
+    Notes
+    -----
+    Object identity avoids counting the same array object twice. Shared storage through
+    distinct views may still be counted conservatively.
+    Arbitrary callback metadata and nonnumeric display state remain outside this estimate.
     """
     arrays: list[np.ndarray] = []
     for projection in projections:

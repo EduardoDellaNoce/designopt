@@ -1,4 +1,8 @@
-"""Deterministic family grouping work estimates and cooperative hard caps.
+"""Estimate and limit work during product-family grouping.
+
+Pattern checks and common-design searches have separate counters and limits.
+Counters advance at operation boundaries, including cached queries where specified.
+Cooperative cancellation stops work before the next operation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,7 +16,10 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class GroupingWorkPlan:
-    """Exact pair work and conservative nonempty-subset search universe.
+    """Store exact pair counts and conservative subset and memory estimates.
+
+    The plan describes possible operation counts and owned memory estimates before search. Callback
+    and caller-region allocations remain outside these estimates.
 
     Attributes
     ----------
@@ -56,7 +63,12 @@ class GroupingWorkPlan:
 
     @classmethod
     def for_variants(cls, count: int) -> GroupingWorkPlan:
-        """Plan a nonnegative variant count with overflow-safe integer arithmetic."""
+        """Estimate pair searches, nonempty subsets, and compatibility-matrix bytes.
+
+        For count variants, there are count*(count-1)//2 distinct pairs and 2**count-1 nonempty
+        subsets. Python integer arithmetic avoids overflow in these counts. The subset count
+        describes possible work rather than an allocation request.
+        """
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValueError("count must be a nonnegative integer")
         return cls(count, count * (count - 1) // 2, 2**count - 1, count * count)
@@ -66,6 +78,10 @@ class GroupingWorkPlan:
         cls, count: int, dimension: int, samples: int, attempts: int
     ) -> GroupingWorkPlan:
         """Plan bounded random grouping batches and their owned peak arrays.
+
+        Bound proposal rows by the maximum number of grouping passes and attempts. Count row-region
+        classifications separately from rows. Estimate peak temporary-array bytes for one sampling
+        batch.
 
         Parameters
         ----------
@@ -111,7 +127,11 @@ class GroupingWorkState:
     common_design_evaluations: int = 0
 
     def before_pattern(self) -> None:
-        """Enforce cancellation and the pattern cap before a cache query."""
+        """Check cancellation and the pattern-query limit before counting the next query.
+
+        If either boundary stops work, raise GroupingLimitReachedError without incrementing the
+        count. Pattern queries include cache lookups.
+        """
         if self.cancellation is not None and self.cancellation():
             raise GroupingLimitReachedError("cancelled")
         if (
@@ -122,7 +142,11 @@ class GroupingWorkState:
         self.pattern_checks += 1
 
     def before_search(self) -> None:
-        """Count only actual finder work and enforce its cap before invocation."""
+        """Check cancellation and the finder-call limit before counting the next search.
+
+        If either boundary stops work, raise GroupingLimitReachedError without incrementing the
+        count. Cached results do not consume this finder-call budget.
+        """
         if self.cancellation is not None and self.cancellation():
             raise GroupingLimitReachedError("cancelled")
         if (

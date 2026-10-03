@@ -1,4 +1,8 @@
-"""Region construction, mutation, measurement, and shape sampling for component SSO.
+"""Construct, expand, measure, and sample component regions for solution-space optimization (SSO).
+
+A component layout embeds local coordinates in complete designs. Region definitions supply boundary
+sample rows.
+Proposal boxes limit sampling while immutable design bounds limit expansion.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -108,9 +112,9 @@ def sample_component_shapes(
     shape_type : ShapeType
         Strategy identifier selecting the shape type behavior.
     rng : np.random.Generator
-        Random generator whose state is advanced by stochastic operations.
+        Random generator used for sampling. Sampling advances its state.
     maximum_shape_samples : int | None, default=100000
-        Preflight cap on the total eligible constructed rows; ``None`` removes
+        Maximum eligible constructed rows, checked before sampling. ``None`` removes
         the cap. The cap is checked before sampling complement coordinates.
     candidate_sampler : callable, optional
         Feasible full-design sampler used for advanced complement rows, with

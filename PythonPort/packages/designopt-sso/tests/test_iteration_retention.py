@@ -1,4 +1,4 @@
-"""Independent behavior checks for shared SSO trace retention and metrics.
+"""Test shared solution-space optimization (SSO) trace retention and metrics.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

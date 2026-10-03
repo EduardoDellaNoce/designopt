@@ -1,4 +1,4 @@
-"""Behavioral coverage for X-Ray configuration ownership and admitted evidence.
+"""Test Box X-Ray configuration ownership and retained evaluation evidence.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -238,7 +238,9 @@ def test_archive_records_resolved_projection_inputs_over_configured_defaults(
 
 
 def test_raw_mapping_conversion_policies_and_physical_limits_are_domain_owned() -> None:
-    """QOI edits rebuild raw measure conversion with the existing scoped policies."""
+    """quantity of interest (QOI) edits rebuild raw measure conversion with the existing scoped
+    policies.
+    """
     domain = _domain(
         performance_deficit_options=MeasureDeficitOptions(
             normalization_factor=2.0, weight_upper_limit=4.0

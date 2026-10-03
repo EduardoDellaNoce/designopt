@@ -1,4 +1,8 @@
-"""Score-guided grouping and commonality validation for component families.
+"""Group component-family variants using region scores and intersection searches.
+
+The functions validate sharing patterns and return groups with common-design witnesses.
+A failed subset can reject its supersets only when infeasibility is proven. A search miss remains
+unresolved.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -47,7 +51,11 @@ from designopt.sso.family.search_state import CommonDesignResult, SearchCache
 
 
 class ScoreGroupingMethod(StrEnum):
-    """Algorithms available for score-guided component grouping."""
+    """Algorithms available for score-guided component grouping.
+
+    Choose exhaustive subset search or score-based member removal. Both approaches seek verified
+    common designs, but their candidate subset choices differ.
+    """
 
     EXHAUSTIVE = "exhaustive"
     WORST_INCOMPATIBLE_REMOVAL = "worst-incompatible-removal"
@@ -66,7 +74,10 @@ def score_compatible_groups(
 ) -> CliqueGroupingResult:
     """Group compatible variants using a selected score-guided algorithm.
 
-    The native exhaustive subset search remains the reliable default.  Select
+    Dispatch to the selected grouping algorithm. Each accepted group has a common-design witness;
+    the method controls subset selection rather than the feasibility contract.
+
+    The default checks subsets exhaustively. Select
     :attr:`ScoreGroupingMethod.WORST_INCOMPATIBLE_REMOVAL` for the heuristic that
     removes the worst incompatible variant after each failed search.
 
@@ -77,16 +88,18 @@ def score_compatible_groups(
     method : ScoreGroupingMethod
         Requested grouping or search strategy name.
     common_design_finder : CommonDesignFinder | None
-        Callable used by ``score_compatible_groups`` for common design finder operations.
+        Optional function that searches for a design inside every selected region and returns its
+        feasibility status.
     common_design_options : CommonDesignOptions | None
         Native common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
-        Scalar or row-aligned score values used for ranking.
+        Optional function that receives group member indices and returns that group's design-scoring
+        function.
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations.
+        Random generator used for sampling. Sampling advances its state.
     maximum_patterns : int | None, default=100000
         Maximum subsets considered by exhaustive grouping; ``None`` explicitly
         disables the guard.
@@ -134,26 +147,30 @@ def exhaustive_score_compatible_groups(
 ) -> CliqueGroupingResult:
     """Choose the largest feasible remaining shared subset exhaustively.
 
-    Equal-size feasible subsets are ordered lexicographically for
-    reproducibility.  This is the improved native algorithm and avoids the
-    documented unreliable worst-member deletion rule of the score heuristic.
+    Check remaining subsets from largest to smallest and accept the first verified feasible subset.
+    Repeat after removing its members. This selects a maximum feasible subset at each pass rather
+    than proving a globally minimum cover.
+
+    Check equal-size subsets in lexicographic order for reproducible selection.
 
     Parameters
     ----------
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     common_design_finder : CommonDesignFinder | None
-        Callable used by ``exhaustive_score_compatible_groups`` for common design finder operations.
+        Optional function that searches for a design inside every selected region and returns its
+        feasibility status.
     common_design_options : CommonDesignOptions | None
         Native common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
-        Scalar or row-aligned score values used for ranking.
+        Optional function that receives group member indices and returns that group's design-scoring
+        function.
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
     maximum_patterns : int | None, default=100000
         Maximum subsets considered across all shrinking-remainder passes;
         ``None`` explicitly disables the guard.
@@ -239,11 +256,15 @@ def worst_incompatible_score_groups(
 ) -> CliqueGroupingResult:
     """Run the worst-member score heuristic with explicit native options.
 
+    Attempt a common design for the remaining variants. If the attempt fails, remove the variant
+    with the worst score at the returned design and retry. This heuristic can discard a useful
+    member because one unsuccessful search does not prove infeasibility.
+
     Every pass first attempts to share a component among all remaining
     product variants.  When that search is infeasible, the candidate-region
     score at the optimizer's best point is computed separately and the worst
     incompatible product variant is removed before retrying.  Optimizer,
-    cumulative-score, constraint, and RNG settings are forwarded through
+    cumulative-score, constraint, and random number generator (RNG) settings are forwarded through
     ``common_design_options`` without being collapsed.
 
     This removal heuristic is unreliable.  It uses local search results, proves
@@ -255,17 +276,19 @@ def worst_incompatible_score_groups(
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     common_design_finder : CommonDesignFinder | None
-        Callable used by ``worst_incompatible_score_groups`` for common design finder operations.
+        Optional function that searches for a design inside every selected region and returns its
+        feasibility status.
     common_design_options : CommonDesignOptions | None
         Native common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
-        Scalar or row-aligned score values used for ranking.
+        Optional function that receives group member indices and returns that group's design-scoring
+        function.
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
 
     Returns
     -------
@@ -353,22 +376,28 @@ def validate_component_commonality(
 ) -> CommonalityValidationResult:
     """Evaluate partial commonality patterns level by level with pruning.
 
+    Test sharing patterns in increasing size. A proven-infeasible subset permits skipping its
+    supersets because adding regions cannot enlarge an intersection. A search miss provides no such
+    proof.
+
     Parameters
     ----------
     regions : Sequence[CandidateRegion]
         Candidate regions in component order.
     common_design_finder : CommonDesignFinder | None
-        Callable used by ``validate_component_commonality`` for common design finder operations.
+        Optional function that searches for a design inside every selected region and returns its
+        feasibility status.
     common_design_options : CommonDesignOptions | None
         Native common-design search configuration; mutually exclusive with
         ``common_design_finder``.
     score_function_factory : Callable[[tuple[int, ...]], ScoreFunction] | None
-        Scalar or row-aligned score values used for ranking.
+        Optional function that receives group member indices and returns that group's design-scoring
+        function.
     cache : SearchCache | None
         Search cache shared across compatible subproblems.
     rng : np.random.Generator | None
-        Random generator whose state is advanced by stochastic operations. A
-        fresh unseeded generator is created when omitted.
+        Random generator used for sampling. Sampling advances its state. If omitted, create a new
+        generator without a specified seed.
     maximum_patterns : int | None, default=100000
         Maximum sharing patterns considered; ``None`` explicitly disables the guard.
 

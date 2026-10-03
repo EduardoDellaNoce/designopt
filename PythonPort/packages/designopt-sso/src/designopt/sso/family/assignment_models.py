@@ -1,4 +1,9 @@
-"""Assignment records and input normalization for product families.
+"""Store product-family assignments and normalize their inputs.
+
+An assignment gives each product variant a group label. Variants with the same label share a
+component design.
+Normalized labels follow their first appearance, so equivalent labelings represent the same
+grouping.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,7 +21,11 @@ from designopt.core.arrays import BoolArray, ImmutableArrayRecord
 
 @dataclass(frozen=True, slots=True)
 class AssignmentScheme:
-    """Zero-based restricted-growth string describing shared variants.
+    """Store product-variant groups as a zero-based restricted-growth string.
+
+    Variants with equal labels share one component design. The first label is zero.
+    Each later label can be at most one greater than the largest preceding label.
+    This rule assigns groups by first appearance and avoids equivalent alternative labelings.
 
     Attributes
     ----------
@@ -27,7 +36,11 @@ class AssignmentScheme:
     groups: tuple[int, ...]
 
     def __post_init__(self) -> None:
-        """Validate, normalize, and defensively copy constructor fields."""
+        """Normalize integer labels and validate their restricted-growth order.
+
+        Reject Boolean, negative, or skipped group labels. Start at zero and permit only an existing
+        label or the next label. This preserves one canonical representation for each partition.
+        """
         if any(
             isinstance(group, (bool, np.bool_)) or not isinstance(group, (int, np.integer))
             for group in self.groups
@@ -70,6 +83,9 @@ class AssignmentScheme:
 class AssignmentVectorization(ImmutableArrayRecord):
     """Packed pattern-row values for one or more assignment schemes.
 
+    Each assignment selects matching sharing-pattern rows. The result preserves separate inputs
+    rather than combining their value matrices.
+
     ``values_by_assignment[i][j]`` is the packed value vector for assignment
     ``i`` and input value matrix ``j``.  This explicit result model covers the
     helper's automatic scheme generation and multiple-input behavior
@@ -90,6 +106,9 @@ class AssignmentVectorization(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True)
 class ComponentAssignmentSchemes:
     """Independent assignment schemes for multiple component types.
+
+    Keep a separate scheme sequence for each component type. Components can therefore enumerate
+    different sharing choices while preserving their input order.
 
     ``schemes_by_component[i]`` contains every scheme for component type
     ``i``.  The aggregate deliberately distinguishes multiple-component
@@ -120,6 +139,9 @@ class ComponentAssignmentSchemes:
 @dataclass(frozen=True, slots=True, eq=False)
 class ComponentAssignmentVectorization(ImmutableArrayRecord):
     """Packed assignment values for multiple independent component types.
+
+    Store one packed result per component in input order. Each component keeps its own assignment
+    and value-input indices.
 
     Each entry of ``components`` is the ordinary single-component
     :class:`AssignmentVectorization`, retaining the same assignment-major,
@@ -153,6 +175,9 @@ class ComponentAssignmentVectorization(ImmutableArrayRecord):
 class BellNumberResult:
     """Bell number together with its final Stirling row and complete table.
 
+    A Bell number counts all partitions of a labeled set. Stirling numbers count partitions into a
+    fixed number of nonempty groups; summing the final row gives the Bell number.
+
     Python integers are used throughout so the combinatorial values do not
     silently overflow a fixed-width NumPy integer type.
 
@@ -163,7 +188,7 @@ class BellNumberResult:
     stirling_row : tuple[int, ...]
         Final Stirling-number row for the requested set size.
     stirling_table : tuple[tuple[int, ...], ...]
-        Full triangular Stirling-number table through the requested set size.
+        Stirling-number table through the requested set size, with zero-padded rows.
     """
 
     number: int
@@ -172,7 +197,12 @@ class BellNumberResult:
 
 
 def _is_component_pattern_sequence(value: object) -> bool:
-    """Return whether *value* represents multiple pattern matrices."""
+    """Return whether the input represents separate component pattern matrices.
+
+    Treat a two-dimensional numeric sequence as one matrix. Treat other nonstring sequences as
+    component collections. This separates one sharing-pattern matrix from a list of independent
+    component types.
+    """
 
     if isinstance(value, (np.ndarray, str, bytes)):
         return False
@@ -186,7 +216,11 @@ def _is_component_pattern_sequence(value: object) -> bool:
 
 
 def _pattern_matrix(value: object, name: str = "patterns") -> BoolArray:
-    """Validate and normalize one binary pattern matrix."""
+    """Return a Boolean matrix after validating binary pattern values.
+
+    Require two dimensions and values equal to zero or one. Each row then represents a sharing
+    subset with one Boolean entry per variant.
+    """
 
     patterns = np.asarray(value)
     if (
@@ -205,7 +239,11 @@ def _assignments_by_component(
     | None,
     number_components: int,
 ) -> tuple[Sequence[AssignmentScheme] | None, ...]:
-    """Normalize independently supplied component assignment schemes."""
+    """Return one assignment-sequence entry for each component type.
+
+    Preserve None for components that require automatic generation. Reject a flat assignment list
+    for multiple components. The outer sequence must match component order.
+    """
 
     if assignment_schemes is None:
         return (None,) * number_components
@@ -241,7 +279,11 @@ def _flat_assignment_schemes(
     | Sequence[Sequence[AssignmentScheme] | None]
     | None,
 ) -> tuple[AssignmentScheme, ...] | None:
-    """Validate a flat assignment-scheme sequence."""
+    """Return a validated flat tuple of AssignmentScheme objects.
+
+    Preserve None when schemes were not supplied. Reject nested or nonassignment entries so one
+    component receives a single assignment sequence.
+    """
 
     if assignment_schemes is None:
         return None

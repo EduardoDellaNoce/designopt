@@ -1,4 +1,4 @@
-"""Behavioral tests for selective solution-space projections.
+"""Test selective solution-space projections.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +45,7 @@ class ProjectionEvaluator:
 
 
 class ProjectionMapping:
-    """Return measures so the plotting facade must apply supplied limits."""
+    """Return measures so the plotting interface must apply supplied limits."""
 
     def response(self, samples: np.ndarray) -> MappingResult:
         """Expose the first coordinate as performance and physical measures."""
@@ -246,7 +246,9 @@ def test_bottom_up_mapping_requires_and_applies_measure_limits() -> None:
 
 
 def test_selective_projection_reuses_axes_and_returns_provenance() -> None:
-    """Caller-owned layouts and initial RNG state remain available for composition."""
+    """Caller-owned layouts and initial random number generator (RNG) state remain available for
+    composition.
+    """
 
     figure, axes = plt.subplots(1, 2)
     generator = np.random.default_rng(23)

@@ -1,4 +1,4 @@
-"""Tests for public product-family compatibility helpers and heuristics.
+"""Test public product-family compatibility helpers and heuristics.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

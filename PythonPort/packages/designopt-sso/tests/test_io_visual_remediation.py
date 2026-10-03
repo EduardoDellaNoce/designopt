@@ -1,4 +1,4 @@
-"""Controlled spreadsheet policy, projection work and figure ownership contracts.
+"""Test spreadsheet limits, projection work, and figure ownership.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -88,7 +88,9 @@ def _table(tmp_path: Path, suffix: str, rows: list[list[object]]) -> Path:
 def test_batch_forwards_literal_policy(
     tmp_path: Path, suffix: str, policy: ResourceBudgetPolicy, literal: str
 ) -> None:
-    """Direct, CSV and XLSX parsing enforce the same literal element/depth policy."""
+    """Direct, comma-separated values (CSV) and Excel workbook (XLSX) parsing enforce the same
+    literal element/depth policy.
+    """
     path = _table(tmp_path, suffix, [["ID", "ReferenceID", "Vector"], ["case", "", literal]])
     with pytest.raises(ValueError):
         parse_spreadsheet_value(literal, resource_policy=policy)
@@ -181,7 +183,7 @@ def test_typed_blank_and_explicit_infinite_caps_preserve_intent() -> None:
         options: object,
         rng: np.random.Generator,
     ) -> SimpleNamespace:
-        """Expose the effective cap through a tiny result accepted by the facade."""
+        """Expose the effective cap through a tiny result accepted by the interface."""
 
         return SimpleNamespace(candidate_box=bounds, cap=options.maximum_function_evaluations)
 
@@ -298,7 +300,7 @@ def test_slice_full_dimension_budget_rejects_before_classification(
         bounds = Box(np.zeros(100), np.ones(100))
 
         def classify(self, samples: np.ndarray) -> object:
-            """Fail if allocation preflight admits the controlled oversized embedding."""
+            """Fail if allocation validation accepts the controlled oversized embedding."""
             raise AssertionError("unexpected classification")
 
     figure = plt.figure()
@@ -545,7 +547,9 @@ def test_slice_classification_batches_preserve_all_inside_geometry(
 
 
 def test_empty_typed_batch_preserves_empty_result_channels_without_work() -> None:
-    """An empty SSO batch returns aligned empty channels without model or factory work."""
+    """An empty solution-space optimization (SSO) batch returns aligned empty channels without model
+    or factory work.
+    """
 
     class Evaluator:
         """Expose the required model interface while rejecting unexpected work."""

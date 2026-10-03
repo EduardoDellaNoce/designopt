@@ -1,4 +1,9 @@
-"""Scoped actual model-work and allocation limits for SSO operations.
+"""Limit model evaluations and numeric allocations in solution-space optimization (SSO).
+
+Each operation owns its counters. Nested evaluators share the same counter for underlying model
+rows.
+Logical design-row budgets remain separate from actual model-row counts.
+Allocation checks estimate dense arrays before the operation creates them.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,9 +26,11 @@ class ModelWorkPolicy:
     Parameters
     ----------
     maximum_rows : int or None, default=None
-        Total leaf-model rows permitted, including low/high fidelity, initial
+        Maximum total rows evaluated by underlying models. This includes low- and high-fidelity
+        evaluation, initial
         compensation trials, solver trials, and result verification. ``None``
-        preserves the unrestricted default. Logical SSO rows are separate.
+        preserves the unrestricted default. Logical solution-space optimization (SSO) rows are
+        separate.
     """
 
     maximum_rows: int | None = None
@@ -45,7 +52,7 @@ class ModelWorkSummary:
     Attributes
     ----------
     total_rows : int
-        All attempted leaf-model rows. Rejected work never increments counts.
+        All attempted rows evaluated by the underlying model. Rejected work never increments counts.
     low_rows, high_rows, base_rows : int
         Rows assigned to multifidelity low/high or ordinary/base channels.
         These disjoint channels sum to ``total_rows``.
@@ -95,7 +102,7 @@ class _ModelWorkBudget:
         )
 
     def charge(self, rows: int, channel: str) -> None:
-        """Preflight a model batch, then record its attempted rows."""
+        """Check a model batch before evaluation, then record its attempted rows."""
         total = sum(self.counts.values())
         if self.policy.maximum_rows is not None and total + rows > self.policy.maximum_rows:
             raise ModelWorkLimitError(self.summary())
@@ -173,7 +180,8 @@ class SsoResourcePolicy:
         Returns
         -------
         SsoResourcePolicy
-            Scoped SSO policy with proposal/candidate limits from evaluations,
+            Scoped solution-space optimization (SSO) policy with proposal/candidate limits from
+            evaluations,
             row limits from samples, and history limits from output rows.
         """
         if not isinstance(policy, ResourceBudgetPolicy):
@@ -213,7 +221,8 @@ class SsoResourcePolicy:
             raise OverflowError(f"SSO {limit} exceeded")
 
     def require_allocation(self, rows: int, dimension: int) -> None:
-        """Preflight simultaneous sample and label arrays with Python integers.
+        """Check simultaneous sample and label allocations before work starts. Use Python integer
+        arithmetic.
 
         Parameters
         ----------

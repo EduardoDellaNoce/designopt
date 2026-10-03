@@ -1,4 +1,4 @@
-"""Behavior checks for owned trimming settings and sample-backed region updates.
+"""Test stored trimming settings and sample-based region updates.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

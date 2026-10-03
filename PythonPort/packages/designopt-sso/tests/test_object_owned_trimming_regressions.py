@@ -1,4 +1,4 @@
-"""Observable regressions for object-owned component trimming proposals.
+"""Test component trimming proposals with settings stored by each region.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,4 @@
-"""Headless plotting contract tests.
+"""Test plotting and figure exports without showing figures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +22,7 @@ from designopt.sso import plot_box, plot_intervals
 
 
 class PlottingTests(unittest.TestCase):
-    """Behavior owned by this package."""
+    """Check the public behavior provided by this package."""
 
     def setUp(self) -> None:
         """Retain figures owned by the caller or another fixture."""

@@ -1,4 +1,7 @@
-"""Sample, binary-label, and trimming-index contracts below SSO geometry.
+"""Validate samples, binary labels, and trimming indices for solution-space optimization (SSO).
+
+Each matrix row is one sample. Labels have one entry per row, and trimming indices are zero based.
+Validation rejects invalid shapes or values before geometry uses them.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,16 +15,17 @@ from designopt.core.arrays import BoolArray, FloatArray, as_float_array, as_samp
 
 
 def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
-    """Coerce finite sample-major points with a required column count.
+    """Convert points to a finite matrix with the required number of columns. Each row is one
+    sample.
 
     Parameters
     ----------
     value : array-like
-        Real sample-major point matrix, including a shaped empty batch.
+        Real point matrix with one sample per row, including a shaped empty batch.
     dimension : int
         Required number of design coordinates per row.
     name : str
-        Owned parameter name used in validation errors.
+        Parameter name to include in validation errors.
 
     Returns
     -------
@@ -40,7 +44,7 @@ def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
 
 
 def _binary_labels(value: object, count: int, name: str = "is_inside") -> BoolArray:
-    """Validate Boolean or real numeric zero/one labels before converting.
+    """Validate Boolean labels or real numeric zero and one labels before converting them.
 
     Parameters
     ----------
@@ -49,7 +53,7 @@ def _binary_labels(value: object, count: int, name: str = "is_inside") -> BoolAr
     count : int
         Required number of entries, including zero for processed empty rows.
     name : str
-        Owned parameter name used in validation errors.
+        Parameter name to include in validation errors.
 
     Returns
     -------
@@ -76,7 +80,7 @@ def _trim_inputs(
     Parameters
     ----------
     samples : array-like
-        Finite real sample-major point matrix.
+        Finite real point matrix with one sample per row.
     mask : array-like
         One binary label per sample row.
     order : array-like
@@ -85,7 +89,7 @@ def _trim_inputs(
     dimension : int or None
         Required point width, or ``None`` when the caller has no declared width.
     mask_name : str
-        Owned label parameter name used in validation errors.
+        Label parameter name to include in validation errors.
 
     Returns
     -------
