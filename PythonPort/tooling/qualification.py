@@ -12,24 +12,26 @@ import json
 import os
 import platform
 import re
-import signal
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import MappingProxyType
-from typing import Protocol, TextIO, cast
+from typing import Protocol
 
 from packaging.version import InvalidVersion, Version
 
 from tooling.distributions import complete_artifact_set
+from tooling.paths import contained_path
+from tooling.process_scope import ProcessScope, StageProcessOwner
+from tooling.repository import repository_identity
 
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ARTIFACT_ROOT = (
@@ -536,6 +538,7 @@ def run_stage(
     timeout_seconds: int,
     log_file: Path,
     declared_outputs: tuple[str, ...] = (),
+    process_owner: StageProcessOwner | None = None,
 ) -> StageResult:
     """Run one bounded gate stage and retain its complete log and concise tail."""
 
@@ -543,18 +546,23 @@ def run_stage(
     started = time.perf_counter()
     started_at = _timestamp()
     log_file.parent.mkdir(parents=True, exist_ok=True)
+    owner = ProcessScope(PYTHON_ROOT) if process_owner is None else process_owner
     try:
         with log_file.open("w", encoding="utf-8", errors="replace") as log_stream:
-            process = _start_stage_process(command, environment, log_stream)
+            process = owner.start(command, environment, log_stream)
             try:
                 return_code = process.wait(timeout=timeout_seconds)
             except subprocess.TimeoutExpired:
-                _terminate_process_tree(process)
+                owner.terminate(process)
                 raise
             except BaseException:
-                _terminate_process_tree(process)
+                owner.terminate(process)
                 raise
+            abandoned = owner.finish(process)
         error = None
+        if abandoned:
+            return_code = 125
+            error = "stage left active descendants after its parent exited"
         status = "passed" if return_code == 0 else "failed"
     except subprocess.TimeoutExpired:
         return_code = 124
@@ -586,71 +594,6 @@ def run_stage(
         declared_outputs=declared_outputs,
         environment=_safe_stage_environment(environment),
     )
-
-
-def _start_stage_process(
-    command: tuple[str, ...],
-    environment: dict[str, str],
-    log_stream: TextIO,
-) -> subprocess.Popen[str]:
-    """Start one stage in a process group that can be cancelled as a unit."""
-
-    creation_flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-    return subprocess.Popen(
-        command,
-        cwd=PYTHON_ROOT,
-        env=environment,
-        stdout=log_stream,
-        stderr=subprocess.STDOUT,
-        text=True,
-        start_new_session=os.name != "nt",
-        creationflags=creation_flags,
-    )
-
-
-def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
-    """Terminate one timed-out or cancelled stage and its descendants."""
-
-    if process.poll() is not None:
-        return
-    if os.name == "nt":
-        try:
-            subprocess.run(
-                ("taskkill", "/PID", str(process.pid), "/T", "/F"),
-                check=False,
-                capture_output=True,
-                timeout=30,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            process.kill()
-    else:
-        try:
-            _signal_process_group(process.pid, int(signal.SIGTERM))
-        except ProcessLookupError:
-            return
-        except OSError:
-            process.terminate()
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            process.kill()
-        else:
-            try:
-                force_signal = int(getattr(signal, "SIGKILL", signal.SIGTERM))
-                _signal_process_group(process.pid, force_signal)
-            except ProcessLookupError:
-                return
-            except OSError:
-                process.kill()
-        process.wait(timeout=5)
-
-
-def _signal_process_group(process_id: int, signal_number: int) -> None:
-    """Send a signal to a POSIX process group without Windows-only type errors."""
-
-    kill_process_group = cast(Callable[[int, int], None], vars(os)["killpg"])
-    kill_process_group(process_id, signal_number)
 
 
 def _read_log_tail(log_file: Path, maximum_lines: int = 20) -> tuple[str, ...]:
@@ -699,54 +642,7 @@ def _atomic_json(path: Path, payload: object) -> None:
 def _repository_identity() -> dict[str, str | bool | None]:
     """Capture the source commit and dirty state without trusting global Git config."""
 
-    repository_root = PYTHON_ROOT
-
-    def git(*arguments: str) -> subprocess.CompletedProcess[str]:
-        """Run one read-only Git identity query against the repository root.
-
-        Parameters
-        ----------
-        *arguments : str
-            Git subcommand and arguments to execute.
-
-        Returns
-        -------
-        subprocess.CompletedProcess[str]
-            Completed query with captured text output.
-        """
-
-        return subprocess.run(
-            (
-                "git",
-                "-c",
-                f"safe.directory={repository_root.as_posix()}",
-                "-c",
-                f"safe.directory={repository_root.parent.as_posix()}",
-                *arguments,
-            ),
-            cwd=repository_root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-
-    try:
-        commit_result = git("rev-parse", "HEAD")
-        status_result = git("status", "--porcelain", "--untracked-files=all", "--", ".")
-    except OSError as error:
-        return {"commit": None, "dirty": True, "error": str(error)}
-    if commit_result.returncode != 0 or status_result.returncode != 0:
-        diagnostic = (commit_result.stderr or status_result.stderr).strip()
-        return {
-            "commit": None,
-            "dirty": True,
-            "error": diagnostic or "Git identity failed",
-        }
-    return {
-        "commit": commit_result.stdout.strip(),
-        "dirty": bool(status_result.stdout.strip()),
-        "error": None,
-    }
+    return repository_identity(PYTHON_ROOT)
 
 
 def _tool_versions() -> dict[str, str | None]:
@@ -963,9 +859,7 @@ def _capture_evidence(report_root: Path, stages: Sequence[StageResult]) -> _Evid
             for candidate in candidates:
                 if not candidate.is_file():
                     continue
-                path = candidate.resolve(strict=True)
-                if not path.is_relative_to(root):
-                    raise ValueError("evidence escapes the report root")
+                path = contained_path(root, candidate, require_file=True)
                 name = path.relative_to(root).as_posix()
                 if name not in files:
                     metadata = path.stat()
@@ -1047,6 +941,69 @@ def write_report(
         )
         return
 
+    try:
+        _finalize_report(
+            report_file,
+            started_at=started_at,
+            finished_at=finished_at,
+            mode=mode,
+            stages=stages,
+            evidence_baseline=evidence_baseline,
+            initial_source=initial_source,
+            source_drifted=source_drifted,
+        )
+    except BaseException as exception:
+        _write_terminal_failure(report_file, started_at, mode, stages, exception)
+        raise
+
+
+def _write_terminal_failure(
+    report_file: Path,
+    started_at: str,
+    mode: str,
+    stages: Sequence[StageResult],
+    exception: BaseException,
+) -> None:
+    """Retain terminal failure without depending on inventories or SBOM tooling."""
+    previous: dict[str, object] = {}
+    if report_file.is_file():
+        with suppress(OSError, json.JSONDecodeError):
+            previous = json.loads(report_file.read_text(encoding="utf-8"))
+    _atomic_json(
+        report_file,
+        {
+            "qualification_policy_version": QUALIFICATION_POLICY_VERSION,
+            "mode": mode,
+            "started_at": started_at,
+            "finished_at": _timestamp(),
+            "passed": False,
+            "release_qualified": False,
+            "diagnostic_succeeded": False,
+            "terminal_failure": {
+                "status": "cancelled"
+                if isinstance(exception, KeyboardInterrupt)
+                else "infrastructure_failed",
+                "type": type(exception).__name__,
+                "error": str(exception),
+            },
+            "stages": [asdict(stage) for stage in stages] if stages else previous.get("stages", []),
+            "evidence": {"finalized": False},
+        },
+    )
+
+
+def _finalize_report(
+    report_file: Path,
+    *,
+    started_at: str,
+    finished_at: str,
+    mode: str,
+    stages: Sequence[StageResult],
+    evidence_baseline: Mapping[str, _EvidenceFingerprint],
+    initial_source: Mapping[str, str | bool | None] | None,
+    source_drifted: bool,
+) -> None:
+    """Finalize evidence only after normal stage completion."""
     snapshot = _capture_evidence(report_file.parent, stages)
     artifacts = snapshot.inventory(artifacts=True)
     repository = _repository_identity()
@@ -1431,8 +1388,22 @@ def main(argv: Sequence[str] | None = None, *, stage_executor: StageExecutor | N
                         stage_executor=stage_executor,
                     )
             except ExecutionPathError as error:
+                _write_terminal_failure(existing, _timestamp(), DIAGNOSTIC_MODE, (), error)
                 print(error, file=sys.stderr)
                 return 2
+            except BaseException as error:
+                previous = (
+                    json.loads(existing.read_text(encoding="utf-8")) if existing.is_file() else {}
+                )
+                if previous.get("finished_at") is None:
+                    _write_terminal_failure(
+                        existing,
+                        str(previous.get("started_at") or _timestamp()),
+                        str(previous.get("mode") or DIAGNOSTIC_MODE),
+                        (),
+                        error,
+                    )
+                raise
     finally:
         lock_file.unlink(missing_ok=True)
 
@@ -1535,14 +1506,26 @@ def _execute_gate(
                 source_drifted=source_drifted,
             )
             continue
-        result = execute(
-            definition.name,
-            definition.command,
-            stage_environment,
-            timeout_seconds=definition.timeout_seconds,
-            log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
-            declared_outputs=stages[index].declared_outputs,
-        )
+        try:
+            result = execute(
+                definition.name,
+                definition.command,
+                stage_environment,
+                timeout_seconds=definition.timeout_seconds,
+                log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
+                declared_outputs=stages[index].declared_outputs,
+            )
+        except BaseException as exception:
+            stages[index] = replace(
+                stages[index],
+                finished_at=_timestamp(),
+                error=str(exception),
+                status="cancelled"
+                if isinstance(exception, KeyboardInterrupt)
+                else "infrastructure_failed",
+            )
+            _write_terminal_failure(report_file, started_at, mode, stages, exception)
+            raise
         result = replace(
             result,
             stage_id=definition.stage_id,

@@ -2,6 +2,17 @@
 
 ## Solve and check a design
 
+Choose [one constrained point or an empirical region](examples/tutorials.md#choose-a-bounded-workflow)
+before selecting a method. Those runnable recipes state bounds, deficit signs,
+budgets, acceptance checks, independent validation, and headless export controls.
+
+| Your task | A small starting choice |
+| --- | --- |
+| One smooth design with bounds and `c(x) <= 0` constraints | [Constrained point recipe](examples/tutorials.md#choose-a-bounded-workflow), then the `scipy-minimize` SLSQP adapter. |
+| One design with a nonsmooth or multimodal objective | [Point methods](point-optimization.md): pattern search for local polling, or seeded differential evolution for broader search. |
+| A region meeting inclusive response limits | [Seeded box recipe](examples/tutorials.md#choose-a-bounded-workflow); use the separate sample check before relying on the region. |
+| An expensive evaluator | [Surrogate lessons](examples/tutorials.md), then [surrogate evaluation and active learning](surrogates.md). |
+
 After the [source installation](releasing.md#installation-and-registry-status),
 run this complete example. Objective inputs are sample-major: one design per
 row, one variable per column, and one scalar objective value per row.
@@ -48,6 +59,9 @@ assert result.objective_value < 1e-4
 
 Continue with [point optimization](point-optimization.md), the
 [examples gallery](examples.md), or the [API by domain](api.md).
+
+For setup, shape, budget and headless plotting issues, use the
+[first-run troubleshooting guide](troubleshooting.md).
 
 ## Package layout and compatibility
 

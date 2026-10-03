@@ -10,7 +10,7 @@ from zipfile import ZipInfo
 
 import pytest
 
-from designopt.core.io.workbooks import WorkbookReadLimits, _validate_archive_members
+from designopt.core.io import WorkbookReadLimits, validate_archive_members
 from designopt.sso.xray import XRayResourceLimits
 
 
@@ -35,13 +35,13 @@ def test_archive_metadata_rejects_unsafe_entries(
     else:
         member.compress_size = 0
     with pytest.raises(ValueError, match=problem):
-        _validate_archive_members(members, limits)
+        validate_archive_members(members, limits)
 
 
 def test_archive_member_count_is_bounded_before_processing_entries() -> None:
     """A small explicit member limit rejects an oversized metadata list."""
     with pytest.raises(ValueError, match="archive members"):
-        _validate_archive_members(
+        validate_archive_members(
             [ZipInfo("a"), ZipInfo("b")], WorkbookReadLimits(maximum_archive_members=1)
         )
 
@@ -51,4 +51,4 @@ def test_archive_metadata_allows_empty_and_ordinary_members() -> None:
     member = ZipInfo("xl/workbook.xml")
     member.file_size = 20
     member.compress_size = 20
-    _validate_archive_members([ZipInfo("empty"), member], WorkbookReadLimits())
+    validate_archive_members([ZipInfo("empty"), member], WorkbookReadLimits())

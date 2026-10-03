@@ -18,6 +18,52 @@ Gradient records describe a transition from `starting_point` to `point`.
 `starting_point`. Results use `initial_point` and `initial_objective_value` for
 the initial state. Method overviews explain population and acquisition timing.
 
+Every callback uses sample-major arrays. Constraint matrices have exactly one
+row per requested design, even when empty: `(0, k)` preserves a known width for
+an empty request, while `None` or `[]` denotes an absent constraint channel.
+Nonempty objective evaluations require at least one output column; a constant
+zero objective must return a real zero value explicitly. Logging uses the same
+real-valued validation boundary and preserves scalar and matrix layouts.
+
+Linear and nonlinear constraints retain their own acceptance tolerances when
+composed. `ConstraintValues.feasible()` uses each source's column limits;
+`feasible(tolerance=...)` deliberately applies one explicit global override.
+The fallback for unannotated residuals remains `1e-6`. LP and QP result problems
+retain their affine constraints and can be inspected or replayed by a generic
+solver. Callback LP/QP recovery uses bounded centered/scaled probes by default,
+holds fixed coordinates fixed, and counts recovery and validation callback work.
+`LPBackendOptions` controls HiGHS; `SimplexOptions` belongs to native simplex.
+
+Violation scalarization uses ordered output target intervals and positive finite
+normalization divisors. For positive weights, increasing a positive target
+violation increases its linear merit. Ordinary objective direction remains an
+explicit weighting choice. A custom `EvaluationOptions.scalarizer` applies only
+to multiple output columns. The full merit adds Lagrange and merit-weight terms;
+with penalty factor `c > 0`, it adds `c * barrier + penalty / c`. Increasing `c`
+strengthens barriers and weakens penalties, and zero disables both additions.
+
+`optimize_performance_score` retains inactive physical `-inf` deficits in response
+records and converts them to the finite satisfied solver residual `-1`. Active
+physical deficits retain their positive weighting. Ordinary nonlinear residual
+callbacks still require finite values; `NaN` and positive infinity are invalid.
+
+`EvaluationBudget` optionally limits actual objective and constraint callback
+rows across initialization, numerical probes, nested work, preparation, and final
+checks. Whole batches must fit before invocation. Exhaustion raises
+`EvaluationBudgetExceededError` with status `MAX_EVALUATIONS`, actual rows/batches, and
+a captured feasible scalar incumbent when available; absent incumbent evidence
+is `None`. No extra verification calls are spent after exhaustion. Callback
+internals and later plotting work are outside the cap. Scoped
+`FeasibleStartOptions` can also limit recovery independently, and reuse the main
+population generator unless a recovery generator is explicitly supplied.
+
+SciPy analytic derivative counts are actual boundary calls; without an injected
+derivative they use available backend counts, or `None` for unavailable evidence.
+The differential-evolution adapter supports serial sample-major callbacks and
+rejects `vectorized=True` or `workers != 1` before model evaluation. `SolverSpec`
+loads only the selected implementation and options type and can describe a small
+caller-provided adapter without editing a global plugin registry.
+
 ::: designopt.point.problem
     options:
       show_root_heading: true
@@ -176,6 +222,26 @@ Each module starts with its mathematical interpretation and an executable exampl
 ## Workflow contracts and logging
 
 ::: designopt.point.workflow_contracts
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.workflow_dispatch
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.programming
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.workflow_mapping
+    options:
+      show_root_heading: true
+      members_order: source
+
+::: designopt.point.workflow_wrappers
     options:
       show_root_heading: true
       members_order: source

@@ -46,5 +46,9 @@
   dependency contracts, documentation, security, supported runtime/dependency
   matrices, installed wheel/sdist checks, measured performance, and immutable
   source-bound evidence. Public publication remains a separate action.
+- Make release tools own worker processes, retain cancellation and infrastructure
+  evidence, protect verified inputs and contained bundles, and reject stale or
+  concurrent preparation. Share workspace discovery and keep comparison lanes opt-in.
+  Require measured performance populations and declare Pillow for image exports.
 - Provide clear central placeholders for undecided public repository, support,
   and security-reporting destinations, with asset rights tracked separately.

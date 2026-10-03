@@ -6,9 +6,11 @@ nav:
   - Home: index.md
   - Architecture: architecture.md
   - Execution contracts: contracts.md
+  - Core numerical controls: core-numerics.md
   - Engineering governance: governance.md
   - Project destinations: project-destinations.md
   - Distribution and releases: releasing.md
+  - First-run troubleshooting: troubleshooting.md
   - Security: security.md
   - Examples:
       - Overview: examples.md
@@ -36,3 +38,5 @@ plugins:
             docstring_style: numpy
             show_source: false
 strict: true
+hooks:
+  - tooling/docs_examples.py

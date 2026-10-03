@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from designopt.core.arrays import ImmutableArrayRecord, as_samples
 from designopt.core.geometry import Box
 from designopt.point import MappedOptimizationResult, optimize_performance_score
 from designopt.sso import (
@@ -28,8 +29,8 @@ from designopt.surrogate import CrossValidationResult, LinearSurrogate, cross_va
 FloatArray = NDArray[np.float64]
 
 
-@dataclass(frozen=True, slots=True)
-class DataToSolutionSpaceResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class DataToSolutionSpaceResult(ImmutableArrayRecord):
     """Outputs of the data-to-solution-space example workflow.
 
     Attributes
@@ -73,7 +74,7 @@ def noise_free_system(designs: FloatArray) -> FloatArray:
         If ``designs`` is not a two-dimensional, three-column matrix.
     """
 
-    samples = np.asarray(designs, dtype=np.float64)
+    samples = as_samples(designs, name="designs")
     if samples.ndim != 2 or samples.shape[1] != 3:
         raise ValueError("designs must be a sample-major matrix with three columns")
     return np.column_stack(

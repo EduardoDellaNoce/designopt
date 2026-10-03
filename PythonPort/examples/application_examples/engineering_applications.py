@@ -18,14 +18,16 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator
-from scipy.optimize import root
+from scipy.optimize import brentq
+
+from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples, as_vector
 
 type FloatArray = NDArray[np.float64]
 type Curve = Callable[[FloatArray], FloatArray]
 
 
-@dataclass(frozen=True, slots=True)
-class BrachistochroneSolution:
+@dataclass(frozen=True, slots=True, eq=False)
+class BrachistochroneSolution(ImmutableArrayRecord):
     """Cycloid parameters connecting the origin to a lower endpoint.
 
     Attributes
@@ -89,7 +91,9 @@ class BrachistochroneSolution:
         shape-preserving cubic interpolation.
         """
 
-        positions = np.asarray(horizontal_positions, dtype=np.float64)
+        positions = as_float_array(horizontal_positions, name="horizontal_positions")
+        if not np.all(np.isfinite(positions)):
+            raise ValueError("horizontal_positions must be finite")
         if np.any((positions < 0.0) | (positions > self.horizontal_distance)):
             raise ValueError("horizontal_positions must lie between the endpoints")
         angles = np.linspace(0.0, self.terminal_angle, 4097)
@@ -144,8 +148,6 @@ def brachistochrone_endpoint_squared_error(
 def solve_brachistochrone(
     horizontal_distance: float,
     vertical_distance: float,
-    *,
-    initial_angle: float = np.pi,
 ) -> BrachistochroneSolution:
     """Solve the brachistochrone joining the origin to a lower endpoint.
 
@@ -155,9 +157,6 @@ def solve_brachistochrone(
         Positive horizontal endpoint displacement.
     vertical_distance : float
         Positive downward endpoint displacement.
-    initial_angle : float, default=pi
-        Initial terminal-angle guess in radians. It must lie strictly between
-        zero and ``2*pi``.
 
     Returns
     -------
@@ -168,62 +167,52 @@ def solve_brachistochrone(
     Raises
     ------
     ValueError
-        If an endpoint distance is nonpositive or the angle guess is outside
-        its finite open interval.
+        If an endpoint distance is nonpositive or not a finite real value.
     RuntimeError
         If the nonlinear solve fails or converges to a nonphysical cycloid.
 
     Notes
     -----
     The solve enforces the parametric equations
-    ``x = r(theta - sin(theta))`` and ``y = r(1 - cos(theta))``.
+    ``x = r(theta - sin(theta))`` and ``y = r(1 - cos(theta))``. A bracketed
+    scalar solve on the physical angle interval avoids initial-guess dependence.
     """
 
-    if (
-        not np.isfinite(horizontal_distance)
-        or not np.isfinite(vertical_distance)
-        or horizontal_distance <= 0.0
-        or vertical_distance <= 0.0
-    ):
+    distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
+    if np.any(distances <= 0.0):
         raise ValueError("endpoint distances must be positive")
-    if not np.isfinite(initial_angle) or not 0.0 < initial_angle < 2.0 * np.pi:
-        raise ValueError("initial_angle must lie in (0, 2*pi)")
+    horizontal_distance, vertical_distance = distances
+    scaled = distances / np.max(distances)
 
-    def residual(values: FloatArray) -> FloatArray:
-        """Return signed horizontal and vertical endpoint residuals.
+    def residual(angle: float) -> float:
+        """Return a scaled angle equation with its removable zero-angle root removed."""
+        if angle < 1e-3:
+            horizontal = angle / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
+            vertical = 0.5 if angle == 0.0 else 2.0 * (np.sin(angle / 2.0) / angle) ** 2
+        else:
+            horizontal = (angle - np.sin(angle)) / angle**2
+            vertical = 2.0 * (np.sin(angle / 2.0) / angle) ** 2
+        return float(scaled[0] * vertical - scaled[1] * horizontal)
 
-        Parameters
-        ----------
-        values : ndarray of shape (2,)
-            Candidate cycloid radius and terminal angle.
-
-        Returns
-        -------
-        ndarray of shape (2,)
-            Signed difference between the candidate and requested horizontal
-            and downward endpoint displacements.
-        """
-
-        radius, angle = values
-        return np.array(
-            [
-                radius * (angle - np.sin(angle)) - horizontal_distance,
-                radius * (1.0 - np.cos(angle)) - vertical_distance,
-            ]
-        )
-
-    radius_guess = vertical_distance / max(1.0 - np.cos(initial_angle), 0.25)
-    solution = root(residual, np.array([radius_guess, initial_angle]))
-    if not solution.success:
-        raise RuntimeError(f"brachistochrone solve failed: {solution.message}")
-    radius, angle = np.asarray(solution.x, dtype=np.float64)
-    if radius <= 0.0 or not 0.0 < angle < 2.0 * np.pi:
-        raise RuntimeError("brachistochrone solver returned a nonphysical cycloid")
+    angle = brentq(residual, 0.0, 2.0 * np.pi, xtol=1e-14, rtol=1e-14)
+    horizontal_factor = (
+        angle**3 / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
+        if angle < 1e-3
+        else angle - np.sin(angle)
+    )
+    vertical_factor = 2.0 * np.sin(angle / 2.0) ** 2
+    radius = (
+        horizontal_distance / horizontal_factor
+        if horizontal_factor >= vertical_factor
+        else vertical_distance / vertical_factor
+    )
+    if not np.isfinite(radius) or radius <= 0.0 or not 0.0 < angle < 2.0 * np.pi:
+        raise RuntimeError("brachistochrone physical solution is outside numeric range")
+    reconstructed = radius * np.array([horizontal_factor, vertical_factor])
+    if np.any(np.abs(reconstructed - distances) > 1e-8 * distances):
+        raise RuntimeError("brachistochrone endpoint residual is unresolved")
     return BrachistochroneSolution(
-        float(radius),
-        float(angle),
-        float(horizontal_distance),
-        float(vertical_distance),
+        float(radius), float(angle), float(horizontal_distance), float(vertical_distance)
     )
 
 
@@ -276,7 +265,7 @@ def bead_slide_time(
     horizontal = distance_x * np.linspace(0.0, 1.0, count) ** 2
     result = np.empty(len(curves), dtype=np.float64)
     for index, curve in enumerate(curves):
-        height = np.asarray(curve(horizontal), dtype=np.float64)
+        height = as_float_array(curve(horizontal), name="curve height")
         if height.shape != horizontal.shape or np.any(~np.isfinite(height)):
             raise ValueError("each curve must return one finite height per horizontal point")
         if (
@@ -365,14 +354,15 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
     Raises
     ------
     ValueError
-        If the design matrix is invalid, speed is non-finite, or any mass is
-        nonpositive.
+        If the design matrix is invalid, speed is not a finite real scalar,
+        or any mass is nonpositive.
     """
 
     samples = _samples(designs, width=5, name="designs")
-    speed = float(initial_vehicle_speed)
-    if not np.isfinite(speed):
-        raise ValueError("initial_vehicle_speed must be finite")
+    speed_value = as_float_array(initial_vehicle_speed, name="initial_vehicle_speed")
+    if speed_value.ndim != 0 or not np.isfinite(speed_value):
+        raise ValueError("initial_vehicle_speed must be a finite scalar")
+    speed = float(speed_value)
     force_1, force_2, mass, displacement_1, displacement_2 = samples.T
     if np.any(mass <= 0.0):
         raise ValueError("vehicle masses must be positive")
@@ -427,7 +417,7 @@ def _samples(
         Finite, two-dimensional ``float64`` view or copy.
     """
 
-    samples = np.asarray(value, dtype=np.float64)
+    samples = as_samples(value, name=name)
     if samples.ndim != 2 or (width is not None and samples.shape[1] != width):
         expected = "a matrix" if width is None else f"a sample-major matrix with {width} columns"
         raise ValueError(f"{name} must be {expected}")
@@ -439,7 +429,7 @@ def _samples(
 def _vector(value: object, *, size: int, name: str) -> FloatArray:
     """Normalize and validate a finite one-dimensional vector of fixed size."""
 
-    vector = np.asarray(value, dtype=np.float64)
+    vector = as_vector(value, name=name)
     if vector.shape != (size,) or np.any(~np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector with {size} entries")
     return vector

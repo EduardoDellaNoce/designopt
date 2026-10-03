@@ -32,8 +32,19 @@ on the returned coefficient records. Independent numeric validation checks affin
 or quadratic consistency at finite sample points; it cannot certify polynomial
 degree for an arbitrary callback. Use an explicitly certified model when exact
 symbolic assurance is required. Program extraction accepts independent
-objective and constraint evaluation adapters while preserving the historical
-shared `evaluation_adapter` shortcut.
+objective and constraint evaluation adapters, with `evaluation_adapter` as
+the shared policy when no channel-specific adapter is supplied.
+
+Use `CoefficientProbeOptions(bounds=..., center=..., scale=...)` for a physical
+callback domain. Finite domains use midpoint/half-width probes and independent
+validation within the same box. Returned coefficients remain in original
+coordinates. Fixed coordinates stay fixed and receive zero coefficients because
+their individual coefficients are unavailable within that domain. Low-level
+extraction without a domain retains origin/unit probes. `batch_size`,
+`retain_probes=False`, and `resource_policy` control callback batches and owned
+storage before allocation. Offset-independent difference checks reject recovery
+that cannot resolve the callback at floating-point precision; coefficient-form
+LP/QP models remain the precise route when coefficients are already known.
 
 ## Normalized dispatch
 
@@ -79,7 +90,12 @@ population samplers and convergence criteria, with an optional mapping payload.
 SLP/SQP accept derivative, line-search and LP/QP subproblem solvers. MMA accepts
 derivative, convergence and reciprocal-subproblem solvers. Bayesian optimization
 accepts injected samplers, acquisition functions, acquisition optimizers,
-exploration updates and model trainers.
+exploration updates and model trainers. SLP, SQP, MMA and penalty options accept
+one `DerivativePolicy` for numerical gradient/Jacobian/Hessian steps and
+`StationarityOptions` for final verification, active-set thresholds and the
+verification LP. Final verification retains the selected analytic providers.
+Modified Newton and trust region expose `hessian_step`; quasi-Newton and SQP
+expose the independent relative BFGS `curvature_tolerance`, defaulting to 1e-12.
 
 Python closures and `functools.partial` are preferred when a callback needs
 configuration. Mapping payloads are retained for population callbacks where
@@ -268,8 +284,13 @@ local diagnostic lane below `artifacts`.
 The transparent simplex uses coefficient-scaled rows, an explicit basis owned
 only by constraint rows, and primal/dual checks before reporting `OPTIMAL`.
 One total pivot budget covers phase I, artificial-basis cleanup and phase II.
-The separate HiGHS adapter forwards its iteration budget and returns backend
-status without native pivot history. Active-set `save_tableau` retains accepted
+The separate HiGHS adapter accepts `LPBackendOptions` for `method`,
+`max_iterations` and validated native `backend_options` (presolve, time limit,
+feasibility/optimality tolerances and dual-edge strategy). SLP forwards this same
+policy. Native simplex keeps its own pivot controls. Backend status is returned
+without native pivot history. Mathematical QP infeasibility returns `INFEASIBLE`;
+SQP translates an infeasible linearized subproblem to `NO_FEASIBLE_STEP`, which
+does not certify nonlinear infeasibility. Active-set `save_tableau` retains accepted
 iterates, and `print_tableau` prints active-set diagnostics; neither is a simplex
 tableau. Semidefinite QPs may move along Hessian-null-space descent directions.
 
@@ -282,6 +303,16 @@ Armijo accepts exact equality with the sufficient-decrease threshold. Failed
 backtracking returns accepted step zero; `last_rejected_trial` separately exposes
 the last evaluated rejected design and value. BFGS safeguards use relative
 curvature, so changing objective units does not introduce a unit-floor rejection.
+Custom line searches must return a finite accepted multiplier within the
+admissible segment (with a 32-epsilon roundoff allowance). An incomplete search
+may still provide a usable accepted point; rejected trials remain separate.
+Genetic extensions require finite row-aligned fitness, integer in-range parent
+pairs, and exact child/mutation matrix shapes. Public crossover operators accept
+paired `(n_pairs, n_variables)` matrices and `(n_pairs,)` fitness vectors. Default
+fitness uses scaled differences and preserves ranking under objective unit changes.
+Penalty iterations retain `inner_result`; inner stops and numerical failures
+propagate to the outer termination, and vector objectives are scalarized per row
+before the penalty is added.
 Custom penalties must return finite arrays matching residual shapes; barriers may
 also return positive infinity to represent infeasibility. NaN and negative infinity
 are rejected before they enter a merit or history.
@@ -303,16 +334,32 @@ do not change either classification; a failed final feasibility check clears bot
 and never reevaluates known acquisition candidates; set
 `allow_repeated_evaluations=True` for explicitly noisy repeats. Counts include
 actual repeated rows. Predicted improvement records are finite nonnegative scores.
+Public point GP predictions default to response uncertainty, including the
+observation noise variance. Request `uncertainty_kind="latent"` for noise-free
+process uncertainty. EI and PI explicitly request latent uncertainty; their
+iteration evidence names that quantity. Surrogate constraints enforce predicted
+means during acquisition and actual residuals decide final feasibility. This
+mean policy supplies no probabilistic feasibility certificate.
 Python's compact GP keeps hyperparameter fitting off by default, and its supplied
 NumPy generator owns randomness; native fitting and stochastic trajectories remain
 runtime-specific algorithm contracts.
+The injected trainer currently returns the compact point `GaussianProcess`;
+a generic training protocol is deferred until an additional maintained model
+needs it. Plotting accepts the smaller structural prediction interface.
 
 Plotters use retained iteration IDs and each record's pre-step origin under sparse
 history. Landscape contours and line curves use saved `merit_function` context.
 Requesting omitted derivative or line-search evidence raises an explicit error.
 Zero-iteration population views display the static initial population. FPS controls
 encoded GIF/video timing. Later plotting evaluations are outside the completed
-optimizer's evaluation counts.
+optimizer's evaluation counts. Bayesian DOE points and pre-step models,
+incumbents and evaluation offsets remain explicit under capped histories; missing
+acquisition evidence raises an error. Frozen plot mappings own nested snapshots
+while opaque Matplotlib collaborators remain borrowed. Native still-frame `dpi`
+options override the typed animation DPI. `PlotOptions.resource_policy` and
+`AnimationOptions.resource_policy` reject excessive sample/pair/panel/frame work
+and owned-buffer estimates before allocation or callback work; explicitly larger
+policies support trusted larger renders.
 
 Pattern, sampling and Pareto options also accept `history_stride` and `history_limit`.
 SamplingResult retains its complete evaluated sweep independently of this iteration

@@ -60,6 +60,12 @@ retained log. Qualification retains release-tool coverage XML, performance
 JSON/HTML, artifact hashes, a CycloneDX SBOM, and unsigned provenance for
 independent review. Nox sessions remain available for focused isolation checks,
 including `uv run nox -s release_tools`.
+Plain `uv run nox` selects Python-local sessions. The composed pre-release command
+above is the recommended complete local qualification runner.
+
+Stages own their full worker scope. A parent that exits while descendants remain
+fails the stage and its workers are terminated. Cancellation and infrastructure
+exceptions retain a terminal, nonqualifying report without requiring SBOM creation.
 
 The composed gate allocates and cleans a fresh execution tree under the system
 temporary directory. Select a short local parent with
@@ -73,7 +79,10 @@ Performance JSON/HTML is qualifying evidence, not an informational benchmark.
 Every v4 probe must pass paired-size operation scaling, correctness reference,
 tolerance and checksum, traced-memory, and calibrated wall-time checks; the
 stream probe must also pass a measured retained-byte ceiling. Treat a nonzero
-performance runner result as a failed release gate.
+performance runner result as a failed release gate. Full-history evidence requires
+public retained populations and aligned objectives. Streaming family evidence checks
+validity, order, uniqueness and a hand-computed initial prefix; it does not claim
+contiguity of every large consumed prefix.
 
 Record component changes under `## Unreleased` in the owning
 `packages/<distribution>/CHANGELOG.md`; app changes belong in
@@ -83,7 +92,9 @@ versioned and released. Use
 `prepare_release.py <distribution> <version> --dry-run` to inspect a proposed
 metadata update, then run it without `--dry-run` when ready. The helper updates
 metadata and `uv.lock` only after an isolated candidate lock passes; final
-release preparation also requires clean source. It does not publish, tag, or push. The full policy
+release preparation also requires clean Python-product source in its owning Git
+tree. A preparation lock and byte snapshot reject edits made during candidate
+generation. It does not publish, tag, or push. The full policy
 and commands are documented in `docs/releasing.md`.
 
 `publish_qualified_artifacts.py` verifies the exact archives and every retained

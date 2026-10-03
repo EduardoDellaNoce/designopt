@@ -37,6 +37,7 @@ def _write_project(root: Path, name: str, version: str, notes: str = "- Pending 
 
     root.mkdir(parents=True, exist_ok=True)
     (root / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n'
         f'[project]\nname = "{name}"\nversion = "{version}"\n',
         encoding="utf-8",
     )

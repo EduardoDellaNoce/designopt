@@ -24,6 +24,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.core.sampling import latin_hypercube_sample
 from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
@@ -41,8 +42,8 @@ DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True)
-class CompensationModeResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class CompensationModeResult(ImmutableArrayRecord):
     """Aggregate outcome for one compensation-evaluator configuration.
 
     Attributes
@@ -75,8 +76,8 @@ class CompensationModeResult:
         return self.good_feasible_count / self.n_samples if self.n_samples else float("nan")
 
 
-@dataclass(frozen=True)
-class CompensationBenchmarkResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class CompensationBenchmarkResult(ImmutableArrayRecord):
     """Per-benchmark results across every compensation-evaluator mode.
 
     Attributes

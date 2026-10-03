@@ -12,22 +12,19 @@ import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+from tooling.workspace import discover_workspace
+
 PYTHON_ROOT = Path(__file__).resolve().parent
 SOURCE_ROOTS = (
-    *sorted((PYTHON_ROOT / "packages").glob("*/src")),
+    *(
+        project.root / "src"
+        for project in discover_workspace(PYTHON_ROOT)
+        if (project.root / "src").is_dir()
+    ),
     PYTHON_ROOT / "tooling",
-    PYTHON_ROOT / "apps" / "designopt-xray" / "src",
+    PYTHON_ROOT / "policy",
 )
-ROOT_SCRIPTS = (
-    "noxfile.py",
-    "prepare_release.py",
-    "publish_qualified_artifacts.py",
-    "run_all_tests.py",
-    "run_local_quality_checks.py",
-    "run_performance_checks.py",
-    "run_pre_release_checks.py",
-    "run_security_checks.py",
-)
+ROOT_SCRIPTS = tuple(path.name for path in sorted(PYTHON_ROOT.glob("*.py")))
 FORBIDDEN_CALLS = frozenset(
     {
         "eval",

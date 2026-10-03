@@ -11,7 +11,19 @@ variables or requirements. Python indices are zero-based. Normalize accepted
 orientations once at the public boundary. Every collaborator batch must supply
 one associated response row per requested design in each supplied channel;
 validate batches before aggregation. Empty batches retain known output width.
-An absent channel has zero columns with the same sample row count.
+Evaluation channels with no requirements have zero columns with the same sample
+row count. Mapping channels use `None` for absence; a supplied `(n_samples, 0)`
+matrix is retained and validated, and `(0, n_outputs)` preserves an empty batch's
+known output width. Numeric mapping adapters consume numeric matrices;
+`FunctionalDesignMapping` instead consumes a sequence of tuples of interpolation
+functions. The evaluator and mapping protocols accept their input batch
+positionally, allowing structural collaborators to choose their own parameter
+names without promising interchangeable keyword names.
+
+An empty per-row `evaluate_samples` call requires an explicit `output_shape`;
+without one it raises `ValueError` because no output schema has been observed.
+The declared trailing dimensions are preserved; `output_shape=()` represents
+a scalar result and produces one output column.
 
 Deficits at most zero satisfy requirements; positive deficits violate them.
 Negative infinity is the inactive/no-limit signal and is valid in retained
@@ -20,6 +32,16 @@ weights are normalized only over finite active requirements per sample.
 All-inactive and zero-requirement rows return -1 in every built-in good scorer;
 active zero margins give a default good score of zero. Stable violation norms
 retain absolute weights.
+
+`DeficitConversionPolicy` retains measure limits, normalization factors and
+directional weights. `DeficitScoringPolicy` retains ranking weights, good/bad
+scorers and their options. Their `convert` and `score` methods use the same
+validated public conversion/scoring functions. Satisfaction labels come from
+deficits independently of a custom score's sign. Scorer names and option
+containers are validated even when a batch or its good/bad subset is empty.
+When observed data supplies normalization factors, derive them once from a
+chosen reference batch, then reuse the returned factors in an explicit
+conversion policy so predictions and evaluations share a score scale.
 
 Unavailable or unprocessed information remains `None`. Numeric zero means a
 processed value. Fixed-shape regression metrics explicitly use NaN for unknown
@@ -105,10 +127,23 @@ estimate and must be identified.
 
 Public immutable records are owning, read-only snapshots of arrays and nested
 data, including after serialization. Mutable sessions/services are explicit.
+`snapshot_value` provides this recursive container contract for other consumers.
+Ordinary equality compares exact array shapes and contents and nested value
+containers for the same concrete record type; it has no numerical tolerance.
+Corresponding NaNs compare equal as unavailable markers; finite values still
+require exact equality.
+Array-bearing value records are unhashable. Fields explicitly declared opaque
+retain their collaborator identity and compare by identity. `DesignEvaluation`
+and `MappingResult` metadata are borrowed opaque model output; their numeric
+arrays remain owned snapshots. Pickling follows the opaque object's native
+serialization behavior and restores the owning array snapshots.
 Figures, axes and output destinations supplied by callers remain borrowed.
 Register cleanup promptly and transfer ownership only after success. Archive
 transactions validate and stage the whole requested hierarchy before replacing
 destinations; handled failures preserve previous bytes.
+`RunArchive` rejects entry while that same instance is active. After exit the
+instance may be reused, and owned handlers, streams and stream locks are
+released even when a resource cleanup operation fails.
 
 ## Qualification
 

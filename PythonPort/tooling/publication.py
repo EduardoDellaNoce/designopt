@@ -9,8 +9,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,6 +25,7 @@ from tooling.distributions import (
     complete_artifact_set,
     matching_artifact_pairs,
 )
+from tooling.paths import contained_path
 from tooling.qualification import (
     QUALIFICATION_POLICY_VERSION,
     RELEASE_QUALIFICATION_MODE,
@@ -46,6 +49,7 @@ class VerifiedRelease:
     artifacts: tuple[Path, ...]
     artifact_digests: Mapping[str, str]
     evidence_digests: Mapping[str, str]
+    protected_inputs: tuple[Path, ...]
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -148,9 +152,9 @@ def _verify_file_record(
     ):
         raise ValueError(f"{label} contains an invalid hash or size")
     base = root if directory is None else directory
-    path = (base / filename).resolve(strict=True)
-    if not path.is_relative_to(base.resolve()):
-        raise ValueError(f"{label} escapes its retained directory")
+    base = contained_path(root, base)
+    path = contained_path(root, base / filename, require_file=True)
+    contained_path(base, path, require_file=True)
     if path.stat().st_size != expected_size or _sha256(path) != expected_digest:
         raise ValueError(f"retained file does not match its qualification: {filename}")
     return path, expected_digest
@@ -330,7 +334,7 @@ def verify_release(report_file: Path) -> VerifiedRelease:
         raise ValueError("qualified report has no valid uv.lock digest")
     stages = _verify_stages(report, root)
 
-    distribution_root = (root / "distributions").resolve(strict=True)
+    distribution_root = contained_path(root, root / "distributions")
     entries = report.get("artifacts")
     if not isinstance(entries, list):
         raise ValueError("qualified report must contain artifact records")
@@ -417,7 +421,60 @@ def verify_release(report_file: Path) -> VerifiedRelease:
             "provenance": provenance_digest,
             **retained_digests,
         },
+        protected_inputs=tuple(
+            {
+                report_path,
+                *artifacts,
+                sbom_path,
+                provenance_path,
+                *(root / name for name in retained_digests),
+            }
+        ),
     )
+
+
+def write_attestation_template(release: VerifiedRelease, destination: Path) -> None:
+    """Atomically create a fresh template without altering verified release inputs.
+
+    Parameters
+    ----------
+    release : VerifiedRelease
+        Verified report and concrete protected input paths.
+    destination : pathlib.Path
+        Fresh output path. Existing files and overlap with any protected input
+        or containing input hierarchy are rejected.
+
+    Raises
+    ------
+    ValueError
+        If output is existing or overlaps protected retained evidence.
+    OSError
+        If staging or exclusive publication fails.
+    """
+    if destination.is_symlink():
+        raise ValueError("attestation template destination must be a fresh file")
+    target = destination.resolve()
+    if target.exists() or target.is_symlink():
+        raise ValueError("attestation template destination already exists")
+    if any(target == item or item.is_relative_to(target) for item in release.protected_inputs):
+        raise ValueError("attestation template overlaps verified release inputs")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(attestation_template(release), stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        # A hard link creates the destination exclusively and exposes only
+        # complete staged bytes; a concurrent destination is never replaced.
+        os.link(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def verified_artifacts(report_file: Path) -> tuple[Path, ...]:
@@ -526,12 +583,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         release = verify_release(options.report)
         selected = select_artifacts(release.artifacts, options.distribution or ())
         if options.write_attestation_template is not None:
-            template_path = options.write_attestation_template.resolve()
-            template_path.parent.mkdir(parents=True, exist_ok=True)
-            template_path.write_text(
-                json.dumps(attestation_template(release), indent=2) + "\n",
-                encoding="utf-8",
-            )
+            write_attestation_template(release, options.write_attestation_template)
         if options.publish:
             if options.attestation is None:
                 raise ValueError("--publish requires --attestation")

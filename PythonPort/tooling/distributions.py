@@ -6,13 +6,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from packaging.utils import parse_sdist_filename, parse_wheel_filename
 from packaging.version import Version
+
+from tooling.workspace import discover_workspace
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,7 @@ class Distribution:
     project: str
     target: str
     tests: tuple[str, ...]
+    import_roots: tuple[str, ...] = ()
 
 
 def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
@@ -38,21 +40,23 @@ def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
     tuple of Distribution
         Buildable projects; development-only workspace members are excluded.
     """
-    projects = [workspace, *sorted(workspace.glob("packages/*")), *sorted(workspace.glob("apps/*"))]
     result = []
-    for project in projects:
-        metadata_file = project / "pyproject.toml"
-        if not metadata_file.is_file():
+    for project in discover_workspace(workspace):
+        if not project.buildable:
             continue
-        metadata = tomllib.loads(metadata_file.read_text(encoding="utf-8"))
-        if "build-system" not in metadata:
-            continue
-        name = metadata["project"]["name"]
-        relative = project.relative_to(workspace).as_posix()
-        tests = ((project / "tests").relative_to(workspace).as_posix(),)
-        if project == workspace:
-            tests = ("tests/test_metadata.py",)
-        result.append(Distribution(name, relative, name.removeprefix("designopt-"), tests))
+        relative = project.root.relative_to(workspace.resolve()).as_posix()
+        # The metadata-only umbrella owns no runtime suite. Workspace tooling
+        # and composition tests qualify in the workspace lanes, not its install.
+        tests = () if project.role == "umbrella" else project.test_roots
+        result.append(
+            Distribution(
+                project.name,
+                relative,
+                project.name.removeprefix("designopt-"),
+                tests,
+                project.import_roots,
+            )
+        )
     return tuple(result)
 
 

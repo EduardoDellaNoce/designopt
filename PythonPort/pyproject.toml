@@ -243,6 +243,18 @@ source_modules = ["designopt.xray"]
 forbidden_modules = ["designopt.point", "designopt.surrogate", "designopt.truss"]
 
 [[tool.importlinter.contracts]]
+name = "Libraries do not import workspace-only tools or examples"
+type = "forbidden"
+source_modules = ["designopt.core", "designopt.point", "designopt.surrogate", "designopt.sso", "designopt.truss"]
+forbidden_modules = ["policy", "tooling", "application_examples", "simple_examples", "tutorials"]
+
+[[tool.importlinter.contracts]]
+name = "Shared SSO validation and geometry policy do not import search loops"
+type = "forbidden"
+source_modules = ["designopt.sso._sample_contracts", "designopt.sso._work", "designopt.sso._geometry_policy"]
+forbidden_modules = ["designopt.sso.box", "designopt.sso.component", "designopt.sso._component_orchestration", "designopt.sso._component_trimming"]
+
+[[tool.importlinter.contracts]]
 name = "X-Ray non-widget services do not depend on Matplotlib"
 type = "forbidden"
 source_modules = ["designopt.xray._services"]

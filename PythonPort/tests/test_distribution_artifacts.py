@@ -70,14 +70,22 @@ def test_discovery_and_install_closure_follow_project_dependencies(tmp_path: Pat
     for relative, (name, dependencies) in fixtures.items():
         project = tmp_path / relative
         project.mkdir(parents=True, exist_ok=True)
+        optional = (
+            '[project.optional-dependencies]\nio=["openpyxl"]\n' if name == "designopt-core" else ""
+        )
         (project / "pyproject.toml").write_text(
             '[build-system]\nrequires=[]\nbuild-backend="example"\n'
-            f'[project]\nname="{name}"\nversion="1.0"\ndependencies={dependencies}\n',
+            f'[project]\nname="{name}"\nversion="1.0"\ndependencies={dependencies}\n' + optional,
             encoding="utf-8",
         )
+    app_tests = tmp_path / "apps/designopt-view/tests"
+    app_tests.mkdir()
+    (app_tests / "test_behavior.py").write_text("def test_view(): pass\n", encoding="utf-8")
     examples = tmp_path / "examples"
     examples.mkdir()
-    (examples / "pyproject.toml").write_text('[project]\nname="examples"\n', encoding="utf-8")
+    (examples / "pyproject.toml").write_text(
+        '[project]\nname="examples"\nversion="1.0"\n', encoding="utf-8"
+    )
     discovered = {item.name: item for item in discover_distributions(tmp_path)}
     assert discovered["designopt-point"].project == "packages/designopt-point"
     assert discovered["designopt-view"].tests == ("apps/designopt-view/tests",)

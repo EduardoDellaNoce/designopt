@@ -74,7 +74,10 @@ and the [documentation home](../docs/index.md).
 - [tests](tests/) contains verification code, not learning material. Full
   script checks run headlessly in temporary directories in the dedicated
   examples lane. See [local verification](../README.md#local-verification).
-- Application data lives beside its examples under `application_examples/data`;
-  the drone additionally uses catalogues elsewhere in the full repository.
+- Application data lives beside its examples under `application_examples/data`.
+  Drone snapshots are in its adjacent `quadrotor_catalogues` directory. Preserve
+  it when copying source examples and read its
+  [provenance and redistribution-rights record](application_examples/data/quadrotor_catalogues/provenance.json).
+  These are source-example inputs excluded from runtime distributions.
 - Long studies should write outputs to a directory you choose. Importing the
   library does not create result folders.

@@ -539,6 +539,7 @@ source = { editable = "packages/designopt-core" }
 dependencies = [
     { name = "matplotlib" },
     { name = "numpy" },
+    { name = "pillow" },
     { name = "scipy" },
 ]
 
@@ -566,6 +567,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26,<3" },
     { name = "openpyxl", marker = "extra == 'all'", specifier = ">=3.1,<4" },
     { name = "openpyxl", marker = "extra == 'io'", specifier = ">=3.1,<4" },
+    { name = "pillow", specifier = ">=10.1,<13" },
     { name = "scipy", specifier = ">=1.11.4,<2" },
 ]
 provides-extras = ["io", "colors", "all"]

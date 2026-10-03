@@ -41,8 +41,11 @@ create archives below a trusted, access-controlled directory.
 Run `uv run nox -s security` from `PythonPort` for the required repository
 source-policy, Bandit, and strict `pip-audit --disable-pip --require-hashes`
 scan of exact hashed third-party requirements exported from `uv.lock`. The
-source policy covers the library, app, external evaluator, and local release
-tools. Bandit's explicit `B101`, `B404`, and `B603` exclusions live in
+source policy covers discovered Python distribution sources, PythonPort
+`tooling` and `policy`, and PythonPort root scripts. The repository-level
+source-example scripts are outside that
+default scan. See [the security guide](docs/security.md#local-security-gate) for the
+scanner boundaries. Bandit's explicit `B101`, `B404`, and `B603` exclusions live in
 `noxfile.py` and require security review when changed. The
 pre-release gate retains this bounded stage's log. A pass is time-bounded
 evidence from the rules and advisory data available at execution, not a

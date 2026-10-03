@@ -24,6 +24,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from designopt.core.arrays import ImmutableArrayRecord, as_float_array
 from designopt.point.benchmarks import BENCHMARK_REGISTRY
 from designopt.surrogate.active_learning import (
     gaussian_misclassification_acquisition,
@@ -39,8 +40,8 @@ DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = ("Booth", "Branin", "McCormick", "Thre
 DEFAULT_BUDGETS: tuple[int, ...] = (10, 15, 20, 30)
 
 
-@dataclass(frozen=True)
-class ConvergencePoint:
+@dataclass(frozen=True, slots=True, eq=False)
+class ConvergencePoint(ImmutableArrayRecord):
     """One (budget, error rate) sample of a convergence curve.
 
     Attributes
@@ -56,8 +57,8 @@ class ConvergencePoint:
     error_rate: float
 
 
-@dataclass(frozen=True)
-class BenchmarkSurrogateResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class BenchmarkSurrogateResult(ImmutableArrayRecord):
     """Convergence curves for one benchmark across both sampling policies.
 
     Attributes
@@ -115,7 +116,7 @@ def _random_gp_curve(
 
     points: list[ConvergencePoint] = []
     all_x = rng.uniform(lower_bounds, upper_bounds, size=(max(budgets), lower_bounds.size))
-    all_y = np.asarray(function(all_x), dtype=np.float64)
+    all_y = as_float_array(function(all_x), name="benchmark output")
     for budget in budgets:
         x = all_x[:budget]
         y = all_y[:budget]
@@ -225,7 +226,7 @@ def run_surrogate_sweep(
         test_points = rng.uniform(
             lower_bounds, upper_bounds, size=(n_test_samples, lower_bounds.size)
         )
-        test_measure = np.asarray(entry.function(test_points), dtype=np.float64)
+        test_measure = as_float_array(entry.function(test_points), name="benchmark output")
         if test_measure.ndim == 1:
             test_measure = test_measure[:, None]
         test_labels = _classify(test_measure, lower_limits, upper_limits)

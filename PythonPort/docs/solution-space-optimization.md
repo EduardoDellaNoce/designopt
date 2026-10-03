@@ -34,6 +34,27 @@ space; a zero-column channel means that category has no requirements.
 `requirement_space_labels` control which combination of performance and
 physical-feasibility results counts as acceptable and useful.
 
+`CommonSsoOptions.performance_scoring` and `physical_scoring` accept immutable
+`designopt.core.DeficitScoringPolicy` values. The same policies can be passed to
+`label_evaluation` and `score_threshold_decision`; box and component retained
+scores follow the effective policy. Weights, named good/bad scorers, and scorer
+options change ranking. Boolean satisfaction still comes from deficits at or
+below zero, including when a callback deliberately changes a score's sign.
+
+Full-design compensation bounds also constrain caller-fixed A coordinates.
+Outside A rows are rejected before any base model work, with both A-only and
+enabled full-design inputs. B-only bounds declare no A domain. Empty
+compensation batches perform no model work and preserve declared
+`requirement_widths=(performance_width, physical_width)` or widths observed on
+a prior nonempty call; an unknown schema raises `ValueError` naming
+`requirement_widths`. Deterministic compensation calls reuse owned evaluations
+of identical B designs during solver work and final verification. Set
+`noisy_repeats=True` explicitly to request fresh repeated work.
+
+`FastForwardEvaluator` snapshots numeric limits, defaults, and option arrays,
+including after pickle restoration. Its fitted model collaborators retain
+their identity, so later deliberate model refitting remains observable.
+
 ## Box solution spaces
 
 `optimize_box(evaluator, initial_box, design_space, options=BoxSsoOptions())`
@@ -63,6 +84,14 @@ following the `ComponentTrimmingStrategy`, `OptimalComponentChoiceStrategy`, and
 `preserve_viable_cut_cost` are the built-in strategies; `trim_components`
 composes them into one trimming pass. `postprocess_components` mirrors
 `postprocess_box` for `ComponentOptimizationResult`.
+
+`minimum_padding` and `maximum_padding` count total full-design padding rows.
+Scalars and repeat-last schedules must satisfy minimum <= maximum at every
+resolved index; construction rejects a crossing before sampling or evaluation.
+The maximum is a hard retained/supplemented padding bound. The reported
+`padding_ratio` is used padding divided by evaluated rows plus used padding.
+Component result choice compares final full-product viable and nonexcluded
+population counts, separately from the optional history of individual cuts.
 
 The required fourth argument is a `ComponentLayout` mapping each component's
 local coordinates into the full design. For a three-variable design with the
@@ -147,11 +176,46 @@ sample rows when doing so preserves their observed memberships and the declared
 domain. An empty removal order can therefore return a new evidence snapshot;
 the supplied immutable regions remain unchanged.
 
-Iteration limits, evaluator-row limits, per-operation sample limits, and
-retained-history controls are separate budgets. Evaluator-row accounting
-includes both phases, initialization, and fallback work. Disabled optional
-histories remain `None`; a bounded run can return a truthful partial incumbent
-with its termination reason. See the [execution contracts](contracts.md).
+Logical sample-evaluation budgets count newly evaluated SSO designs across
+both phases and admit only complete scheduled batches. `ModelWorkPolicy`
+separately caps actual leaf-model rows, including multifidelity low/high rows
+and compensation initial, solver, and verification trials. Pass it through
+the common options' `model_work`, directly to either composite evaluator, or
+to `evaluate(..., model_work=...)`. A run shares its counter across iterations;
+`result.model_work` always provides small actual-work totals independently of
+large metadata retention. A standalone rejected call raises
+`ModelWorkLimitError` with a completed-work summary. Composite evaluators
+advertise `CompositeDesignEvaluator`: they set `model_work_is_composite=True`
+and route all actual leaf calls through `evaluate`.
+
+`maximum_trimming_passes` applies to implicit, explicitly supplied, and bound
+built-in trimmers. Bound settings may tighten the limit. A capped custom
+trimmer must declare `maximum_passes` and return valid `passes_completed` and
+`search_complete` evidence; unsupported strategies reject at preflight.
+Incomplete trimming takes the work-limit reason even when rejected samples
+happen to be absent from the partial geometry. Convergence, invalid-sample,
+and incomplete-work reasons keep their precedence over final logical-budget
+classification in both workflows.
+
+`SsoResourcePolicy` adapts the computational fields of `ResourceBudgetPolicy`
+and bounds owned dense allocations, sampler proposals, assembled trimming
+rows, reused rows, candidate-cut work, and retained diagnostics. Candidate
+counts distinguish proposals from completed candidate work; sampler counters
+retain each sampler's documented proposal-row units. Custom collaborators
+own their internal allocations and must report truthful work. Set
+`save_trimming_diagnostics=True` to retain bounded component cut history;
+small sampler/candidate/completion counters are always retained. Existing
+optional arrays remain `None` when disabled. Geometry comparison work uses
+the separate scoped `GeometryWorkPolicy`.
+
+The candidate limit covers main component trimming and built-in leanness
+for one iteration, including final leanness using the remaining iteration
+allowance. Exhaustion preserves the safe geometry and reports `WORK_LIMIT`;
+small iteration counters include leanness work.
+
+
+A bounded run can return a truthful partial incumbent with its termination
+reason. See the [execution contracts](contracts.md).
 
 ## Name-value options
 
@@ -200,6 +264,12 @@ cached as an infeasible subset or used for monotonic superset pruning. The
 legacy `feasible` Boolean remains convenient for successful-result checks, but
 callers deciding whether to prune or stop must inspect `outcome`.
 
+`CommonDesignOptions.maximum_evaluations` and its cancellation control bound
+actual score rows across known-design checks, optimizer work, and final
+scoring. A bounded search retains an available feasible incumbent and reports
+its search outcome without certifying an incomplete search as infeasible.
+
+
 Assignment enumeration and exhaustive product-family entry points default to
 reviewable 100,000-scheme/pattern work limits. A trusted caller may pass an
 explicit alternative (including the documented unlimited override), but
@@ -247,3 +317,9 @@ Every strategy protocol (`BoxTrimmingStrategy`, `ComponentTrimmingStrategy`,
 matching its signature. `functools.partial` binds extra configuration onto a
 strategy callable or candidate-region factory. Custom geometric proposal and
 application behavior belongs to a candidate region's capability methods.
+
+Custom component factories provide the trimming lifecycle and the
+`GeometryComparable` methods `geometry_key(*, policy)`,
+`geometry_change(other, *, policy)`, and
+`is_geometry_subset_of(other, *, policy)`. The shared geometry policy defaults
+to a maximum of 100,000 comparison cells.

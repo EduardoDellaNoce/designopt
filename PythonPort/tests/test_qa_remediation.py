@@ -82,7 +82,9 @@ def test_discovered_owner_includes_new_suite_without_manifest(tmp_path: Path) ->
     project = tmp_path / "packages" / "controlled"
     tests = project / "tests"
     tests.mkdir(parents=True)
-    (project / "pyproject.toml").write_text('[project]\nname="controlled"\n', encoding="utf-8")
+    (project / "pyproject.toml").write_text(
+        '[project]\nname="controlled"\nversion="1.0"\n', encoding="utf-8"
+    )
     (tests / "test_behavior.py").write_text("def test_fixture(): pass\n", encoding="utf-8")
     assert (
         "packages/controlled/tests/test_behavior.py"

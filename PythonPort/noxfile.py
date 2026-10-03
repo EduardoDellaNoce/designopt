@@ -21,7 +21,9 @@ from typing import IO
 
 import nox
 
-from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity, discover_distributions
+from tooling.distributions import RELEASE_DISTRIBUTIONS, artifact_identity
+from tooling.repository import discover_repository
+from tooling.workspace import discover_workspace
 
 nox.options.default_venv_backend = "uv"
 PYTHON_ROOT = Path(__file__).resolve().parent
@@ -30,8 +32,10 @@ PYTHON_ROOT = Path(__file__).resolve().parent
 def workspace_installs(distribution: str, workspace: Path = PYTHON_ROOT) -> tuple[str, ...]:
     """Return a project's transitive local dependencies, including requested extras."""
     from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
 
-    projects = {item.name: item for item in discover_distributions(workspace)}
+    distribution = str(canonicalize_name(distribution))
+    projects = {item.name: item for item in discover_workspace(workspace) if item.buildable}
     selected: dict[str, set[str]] = {}
 
     def visit(name: str, extras: set[str]) -> None:
@@ -39,24 +43,25 @@ def workspace_installs(distribution: str, workspace: Path = PYTHON_ROOT) -> tupl
             return
         selected.setdefault(name, set()).update(extras)
         project = projects[name]
-        metadata = tomllib.loads(
-            (workspace / project.project / "pyproject.toml").read_text(encoding="utf-8")
-        )
-        requirements = list(metadata["project"].get("dependencies", ()))
+        requirements = list(project.dependencies)
         for extra in extras:
-            requirements.extend(metadata["project"].get("optional-dependencies", {}).get(extra, ()))
+            requirements.extend(project.extras.get(extra, ()))
         for raw in requirements:
             requirement = Requirement(raw)
-            if requirement.name in projects:
-                visit(requirement.name, set(requirement.extras))
+            required_name = str(canonicalize_name(requirement.name))
+            active = requirement.marker is None or any(
+                requirement.marker.evaluate({"extra": extra}) for extra in (extras or {""})
+            )
+            if active and required_name in projects:
+                visit(
+                    required_name, {str(canonicalize_name(extra)) for extra in requirement.extras}
+                )
 
-    metadata = tomllib.loads(
-        (workspace / projects[distribution].project / "pyproject.toml").read_text(encoding="utf-8")
-    )
-    extras = metadata["project"].get("optional-dependencies", {})
+    extras = projects[distribution].extras
     visit(distribution, {"all"} if "all" in extras else set())
     return tuple(
-        projects[name].project + ("[" + ",".join(sorted(extras)) + "]" if extras else "")
+        projects[name].root.relative_to(workspace.resolve()).as_posix()
+        + ("[" + ",".join(sorted(extras)) + "]" if extras else "")
         for name, extras in selected.items()
     )
 
@@ -403,23 +408,17 @@ def clean_git_export(commit: str, destination: Path, workspace: Path = PYTHON_RO
     Only the owning workspace subtree is archived. Export safety is checked
     before extraction; peer folders and local ignored files never participate.
     """
-    workspace = workspace.resolve()
+    context = discover_repository(workspace)
+    workspace = context.workspace
     git = (
         "git",
         "-c",
         f"safe.directory={workspace.as_posix()}",
         "-c",
-        f"safe.directory={workspace.parent.as_posix()}",
+        f"safe.directory={context.root.as_posix()}",
     )
-    location = subprocess.run(
-        (*git, "rev-parse", "--show-toplevel"),
-        cwd=workspace,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    repository_root = Path(location.stdout.strip()).resolve()
-    prefix = workspace.relative_to(repository_root).as_posix()
+    repository_root = context.root
+    prefix = context.prefix
     completed = subprocess.run(
         (*git, "archive", "--format=tar", commit, prefix),
         cwd=repository_root,
@@ -580,6 +579,13 @@ def isolated(session: nox.Session, target: str) -> None:
         selection,
         (("--only-group", "dev"),),
     )
+    if not TEST_PATHS[target]:
+        session.run(
+            "python",
+            "-c",
+            (f"from importlib.metadata import version; print(version({distribution!r}))"),
+        )
+        return
     session.run(
         "pytest",
         "-q",
@@ -604,12 +610,12 @@ def matrix(session: nox.Session) -> None:
         "pytest",
         "-q",
         *_pytest_arguments(session, f"matrix-{session.python}"),
-        "packages/designopt-core/tests",
-        "packages/designopt-point/tests",
-        "packages/designopt-surrogate/tests",
-        "packages/designopt-sso/tests",
-        "packages/designopt-truss/tests",
-        "apps/designopt-xray/tests",
+        *(
+            test
+            for project in discover_workspace(PYTHON_ROOT)
+            if project.role in {"library", "application"}
+            for test in project.test_roots
+        ),
     )
 
 
@@ -787,7 +793,7 @@ def docs(session: nox.Session) -> None:
         WORKSPACE_INSTALLS,
         ("--all-extras", "--no-default-groups", "--group", "docs"),
     )
-    session.run("mkdocs", "build", "--strict")
+    session.run("python", "-m", "mkdocs", "build", "--strict")
 
 
 @nox.session
@@ -919,7 +925,8 @@ def _test_component_wheels(session: nox.Session, wheels: Sequence[Path]) -> None
             str(python),
             "-c",
             "import importlib, importlib.metadata; "
-            f"importlib.import_module('designopt.{name.removeprefix('designopt-')}'); "
+            f"[importlib.import_module(module) for module in "
+            f"{next(item.import_roots for item in RELEASE_DISTRIBUTIONS if item.name == name)!r}]; "
             "assert 'designopt' not in "
             "{d.metadata['Name'] for d in importlib.metadata.distributions()}",
             external=True,

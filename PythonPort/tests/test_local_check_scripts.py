@@ -339,18 +339,26 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
         log_stream.write("line before timeout\n")
         return process
 
-    monkeypatch.setattr(run_pre_release_checks, "_start_stage_process", start_process)
-    monkeypatch.setattr(
-        run_pre_release_checks,
-        "_terminate_process_tree",
-        lambda target: setattr(target, "terminated", True),
-    )
+    class ProcessOwner:
+        """Injected scope retains a controlled timeout without real workers."""
+
+        start = staticmethod(start_process)
+
+        def finish(self, target: object) -> bool:
+            """Report no surviving worker after ordinary completion."""
+            return False
+
+        def terminate(self, target: HungProcess) -> None:
+            """Make the externally controlled worker observe cancellation."""
+            target.terminated = True
+
     result = run_pre_release_checks.run_stage(
         "Hung stage",
         ("tool", "check"),
         {},
         timeout_seconds=1,
         log_file=tmp_path / "logs" / "hung.log",
+        process_owner=ProcessOwner(),
     )
 
     assert result.status == "timed_out"

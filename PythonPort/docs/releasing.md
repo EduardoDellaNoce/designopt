@@ -41,6 +41,9 @@ The shared development lock is separate from the published dependency ranges.
 Registry ownership and availability must be checked as part of publication;
 a project name in this checkout is not evidence of a public release.
 
+For missing imports, array-shape diagnostics, exhausted budgets and headless
+figure exports, use [first-run troubleshooting](troubleshooting.md).
+
 ## Declared and qualified environments
 
 The current compatibility declaration and evidence are deliberately separate:
@@ -50,6 +53,7 @@ The current compatibility declaration and evidence are deliberately separate:
 | Python | CPython `>=3.12,<3.15` | Required locked library + X-Ray Nox matrix on 3.12, 3.13, and 3.14 |
 | Operating system | Windows qualification policy; no platform classifier | Windows only; Linux and macOS are not claimed |
 | Runtime dependencies | Each owning `pyproject.toml` declares its ranges, including NumPy, SciPy, Matplotlib, and scikit-learn where used | locked matrix plus lowest-direct resolution on 3.12 and highest-compatible resolution on 3.14 |
+| GIF export | Core directly declares Pillow `>=10.1,<13`; 10.1 supplies the adaptive palette enum and supports CPython 3.12 | core GIF behavior in the same minimum/latest dependency-edge lanes |
 | `io` extra | OpenPyXL `>=3.1,<4`; defusedxml `>=0.7.1,<1` | same locked/minimum/latest edge lanes |
 | `colors` extra | cmocean `>=4.0.3,<5` | same locked/minimum/latest edge lanes |
 
@@ -155,7 +159,8 @@ Use `designopt-xray` as the first argument for an app release. The command:
 1. validates the distribution, canonical PEP 440 version, and monotonic
    version direction, rejecting downgrades and duplicate release headings;
 2. verifies required tools and that every target can be replaced atomically;
-3. requires a clean Git tree for a real non-development release preparation;
+3. discovers the owning Git root and requires a clean Python product subtree for
+   a real non-development release preparation, in combined and standalone trees;
 4. creates an isolated candidate copy, applies the proposed metadata only
    there, runs both `uv lock` and `uv lock --check`, and validates the complete
    candidate before changing the checkout;
@@ -164,6 +169,12 @@ Use `designopt-xray` as the first argument for an app release. The command:
 6. replaces validated metadata and lock bytes atomically per file, rolling
    touched files back byte-for-byte on handled replacement failures; and
 7. reports that it did not build, tag, push, or publish anything.
+
+Preparation exclusively owns a workspace lock through planning, candidate
+generation and replacement. It snapshots consulted metadata and lock bytes before
+candidate work and rejects a stale plan, preserving any concurrent edit. Existing
+verified reports, archives and evidence are protected inputs: attestation-template
+output requires a fresh unrelated path and is emitted as complete bytes atomically.
 
 Release preparation requires exclusive invocation. It is rollback-safe for
 handled failures, but is not a crash-atomic multi-file transaction: interruption

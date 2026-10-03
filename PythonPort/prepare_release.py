@@ -19,12 +19,15 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
+
+from tooling.repository import repository_identity
+from tooling.workspace import discover_workspace
 
 PYTHON_ROOT = Path(__file__).resolve().parent
 FAMILY_DISTRIBUTION = "designopt"
@@ -37,6 +40,40 @@ class Project:
     name: str
     version: str
     root: Path
+
+
+@dataclass(frozen=True, slots=True)
+class ReleasePlan:
+    """Immutable source bytes consulted by one release preparation transaction.
+
+    Parameters
+    ----------
+    inputs : tuple of pairs
+        Every consulted metadata/lock path and its planned bytes (None for an
+        absent lock). Ordinary source changes are never silently overwritten.
+    """
+
+    inputs: tuple[tuple[Path, bytes | None], ...]
+
+    def validate(self) -> None:
+        """Reject any consulted input whose bytes changed since planning."""
+        for path, expected in self.inputs:
+            current = path.read_bytes() if path.is_file() else None
+            if current != expected:
+                raise RuntimeError(f"Release input changed after planning: {path}")
+
+
+def _release_plan(changes: dict[Path, tuple[str, str]], python_root: Path) -> ReleasePlan:
+    """Snapshot metadata and lock inputs before generating an isolated candidate."""
+    paths = {
+        *changes,
+        python_root / "uv.lock",
+        python_root / "CITATION.cff",
+        *(project.root / "pyproject.toml" for project in discover_workspace(python_root)),
+    }
+    return ReleasePlan(
+        tuple((path, path.read_bytes() if path.is_file() else None) for path in sorted(paths))
+    )
 
 
 def discover_projects(python_root: Path) -> dict[str, Project]:
@@ -58,25 +95,11 @@ def discover_projects(python_root: Path) -> dict[str, Project]:
         If project metadata is unreadable, incomplete, or names are duplicated.
     """
 
-    pyprojects = [
-        python_root / "pyproject.toml",
-        *sorted(python_root.glob("packages/*/pyproject.toml")),
-        *sorted(python_root.glob("apps/*/pyproject.toml")),
-    ]
-    projects: dict[str, Project] = {}
-    for pyproject in pyprojects:
-        try:
-            metadata = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
-            name = metadata["name"]
-            version = metadata["version"]
-        except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
-            raise ValueError(f"Could not read project metadata from {pyproject}.") from error
-        if not isinstance(name, str) or not isinstance(version, str):
-            raise ValueError(f"Project name and version must be strings in {pyproject}.")
-        if name in projects:
-            raise ValueError(f"Duplicate distribution name {name!r} in the workspace.")
-        projects[name] = Project(name=name, version=version, root=pyproject.parent)
-    return projects
+    return {
+        project.name: Project(project.name, project.version, project.root)
+        for project in discover_workspace(python_root)
+        if project.buildable
+    }
 
 
 def canonical_version(value: str) -> str:
@@ -369,29 +392,10 @@ def _require_executable(name: str) -> str:
 def _require_clean_source(python_root: Path) -> None:
     """Reject a real release preparation unless its repository is clean."""
 
-    repository_root = python_root.parent.resolve()
-    command = (
-        "git",
-        "-c",
-        f"safe.directory={repository_root.as_posix()}",
-        "status",
-        "--porcelain",
-        "--untracked-files=all",
-    )
-    try:
-        completed = subprocess.run(
-            command,
-            cwd=repository_root,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-    except OSError as error:
-        raise RuntimeError(f"Could not inspect Git source state: {error}") from error
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or "Git status failed"
-        raise RuntimeError(f"Could not inspect Git source state: {detail}")
-    if completed.stdout.strip():
+    identity = repository_identity(python_root)
+    if identity["error"] is not None:
+        raise RuntimeError(f"Could not inspect Git source state: {identity['error']}")
+    if identity["dirty"]:
         raise RuntimeError(
             "A non-development release must start from a clean Git source tree; "
             "commit or remove every tracked and untracked change first."
@@ -580,6 +584,7 @@ def apply_changes(
     *,
     candidate_lock: bytes | None = None,
     uv_executable: str = "uv",
+    candidate_lock_factory: Callable[[dict[Path, tuple[str, str]], Path, str], bytes] | None = None,
 ) -> None:
     """Commit prevalidated metadata and lock bytes as one rollback-safe unit.
 
@@ -597,6 +602,9 @@ def apply_changes(
         starting the real transaction.
     uv_executable : str, optional
         Executable used only when candidate lock bytes were not supplied.
+    candidate_lock_factory : callable or None, optional
+        Injected isolated lock generator. None uses the native candidate
+        generator; it runs inside the preparation ownership lock.
 
     Raises
     ------
@@ -604,38 +612,52 @@ def apply_changes(
         If preflight, candidate validation, replacement, or rollback fails.
     """
 
-    lockfile = python_root / "uv.lock"
-    _preflight_writable_targets(changes, lockfile if lock else None)
-    if lock and candidate_lock is None:
-        candidate_lock = _candidate_lock_bytes(changes, python_root, uv_executable)
     if not lock and candidate_lock is not None:
         raise ValueError("candidate_lock cannot be supplied when lock=False")
-    original_bytes: dict[Path, bytes | None] = {path: path.read_bytes() for path in changes}
-    if lock:
-        original_bytes[lockfile] = lockfile.read_bytes() if lockfile.is_file() else None
-
-    transaction_started = False
+    ownership_path = python_root / ".release-preparation.lock"
     try:
-        for path, (_old_text, new_text) in changes.items():
-            transaction_started = True
-            _atomic_write(path, new_text.encode("utf-8"))
-        if lock:
-            transaction_started = True
-            assert candidate_lock is not None
-            _atomic_write(lockfile, candidate_lock)
-    except BaseException as error:
-        if transaction_started:
+        ownership = ownership_path.open("x", encoding="utf-8")
+    except FileExistsError as error:
+        raise RuntimeError("Release preparation is already active for this workspace") from error
+    try:
+        with ownership:
+            ownership.write(str(os.getpid()))
+            ownership.flush()
+            lockfile = python_root / "uv.lock"
+            _preflight_writable_targets(changes, lockfile if lock else None)
+            plan = _release_plan(changes, python_root)
+            if lock and candidate_lock is None:
+                generate = candidate_lock_factory or _candidate_lock_bytes
+                candidate_lock = generate(changes, python_root, uv_executable)
+            plan.validate()
+            original_bytes = dict(plan.inputs)
+            original_bytes = {
+                path: original_bytes[path] for path in (*changes, *((lockfile,) if lock else ()))
+            }
+            transaction_started = False
             try:
-                _restore_files(original_bytes)
-            except RuntimeError as rollback_error:
+                for path, (_old_text, new_text) in changes.items():
+                    transaction_started = True
+                    _atomic_write(path, new_text.encode("utf-8"))
+                if lock:
+                    transaction_started = True
+                    assert candidate_lock is not None
+                    _atomic_write(lockfile, candidate_lock)
+            except BaseException as error:
+                if transaction_started:
+                    try:
+                        _restore_files(original_bytes)
+                    except RuntimeError as rollback_error:
+                        raise RuntimeError(
+                            f"{error}; additionally, rollback failed: {rollback_error}"
+                        ) from error
+                if isinstance(error, (KeyboardInterrupt, SystemExit)):
+                    raise
                 raise RuntimeError(
-                    f"{error}; additionally, rollback failed: {rollback_error}"
+                    f"{error}; prepared metadata and uv.lock were restored byte-for-byte."
                 ) from error
-        if isinstance(error, (KeyboardInterrupt, SystemExit)):
-            raise
-        raise RuntimeError(
-            f"{error}; prepared metadata and uv.lock were restored byte-for-byte."
-        ) from error
+    finally:
+        ownership_path.unlink(missing_ok=True)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -713,11 +735,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             _require_clean_source(PYTHON_ROOT)
         lockfile = PYTHON_ROOT / "uv.lock" if lock_enabled else None
         _preflight_writable_targets(changes, lockfile)
-        candidate_lock = (
-            _candidate_lock_bytes(changes, PYTHON_ROOT, uv_executable) if lock_enabled else None
-        )
-        evidence_digest = _release_digest(changes, PYTHON_ROOT, candidate_lock)
         if arguments.dry_run:
+            candidate_lock = (
+                _candidate_lock_bytes(changes, PYTHON_ROOT, uv_executable) if lock_enabled else None
+            )
+            evidence_digest = _release_digest(changes, PYTHON_ROOT, candidate_lock)
             print_changes(changes, PYTHON_ROOT)
             if not changes:
                 print("No release metadata changes are needed.")
@@ -731,7 +753,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             changes,
             PYTHON_ROOT,
             lock=True,
-            candidate_lock=candidate_lock,
             uv_executable=uv_executable,
         )
     except (OSError, RuntimeError, ValueError) as error:

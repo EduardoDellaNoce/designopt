@@ -6,6 +6,52 @@ From the Python source checkout, install the workspace as described in
 executed directly. Read its docstring for controls and returned evidence.
 Stochastic examples own a NumPy generator.
 
+## First mapping
+
+One row is one design; each column is a variable. Tutorial 01 maps three
+dimensionless designs to distance from `[1, 1, 1]`. Its three outputs are
+`sqrt(3)`, zero, and one. The singleton response column matters: evaluators
+expect `(n_samples, n_measures)`, even with only one measure. A shared target
+is passed with `parameter_mode="single"`.
+
+<!-- example-source: tutorials/tutorial_01_system_mapping.py -->
+
+## First region
+
+Tutorial 02 asks for all sampled designs whose squared radius is at most one.
+It starts from the feasible origin, searches within a bounded square with an
+explicit seed, and divides its small iteration budget between exploration and
+consolidation. Inspect `candidate_box`, termination evidence and the sampled
+trace. A returned box is empirical evidence; independent validation is needed
+before claiming that its interior satisfies the requirement.
+
+<!-- example-source: tutorials/tutorial_02_box_solution_space.py -->
+
+## Choose a bounded workflow
+
+Choose point optimization when you need one design minimizing an objective.
+Choose solution-space optimization when you need a region meeting inclusive
+performance limits. The following recipes demonstrate both choices using
+dimensionless variables. For a physical model, state the coordinate, force,
+mass and response units before defining limits.
+
+`run_point()` uses the inequality convention `c(x) <= 0`, finite bounds,
+40 SLSQP iterations and separate hard callback-row caps. It rejects a failed
+termination or independently detected final infeasibility and checks the
+analytic constrained optimum. `run_region()` uses 100 rows per iteration and
+a fixed seed, then a separate seed for validation. Its `purity` is a sampled
+fraction, not a proof of robust feasibility. The validation budget is separate
+from the search budget. Pass `figure_path="region.png"` under `MPLBACKEND=Agg`
+for headless export; the recipe owns and clears its figure on every outcome.
+
+`run_budget_limited_point()` deliberately allows only one pattern-search
+objective row. It retains a feasible incumbent and exposes `budget_exhausted`,
+`converged`, `success`, and actual counts; this outcome does not establish an
+optimum. Global callback-row caps and native solver limits are separate controls;
+see [point budgets](../point-optimization.md) before changing them.
+
+<!-- example-source: tutorials/starting_recipes.py -->
+
 | Lesson | Source module under `examples/tutorials/` | Observable result |
 | --- | --- | --- |
 | 01 Mapping | `tutorial_01_system_mapping.py` | Sample-major responses from design choices. |
@@ -29,3 +75,19 @@ label conventions, and 09 for modular regions. Continue with
 [mathematical examples](simple.md) or [physical applications](applications.md).
 
 [All examples](../examples.md) · [Execution contracts](../contracts.md)
+
+## If the first run fails
+
+[Task-first troubleshooting](../troubleshooting.md) covers setup, shapes,
+physical inputs, budget outcomes and figure export.
+
+- An import failure usually means the source environment or component is
+  missing. Follow [source installation](../releasing.md#installation-and-registry-status)
+  and run from `PythonPort`; these examples are development assets.
+- Shape diagnostics name the boundary: keep design and measure matrices
+  sample-major and retain singleton response columns.
+- A budget or unsuccessful termination needs inspection of status, counts,
+  feasibility and the last verified incumbent before increasing work.
+- A figure export needs a writable destination. Set `MPLBACKEND=Agg` before
+  starting Python on a headless machine; avoid changing a global backend after
+  importing plotting libraries.

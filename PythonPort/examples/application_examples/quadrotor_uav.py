@@ -22,6 +22,7 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
+from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
 from designopt.core.geometry import is_in_convex_hull_with_facet_normal
 
 type FloatArray = NDArray[np.float64]
@@ -36,8 +37,8 @@ _COMPONENT_FILES: dict[ComponentName, tuple[str, tuple[str, ...]]] = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class QuadrotorResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class QuadrotorResult(ImmutableArrayRecord):
     """Outputs of the quadrotor performance and feasibility model.
 
     Attributes
@@ -55,8 +56,8 @@ class QuadrotorResult:
     physical_feasibility: FloatArray
 
 
-@dataclass(frozen=True, slots=True)
-class IndividualDesignResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class IndividualDesignResult(ImmutableArrayRecord):
     """Outputs of the fleet-level individual-design model.
 
     Attributes
@@ -239,7 +240,7 @@ def quadrotor_uav_model(
         and propeller diameter ``[inch]``, pitch ``[inch]``, and total mass of
         four propellers ``[g]``.
     payload_mass : float
-        Payload mass in grams. It must be finite and nonnegative.
+        Real scalar payload mass in grams. It must be finite and nonnegative.
     feasibility_data_folder : pathlib.Path, optional
         Alternate folder that contains the five compatible ``<component>_facets.csv``
         catalogue files. The default snapshots are owned by this Python example.
@@ -268,9 +269,10 @@ def quadrotor_uav_model(
     """
 
     samples = _component_samples(designs, 13, "quadrotor designs")
-    payload = float(payload_mass)
-    if not np.isfinite(payload) or payload < 0.0:
-        raise ValueError("payload_mass must be finite and nonnegative")
+    payload_value = as_float_array(payload_mass, name="payload_mass")
+    if payload_value.ndim != 0 or not np.isfinite(payload_value) or payload_value < 0.0:
+        raise ValueError("payload_mass must be a finite nonnegative scalar")
+    payload = float(payload_value)
 
     feasibility = np.column_stack(
         (
@@ -518,8 +520,8 @@ def _load_hull(component: ComponentName, resolved_folder: str) -> tuple[FloatArr
         raise ValueError(f"catalogue {path} has no facet rows")
     table = np.array(values, dtype=np.float64)
     width = len(properties)
-    points = np.ascontiguousarray(table[:, :width])
-    normals = np.ascontiguousarray(table[:, width:])
+    points = as_samples(np.ascontiguousarray(table[:, :width]), name="catalogue facet points")
+    normals = as_samples(np.ascontiguousarray(table[:, width:]), name="catalogue facet normals")
     points.setflags(write=False)
     normals.setflags(write=False)
     return points, normals
@@ -548,7 +550,7 @@ def _component_samples(value: object, width: int, name: str) -> FloatArray:
         If the value has the wrong shape or any entry is nonpositive/non-finite.
     """
 
-    samples = np.asarray(value, dtype=np.float64)
+    samples = as_samples(value, name=name)
     if samples.ndim != 2 or samples.shape[1] != width:
         raise ValueError(f"{name} must be a sample-major matrix with {width} columns")
     if np.any(~np.isfinite(samples)) or np.any(samples <= 0.0):

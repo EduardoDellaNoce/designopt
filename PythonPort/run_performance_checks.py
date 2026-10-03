@@ -64,23 +64,18 @@ class _ProbeBudget:
 # timing and declared estimated-work ratio. These deliberately generous limits
 # detect hangs and gross regressions without pretending to be stable
 # microbenchmark thresholds across supported CPython and dependency versions.
-_PROBE_BUDGETS: dict[str, _ProbeBudget] = {
-    "polynomial-enumeration": _ProbeBudget(2 * 1024**2, 5.0, 1.0),
-    "polynomial-features": _ProbeBudget(16 * 1024**2, 15.0, 2.0),
-    "finite-difference-stencils": _ProbeBudget(8 * 1024**2, 30.0, 6.0),
-    "gaussian-posterior": _ProbeBudget(32 * 1024**2, 20.0, 3.0),
-    "family-enumeration-stream": _ProbeBudget(
-        4 * 1024**2,
-        25.0,
-        4.0,
-        streaming_retained_bytes=512 * 1024,
-    ),
-    "rejection-sampling": _ProbeBudget(16 * 1024**2, 30.0, 4.0),
-    "pairwise-distance-chunks": _ProbeBudget(16 * 1024**2, 35.0, 5.0),
-    "compensation-path": _ProbeBudget(16 * 1024**2, 60.0, 8.0),
-    "point-full-history": _ProbeBudget(16 * 1024**2, 10.0, 2.0),
-    "xray-projection": _ProbeBudget(16 * 1024**2, 10.0, 2.0),
-}
+@dataclass(frozen=True, slots=True)
+class _ProbeDefinition:
+    """One workload with correctness-producing cases and its budget."""
+
+    name: str
+    budget: _ProbeBudget
+    cases: tuple[tuple[str, Callable[[], dict[str, Any]]], ...]
+
+
+def _budget_for(name: str) -> _ProbeBudget:
+    """Resolve policy from the same registry that selects executed workloads."""
+    return next(probe.budget for probe in _probe_definitions() if probe.name == name)
 
 
 def _checksum(*values: np.ndarray) -> str:
@@ -165,7 +160,7 @@ def _measure_case(
 ) -> dict[str, Any]:
     """Measure one case while retaining failure evidence instead of aborting."""
 
-    budget = _PROBE_BUDGETS[name]
+    budget = _budget_for(name)
     details: dict[str, Any] = {}
     error: dict[str, str] | None = None
     tracemalloc.start()
@@ -210,7 +205,7 @@ def _measure_case(
 def summarize_probe(name: str, cases: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Qualify paired cases against scaling, memory, wall, and evidence policy."""
 
-    budget = _PROBE_BUDGETS[name]
+    budget = _budget_for(name)
     if len(cases) != 2:
         return {
             "name": name,
@@ -351,7 +346,13 @@ def family_prefix_starts_correctly(prefix: Sequence[tuple[int, ...]], variants: 
         if variants == 2:
             expected.append((0, 1))
     else:
-        expected = [(0,) * variants, (0,) * (variants - 1) + (1,), (0,) * (variants - 2) + (1, 0)]
+        expected = [
+            (0,) * variants,
+            (0,) * (variants - 1) + (1,),
+            (0,) * (variants - 2) + (1, 0),
+            (0,) * (variants - 2) + (1, 1),
+            (0,) * (variants - 2) + (1, 2),
+        ]
     return bool(prefix) and list(prefix) == expected[: len(prefix)]
 
 
@@ -362,7 +363,14 @@ def enumerate_polynomial(
     exponents = enumerator(dimensions, degree)
     expected_terms = math.comb(dimensions + degree, degree)
     shape_passed = exponents.shape == (expected_terms, dimensions)
-    degree_passed = bool(np.all(exponents >= 0) and np.all(np.sum(exponents, axis=1) <= degree))
+    integral = bool(
+        np.isrealobj(exponents)
+        and np.all(np.isfinite(exponents))
+        and np.all(exponents == np.floor(exponents))
+    )
+    degree_passed = integral and bool(
+        np.all(exponents >= 0) and np.all(np.sum(exponents, axis=1) <= degree)
+    )
     return {
         "inputs": {"dimensions": dimensions, "degree": degree},
         "outputs": {"terms": int(exponents.shape[0])},
@@ -403,7 +411,7 @@ def stream_family_assignments(
         labels = tuple(scheme.groups)
         canonical = canonical and (previous is None or previous < labels)
         previous = labels
-        if len(prefix) < 3:
+        if len(prefix) < 5:
             prefix.append(labels)
         canonical = canonical and len(labels) == variants and labels[0] == 0
         largest = 0
@@ -424,7 +432,9 @@ def stream_family_assignments(
         "work_units": consume * max(variants, 1),
         "streaming_retained_bytes_measured": retained,
         "correctness": _correctness(
-            reference="the requested canonical restricted-growth prefix is consumed exactly",
+            reference=(
+                "RGS validity, lexicographic order, uniqueness and a hand-computed initial prefix"
+            ),
             maximum_absolute_error=float(abs(consumed - consume)),
             tolerance=0.0,
             checksum_sha256=digest.hexdigest(),
@@ -433,7 +443,63 @@ def stream_family_assignments(
     }
 
 
-def _probes() -> list[dict[str, Any]]:
+def point_history(
+    iterations: int, *, optimizer: Callable[..., Any] = differential_evolution
+) -> dict[str, Any]:
+    """Measure real objective rows while retaining full population histories."""
+    measured_rows = 0
+
+    def objective(points: np.ndarray) -> np.ndarray:
+        nonlocal measured_rows
+        measured_rows += len(points)
+        return np.sum(points**2, axis=1)
+
+    problem = OptimizationProblem(
+        objective, np.array([[0.5, 0.5]]), Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
+    )
+    result = optimizer(
+        problem,
+        options=DifferentialEvolutionOptions(
+            population_size=20,
+            max_iterations=iterations,
+            population_tolerance=0.0,
+            generator=np.random.default_rng(7),
+        ),
+    )
+    retained = bool(result.history) and all(
+        record.population.shape == (20, 2)
+        and record.population_objectives.shape in {(20,), (20, 1)}
+        and np.allclose(
+            record.population_objectives.reshape(-1),
+            np.sum(record.population**2, axis=1),
+            rtol=1e-10,
+            atol=1e-12,
+        )
+        and np.all(np.abs(record.population) <= 1.0)
+        for record in result.history
+    )
+    retained = retained and np.allclose(
+        result.history[-1].population, result.final_population, rtol=1e-10, atol=1e-12
+    )
+    return {
+        "inputs": {"iterations": iterations},
+        "outputs": {"retained_iterations": len(result.history)},
+        "work_units": measured_rows,
+        "correctness": _correctness(
+            reference=(
+                "retained bounded populations with sphere objectives; "
+                "final history agrees with result"
+            ),
+            maximum_absolute_error=max(float(np.sum(result.point**2) - 0.5), 0.0),
+            tolerance=1e-10,
+            checksum_sha256=_checksum(result.point),
+            conditions_passed=retained
+            and bool(np.all(np.abs(result.point) <= 1.0) and result.objective_value >= 0.0),
+        ),
+    }
+
+
+def _probe_definitions() -> tuple[_ProbeDefinition, ...]:
     """Run paired representatives of the highest-risk numerical kernels."""
 
     def evaluate_polynomial(samples_count: int) -> dict[str, Any]:
@@ -665,42 +731,6 @@ def _probes() -> list[dict[str, Any]]:
             ),
         }
 
-    def point_history(iterations: int) -> dict[str, Any]:
-        """Measure real objective rows while retaining full population histories."""
-        measured_rows = 0
-
-        def objective(points: np.ndarray) -> np.ndarray:
-            nonlocal measured_rows
-            measured_rows += len(points)
-            return np.sum(points**2, axis=1)
-
-        problem = OptimizationProblem(
-            objective, np.array([[0.5, 0.5]]), Bounds(np.array([-1.0, -1.0]), np.array([1.0, 1.0]))
-        )
-        result = differential_evolution(
-            problem,
-            options=DifferentialEvolutionOptions(
-                population_size=20,
-                max_iterations=iterations,
-                population_tolerance=0.0,
-                generator=np.random.default_rng(7),
-            ),
-        )
-        return {
-            "inputs": {"iterations": iterations},
-            "outputs": {"retained_iterations": len(result.history)},
-            "work_units": measured_rows,
-            "correctness": _correctness(
-                reference="nonnegative sphere objective; final best improves the initial design",
-                maximum_absolute_error=max(float(np.sum(result.point**2) - 0.5), 0.0),
-                tolerance=1e-10,
-                checksum_sha256=_checksum(result.point),
-                conditions_passed=bool(
-                    np.all(np.abs(result.point) <= 1.0) and result.objective_value >= 0.0
-                ),
-            ),
-        }
-
     def xray_projection(samples: int) -> dict[str, Any]:
         """Measure callback work and retained headless projection results."""
         measured_rows = 0
@@ -741,72 +771,92 @@ def _probes() -> list[dict[str, Any]]:
             ),
         }
 
-    return [
-        _measure_probe(
+    return (
+        _ProbeDefinition(
             "point-full-history",
+            _ProbeBudget(16 * 1024**2, 10.0, 2.0),
             (("small", lambda: point_history(8)), ("large", lambda: point_history(16))),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "xray-projection",
+            _ProbeBudget(16 * 1024**2, 10.0, 2.0),
             (("small", lambda: xray_projection(32)), ("large", lambda: xray_projection(64))),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "polynomial-enumeration",
+            _ProbeBudget(2 * 1024**2, 5.0, 1.0),
             (
                 ("small", lambda: enumerate_polynomial(8, 3)),
                 ("large", lambda: enumerate_polynomial(10, 3)),
             ),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "polynomial-features",
+            _ProbeBudget(16 * 1024**2, 15.0, 2.0),
             (
                 ("small", lambda: evaluate_polynomial(200)),
                 ("large", lambda: evaluate_polynomial(400)),
             ),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "finite-difference-stencils",
+            _ProbeBudget(8 * 1024**2, 30.0, 6.0),
             (
                 ("small", lambda: differentiate_signal(10_000)),
                 ("large", lambda: differentiate_signal(20_000)),
             ),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "gaussian-posterior",
+            _ProbeBudget(32 * 1024**2, 20.0, 3.0),
             (
                 ("small", lambda: gaussian_posterior(150, 300)),
                 ("large", lambda: gaussian_posterior(300, 600)),
             ),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "family-enumeration-stream",
+            _ProbeBudget(
+                4 * 1024**2,
+                25.0,
+                4.0,
+                streaming_retained_bytes=512 * 1024,
+            ),
             (
                 ("small", lambda: stream_family_assignments(10, 5_000)),
                 ("large", lambda: stream_family_assignments(18, 20_000)),
             ),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "rejection-sampling",
+            _ProbeBudget(16 * 1024**2, 30.0, 4.0),
             (
                 ("small", lambda: rejection_sample(5_000)),
                 ("large", lambda: rejection_sample(10_000)),
             ),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "pairwise-distance-chunks",
+            _ProbeBudget(16 * 1024**2, 35.0, 5.0),
             (
                 ("small", lambda: pairwise_chunks(1_000)),
                 ("large", lambda: pairwise_chunks(2_000)),
             ),
         ),
-        _measure_probe(
+        _ProbeDefinition(
             "compensation-path",
+            _ProbeBudget(16 * 1024**2, 60.0, 8.0),
             (
                 ("small", lambda: compensation_path(300)),
                 ("large", lambda: compensation_path(600)),
             ),
         ),
-    ]
+    )
+
+
+def _probes() -> list[dict[str, Any]]:
+    """Measure every registry workload under its own policy."""
+    return [_measure_probe(probe.name, probe.cases) for probe in _probe_definitions()]
 
 
 def _write_html(path: Path, report: dict[str, Any]) -> None:
@@ -873,7 +923,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     output = options.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     probes = _probes()
-    ceiling_total = sum(budget.absolute_wall_seconds for budget in _PROBE_BUDGETS.values())
+    ceiling_total = sum(probe.budget.absolute_wall_seconds for probe in _probe_definitions())
     report: dict[str, Any] = {
         "policy": "algorithmic-budgets-v4",
         "environment": {

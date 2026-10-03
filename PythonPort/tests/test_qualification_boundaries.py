@@ -19,7 +19,7 @@ import pytest
 
 import noxfile
 import run_pre_release_checks as checks
-from tests.test_publish_qualified_artifacts import _qualified_report
+from tests.release_evidence_support import _qualified_report
 from tooling.distributions import RELEASE_DISTRIBUTIONS
 
 

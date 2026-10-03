@@ -49,10 +49,13 @@ authorization to publish.
 ## Local security gate
 
 Run `uv run nox -s security` from `PythonPort`. The required session executes
-the source-policy scan against the library, app, external evaluator, and local
-release tools; that scan rejects the configured dynamic/deserialization calls,
+the source-policy scan against discovered distribution `src` directories,
+PythonPort `tooling` and `policy`, and PythonPort root scripts. It does not scan
+the source-example
+scripts. That scan rejects the configured dynamic/deserialization calls,
 literal credential-like assignments, and explicit `subprocess(...,
-shell=True)`. It also runs Bandit over the same shipped/release boundary and a
+shell=True)`. Bandit scans distribution sources and the listed release tools.
+The dependency audit runs a
 strict `pip-audit --disable-pip --require-hashes` scan of exact hashed
 third-party requirements exported from `uv.lock`. Bandit's reviewed exclusions
 (`B101`, `B404`, and `B603`) are explicit in `noxfile.py` and changes to that

@@ -27,5 +27,17 @@ benchmarks, sample counts, and repetition budgets before a large study.
 Figures returned by plotting functions can be saved with `figure.savefig(path)`.
 Repeat scientific comparisons across seeds and report uncertainty.
 
+## Solve, inspect and refine one point
+
+`run_constrained_workflows()` returns a `SequentialOptimizationResult` with
+`search_result` and `refinement_result`, plus a separate mixed-integer population
+result. Inspect each phase's status and actual evaluation counts before using
+the final point. Inequality residuals use `c(x) <= 0`; check those residuals and
+bounds independently. Use the [bounded starting recipes](tutorials.md#choose-a-bounded-workflow)
+for an analytic acceptance check and a deliberately budget-limited outcome.
+
+<!-- example-source: simple_examples/point_optimization.py -->
+
+[First-run troubleshooting](../troubleshooting.md) ·
 [Tutorials](tutorials.md) · [Physical applications](applications.md) ·
 [All examples](../examples.md)

@@ -45,5 +45,15 @@ remain unresolved. Public release is blocked as recorded in that directory's
 Call `refresh_component_catalogues()` after changing catalogue bytes at the
 same path.
 
+The truss module also exposes `run_tube_designs()`: it samples radius in metres
+and a bounded dimensionless wall fraction, then computes thickness as their
+product. This avoids invalid independent radius/thickness draws. Material
+inputs use Pa and kg/m³; stress/yield and buckling ratios have upper acceptance
+limit one. A nonrepresentable available response raises a physical range
+diagnostic. Application output always begins with one load-direction
+displacement (zero when unloaded), then mass and element stress/buckling data.
+
+<!-- example-source: application_examples/truss_analysis.py -->
+
 [Tutorials](tutorials.md) · [Mathematical examples](simple.md) ·
 [All examples](../examples.md)

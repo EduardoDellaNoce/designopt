@@ -19,6 +19,7 @@ from openpyxl import Workbook
 from designopt.core.evaluation import measure_to_deficit
 from designopt.core.functions import evaluate_samples
 from designopt.core.geometry import Box, ConvexPolytope
+from designopt.core.grid import compute_design_space_grid_value
 from designopt.core.integrate import integrate_runge_kutta
 from designopt.core.io import RunArchive, read_workbook_model_data
 from designopt.core.mapping import (
@@ -28,11 +29,7 @@ from designopt.core.mapping import (
     SurrogateMapping,
 )
 from designopt.core.numdiff import hessian
-from designopt.core.regions import (
-    compute_design_space_grid_value,
-    select_max_distance,
-    sort_min_distance,
-)
+from designopt.core.regions import select_max_distance, sort_min_distance
 from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.sampling import (
     HitAndRunOptions,

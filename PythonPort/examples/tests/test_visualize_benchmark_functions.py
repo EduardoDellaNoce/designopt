@@ -145,7 +145,7 @@ class TestPrintBenchmarkStatisticsTable:
 class TestPlotBenchmark:
     def test_1d_benchmark_returns_a_single_figure(self) -> None:
         statistics = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=20)
-        figure = plot_benchmark_1d(statistics, "ForresterEtAl2008")
+        figure = plot_benchmark_1d(statistics)
         assert isinstance(figure, Figure)
         curve = figure.axes[0].get_lines()[0]
         np.testing.assert_allclose(curve.get_ydata(), statistics.output_values[:, 0])
@@ -153,14 +153,14 @@ class TestPlotBenchmark:
     def test_2d_surface_preserves_analytic_corner_heights(self) -> None:
         """Independent nonzero corner heights survive in the public drawn surface paths."""
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=2)
-        figure = plot_benchmark_2d_surface(statistics, "Booth")
+        figure = plot_benchmark_2d_surface(statistics)
         assert isinstance(figure, Figure)
         assert figure.axes[0].name == "3d"
         _assert_booth_surface(figure)
 
     def test_2d_projection_figure_partitions_every_sample(self) -> None:
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=10)
-        figure = plot_benchmark_2d_projection(statistics, "Booth", max_points=1000)
+        figure = plot_benchmark_2d_projection(statistics, max_points=1000)
         scatters = figure.axes[0].collections
         for within, color in ((True, "tab:green"), (False, "tab:red")):
             expected = statistics.design_samples[statistics.is_within_desired_limits == within]
@@ -181,7 +181,7 @@ class TestPlotBenchmark:
         """The requested cap contains unique source designs with their correct classes."""
         statistics = compute_benchmark_statistics("Booth", n_levels_2d=20)
         figure = plot_benchmark_2d_projection(
-            statistics, "Booth", max_points=50, rng=np.random.default_rng(3)
+            statistics, max_points=50, rng=np.random.default_rng(3)
         )
         total_points = sum(
             collection.get_offsets().shape[0] for collection in figure.axes[0].collections

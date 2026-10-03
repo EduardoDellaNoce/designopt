@@ -220,8 +220,8 @@ component; release consumers or the umbrella when their implementation or
 compatible dependency selection changes. Prepare an owning component locally:
 
 ```shell
-uv run python prepare_release.py designopt-point 0.2.0.dev0 --dry-run
-uv run python prepare_release.py designopt-point 0.2.0.dev0
+uv run python prepare_release.py designopt-point 0.1.1.dev0 --dry-run
+uv run python prepare_release.py designopt-point 0.1.1.dev0
 ```
 
 Use `designopt-xray` instead when preparing the app. The helper updates only
@@ -230,6 +230,11 @@ the selected distribution's version and release notes and updates
 candidate lock in an isolated copy before committing, requires clean source
 for real final-release preparation, and atomically installs the prevalidated
 metadata and `uv.lock`. It never builds, tags, pushes, or publishes.
+
+This point bump remains within the umbrella's `>=0.1.0.dev0,<0.2` selection.
+A release at `0.2` or above also requires updating and qualifying every affected
+consumer range, including the umbrella, before preparing its lock and artifacts.
+For first-run issues, see the [setup and workflow troubleshooting guide](docs/examples/tutorials.md#if-the-first-run-fails).
 
 After a clean-source qualification, `publish_qualified_artifacts.py` verifies
 the report, exact stage-output contract, freshness binding, SBOM, provenance,

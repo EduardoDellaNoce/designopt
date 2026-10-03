@@ -28,6 +28,21 @@ which returns a `(XRayDomain, XRaySession)` pair. Workbook parsing handles
 comma-decimal locales and resolves theme/tint colors through a COM-free
 OpenPyXL pipeline.
 
+Sampler and optimization option mappings are owning recursive snapshots,
+including name/value input forms. Their public mappings and nested containers
+are read-only; use `configure(sampling_options=...)` or
+`configure(optimization_options=...)` to replace them. A replacement increments
+the domain revision. Hidden state inside borrowed evaluator/sampler callbacks
+remains unverifiable.
+
+For raw mappings, `performance_deficit_options` and `physical_deficit_options`
+accept `MeasureDeficitOptions` with independent normalization and directional
+weights. `physical_lower` and `physical_upper` configure inclusive physical
+requirements, defaulting to `(-inf, 0]`. QOI edits rebuild the domain-owned raw
+performance conversion. A preconfigured evaluator that returns normalized
+deficits owns its conversion and physical limits; domain raw-measure controls
+do not override it, and numeric QOI limit edits are unavailable for that mode.
+
 Every domain owns an `XRayResourceLimits` policy. Defaults cap a request at
 128 variables, 256 quantities, 512 projection pairs, 250,000 samples per
 plot, and 2,000,000 samples across one projection evaluation (including the
@@ -47,8 +62,14 @@ element limits. `XRaySession.plan_optimization()` returns a separate immutable
 rows, the largest batch, and optimizer-owned retained/temporary memory.
 Arbitrary memory allocated inside a caller's evaluator is outside that
 ownership boundary.
-`evaluate_projections` validates the complete workload before calling the
-evaluator or allocating projection arrays. A shared `ResourceBudgetPolicy`
+Projection plans are refined from the first validated chunk before numeric
+retention or aggregation. Deficits, named raw measures, normalization factors,
+prediction-validity channels and their dtypes each contribute to retained and
+temporary byte estimates. The refined channel layout and plans are retained
+with the completed result; opaque auxiliary callback metadata is excluded.
+`evaluate_projections` validates the declared workload before sampling and
+admits response channels from the first validated evaluator chunk before
+retaining or aggregating them. A shared `ResourceBudgetPolicy`
 can only tighten the X-Ray defaults. Raising a default requires
 `with_trusted_advanced_override`, its exact acknowledgement, and—when output
 limits rise—an explicit destination; mandatory absolute caps still apply.
@@ -65,13 +86,20 @@ classification contracts as the selective-projection helper, and
 `optimize(rng=...)` runs box solution-space optimization against the active
 quantities of interest to update the solution box.
 `reset_for_new_domain(domain=...)` clears domain-dependent caches, revisions,
-results, and GUI references while retaining the save directory. `bind_domain`
+results while retaining the save directory. `bind_domain`
 clears evidence when the domain identity changes. Domain identity and revision
 bind a computed result to the configuration it describes. `export_npz` and
 `export_results_table` write the evaluated projections and a per-sample
 results table headlessly, without going through the GUI.
 Exports enforce exact retained row counts and conservative byte estimates
 before opening a destination, then stage and atomically replace CSV/NPZ files.
+Freshness applies to channels actually serialized: a current projection CSV
+can be written while retained optimization is stale, whereas a combined NPZ
+rejects stale optimization. `discard_optimization()` removes that evidence
+without changing manually edited bounds or current samples. Session archives
+record configured defaults separately from effective completed optimization
+options, native termination/outcome fields, RNG input state and admitted work
+plans. Unsupported callback state is tagged rather than advertised as replayable.
 
 ## Interactive application
 
@@ -101,13 +129,18 @@ and advance the supplied generator directly.
 For asynchronous operation inspect `controller.ready`, `active_job`, and
 `last_error`. A supported GUI canvas polls and applies completed work through
 its timer. Headless callers must call `controller.poll_jobs()` to apply job
-messages and observe completion or failure. Synchronous methods return their
-result or raise directly; GUI buttons submit work and report errors through
-controller state.
+messages and observe completion or failure. Synchronous engine/session methods
+return their result or propagate model exceptions. Controller `refresh()`,
+`optimize()` and `save_safely()` capture recoverable failures in `last_error`;
+`save()` propagates write/validation errors. Headless controller callers should
+check `controller.last_error` after synchronous work and `controller.ready`
+before consuming projections. GUI buttons and exact-editor Apply callbacks
+submit model work and report failures through controller state. Destination-only
+and color-only edits redraw cached data without evaluating the model.
 
 Projection and optimization jobs run against isolated session snapshots on a
 single background worker. Cooperative cancellation is checked between
-projections. A supervising deadline releases the controller and permanently
+projections and bounded evaluation chunks. A supervising deadline releases the controller and permanently
 discards a late result. Arbitrary third-party evaluator code cannot be forcibly
 killed safely inside a Python thread, so a timed-out callback may continue in
 isolation until it returns; the application never commits that result and does
@@ -128,12 +161,28 @@ results; `commit_result` validates their identity/revision before applying
 them, and `session_record` exports retained state. The typed
 `XRayProjectionResult` and `XRayOptimizationResult` carry that evidence.
 `XRayController.optimize()` and `.save(directory)` mirror the session's
-`optimize` and export methods while additionally writing one 300 dpi PNG per
+`optimize` and export methods while additionally writing one PNG (300 dpi by default) per
 projection axes plus the combined figure. The `designopt-xray` console
 script (`designopt-xray workbook.xlsx --evaluator module:function`) parses a
 workbook, binds an importable evaluator reference, and opens the window
 directly from the command line; `--seed` makes the projection sampling
 reproducible.
+
+The frontend owns a typed `XRayViewState` for figures, axes, widgets, artists
+and editor navigation; none of these handles are retained by the engine.
+`XRayRenderPolicy`, optionally passed to `create_xray_gui`, independently
+admits panel count, physical dimensions, current/export DPI and raster buffers
+before canvas creation or export. Its raster estimate also respects the domain
+memory cap. The default grid allows at most 64 panels; select fewer domain
+pairs for larger problems. PNG output estimates and axis crops are checked
+before serialization. These bounds cover raster buffers and conservative copies,
+not native-window or backend-internal allocations. The editor explicitly shows
+its native manager even when pyplot interactive mode is off; headless canvases
+continue to construct editors without native-window warnings.
+
+After optimize, manually edit the box and refresh, use **Discard opt.** to
+remove obsolete optimizer evidence before saving a combined archive. The action
+preserves the edited box and its current projections.
 
 The evaluator reference imports and executes user-provided Python code with
 the permissions of the current process. Workbooks and evaluator modules must

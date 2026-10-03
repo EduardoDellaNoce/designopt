@@ -23,6 +23,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (registers the 3D projection)
 
+from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
 from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 
 #: A short, fast-plotting selection covering 1D, 2D, and higher-dimensional
@@ -44,8 +45,8 @@ DEFAULT_N_LEVELS_2D = 100
 DEFAULT_N_SAMPLES_HIGH_D = 20_000
 
 
-@dataclass(frozen=True)
-class OutputStatistics:
+@dataclass(frozen=True, slots=True, eq=False)
+class OutputStatistics(ImmutableArrayRecord):
     """Summary statistics for one benchmark output column.
 
     Attributes
@@ -61,8 +62,8 @@ class OutputStatistics:
     maximum: float
 
 
-@dataclass(frozen=True)
-class BenchmarkStatistics:
+@dataclass(frozen=True, slots=True, eq=False)
+class BenchmarkStatistics(ImmutableArrayRecord):
     """Sampled outputs and summary statistics for one benchmark.
 
     Attributes
@@ -91,6 +92,43 @@ class BenchmarkStatistics:
     per_output: tuple[OutputStatistics, ...]
     percentage_good: float
 
+    def __post_init__(self) -> None:
+        """Validate one benchmark identity before retaining owning array snapshots."""
+        entry = BENCHMARK_REGISTRY[self.benchmark_key]
+        samples = as_samples(self.design_samples, name="design_samples")
+        outputs = as_samples(self.output_values, name="output_values")
+        labels = np.asarray(self.is_within_desired_limits)
+        if samples.shape[1] != len(entry.design_space_lower_bound):
+            raise ValueError("design_samples dimensionality must match benchmark_key")
+        if outputs.shape != (len(samples), len(entry.desired_output_lower_limit)):
+            raise ValueError("output_values shape must match benchmark_key and design_samples")
+        if labels.dtype != np.bool_ or labels.shape != (len(samples),):
+            raise ValueError("is_within_desired_limits must contain one Boolean per sample")
+        if len(self.per_output) != outputs.shape[1]:
+            raise ValueError("per_output must describe each output column")
+        object.__setattr__(self, "design_samples", samples)
+        object.__setattr__(self, "output_values", outputs)
+        object.__setattr__(self, "is_within_desired_limits", labels)
+        ImmutableArrayRecord.__post_init__(self)
+
+
+def _positive_count(value: int, name: str) -> None:
+    """Reject zero, fractional, Boolean and noninteger benchmark work counts."""
+    if (
+        isinstance(value, (bool, np.bool_))
+        or not isinstance(value, (int, np.integer))
+        or value <= 0
+    ):
+        raise ValueError(f"{name} must be a positive integer")
+
+
+def _plot_entry(statistics: BenchmarkStatistics, dimensions: int) -> BenchmarkDefinition:
+    """Resolve the record's single identity and require the plot's input dimensions."""
+    entry = BENCHMARK_REGISTRY[statistics.benchmark_key]
+    if statistics.design_samples.shape[1] != dimensions or statistics.output_values.shape[1] != 1:
+        raise ValueError("statistics dimensionality does not match this plot")
+    return entry
+
 
 def _sample_design_space(
     entry: BenchmarkDefinition,
@@ -111,10 +149,22 @@ def _sample_design_space(
     upper = entry.design_space_upper_bound
     dimensions = lower.shape[0]
     if dimensions == 1:
-        return np.linspace(lower[0], upper[0], n_samples_1d)[:, None]
+        return (
+            ((lower + upper) / 2.0)[None, :]
+            if n_samples_1d == 1
+            else np.linspace(lower[0], upper[0], n_samples_1d)[:, None]
+        )
     if dimensions == 2:
-        x1 = np.linspace(lower[0], upper[0], n_levels_2d)
-        x2 = np.linspace(lower[1], upper[1], n_levels_2d)
+        x1 = (
+            np.array([(lower[0] + upper[0]) / 2.0])
+            if n_levels_2d == 1
+            else np.linspace(lower[0], upper[0], n_levels_2d)
+        )
+        x2 = (
+            np.array([(lower[1] + upper[1]) / 2.0])
+            if n_levels_2d == 1
+            else np.linspace(lower[1], upper[1], n_levels_2d)
+        )
         grid1, grid2 = np.meshgrid(x1, x2, indexing="ij")
         return np.column_stack((grid1.ravel(), grid2.ravel()))
     return rng.uniform(lower, upper, size=(n_samples_high_d, dimensions))
@@ -135,11 +185,14 @@ def compute_benchmark_statistics(
     key : str
         Key into :data:`designopt.point.benchmarks.BENCHMARK_REGISTRY`.
     n_samples_1d : int, default=DEFAULT_N_SAMPLES_1D
-        Structured sample count used for one-dimensional benchmarks.
+        Positive structured sample count used for one-dimensional benchmarks.
+        One sample is the domain midpoint.
     n_levels_2d : int, default=DEFAULT_N_LEVELS_2D
-        Per-axis structured grid resolution for two-dimensional benchmarks.
+        Positive per-axis structured grid resolution for two-dimensional
+        benchmarks. One level uses the domain midpoint; surface plotting
+        separately requires at least two distinct levels per axis.
     n_samples_high_d : int, default=DEFAULT_N_SAMPLES_HIGH_D
-        Random sample count used for benchmarks with three or more
+        Positive random sample count used for benchmarks with three or more
         dimensions.
     rng : numpy.random.Generator, optional
         Generator used for higher-dimensional random sampling; a fresh
@@ -149,8 +202,19 @@ def compute_benchmark_statistics(
     -------
     BenchmarkStatistics
         Sampled design points, outputs, and per-output statistics.
+
+    Raises
+    ------
+    ValueError
+        Any configured count is zero, negative, fractional, Boolean or nonfinite.
     """
 
+    for name, value in (
+        ("n_samples_1d", n_samples_1d),
+        ("n_levels_2d", n_levels_2d),
+        ("n_samples_high_d", n_samples_high_d),
+    ):
+        _positive_count(value, name)
     entry = BENCHMARK_REGISTRY[key]
     generator = np.random.default_rng() if rng is None else rng
     design_samples = _sample_design_space(
@@ -160,7 +224,7 @@ def compute_benchmark_statistics(
         n_samples_high_d=n_samples_high_d,
         rng=generator,
     )
-    output_values = np.asarray(entry.function(design_samples), dtype=np.float64)
+    output_values = as_float_array(entry.function(design_samples), name="benchmark output")
     if output_values.ndim == 1:
         output_values = output_values[:, None]
 
@@ -238,7 +302,7 @@ def print_benchmark_statistics_table(
     return results
 
 
-def plot_benchmark_1d(statistics: BenchmarkStatistics, key: str) -> Figure:
+def plot_benchmark_1d(statistics: BenchmarkStatistics) -> Figure:
     """Plot a one-dimensional benchmark's function curve with desired limits.
 
     Parameters
@@ -246,8 +310,6 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, key: str) -> Figure:
     statistics : BenchmarkStatistics
         Result of :func:`compute_benchmark_statistics` for a benchmark whose
         design space has exactly one dimension and one output.
-    key : str
-        Registry key, used to fetch axis bounds and the desired output limits.
 
     Returns
     -------
@@ -256,7 +318,7 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, key: str) -> Figure:
         output limits drawn as horizontal reference lines.
     """
 
-    entry = BENCHMARK_REGISTRY[key]
+    entry = _plot_entry(statistics, 1)
     figure = Figure(figsize=(6.5, 5.0))
     axes = figure.add_subplot(1, 1, 1)
     axes.plot(statistics.design_samples[:, 0], statistics.output_values[:, 0], "b-", linewidth=1.5)
@@ -280,7 +342,7 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, key: str) -> Figure:
     return figure
 
 
-def plot_benchmark_2d_surface(statistics: BenchmarkStatistics, key: str) -> Figure:
+def plot_benchmark_2d_surface(statistics: BenchmarkStatistics) -> Figure:
     """Plot a two-dimensional benchmark's surface with desired-limit planes.
 
     Parameters
@@ -288,9 +350,8 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics, key: str) -> Figu
     statistics : BenchmarkStatistics
         Result of :func:`compute_benchmark_statistics` for a benchmark whose
         design space has exactly two dimensions, sampled on a structured
-        grid (as produced by :func:`compute_benchmark_statistics`).
-    key : str
-        Registry key, used to fetch axis bounds and the desired output limits.
+        grid with at least two distinct levels per axis (as produced by
+        :func:`compute_benchmark_statistics`).
 
     Returns
     -------
@@ -299,12 +360,18 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics, key: str) -> Figu
         desired output limits drawn as translucent planes.
     """
 
-    entry = BENCHMARK_REGISTRY[key]
+    entry = _plot_entry(statistics, 2)
     n_levels = round(float(np.sqrt(statistics.design_samples.shape[0])))
+    if n_levels < 2 or n_levels**2 != len(statistics.design_samples):
+        raise ValueError("surface requires a structured grid of at least two levels per axis")
     x1_grid = statistics.design_samples[:, 0].reshape(n_levels, n_levels)
     x2_grid = statistics.design_samples[:, 1].reshape(n_levels, n_levels)
     output_grid = statistics.output_values[:, 0].reshape(n_levels, n_levels)
 
+    if not np.all(x1_grid == x1_grid[:, :1]) or not np.all(x2_grid == x2_grid[:1, :]):
+        raise ValueError("surface requires a structured grid")
+    if len(np.unique(x1_grid)) != n_levels or len(np.unique(x2_grid)) != n_levels:
+        raise ValueError("surface requires distinct levels per axis")
     figure = Figure(figsize=(6.5, 5.5))
     axes = figure.add_subplot(1, 1, 1, projection="3d")
     axes.plot_surface(x1_grid, x2_grid, output_grid, cmap="viridis", edgecolor="none")
@@ -330,7 +397,6 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics, key: str) -> Figu
 
 def plot_benchmark_2d_projection(
     statistics: BenchmarkStatistics,
-    key: str,
     *,
     max_points: int = 2000,
     rng: np.random.Generator | None = None,
@@ -342,8 +408,6 @@ def plot_benchmark_2d_projection(
     statistics : BenchmarkStatistics
         Result of :func:`compute_benchmark_statistics` for a two-dimensional
         benchmark.
-    key : str
-        Registry key, used to fetch axis bounds.
     max_points : int, default=2000
         Maximum number of points shown; a random subset is drawn when the
         sample count exceeds this limit.
@@ -358,7 +422,8 @@ def plot_benchmark_2d_projection(
         the desired output limits.
     """
 
-    entry = BENCHMARK_REGISTRY[key]
+    entry = _plot_entry(statistics, 2)
+    _positive_count(max_points, "max_points")
     n_samples = statistics.design_samples.shape[0]
     if n_samples > max_points:
         generator = np.random.default_rng() if rng is None else rng
@@ -404,7 +469,8 @@ def plot_benchmark(
     key : str
         Registry key to plot.
     statistics : BenchmarkStatistics, optional
-        Precomputed statistics; computed with default settings when omitted.
+        Precomputed statistics with the same benchmark key; computed with
+        default settings when omitted. A mismatch fails before figure creation.
     rng : numpy.random.Generator, optional
         Generator used for statistics computation and point subsampling.
 
@@ -419,12 +485,14 @@ def plot_benchmark(
     resolved_statistics = (
         compute_benchmark_statistics(key, rng=rng) if statistics is None else statistics
     )
+    if resolved_statistics.benchmark_key != key:
+        raise ValueError("statistics benchmark_key must match key")
     if dimensions == 1 and resolved_statistics.output_values.shape[1] == 1:
-        return (plot_benchmark_1d(resolved_statistics, key),)
+        return (plot_benchmark_1d(resolved_statistics),)
     if dimensions == 2 and resolved_statistics.output_values.shape[1] == 1:
         return (
-            plot_benchmark_2d_surface(resolved_statistics, key),
-            plot_benchmark_2d_projection(resolved_statistics, key, rng=rng),
+            plot_benchmark_2d_surface(resolved_statistics),
+            plot_benchmark_2d_projection(resolved_statistics, rng=rng),
         )
     return ()
 

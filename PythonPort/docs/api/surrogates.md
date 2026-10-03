@@ -23,9 +23,10 @@ re-exported through `designopt.surrogate.models` for compatibility:
         - AcquisitionFunction
         - ActiveLearningIteration
         - BayesianUncertaintyIteration
-        - BoxSamplingFunction
         - SamplingFunction
         - UncertaintyOptimizer
+
+::: designopt.surrogate.learning_boundaries.BoxSamplingFunction
 
 ::: designopt.surrogate.classification
     options:
@@ -85,3 +86,5 @@ re-exported through `designopt.surrogate.models` for compatibility:
 ::: designopt.surrogate.model_protocols.TrainableModel
 
 ::: designopt.surrogate.model_protocols.UpdatingModel
+
+::: designopt.surrogate.model_protocols.RetainedPredictionModel
