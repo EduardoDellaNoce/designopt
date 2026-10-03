@@ -234,6 +234,12 @@ class NonlinearSurrogate:
                     -------
                     ndarray of shape (n_samples,)
                         Prediction minus target at each training design.
+
+                    Notes
+                    -----
+                    Each difference between a prediction and its target is a residual.
+                    Least squares minimizes the sum of squared residuals. Either consistent sign
+                    convention gives the same loss.
                     """
                     prediction = _real_numeric_array(
                         self.model_function(beta, x), name="model_function"

@@ -389,7 +389,8 @@ class CountedPredictionModel:
     A ledger counts requested and completed work. An acquisition ranks designs for their
     next expensive evaluation.
     Latent uncertainty describes the underlying fitted function and excludes modeled
-    observation noise.
+    observation noise. The wrapper translates the model interface while counting queries;
+    this makes it an adapter.
     """
 
     def __init__(self, model: RetainedPredictionModel, ledger: LearningLedger) -> None:

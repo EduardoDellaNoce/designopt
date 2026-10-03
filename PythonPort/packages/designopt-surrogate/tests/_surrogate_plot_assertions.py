@@ -1,6 +1,7 @@
 """Check surrogate plot geometry through public Matplotlib objects.
 
 Compare projected surfaces with independently defined formula-based polygons.
+These expected polygons come from known plane equations, giving analytic references.
 Two camera views distinguish spatial coordinates without depending on private storage or triangle
 ordering.
 

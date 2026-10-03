@@ -82,8 +82,9 @@ class ClassificationPrediction(ImmutableArrayRecord):
 
     The score is a classifier decision value, not necessarily distance in coordinate
     units.
-    Boolean labels contain only True or False. The arrays cannot be changed through this
-    result.
+    Boolean labels contain only True or False. The record prevents field reassignment
+    and protects independent array copies against ordinary writes. This result is
+    immutable through its public fields.
     """
 
     labels: BoolArray
@@ -133,7 +134,8 @@ class ClassificationModel(Protocol):
     """Classifier protocol retaining sample-major (one row per sample) data and signed predictions.
 
     Sample-major data contains one row per design. A Python Protocol specifies required
-    attributes and methods without requiring inheritance.
+    attributes and methods without requiring inheritance. Matching these members is
+    called structural typing.
     """
 
     @property
@@ -186,6 +188,7 @@ class ClassificationTrainer(Protocol):
 
     The trainer is a function or callable object supplied to fit the model.
     A Python Protocol specifies its call interface without requiring inheritance.
+    Matching that interface by available methods is structural typing.
     """
 
     def __call__(

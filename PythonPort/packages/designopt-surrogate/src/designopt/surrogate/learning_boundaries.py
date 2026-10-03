@@ -32,7 +32,7 @@ class BoxSamplingFunction(Protocol):
     Sample-major means one row per design. The box has sides parallel to coordinate
     axes.
     A Python Protocol specifies the required call interface without requiring
-    inheritance.
+    inheritance. Matching it by available methods is structural typing.
     """
 
     def __call__(
@@ -112,7 +112,11 @@ def _use_performance(measure_choice: str | int) -> bool:
 
 
 def _as_optional_measure(value: object, rows: int, name: str) -> FloatArray | None:
-    """Normalize an optional measure matrix while retaining ``None`` as unavailable."""
+    """Normalize an optional measure matrix while retaining ``None`` as unavailable.
+
+    A response vector becomes a matrix with one output column. That added axis has
+    length one, called a singleton dimension.
+    """
     if value is None:
         return None
     array = _real_numeric_array(value, name=name)

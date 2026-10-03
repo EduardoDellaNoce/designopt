@@ -2,6 +2,8 @@
 
 Retain valid previous rows and filter invalid new pairs without changing column widths.
 Formula-based linear responses and weights reveal whether updates keep observations aligned.
+A weighted coordinate sum plus a constant is an affine response; it gives a known
+prediction independent of the fitting implementation.
 
 pytest.mark.parametrize runs a test once for each specified input case.
 

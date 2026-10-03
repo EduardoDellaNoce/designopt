@@ -153,7 +153,9 @@ def polynomial_features(
 
     A monomial multiplies coordinates raised to the powers in one exponent row.
     Each feature column evaluates one monomial. A tile is a small block calculated with
-    bounded temporary storage.
+    bounded temporary storage. Array operations evaluate many samples and terms
+    together; this is vectorization within each tile. Length-one axes, called singleton
+    dimensions, let NumPy broadcast samples against exponent rows.
     """
     x = _matrix(samples, "samples")
     raw_powers = _real_numeric_array(exponents, "exponents")

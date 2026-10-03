@@ -7,7 +7,8 @@ Prediction validates each estimator response before combining output columns.
 An estimator is an object with fitting and prediction methods. Cloning creates an
 unfitted object with the same settings.
 Standardization subtracts each training-column mean and divides by its standard
-deviation.
+deviation. The wrapper translates estimator methods into the shared surrogate
+interface; this is an adapter.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -208,6 +209,8 @@ class SklearnRegressorSurrogate:
     An estimator is an object with fitting and prediction methods. Cloning creates an
     unfitted copy of its settings.
     Metadata is additional fitting data or controls aligned with the observations.
+    The wrapper translates estimator methods into the shared surrogate interface;
+    this is an adapter.
     """
 
     estimator: Any
@@ -611,8 +614,9 @@ def kernel_surrogate(
 
     Notes
     -----
-    A kernel compares designs. Ridge regression adds a squared-coefficient penalty to
-    reduce unstable fits.
+    A kernel compares designs as if mapped to transformed input coordinates, called
+    a feature space. Ridge regression penalizes squared coefficient size in that space.
+    This is L2 regularization, which can stabilize fitting.
     The default radial basis function (RBF) kernel gives higher similarity to nearby
     designs.
     Standardization subtracts training-column means and divides by their standard
@@ -848,8 +852,8 @@ def cascade_forward_network_surrogate(
     directly to each later layer.
     Activations are unit outputs after the configured hidden function. Standardization
     uses training-column means and standard deviations.
-    Weight decay adds a squared-weight penalty to the fitting loss. A gradient contains
-    derivatives of that loss.
+    Weight decay adds a squared-weight penalty to the fitting loss, called L2
+    regularization. A gradient contains derivatives of that loss.
     A random seed sets the initial generator state for reproducible weight
     initialization.
     A mapping stores option names and their values. The optimizer is a function supplied

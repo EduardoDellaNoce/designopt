@@ -7,8 +7,9 @@ families.
 
 A Gaussian process models unknown responses using covariance between observed and
 queried designs.
-A kernel calculates that covariance. A mean basis supplies functions whose fitted
-combination describes the response trend.
+Covariance measures how two modeled responses vary together around their means.
+A covariance kernel calculates that relationship from their design coordinates.
+A mean basis supplies functions whose fitted combination describes the response trend.
 Posterior predictions are conditioned on training observations. Latent uncertainty
 excludes modeled observation noise.
 
@@ -112,8 +113,8 @@ class GaussianProcessSurrogate:
 
     Notes
     -----
-    Gaussian covariance relates observed and queried designs. The mean basis models the
-    deterministic trend; the covariance models residual correlation. Cholesky
+    The mean basis models the deterministic trend. Differences from that trend are
+    residuals; covariance describes how these modeled differences vary together. Cholesky
     factorization gives posterior mean and variance without explicitly forming a
     covariance inverse.
 
@@ -128,7 +129,8 @@ class GaussianProcessSurrogate:
     Modulo folds assign rows cyclically by their indices. A scorer is a function that
     calculates the loss used for selection.
     Cholesky factorization writes a positive-definite covariance matrix as a triangular
-    factor times its transpose.
+    factor times its transpose. Positive definiteness means every nonzero weighted
+    combination has positive modeled variance.
     """
 
     kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
@@ -480,8 +482,9 @@ class GaussianProcessSurrogate:
         """Evaluate and validate the configured Gaussian process (GP) covariance matrix between
         sample sets.
 
-        A kernel calculates covariance between two designs. Each matrix entry pairs one
-        left design with one right design.
+        Each matrix entry pairs one left design with one right design. Covariance measures
+        how their modeled responses vary together around their means. A covariance kernel
+        calculates this value from the paired design coordinates.
         Length scales control how rapidly correlation decreases with coordinate
         separation.
         """
@@ -604,8 +607,9 @@ class GaussianProcessSurrogate:
         """Resolve whether Gaussian process (GP) length-scale and noise likelihood optimization are
         enabled.
 
-        Likelihood measures how well the probability model explains the observed
-        responses.
+        Likelihood evaluates the observation probability density under candidate model
+        settings. Density describes probability spread across continuous response values.
+        Comparing likelihoods helps select settings that explain the observed responses.
         Length scales set correlation decay, and noise is the modeled observation
         variance.
         """
@@ -640,7 +644,8 @@ class GaussianProcessSurrogate:
         Hyperparameters are covariance settings such as correlation length scales and
         observation-noise variance.
         Cholesky factorization writes a positive-definite covariance matrix as a
-        triangular factor times its transpose.
+        triangular factor times its transpose. Positive definiteness gives positive
+        modeled variance for every nonzero weighted combination.
         """
         optimize_length, optimize_noise = self._optimization_flags()
         optimize_length = optimize_length and xs.shape[0] > 1
@@ -697,10 +702,12 @@ class GaussianProcessSurrogate:
 
             Notes
             -----
-            Marginal likelihood is the observation probability density after accounting for the
-            Gaussian process distribution of unknown function values.
+            Account for the Gaussian process distribution of unknown function values when
+            evaluating the observation density. Integrating over those values is marginalization;
+            the resulting density is the marginal likelihood.
             A density describes how probability is distributed across continuous response values.
-            Its negative logarithm is minimized to select covariance settings.
+            Its logarithm is the log marginal likelihood. Minimize its negative to select
+            covariance settings.
             """
             length, noise = unpack(log_parameters)
             covariance = self._kernel_matrix(xs, xs, length)
@@ -769,7 +776,9 @@ class GaussianProcessSurrogate:
         Build the selected mean basis and covariance after validating the configuration.
         Optimize enabled continuous parameters, factor covariance, and retain accepted
         finite observations. Fit on an isolated candidate so failed refitting preserves
-        prior predictions.
+        prior predictions. The candidate begins as a shallow copy: its fields initially
+        reference the same values. Fitting replaces candidate state before installing it
+        on the original mutable model, whose fitted fields can change.
 
         The mean basis describes the response trend. The kernel calculates covariance
         between designs.

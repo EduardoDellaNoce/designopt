@@ -176,7 +176,8 @@ class RegressionMetrics(ImmutableArrayRecord):
     R-squared compares residual squared error with observed response variation; its
     adjusted form accounts for the predictor count.
     Mean bias is the signed average residual. Explained variance compares residual
-    variance with observed response variance.
+    variance with observed response variance. Variance measures average squared
+    deviation from a mean; it describes spread rather than a constant prediction bias.
     """
 
     mae: FloatArray

@@ -289,7 +289,11 @@ def test_bayesian_resume_charges_only_actual_new_or_opted_in_noisy_rows(repeat: 
 
 @dataclass
 class AffineField:
-    """Formula-based field for plotting interpolation independent of model fitting."""
+    """Formula-based field for plotting interpolation independent of model fitting.
+
+    A weighted coordinate sum plus a constant is an affine field. Its known roots give
+    analytic references calculated directly from that formula.
+    """
 
     design_samples: np.ndarray
     scale: float = 1.0
@@ -360,7 +364,10 @@ def test_noisy_initialization_explicitly_preserves_repeated_observations(
 
 @dataclass
 class ClassifierFixture:
-    """Controlled classifier model with a known boundary at one half."""
+    """Controlled classifier model with a known boundary at one half.
+
+    This controlled model supplies reusable test inputs, called a fixture.
+    """
 
     design_samples: np.ndarray
     labels: np.ndarray

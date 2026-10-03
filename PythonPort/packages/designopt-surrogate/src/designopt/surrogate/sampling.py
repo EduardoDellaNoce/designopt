@@ -55,6 +55,7 @@ class LimitAcquisition(Protocol):
     An acquisition function assigns a score for choosing a new design near response
     limits.
     A Python Protocol specifies its call interface without requiring inheritance.
+    Matching this interface by available methods is structural typing.
     """
 
     def __call__(
@@ -98,7 +99,7 @@ class InternalAcquisitionOptimizer(Protocol):
     A constraint residual at or below zero indicates that the candidate satisfies the
     constraint.
     A Python Protocol specifies the required call interface without requiring
-    inheritance.
+    inheritance. Matching it by available methods is structural typing.
     """
 
     def __call__(
@@ -237,7 +238,8 @@ def scipy_internal_acquisition_optimizer(
     Acquisition is a score maximized to choose the next evaluation. Negating it allows
     use of a minimization algorithm.
     A callable is a function or object supporting a function call. Convergence means the
-    optimizer met its stopping criteria.
+    optimizer met its numerical convergence criteria. An iteration limit alone does
+    not establish convergence.
     """
 
     del rng
@@ -549,7 +551,8 @@ def sample_limit_random(
     The first output index is zero. Maximin chooses the candidate farthest from its
     nearest training design.
     A mapping stores option names and values. Tolerance controls how close predicted
-    responses must be to a limit.
+    responses must be to a limit. Clipping restricts the grown box to the design space
+    by replacing bounds that extend beyond its coordinate intervals.
     """
 
     count = _candidate_count(acquisition_parameters, resource_policy)

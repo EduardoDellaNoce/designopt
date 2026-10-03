@@ -47,6 +47,9 @@ class FitMetadataPolicy(ImmutableArrayRecord):
     as keys and data as values.
     A pipeline applies several processing steps before its final estimator. Keyword
     routing sends named arguments to that estimator.
+    Fields cannot be reassigned, and supported nested containers receive read-only
+    copies. These retained values are immutable through ordinary access. Unsupported
+    objects remain shared and can still be mutable, meaning their state can change.
     """
 
     static_options: Mapping[str, object] = field(default_factory=dict)

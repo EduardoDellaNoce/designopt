@@ -34,7 +34,7 @@ class DecisionClassifier(Protocol):
     """Minimal protocol implemented by classifiers with signed scores.
 
     A Python Protocol specifies the required method without requiring inheritance from
-    this class.
+    this class. Matching that method by its interface is structural typing.
     """
 
     def decision_function(self, design_samples: FloatArray) -> object:

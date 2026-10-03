@@ -1291,6 +1291,8 @@ def _configured_regional_strategy(
     Combine the option names and retain their values for later sampler calls.
     Regional options replace common options with the same name. The new
     dictionary copies entries, but nested lists, arrays, and objects remain shared.
+    This is a shallow copy. Nested mutable values can change because their state remains
+    shared with the caller.
     """
     options = {**common_options, **route_options}
 

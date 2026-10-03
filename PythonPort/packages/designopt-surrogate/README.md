@@ -19,15 +19,21 @@ Unavailable uncertainty remains `None`; zero deviation describes a deterministic
 
 Built-in model families include linear, polynomial, nonlinear, Gaussian process, and cascade-forward neural-network models.
 An estimator is a Python object with fitting and prediction methods.
-Wrappers give scikit-learn estimators the shared surrogate interface.
+Wrappers give scikit-learn estimators the shared surrogate interface. This interface translation is the adapter pattern.
+Model protocols require specific attributes and methods without requiring inheritance. This is structural typing.
 Support-vector classifiers fit boundaries using selected training points called support vectors.
 Each family uses the shared prediction interfaces while keeping its own fitting implementation.
 
 Gaussian processes model unknown responses through covariance between observed and queried designs.
-A kernel calculates that covariance; its length scales control how rapidly correlation decreases with coordinate separation.
+Covariance describes how modeled responses vary together around their means.
+A covariance kernel calculates this relationship from design coordinates. Its length scales control correlation decay with coordinate separation.
 A mean basis supplies functions whose fitted combination describes the response trend.
 Cascade-forward networks connect original inputs and earlier hidden outputs directly to each later layer.
 Hidden activations are unit outputs after applying their configured activation functions.
+Cascade-network training adds a squared-weight penalty to prediction error. This is L2 regularization, also called weight decay.
+Gaussian process (GP) training can select covariance settings from observation density after integrating over unknown function values.
+That integration is marginalization. The resulting density is the marginal likelihood; its logarithm is the log marginal likelihood.
+Density describes probability spread across continuous response values.
 
 Gaussian process (GP) models distinguish latent uncertainty from response uncertainty.
 Latent uncertainty describes the underlying response function.
@@ -51,10 +57,15 @@ The trace is the sequence of completed training-round records.
 Set `retain_trace=False` and supply `trace_sink` to pass each completed record to a caller-supplied function.
 Final training data and aggregate work remain available.
 
+Snapshot policies can preserve pre-update model state. Deep copying recursively copies nested data according to object copying rules.
+This keeps saved state separate from the mutable model, whose fitted fields can change during training.
+Result records prevent field reassignment and protect copied numeric arrays against ordinary writes. These numeric results are immutable.
+
 High-level top-down mapping with point-prediction models uses 1000 candidates unless explicitly overridden.
 Acquisition optimization retains finite bounded candidates separately from convergence information.
 Finite coordinates contain neither `NaN` (not a number) nor infinity.
-Convergence means the optimizer met its stopping criteria; useful coordinates can exist before that happens.
+Convergence means the optimizer met its numerical convergence criteria. An iteration limit alone does not establish convergence.
+Useful coordinates can exist before convergence.
 The selected nonconvergence policy can accept useful candidates after an ordinary iteration limit or raise an error.
 Configuration errors and callback failures still propagate to the caller.
 A callback is a caller-supplied function called during the workflow.
@@ -81,6 +92,7 @@ Filtering, appending, and cross-validation preserve the association between each
 
 Cross-validation subsets training weights and diagnostic weights independently.
 Each validation fold is a group withheld from its training fit, then used to assess predictions.
+Repeating fitting and prediction across withheld folds is cross-validation. Each out-of-fold prediction excludes its own fold from training.
 Training weights influence fitted predictions; diagnostic weights influence reported validation statistics.
 `ModelSelectionPolicy` configures GP validation partitions and scoring.
 Defaults preserve deterministic folds and raw unweighted mean squared error (MSE).

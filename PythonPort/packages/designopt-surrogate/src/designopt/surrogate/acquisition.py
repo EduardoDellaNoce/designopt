@@ -54,6 +54,8 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     maximization into minimization.
     Convergence records whether the optimizer met its convergence criteria. A valid bounded
     design does not require convergence.
+    The record prevents field reassignment and stores independent, read-only arrays.
+    This makes its numeric results immutable through ordinary record access.
     """
 
     designs: FloatArray

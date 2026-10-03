@@ -255,13 +255,15 @@ class CascadeForwardSurrogate:
         Notes
         -----
         Standardize configured inputs and outputs, initialize network weights from the
-        configured random source, and minimize regularized squared error with an
+        configured random source, and minimize regularized squared error with a
         formula-based gradient. Commit fitted state only after successful optimization.
 
         Standardization subtracts column means and divides by column standard
         deviations.
-        Regularization penalizes large weights through an added squared-weight term. The
-        gradient gives derivatives of the loss.
+        Regularization penalizes large weights through an added squared-weight term. This is
+        L2 regularization, also called weight decay.
+        The gradient gives derivatives of the loss. Formulas and the chain rule calculate
+        these derivatives directly; this is an analytic gradient.
         L-BFGS-B approximates second-derivative information using a limited history of
         parameter and gradient changes.
         """
@@ -314,8 +316,9 @@ class CascadeForwardSurrogate:
 
             Notes
             -----
-            Loss measures prediction error plus the squared-weight penalty. The gradient
-            gives its derivative for every network parameter.
+            Loss measures prediction error plus the squared-weight penalty, called L2
+            regularization. The gradient gives its derivative for every network parameter.
+            Direct derivative formulas produce an analytic gradient.
             Backpropagation applies the chain rule through all direct and cascading
             connections.
             """

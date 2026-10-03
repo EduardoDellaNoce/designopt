@@ -6,7 +6,7 @@ Default partitions and scores remain deterministic (reproducible for the same in
 unweighted.
 
 A validation fold is a group of observations withheld from fitting and then used to
-assess the model.
+assess the model. Repeating this with different withheld folds is cross-validation.
 A loss is a scalar measure of prediction error; smaller values receive priority during
 selection.
 
@@ -61,7 +61,7 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     original row order before scoring, so observation and output weights remain aligned.
 
     A fold is a group of observations withheld from fitting and then used to assess the
-    model.
+    model. Comparing results across these fits is cross-validation.
     An out-of-fold prediction comes from a model trained without that observation's
     fold.
     Modulo folds assign rows cyclically by their indices. A scorer is a function that

@@ -5,7 +5,7 @@ Concrete model families use these shared interfaces without depending on one ano
 This module imports only core array interfaces.
 
 A Python Protocol specifies required attributes and methods without requiring
-inheritance from a common model class.
+inheritance from a common model class. Matching these members is structural typing.
 Sample-major arrays contain one row per design and one column per coordinate or
 response.
 
@@ -35,6 +35,8 @@ def _real_numeric_array(value: object, name: str) -> FloatArray:
     """Reject nonnumeric or complex observations before converting their dtype.
 
     Dtype is NumPy's name for the numeric storage type used by an array.
+    Converting accepted inputs to the required floating-point type is type coercion.
+    Reject complex values first so coercion cannot discard imaginary components.
     """
     raw = np.asarray(value)
     if np.iscomplexobj(raw) or not np.issubdtype(raw.dtype, np.number):
@@ -64,6 +66,8 @@ def _column_mean_scale(values: FloatArray) -> tuple[FloatArray, FloatArray]:
 def _matrix(value: FloatArray, name: str) -> FloatArray:
     """Normalize a finite vector or matrix to a sample-major (one row per sample) two-dimensional
     array.
+
+    A vector gains one output column. The new length-one axis is a singleton dimension.
     """
     array = _real_numeric_array(value, name)
     if array.ndim == 1:
@@ -134,8 +138,9 @@ class Prediction(ImmutableArrayRecord):
 
     Marginal uncertainty describes each output separately rather than joint output
     correlations.
-    A deterministic prediction has no modeled variation. The saved arrays are protected
-    against modification.
+    A deterministic prediction has no modeled variation. The record prevents field
+    reassignment and protects independent array copies against ordinary writes.
+    These numeric results are immutable through the public fields.
     """
 
     mean: FloatArray
@@ -286,7 +291,8 @@ def predict_measures(
 class PredictionModel(Protocol):
     """Minimal finite sample-major (one row per sample) prediction capability.
 
-    A Python Protocol specifies required methods without requiring inheritance. Sample-
+    A Python Protocol specifies required methods without requiring inheritance.
+    Matching the required members is called structural typing. Sample-
     major means one row per design.
     """
 
@@ -344,6 +350,7 @@ class TrainableModel(PredictionModel, Protocol):
 
     A Python Protocol specifies the fitting and prediction methods without requiring
     inheritance.
+    Matching the required members is called structural typing.
     Paired data keeps each design and its observed response in corresponding rows.
     """
 
@@ -357,6 +364,7 @@ class RetainedPredictionModel(PredictionModel, Protocol):
 
     A Python Protocol specifies readable training arrays and prediction methods without
     requiring inheritance.
+    Matching the required members is called structural typing.
     """
 
     @property
@@ -373,7 +381,8 @@ class RetainedPredictionModel(PredictionModel, Protocol):
 class UpdatingModel(TrainableModel, Protocol):
     """Fitted models supporting appended observations.
 
-    A Python Protocol specifies required methods without requiring inheritance. Updating
+    A Python Protocol specifies required methods without requiring inheritance.
+    Matching the required members is called structural typing. Updating
     adds new paired observations to training data.
     """
 
@@ -388,6 +397,7 @@ class SurrogateModel(UpdatingModel, Protocol):
 
     A Python Protocol specifies these required attributes and methods without requiring
     inheritance from a common model class.
+    Matching the required members is called structural typing.
     A surrogate is a fitted approximation of an expensive response calculation.
     """
 

@@ -353,7 +353,9 @@ def plot_top_down_iteration_progress(
     Use each retained pre-update model to predict finite response limits over the
     selected plotting domain. Show its training designs and that iteration's new
     evaluations. Sparse or missing snapshots cannot reconstruct every requested
-    boundary.
+    boundary. Reuse each record's grid and complete prediction across output plots.
+    Storing these intermediate results for reuse is caching; it avoids repeated
+    predictions within this plotting call.
 
     An isosurface contains points with the same response value. Marching tetrahedra
     splits grid cells into four-corner solids.

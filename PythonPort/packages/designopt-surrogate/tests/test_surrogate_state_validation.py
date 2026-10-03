@@ -86,6 +86,10 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         ) -> np.ndarray:
             """Return a positive-semidefinite radial basis function (RBF) with a nonconstant
             diagonal.
+
+            The kernel depends on absolute position, not only coordinate separation;
+            this is nonstationarity. Positive semidefiniteness means every weighted
+            combination has nonnegative variance.
             """
 
             distance = (left[:, None, :] - right[None, :, :]) / length_scale

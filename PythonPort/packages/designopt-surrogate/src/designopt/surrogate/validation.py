@@ -252,6 +252,8 @@ def cross_validate(
     independently. Fit a final model to all observations after validation.
 
     A fold is a group withheld from fitting and then used to assess predictions.
+    Repeating the fit across withheld folds is cross-validation. Predictions for a fold
+    come from its other training folds; these are out-of-fold predictions.
     A model factory creates a fresh unfitted model. A fit adapter is a caller-supplied
     function that forwards fitting data and controls.
     Metadata is additional fitting data or controls. Zero-based fold indices start at
@@ -671,6 +673,8 @@ def find_uncertainty_score(
     responses.
     Monotone errors would change in only one direction with score rank; this search
     makes no such assumption.
+    Store evaluated candidate scores and labels for later reuse. This is caching:
+    already evaluated rows avoid another expensive evaluator call.
     """
 
     for name, value, allow_zero in (

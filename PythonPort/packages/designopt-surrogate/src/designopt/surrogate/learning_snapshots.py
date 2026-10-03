@@ -26,7 +26,7 @@ class ModelParameterSnapshotter[T](Protocol):
     A snapshot is a saved model-state copy. These parameters should describe state
     relevant to later reconstruction.
     A Python Protocol specifies the required call interface without requiring
-    inheritance.
+    inheritance. Matching it by available methods is structural typing.
     """
 
     def __call__(self, model: T) -> object:
@@ -215,9 +215,10 @@ def _capture_model_snapshot[T](
     handling retains the final pre-update state when configured, even after an early
     stop.
 
-    A snapshot is an independent saved state copy. A deep copy also copies nested data.
-    One-based round numbering starts at one. Copying before update keeps the earlier
-    model state available.
+    A snapshot stores pre-update model state. Deep copying recursively copies nested
+    data according to each object's copying rules. This preserves the saved state
+    when later updates change the mutable model. Mutable means its state can change.
+    One-based round numbering starts at one.
     """
 
     if not policy.retains_iteration(iteration, total_iterations, actual_final=actual_final):

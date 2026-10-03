@@ -5,6 +5,9 @@ Evaluate eligible designs, append observations, and refit the model after each a
 Sampling, optimization, fitting, and history retention use explicit callback and work controls.
 
 A surrogate is a fitted approximation of an expensive response calculation.
+Choosing new observations from current predictions is active learning. This directs
+expensive evaluations toward uncertain designs instead of fixing all training inputs
+in advance.
 An acquisition score ranks designs for the next evaluation; larger scores receive
 priority here.
 A callback is a function supplied by the caller and called during training.
@@ -81,6 +84,7 @@ class ModelFactory(Protocol):
 
     A factory is a function or callable object that creates a new model.
     This Python Protocol specifies its call interface without requiring inheritance.
+    Matching that interface by available methods is called structural typing.
     """
 
     def __call__(self, **options: object) -> SurrogateModel: ...
@@ -105,7 +109,7 @@ class UncertaintyOptimizer(Protocol):
     Each starting design begins a separate local search, which can reach a different
     maximum.
     This Python Protocol specifies the required call interface without requiring
-    inheritance.
+    inheritance. Matching it by available methods is structural typing.
     """
 
     def __call__(
@@ -206,8 +210,9 @@ def scipy_uncertainty_optimizer(
 
     Acquisition is the score used to rank proposed designs. A vectorized function
     accepts several designs in one call.
-    Convergence means the optimizer met its stopping criteria. A finite bounded result
-    can remain useful without convergence.
+    Convergence means the optimizer met its numerical convergence criteria. An iteration
+    limit alone does not establish convergence. A finite bounded result can remain useful
+    without convergence.
     """
 
     del rng

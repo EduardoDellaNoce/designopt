@@ -561,7 +561,9 @@ def test_off_cadence_budget_stop_retains_actual_preupdate_state(
 def test_direct_snapshot_helper_preserves_preupdate_final_state() -> None:
     """The snapshot helper retains independent pre-update data at actual finality.
 
-    A snapshot is an independent saved copy of model state.
+    A snapshot is an independent saved copy of model state. Recursively copying its
+    nested data is deep copying. Later model changes, called mutations, must leave
+    the saved values unchanged.
     """
     model = CoordinateSurrogate().fit(np.array([[0.25]]), np.array([[0.25]]))
     policy = ActiveLearningSnapshotPolicy(SnapshotMode.CHECKPOINTS, cadence=3)

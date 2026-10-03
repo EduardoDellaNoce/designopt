@@ -26,7 +26,8 @@ class LinearSurrogate:
     Least squares minimizes squared differences between predicted and observed
     responses.
     An intercept adds a constant term; each other coefficient multiplies one design
-    coordinate.
+    coordinate. A weighted sum plus a constant is an affine map. Without the intercept,
+    the map is linear and sends a zero input to a zero response.
     """
 
     include_intercept: bool = True
@@ -73,8 +74,9 @@ class LinearSurrogate:
 
         The intercept is the constant response term. Least squares minimizes squared
         differences between predictions and observations.
-        A positive-semidefinite weight matrix gives a nonnegative weighted squared error
-        for every residual vector.
+        A residual is a prediction minus its observed response in this fit. A
+        positive-semidefinite weight matrix gives nonnegative weighted squared error for
+        every residual vector. This property is positive semidefiniteness.
         """
         raw_x = _real_numeric_array(design_samples, "design_samples")
         raw_y = _real_numeric_array(measures, "measures")
