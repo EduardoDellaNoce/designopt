@@ -118,7 +118,7 @@ def test_scalar_response_and_shaped_empty_batch_are_normalized_at_consumer() -> 
 
 
 def test_mapped_empty_batch_preserves_known_response_width_without_counting_work() -> None:
-    """A processed empty model batch preserves its two-requirement schema."""
+    """A processed empty model batch preserves its two-output layout."""
     observed: list[int] = []
 
     def model(samples: np.ndarray) -> tuple[np.ndarray, None]:
@@ -127,7 +127,7 @@ def test_mapped_empty_batch_preserves_known_response_width_without_counting_work
         return np.column_stack((samples[:, 0] ** 2, samples[:, 0])), None
 
     def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
-        """Exercise the empty callback contract before controlled candidate work."""
+        """Exercise the empty callback rules before controlled candidate work."""
         del options
         output = problem.objective(np.empty((0, 1)))
         assert np.asarray(output).shape == (0,)

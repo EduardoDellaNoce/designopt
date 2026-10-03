@@ -2,7 +2,7 @@
 
 Literal populations expose fitness, parent selection, crossover, mutation, and survivor decisions.
 Explicit random number generators reproduce selection without changing shared random state.
-Callback payloads and zero variation rates must preserve operator inputs and evaluated work.
+Callback arguments and zero variation rates must preserve operator inputs and evaluated work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -50,7 +50,7 @@ def _fixed_sampler(
     _generator: Generator,
     _options: Mapping[str, object],
 ) -> np.ndarray:
-    """Return a deterministic population for operator-contract tests."""
+    """Return a fixed population for operator input and output tests."""
 
     population = np.array([[0.1], [0.9], [0.2], [0.8]])
     return population[:size].copy()
@@ -167,7 +167,7 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
         )
 
     def test_selection_rejects_invalid_fitness_and_couple_counts(self) -> None:
-        """Nonvectors, nonfinite values, negatives, zero totals, and bad counts fail."""
+        """Nonvectors, NaN or infinite values, negatives, zero totals, and bad counts fail."""
 
         invalid_fitness = (
             np.array([[1.0, 2.0], [3.0, 4.0]]),
@@ -190,7 +190,7 @@ class GeneticAlgorithmLeafOperatorTests(unittest.TestCase):
                 )
 
     def test_explicit_generators_reproduce_roulette_selection(self) -> None:
-        """Equal independent generators reproduce draws without ambient random number generator
+        """Equal independent generators reproduce draws without shared random number generator
         (RNG)
         state.
         """
@@ -238,7 +238,7 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         self.assertEqual(iteration.survivor_is_new.shape, (4,))
 
     def test_callback_option_mappings_bind_all_four_operator_payloads(self) -> None:
-        """Fitness, selection, crossover, and mutation receive independent keyword payloads."""
+        """Fitness, selection, crossover, and mutation receive separate keyword arguments."""
 
         observed: dict[str, object] = {}
 
@@ -347,7 +347,7 @@ class GeneticAlgorithmWorkflowBehaviorTests(unittest.TestCase):
         )
 
     def test_callback_option_payloads_require_string_keyed_mappings(self) -> None:
-        """Reject invalid callback payload containers before starting optimization."""
+        """Reject invalid callback argument containers before starting optimization."""
 
         with self.assertRaises(TypeError):
             genetic_algorithm(_problem(), fitness_options=42)  # type: ignore[arg-type]

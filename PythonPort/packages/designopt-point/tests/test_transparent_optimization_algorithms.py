@@ -1,4 +1,4 @@
-"""Check native solver families and their shared result consumers.
+"""Check Python solver families and their shared result consumers.
 
 Analytic bounded problems provide known local and constrained optima.
 Population checks require bounded designs and a best objective that cannot worsen.
@@ -380,7 +380,7 @@ class MathematicalProgrammingTests(unittest.TestCase):
 
 
 class ConstrainedOptimizationTests(unittest.TestCase):
-    """Check native constrained solvers and their penalty or barrier inner problems."""
+    """Check Python constrained solvers and their penalty or barrier inner problems."""
 
     def test_slp_sqp_and_mma_make_feasible_progress(self) -> None:
         """All constrained solvers approach the active-boundary solution."""
@@ -407,7 +407,7 @@ class ConstrainedOptimizationTests(unittest.TestCase):
                 assert_allclose(result.objective_value, 1.0, atol=5e-3)
 
     def test_penalty_controller_composes_with_base_optimizer(self) -> None:
-        """Penalty/barrier remains solver-agnostic through the base result contract."""
+        """Penalty/barrier works with different solvers that follow the common result rules."""
 
         def base_optimizer(problem: OptimizationProblem) -> OptimizationResult:
             return quasi_newton(
@@ -807,7 +807,7 @@ class PlottingTests(unittest.TestCase):
         )
 
     def test_generic_plot_consumes_every_major_native_result_family(self) -> None:
-        """The base plot contract accepts native specialized result subclasses unchanged."""
+        """The base plot interface accepts Python specialized result subclasses unchanged."""
 
         existing_figures = set(plt.get_fignums())
         self.addCleanup(

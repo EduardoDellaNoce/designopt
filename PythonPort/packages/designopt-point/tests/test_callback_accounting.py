@@ -1,9 +1,11 @@
-"""Check evaluation counts, constrained termination, and scalarization ownership.
+"""Check evaluation counts, constrained termination, and which scalarization policy each method
+uses.
 
 Independent callback counters include initial evaluations, derivative probes, and final feasibility
 checks.
 Stored weights must remain unchanged after callers modify their original arrays.
 Constrained stationarity uses the same scalar objective as the optimization run.
+This check searches linearized feasible directions for significant first-order objective decrease.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -70,7 +72,7 @@ def test_scipy_iteration_budget_retains_termination_reason() -> None:
 
 
 def test_barrier_rejects_finite_only_solver_before_model_work() -> None:
-    """An incompatible barrier backend fails at configuration, before random trials."""
+    """An incompatible barrier solver fails at configuration, before random trials."""
 
     def objective(points: np.ndarray) -> np.ndarray:
         raise AssertionError("model must not run for incompatible configuration")

@@ -3,8 +3,8 @@
 evidence.
 
 The minimized scalar is ``F(x) = 0.5 * r(x).T @ r(x)``. Residual callbacks
-take sample-major points; Jacobian callbacks take one design vector and put
-residual derivatives in rows. This contract describes unconstrained continuous
+take points with one sample per row; Jacobian callbacks take one design vector and put
+residual derivatives in rows. These rules describe unconstrained continuous
 problems. A scalar-objective adapter allows ordinary result plotting without
 discarding the residual structure used by Gauss-Newton and Levenberg-Marquardt.
 
@@ -44,6 +44,10 @@ class LeastSquaresProblem(ImmutableArrayRecord):
     The methods minimize half the squared residual norm rather than treating residual columns as
     separate objectives.
 
+    The residual callback is a function, or an object that supports a function call.
+    An analytic Jacobian comes from a formula.
+    Finite differences estimate it from perturbed residual evaluations.
+
     Parameters
     ----------
     residual : callable
@@ -77,7 +81,7 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def evaluate_residuals(self, points: object) -> FloatArray:
-        """Evaluate finite sample-major residuals, rejecting ambiguous shapes.
+        """Evaluate finite residuals with one sample per row, rejecting ambiguous shapes.
 
         Normalize inputs to design rows and return finite residual rows with at least one residual
         column.
@@ -136,6 +140,10 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     controls relative finite differences. ``max_iterations`` counts attempted
     steps (including rejected ones). ``history_stride`` retains first, latest,
     and stride-aligned records; ``stop_callback`` observes every attempt.
+
+    Here, J is the residual Jacobian and r is the residual vector.
+    The infinity norm is the largest absolute component.
+    Stationarity means no first-order objective decrease remains, even when residuals are nonzero.
     """
 
     max_iterations: int = 100
@@ -178,7 +186,8 @@ class _LeastSquaresEvaluator:
     """Count residual probes and validate a fixed residual/Jacobian dimension.
 
     Count residual and Jacobian evaluations and keep the residual width fixed.
-    Stable dimensions make Jacobian rows correspond to the same residual channels at every step.
+    Stable dimensions make Jacobian rows correspond to the same residual output groups at every
+    step.
     """
 
     def __init__(self, problem: LeastSquaresProblem, relative_step: float) -> None:

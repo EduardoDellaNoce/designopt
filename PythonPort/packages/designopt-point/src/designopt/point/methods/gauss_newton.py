@@ -20,6 +20,10 @@ initial point is unsuitable.
 Each record distinguishes starting derivatives, full direction, final trial,
 and accepted endpoint.
 
+A minimum-norm solution has the shortest Euclidean step among equally good least-squares solutions.
+Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
+Normal equations multiply by J.T and can worsen numerical conditioning.
+
 Examples
 --------
 >>> import numpy as np
@@ -124,18 +128,23 @@ def gauss_newton(
     Only a sufficiently small residual gradient reports convergence; a small
     nonstationary step reports stagnation.
 
+    The residual Jacobian contains first derivatives.
+    Linearization replaces residual change with J times the step.
+    The minimum-norm solve selects the shortest equally good model step when derivative columns are
+    dependent.
+
     Parameters
     ----------
     problem : LeastSquaresProblem
         Explicit residual model and optional analytic Jacobian.
     options : GaussNewtonOptions | None
-        Stationarity, finite-difference, history, and backtracking controls.
+        Residual-gradient convergence, finite-difference, history, and backtracking controls.
 
     Returns
     -------
     LeastSquaresResult
         Final residual vector, half-squared cost, callback accounting, and
-        immutable residual-linearization histories.
+        read-only residual-linearization histories.
     """
     if not isinstance(problem, LeastSquaresProblem):
         raise TypeError("gauss_newton requires LeastSquaresProblem.")

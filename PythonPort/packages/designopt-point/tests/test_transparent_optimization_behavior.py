@@ -2,8 +2,9 @@
 
 Controlled problems test constraint composition, integer projection, and mapped design
 reconstruction.
-Native pattern and Pareto searches retain their observed decisions and feasible results.
-Injected callbacks expose option forwarding. Plot checks use recorded values and public Matplotlib
+Python pattern and Pareto searches retain their observed decisions and feasible results.
+Caller-supplied callbacks expose option forwarding. Plot checks use recorded values and public
+Matplotlib
 data.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -184,7 +185,7 @@ class ProblemAndDispatchTests(unittest.TestCase):
         assert_allclose(result.point, np.array([0.0]))
 
     def test_population_sampler_and_convergence_callbacks_receive_payloads(self) -> None:
-        """differential evolution (DE) exposes deterministic sampling and convergence extension
+        """differential evolution (DE) exposes fixed sampling and convergence extension
         points.
         """
 
@@ -332,7 +333,7 @@ class LoggingAndWorkflowTests(unittest.TestCase):
 
 
 class PatternAndParetoSearchTests(unittest.TestCase):
-    """Check native pattern search and nondominated archive behavior."""
+    """Check Python pattern search and nondominated archive behavior."""
 
     def test_pattern_search_converges_and_retains_complete_poll_traces(self) -> None:
         """Mesh contraction reaches a bounded scalar optimum with inspectable polls."""
@@ -730,7 +731,7 @@ class CompletionRegressionTests(unittest.TestCase):
         assert_allclose(result.point, np.array([0.0]))
 
     def test_custom_solver_supports_function_call_style_and_option_forwarding(self) -> None:
-        """Dispatch converts problem records into the selected constrained solver signature."""
+        """Dispatch converts problem records into the selected constrained solver parameter list."""
 
         observed: list[object] = []
 
@@ -882,7 +883,7 @@ class CompletionRegressionTests(unittest.TestCase):
         self.assertAlmostEqual(result.objective, 10.0)
 
     def test_constraint_callback_normalizes_residual_channels(self) -> None:
-        """A single callback keeps residual rows and represents the absent equality channel."""
+        """A single callback keeps residual rows and represents the absent equality output group."""
 
         inequality, equality, single = evaluate_optimization_constraint(
             lambda points, offset: points[:, [0]] - offset,

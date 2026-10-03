@@ -43,6 +43,9 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     Set separate recovery work limits, randomness, and optional callback row limits.
     The recovery phase minimizes constraint violation before the main solver starts.
 
+    Polishing runs a local solver after population search.
+    A random generator stores and advances the state used to produce reproducible draws.
+
     Parameters
     ----------
     continuous_max_iterations : int
@@ -92,6 +95,10 @@ class LocalOptions(ImmutableArrayRecord):
 
     Control derivative-based solver work, direction calculation, and retained records.
     Separate retention controls preserve work counts when callers discard detailed trace data.
+
+    The Hessian contains second derivatives. float64 eps is the gap between 1 and the next
+    larger double-precision value.
+    A stride keeps records at a chosen iteration spacing.
 
     Attributes
     ----------
@@ -176,8 +183,11 @@ class LocalOptions(ImmutableArrayRecord):
 class PopulationOptions(ImmutableArrayRecord):
     """Shared controls for population methods.
 
-    Control population size, stochastic sampling, stopping rules, and retained generations.
+    Control population size, random sampling, stopping rules, and retained generations.
     A population maintains several candidate designs rather than one local iterate.
+
+    The supplied NumPy Generator stores the random state used for sampling and variation.
+    Reusing it advances that state; equal fresh seeds reproduce the same draws for the same calls.
 
     Attributes
     ----------
@@ -196,7 +206,7 @@ class PopulationOptions(ImmutableArrayRecord):
     evaluation : EvaluationOptions
         Scalarization, constraint penalties, barriers, and merit weights.
     generator : Generator | None
-        NumPy Generator controlling stochastic operations; integer seeds are not accepted.
+        NumPy Generator controlling random operations; integer seeds are not accepted.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
     """

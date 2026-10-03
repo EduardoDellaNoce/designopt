@@ -74,9 +74,11 @@ class StationarityOptions(ImmutableArrayRecord):
     linear program (LP).
     The active-inequality and acceptance tolerances have separate scales.
     Use an LPBackendOptions object to configure the SciPy HiGHS linear programming
-    backend.
+    solver.
     The test uses linearized constraints, so its reliability depends on derivative
     accuracy and constraint regularity.
+    Here, regularity requires the local constraint derivatives to represent feasible directions
+    accurately.
 
     Parameters
     ----------
@@ -89,7 +91,7 @@ class StationarityOptions(ImmutableArrayRecord):
     radius : float
         Positive maximum per-coordinate displacement in the verification LP.
     linear_program_options : LPBackendOptions
-        HiGHS method and backend settings, preserving the native iteration
+        HiGHS method and solver settings, preserving the HiGHS iteration
         limit when no verification cap is supplied.
     """
 
@@ -102,7 +104,7 @@ class StationarityOptions(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Validate stationarity controls before a verification solve.
+        """Validate final first-order descent controls before a verification solve.
 
         Require a boolean verify flag, finite nonnegative supplied tolerances, positive
         radius, and LPBackendOptions.
@@ -206,7 +208,7 @@ def _jacobians(
 ) -> tuple[FloatArray, FloatArray]:
     """Return validated inequality and equality Jacobians for one design.
 
-    Use an injected jacobian_function or bound-aware numerical constraint
+    Use a caller-supplied jacobian_function or bound-aware numerical constraint
     derivatives.
     Check matrix shapes against the current residual counts and require finite
     entries.
@@ -250,8 +252,8 @@ def _constrained_has_converged(
     tolerances.
     The constraint_tolerance argument is accepted but does not change this
     comparison.
-    Objective stagnation alone does not establish stationarity; final result
-    verification supplies that separate check.
+    Objective stagnation alone does not rule out feasible first-order descent.
+    Final result verification supplies that separate stationarity check.
     """
     if convergence_function is not None:
         return bool(
@@ -380,7 +382,7 @@ def _is_stationary(
     equality rows.
     Minimize the directional objective in a linear program over the design box and
     coordinate radius.
-    Return true only when the backend succeeds and its minimum is at least the
+    Return true only when the solver succeeds and its minimum is at least the
     negative acceptance tolerance.
     First-order stationarity means no significant feasible descent in this local
     linear model.

@@ -4,6 +4,9 @@ Option records control styles, resource limits, sliders, and file output.
 The drawing helpers convert recorded optimization data into Matplotlib artists.
 They derive finite display limits without changing optimization bounds.
 
+A Matplotlib artist is a drawable object, such as a line, marker collection, or text label.
+Axes define a plot's coordinate system inside a figure.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -81,7 +84,7 @@ class SliderOptions:
         Text label displayed next to the slider.
     initial_frame : Literal['first', 'last'] | int
         Frame shown when the animation is created: the first frame, the
-        last frame, or an explicit zero-based frame index.
+        last frame, or an explicit zero-based (first index is 0) frame index.
 
     Notes
     -----
@@ -123,6 +126,10 @@ class SliderOptions:
 class AnimationOptions(ImmutableArrayRecord):
     """Animation, frame-export, writer, slider, and pacing policy.
 
+    A writer is the object that converts frames into an animation file.
+    A frame buffer stores rendered image pixels in memory.
+    Option mappings pair setting names with values, as dictionaries do.
+
     Attributes
     ----------
     frames_per_second : float
@@ -137,34 +144,34 @@ class AnimationOptions(ImmutableArrayRecord):
         Destination folder for individually exported frame images; frames
         are not exported when ``None``.
     selected_frames : tuple[int, ...] | None
-        Zero-based frame indices to export individually, or ``None`` to
+        Zero-based (first index is 0) frame indices to export individually, or ``None`` to
         export every frame.
     frame_filename : str
         Filename template for individually exported frames; must contain a
         ``{frame...}`` replacement field.
     frame_save_options : Mapping[str, object] | None
-        Keyword options forwarded to ``Figure.savefig`` for individual images.
+        Dictionary-like named options forwarded to ``Figure.savefig`` for individual images.
         A supplied ``dpi`` replaces the configured resolution.
-        Ordinary containers are copied. Matplotlib collaborator objects remain shared.
+        Ordinary containers are copied. supplied Matplotlib objects remain shared.
     writer : str | AbstractMovieWriter | None
         Matplotlib animation writer name or writer instance; defaults to
         ``"pillow"`` for GIF output when unset.
     writer_options : Mapping[str, object] | None
-        Additional options passed to the animation writer.
+        Dictionary-like additional options passed to the animation writer.
     dpi : int
         Output resolution in dots per inch.
     pause_between_frames : bool
         Whether playback pauses for ``frames_per_second``-derived intervals
         between frames when stepping interactively.
     resource_policy : ResourceBudgetPolicy
-        Frame count and owned frame-buffer limits, checked before updates/export.
+        Frame count and allocated frame-buffer memory limits, checked before updates/export.
 
     Notes
     -----
     The frame rate determines the playback interval as its reciprocal.
     Selected indices control individual images. The combined animation includes all frames.
-    Ordinary option containers are copied into immutable storage.
-    Writer objects remain shared because Matplotlib uses mutable writer state.
+    Ordinary option containers are copied into read-only storage.
+    Writer objects remain shared because Matplotlib uses writer state that changes during export.
     """
 
     frames_per_second: float = 5.0
@@ -210,99 +217,120 @@ class ProgressStyleOptions(ImmutableArrayRecord):
     """Algorithm-specific Matplotlib artist option mappings.
 
     Use function arguments to control plot behavior.
-    These mappings contain native Matplotlib keyword options for artist styles.
+    These mappings contain Matplotlib Matplotlib keyword options for artist styles.
+
+    A mapping is a dictionary-like collection of option names and values.
+    An artist is a drawable Matplotlib object, such as a line, marker collection, or text label.
 
     Attributes
     ----------
     contour : Mapping[str, object] | None
-        Styling for the objective contour lines drawn on the design-space axes.
+        Dictionary-like setting names and values. Styling for the objective contour lines
+        drawn on the design-space axes.
     surface : Mapping[str, object] | None
-        Styling for the objective surface in three-dimensional plots.
+        Dictionary-like setting names and values. Styling for the objective surface in
+        three-dimensional plots.
     surface_scatter : Mapping[str, object] | None
-        Styling for scattered sample points overlaid on the objective surface.
+        Dictionary-like setting names and values. Styling for scattered sample points
+        overlaid on the objective surface.
     current_population : Mapping[str, object] | None
-        Styling for the population at the current iteration.
+        Dictionary-like setting names and values. Styling for the population at the current
+        iteration.
     next_population : Mapping[str, object] | None
-        Styling for the population produced for the next iteration.
+        Dictionary-like setting names and values. Styling for the population produced for the next
+        iteration.
     final_population : Mapping[str, object] | None
-        Styling for the population at the final iteration.
+        Dictionary-like setting names and values. Styling for the population at the final iteration.
     optimum_candidate : Mapping[str, object] | None
-        Styling for the best candidate found so far.
+        Dictionary-like setting names and values. Styling for the best candidate found so far.
     path : Mapping[str, object] | None
-        Styling for the line connecting successive iterates.
+        Dictionary-like setting names and values. Styling for the line connecting successive
+        iterates.
     objective_line : Mapping[str, object] | None
-        Styling for the objective-value history line.
+        Dictionary-like setting names and values. Styling for the objective-value history line.
     direction_arrow : Mapping[str, object] | None
-        Styling for the arrow depicting the step direction at each iteration.
+        Dictionary-like setting names and values. Styling for the arrow depicting the step
+        direction at each iteration.
     initial_point : Mapping[str, object] | None
-        Styling for the marker at the optimization's starting point.
+        Dictionary-like setting names and values. Styling for the marker at the optimization's
+        starting point.
     intermediate_point : Mapping[str, object] | None
-        Styling for markers at intermediate iterates.
+        Dictionary-like setting names and values. Styling for markers at intermediate iterates.
     final_point : Mapping[str, object] | None
-        Styling for the marker at the final iterate.
+        Dictionary-like setting names and values. Styling for the marker at the final iterate.
     gradient_arrow : Mapping[str, object] | None
-        Styling for the arrow depicting the objective gradient at a point.
+        Dictionary-like setting names and values. Styling for the arrow depicting the
+        objective gradient at a point.
     search_direction_arrow : Mapping[str, object] | None
-        Styling for the arrow depicting the local search direction used by the
+        Dictionary-like setting names and values. Styling for the arrow depicting the local
+        search direction used by the
         line search.
     violation_history : Mapping[str, object] | None
-        Style for the aggregate constraint-violation history.
+        Dictionary-like setting names and values. Style for the aggregate constraint-violation
+        history.
     inequality_constraint : Mapping[str, object] | None
-        Styling for the inequality-constraint boundary contours.
+        Dictionary-like setting names and values. Styling for the inequality-constraint boundary
+        contours.
     equality_constraint : Mapping[str, object] | None
-        Styling for the equality-constraint boundary contours.
+        Dictionary-like setting names and values. Styling for the equality-constraint boundary
+        contours.
     line_search_curve : Mapping[str, object] | None
-        Styling for the objective-versus-step curve drawn for a line search.
+        Dictionary-like setting names and values. Styling for the objective-versus-step
+        curve drawn for a line search.
     bracketing_point : Mapping[str, object] | None
-        Styling for points evaluated during the line search's bracketing phase.
+        Dictionary-like setting names and values. Styling for points evaluated during the
+        line search's bracketing phase.
     sectioning_point : Mapping[str, object] | None
-        Styling for points evaluated during the line search's sectioning phase.
+        Dictionary-like setting names and values. Styling for points evaluated during the
+        line search's sectioning phase.
     accepted_point : Mapping[str, object] | None
-        Styling for the step ultimately accepted by the line search.
+        Dictionary-like setting names and values. Styling for the step ultimately accepted by the
+        line search.
     stage_scatter : Mapping[str, object] | None
-        Shared marker options for every algorithm-stage scatter, applied before
+        Dictionary-like setting names and values. Shared marker options for every
+        algorithm-stage scatter, applied before
         the stage-specific defaults.
     stage_line : Mapping[str, object] | None
-        Shared options for the stage connector lines.
+        Dictionary-like setting names and values. Shared options for the stage connector lines.
     donor_vector : Mapping[str, object] | None
-        Differential-evolution donor vectors.
+        Dictionary-like setting names and values. Differential-evolution donor vectors.
     selected_donor : Mapping[str, object] | None
-        Population members drawn as mutation donors.
+        Dictionary-like setting names and values. Population members drawn as mutation donors.
     trial_vector : Mapping[str, object] | None
-        Differential-evolution trial vectors;
+        Dictionary-like setting names and values. Differential-evolution trial vectors;
         falls back to :attr:`donor_vector` when omitted.
     population_not_in_trial : Mapping[str, object] | None
-        Population members excluded during recombination.
+        Dictionary-like setting names and values. Population members excluded during recombination.
     donor_not_in_trial : Mapping[str, object] | None
-        Donor vectors excluded during recombination.
+        Dictionary-like setting names and values. Donor vectors excluded during recombination.
     population_not_maintained : Mapping[str, object] | None
-        Population members replaced by a trial vector.
+        Dictionary-like setting names and values. Population members replaced by a trial vector.
     trial_vector_not_maintained : Mapping[str, object] | None
-        Rejected trial vectors.
+        Dictionary-like setting names and values. Rejected trial vectors.
     selection_parents : Mapping[str, object] | None
-        Selected genetic-algorithm parents.
+        Dictionary-like setting names and values. Selected genetic-algorithm parents.
     crossover_offspring : Mapping[str, object] | None
-        Crossover offspring.
+        Dictionary-like setting names and values. Crossover offspring.
     mutation_population_not_contributing : Mapping[str, object] | None
-        Population members replaced before mutation.
+        Dictionary-like setting names and values. Population members replaced before mutation.
     mutation_population_mutated : Mapping[str, object] | None
-        Mutated population.
+        Dictionary-like setting names and values. Mutated population.
     selection_population_not_maintained : Mapping[str, object] | None
-        Population members discarded by survivor selection.
+        Dictionary-like setting names and values. Population members discarded by survivor selection.
     selection_mutated_not_maintained : Mapping[str, object] | None
-        Mutated candidates discarded by survivor selection.
+        Dictionary-like setting names and values. Mutated candidates discarded by survivor selection.
     individual_best_position : Mapping[str, object] | None
-        Particle-swarm personal-best positions.
+        Dictionary-like setting names and values. Particle-swarm personal-best positions.
     global_best_position : Mapping[str, object] | None
-        Particle-swarm global-best position.
+        Dictionary-like setting names and values. Particle-swarm global-best position.
     velocities : Mapping[str, object] | None
-        Particle-swarm velocity arrows.
+        Dictionary-like setting names and values. Particle-swarm velocity arrows.
 
     Notes
     -----
-    Each mapping passes native Matplotlib keyword options to its corresponding artist.
+    Each mapping passes Matplotlib Matplotlib keyword options to its corresponding artist.
     Behavioral choices use separate function arguments.
-    Ordinary containers are copied into immutable storage; Matplotlib collaborator objects remain
+    Ordinary containers are copied into read-only storage; supplied Matplotlib objects remain
     shared.
     """
 
@@ -369,7 +397,7 @@ class PlotResult:
     Notes
     -----
     The record groups the figure with its data axes.
-    Matplotlib objects remain mutable so callers can adjust or close the returned plot.
+    Matplotlib objects can still be modified so callers can adjust or close the returned plot.
     """
 
     figure: Figure
@@ -384,6 +412,10 @@ class PlotOptions(ImmutableArrayRecord):
     A suffix-less ``save_path`` is treated as a folder and receives the plotting
     function's descriptive default filename.
 
+    Each mapping pairs Matplotlib option names with values, as a dictionary does.
+    Artists are drawable objects, such as lines and text labels.
+    These settings change only the returned figure and axes.
+
     Attributes
     ----------
     save_path : str | Path | None
@@ -393,23 +425,23 @@ class PlotOptions(ImmutableArrayRecord):
     close_after_saving : bool
         Whether the figure is closed immediately after being saved.
     figure_options : Mapping[str, Any] | None
-        Keyword options applied to the ``Figure`` via ``Figure.set``.
+        Dictionary-like named options applied to the ``Figure`` via ``Figure.set``.
     save_options : Mapping[str, Any] | None
-        Keyword options forwarded to ``Figure.savefig``.
+        Dictionary-like named options forwarded to ``Figure.savefig``.
     line_options : Mapping[str, Any] | None
-        Keyword options applied to every line artist on each axes.
+        Dictionary-like named options applied to every line artist on each axes.
     axes_options : Mapping[str, Any] | None
-        Keyword options applied to each ``Axes`` via ``Axes.set``.
+        Dictionary-like named options applied to each ``Axes`` via ``Axes.set``.
     legend_options : Mapping[str, Any] | None
-        Keyword options used to rebuild each axes' legend, when one exists.
+        Dictionary-like named options used to rebuild each axes' legend, when one exists.
     title_options : Mapping[str, Any] | None
-        Keyword options applied to each axes' title text.
+        Dictionary-like named options applied to each axes' title text.
     xlabel_options : Mapping[str, Any] | None
-        Keyword options applied to each axes' x-axis label text.
+        Dictionary-like named options applied to each axes' x-axis label text.
     ylabel_options : Mapping[str, Any] | None
-        Keyword options applied to each axes' y-axis label text.
+        Dictionary-like named options applied to each axes' y-axis label text.
     zlabel_options : Mapping[str, Any] | None
-        Keyword options applied to each three-dimensional axes' z-axis label text.
+        Dictionary-like named options applied to each three-dimensional axes' z-axis label text.
     show_grid : bool | str
         Whether the axes grid is shown; ``"minor"`` additionally enables
         minor gridlines.
@@ -418,7 +450,7 @@ class PlotOptions(ImmutableArrayRecord):
     title_font_size : float
         Font size, in points, applied to the axes title.
     resource_policy : ResourceBudgetPolicy
-        Sample, pair, panel and owned-memory limits checked before plot work.
+        Sample, pair, panel and allocated-memory limits checked before plot work.
 
     Notes
     -----
@@ -482,6 +514,9 @@ class PlotOptions(ImmutableArrayRecord):
 class AnimationController:
     """Reusable Matplotlib animation, optional slider, and export controller.
 
+    An artist is a drawable Matplotlib object.
+    The controller manages its associated figure; closing it also closes that figure.
+
     Attributes
     ----------
     figure : Figure
@@ -491,7 +526,7 @@ class AnimationController:
     frame_count : int
         Total number of animation frames.
     update : Callable[[int], Sequence[Artist]]
-        Callback that redraws the figure for a given zero-based frame index
+        Callback that redraws the figure for a given zero-based (first index is 0) frame index
         and returns the updated artists.
     slider : Slider | None
         Interactive slider synchronized with the current frame, when enabled.
@@ -521,7 +556,7 @@ class AnimationController:
     configuration: AnimationOptions = field(default_factory=AnimationOptions)
 
     def close(self) -> None:
-        """Stop playback and close this controller's owned figure.
+        """Stop playback and close the figure managed by this controller.
 
         Stop the animation event source, when present, then close the associated figure.
         """
@@ -530,7 +565,7 @@ class AnimationController:
         plt.close(self.figure)
 
     def __enter__(self) -> Self:
-        """Return this controller for deterministic figure lifetime management.
+        """Return this controller for figure cleanup when a managed block exits.
 
         The returned controller supports a ``with`` block that closes the figure on exit.
         """
@@ -540,11 +575,14 @@ class AnimationController:
         """Release animation and figure resources on context exit.
 
         Call ``close`` even when the managed block raises an exception.
+
+        Python calls this method when a with block ends.
+        Cleanup also runs when the block exits with an error.
         """
         self.close()
 
     def set_frame(self, frame: int) -> tuple[Artist, ...]:
-        """Update the figure to one zero-based frame and synchronize the slider.
+        """Update the figure to one zero-based (first index is 0) frame and synchronize the slider.
 
         Parameters
         ----------
@@ -592,6 +630,9 @@ class AnimationController:
     ) -> Path:
         """Export an animation through an available Matplotlib writer.
 
+        A writer encodes image frames into the selected file format.
+        Writer options are a dictionary-like collection of setting names and values.
+
         Parameters
         ----------
         path : str | Path
@@ -603,7 +644,7 @@ class AnimationController:
         writer : str | AbstractMovieWriter | None
             Matplotlib animation writer name or writer instance.
         writer_options : Mapping[str, object] | None
-            Additional options passed to the animation writer.
+            Dictionary-like additional options passed to the animation writer.
 
         Returns
         -------
@@ -685,7 +726,7 @@ def _close_new_figures_on_error[**P, T](function: Callable[P, T]) -> Callable[P,
 
     @wraps(function)
     def guarded(*args: P.args, **kwargs: P.kwargs) -> T:
-        """Run a plotting call with exception-safe ownership of new figures."""
+        """Run a plotting call with cleanup of new figures if drawing fails."""
         previous = set(plt.get_fignums())
         try:
             return function(*args, **kwargs)
@@ -701,7 +742,7 @@ def _artist_options(
     defaults: Mapping[str, object],
     overrides: Mapping[str, object] | None,
 ) -> dict[str, Any]:
-    """Merge artist-specific keyword options with immutable defaults.
+    """Merge artist-specific keyword options with unchanged defaults.
 
     Copy the defaults, then replace matching keys with caller overrides.
     The original mappings are not modified.
@@ -749,7 +790,7 @@ def _plot_contour(
 
 
 def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, ...]:
-    """Resolve user labels or generate one-based design-variable names.
+    """Resolve user labels or generate one-based (first index is 1) design-variable names.
 
     Use the supplied labels or generate ``x_1``, ``x_2``, and later names.
     Require one text label for each design coordinate.
@@ -763,10 +804,14 @@ def _variable_names(dimension: int, names: Sequence[str] | None) -> tuple[str, .
 
 
 def _history_renderer(renderer: str) -> HistoryRenderer:
-    """Validate and normalize a history-renderer name.
+    """Validate and normalize a history-drawing routine name.
 
-    Normalize the renderer name with case-insensitive matching.
-    Reject names outside the supported line, step, stem, and logarithmic renderers.
+    Normalize the drawing routine name with case-insensitive matching.
+    Reject names outside the supported line, step, stem, and logarithmic drawing routines.
+
+    A renderer is the drawing routine used for a data series.
+    Line, step, and stem routines connect or mark samples differently; logarithmic routines
+    change axis scales.
     """
     normalized = renderer.casefold()
     supported = {"line", "plot", "stairs", "stem", "semilogx", "semilogy", "loglog"}
@@ -822,6 +867,9 @@ def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None
 
     Apply marker selection to the marker artist.
     Apply the remaining line options to markers and vertical stems.
+
+    A stem plot draws each sample as a marker connected vertically to a baseline.
+    Its container groups those drawable parts.
     """
     line_options = dict(options)
     marker = line_options.pop("marker", None)
@@ -1027,10 +1075,10 @@ def _constraint_grids(
 
 
 def _constraint_matrix(value: object, rows: int, name: str) -> np.ndarray:
-    """Normalize one residual channel into a sample-by-constraint matrix.
+    """Normalize one residual output group into a sample-by-constraint matrix.
 
-    Delegate to the common constraint normalizer so every residual channel has the same sample-major
-    shape.
+    Delegate to the common constraint normalizer so every residual output group has the same
+    shape with one sample per row.
     """
     return normalize_constraint_matrix(value, rows, name=name)
 
@@ -1093,6 +1141,9 @@ def _spatial_quiver(
 
     Use coordinate-unit scaling in two dimensions and unnormalized vectors in three dimensions.
     The vector components therefore retain the requested plotted lengths.
+
+    A quiver plot draws vector arrows at sample coordinates.
+    Keeping coordinate-unit scaling makes arrow lengths represent the supplied components.
     """
     keyword_options = cast(dict[str, Any], dict(options))
     if start.size == 2:

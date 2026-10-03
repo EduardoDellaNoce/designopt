@@ -1,8 +1,9 @@
-"""Check vectorized benchmark values against known minima and independent reference values.
+"""Check benchmark batches against known minima and independent reference values.
+Vectorized evaluation processes several design rows in one call.
 
 Distinct sample rows check batch evaluation. Shifted minima distinguish an optimum from an arbitrary
 zero design.
-Configurable benchmarks reject missing parameters when their canonical defaults do not apply.
+Configurable benchmarks reject missing parameters when their reference defaults do not apply.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,7 +63,7 @@ class BenchmarkFunctionTests(unittest.TestCase):
         np.testing.assert_allclose(functions.zakharov(points), [0.0, 1.3125, 3.0, 8.3125, 2.3125])
 
     def test_multimodal_benchmarks_have_analytic_reference_values(self) -> None:
-        """Compare the remaining analytical benchmarks with reference values."""
+        """Check reference values of the remaining formula-based benchmarks."""
 
         np.testing.assert_allclose(functions.colville(np.ones((2, 4))), 0.0)
         self.assertAlmostEqual(
@@ -108,7 +109,7 @@ class BenchmarkFunctionTests(unittest.TestCase):
         )
 
     def test_configurable_benchmarks_require_parameters_and_valid_dimensions(self) -> None:
-        """Require explicit data when the canonical defaults do not apply."""
+        """If dimensions or peak count need custom parameters, require explicit data."""
 
         with self.assertRaisesRegex(ValueError, "coefficients"):
             functions.langermann(np.zeros((1, 2)), number_peaks=3)

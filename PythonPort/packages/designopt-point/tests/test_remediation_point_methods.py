@@ -90,7 +90,13 @@ from designopt.point.results import (
 
 @pytest.fixture(autouse=True)
 def close_test_figures() -> Iterator[None]:
-    """Close only figures created by a rendering regression case."""
+    """Close only figures created by a rendering regression case.
+
+    This automatic pytest fixture runs setup and cleanup around each test.
+    Agg draws images without opening windows.
+    Cleanup closes new figures and restores the previous drawing implementation, including after
+    failures.
+    """
     previous_backend = matplotlib.get_backend()
     previous = set(plt.get_fignums())
     matplotlib.use("Agg")
@@ -220,7 +226,9 @@ def test_physical_domain_affine_and_quadratic_coefficients() -> None:
     controls = CoefficientProbeOptions(bounds=bounds, batch_size=2, retain_probes=False)
 
     def affine(points: FloatArray) -> FloatArray:
-        """Evaluate a literal affine model only within its physical box."""
+        """Evaluate a literal affine (linear terms plus a constant) model only within its physical
+        box.
+        """
         assert np.all(bounds.contains(points))
         return 2 * points[:, 0] - 3 * points[:, 1] + 7
 
@@ -438,7 +446,7 @@ def test_empty_pareto_archive_preserves_callback_stop() -> None:
 
 
 def test_lp_backend_controls_solve_literal_problem() -> None:
-    """Scoped native HiGHS controls retain a known coefficient optimum."""
+    """Scoped HiGHS controls retain a known coefficient optimum."""
     program = LinearProgram(linear=np.array([-1.0]), constant=0.0, bounds=Bounds([0], [2]))
     result = solve_linear_program(
         program,
@@ -476,7 +484,7 @@ def test_omitted_gradient_evidence_is_unavailable() -> None:
 
 
 def test_native_frame_dpi_override_has_one_effective_value(tmp_path: Path) -> None:
-    """Native still-frame dots per inch (DPI) overrides the typed default without duplicate
+    """Matplotlib still-frame dots per inch (DPI) overrides the typed default without duplicate
     keywords.
     """
     figure, axis = plt.subplots(figsize=(2, 1))
@@ -790,16 +798,19 @@ def test_genetic_extensions_reject_wrong_width_extra_rows_and_nonfinite_values(
 def test_outer_methods_preserve_unavailable_inner_derivative_counts(
     solver: Callable[..., OptimizationResult],
 ) -> None:
-    """Unavailable backend derivative accounting cannot become a measured zero.
+    """Unavailable solver derivative accounting cannot become a measured zero.
 
-    Unknown collaborator work is reported as unavailable, not as a measured zero count.
+    Unknown work inside the supplied function is reported as unavailable, not as a measured zero
+    count.
     """
     problem = _bounded_problem(
         constraints=NonlinearConstraints(inequality=lambda points: -np.ones(points.shape[0])),
     )
 
     def stopped(subproblem: OptimizationProblem) -> OptimizationResult:
-        """Return a finite stopped incumbent with unavailable derivative counts."""
+        """Return a finite stopped incumbent (best candidate so far) with unavailable derivative
+        counts.
+        """
         return OptimizationResult(
             problem=subproblem,
             point=np.array([0.0]),

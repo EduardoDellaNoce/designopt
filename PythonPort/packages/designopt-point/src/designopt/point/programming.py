@@ -51,7 +51,8 @@ def optimization_linear_programming(
     validation_tolerance: float = 1e-8,
     probe_options: CoefficientProbeOptions | None = None,
 ) -> LinearProgrammingResult:
-    """Recover an affine callback problem and solve it with SciPy HiGHS.
+    """Recover an affine (linear terms plus a constant) callback problem and solve it with SciPy
+    HiGHS.
 
     Return a SciPy HiGHS solve result with callback recovery and validation counts included.
     Probe the callback within its design domain, convert residual constants to right-hand sides, and
@@ -61,7 +62,8 @@ def optimization_linear_programming(
     Parameters
     ----------
     objective_function : Callable[..., object]
-        Sample-major scalar callback assumed affine in the design variables.
+        Scalar callback with one sample per row, assumed affine in the design variables.
+        Affine means linear terms plus a constant.
     initial_design : object
         One initial design point matching the bound dimension.
     lower_bound : object
@@ -71,11 +73,11 @@ def optimization_linear_programming(
     constraint_function : Callable[..., object] | None
         Constraint callback returning inequality and equality values.
     objective_options : Mapping[str, object] | None
-        Keyword arguments forwarded whenever the objective callback is probed.
+        Dictionary-like named arguments forwarded whenever the objective callback is probed.
     constraint_options : Mapping[str, object] | None
-        Keyword arguments forwarded whenever the constraint callback is probed.
+        Dictionary-like named arguments forwarded whenever the constraint callback is probed.
     options : LPBackendOptions | None
-        HiGHS backend method, iteration cap, and validated backend controls.
+        HiGHS solver method, iteration cap, and validated solver controls.
     validate_model : bool
         Re-evaluate callbacks at independent points and reject non-affine behavior.
     validation_tolerance : float
@@ -161,14 +163,15 @@ def optimization_quadratic_programming(
 
     Return an active-set quadratic program result with callback recovery and validation counts
     included.
-    Recover the quadratic objective and affine constraints within bounds before solving the convex
+    Recover the quadratic objective and affine (linear terms plus a constant) constraints within
+    bounds before solving the convex
     coefficient model.
     Independent sample checks support the model assumption without proving polynomial degree.
 
     Parameters
     ----------
     objective_function : Callable[..., object]
-        Sample-major scalar callback assumed quadratic in the design variables.
+        Scalar callback with one sample per row, assumed quadratic in the design variables.
     initial_design : object
         One initial design point matching the bound dimension.
     lower_bound : object
@@ -178,9 +181,9 @@ def optimization_quadratic_programming(
     constraint_function : Callable[..., object] | None
         Constraint callback returning inequality and equality values.
     objective_options : Mapping[str, object] | None
-        Keyword arguments forwarded whenever the objective callback is probed.
+        Dictionary-like named arguments forwarded whenever the objective callback is probed.
     constraint_options : Mapping[str, object] | None
-        Keyword arguments forwarded whenever the constraint callback is probed.
+        Dictionary-like named arguments forwarded whenever the constraint callback is probed.
     options : ActiveSetOptions | None
         Active-set iteration budget, feasibility/Lagrange tolerances, and
         tableau retention/printing controls; :class:`ActiveSetOptions` defaults
@@ -288,7 +291,8 @@ def _extract_affine_callback(
     options: Mapping[str, object],
     probe_options: CoefficientProbeOptions,
 ) -> tuple[FloatArray, FloatArray]:
-    """Extract affine coefficients from one callback, preserving empty input.
+    """Extract affine (linear terms plus a constant) coefficients from one callback, preserving
+    empty input.
 
     Return the linear rows and constants recovered through the shared affine probe routine.
     The callback matrix adapter ensures each probe keeps the requested sample-row layout.
@@ -331,7 +335,8 @@ def _extract_constraints(
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
     """Extract linear or quadratic coefficients for each constraint group.
 
-    Return affine coefficients for both nonlinear callback residual groups, or empty arrays when
+    Return affine (linear terms plus a constant) coefficients for both nonlinear callback
+    residual groups, or empty arrays when
     absent.
     Combine both groups during each probe, then split them using their validated widths.
     This avoids duplicate callback work for inequality and equality recovery.
@@ -344,7 +349,8 @@ def _extract_constraints(
     widths: tuple[int, int] | None = None
 
     def combined(points: FloatArray, **kwargs: object) -> FloatArray:
-        """Recover both affine channels from one batch without duplicate callback work.
+        """Recover both affine (linear terms plus a constant) channels from one batch without
+        duplicate callback work.
 
         Evaluate both residual groups once and concatenate their columns.
         Require stable inequality and equality widths so the recovered rows can be split

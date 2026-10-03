@@ -105,7 +105,7 @@ def plot_objective_value_progress_2d(
         Optional labels for design variables.
     style_options : ProgressStyleOptions | None
         Per-artist overrides for contours, paths, points, populations, arrows,
-        and the objective-history line; defaults use native style settings.
+        and the objective-history line; defaults use Matplotlib style settings.
     animate : bool
         Whether to return an animated rather than static rendering.
     animation_options : AnimationOptions | None
@@ -123,7 +123,7 @@ def plot_objective_value_progress_2d(
 
     Notes
     -----
-    Require exactly two design variables, then use the shared pairwise progress renderer.
+    Require exactly two design variables, then use the shared pairwise progress drawing routine.
     Recorded objective values color trajectory points. Optional contours evaluate the objective or
     stored merit callback.
     """
@@ -222,7 +222,8 @@ def plot_objective_value_progress_nd(
     default_filename : str
         Filename used when ``plot_options.save_path`` names an output directory.
     selected_pairs : sequence of pairs, optional
-        Zero-based coordinate projections to draw; defaults to every unordered pair.
+        Zero-based (first index is 0) coordinate projections to draw; defaults to every unordered
+        pair.
     panel_budget : int | None
         Maximum total panels, including objective history. Extra pairs are omitted.
 
@@ -390,7 +391,7 @@ def plot_objective_value_progress_nd(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------
@@ -682,7 +683,7 @@ def plot_constraint_optimization_progress(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------

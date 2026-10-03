@@ -1,4 +1,4 @@
-"""Compare rendered Matplotlib data with controlled optimization fixtures.
+"""Compare rendered Matplotlib data with controlled optimization test data.
 
 The helpers find artists through caller-supplied identifiers and inspect public coordinate data.
 Line comparisons preserve chronology. Scatter comparisons allow grouping and row-order changes.
@@ -21,6 +21,9 @@ def assert_xy_data(axes: Iterable[Axes], identifier: str, expected: object) -> N
 
     Compare lines in chronological order. Compare scatter rows as a multiset, independent of
     grouping.
+
+    A multiset retains duplicate coordinate rows but ignores their order.
+    This permits equivalent scatter grouping while detecting missing or repeated points.
     """
     expected = np.asarray(expected, dtype=float).reshape(-1, 2)
     line_candidates = []

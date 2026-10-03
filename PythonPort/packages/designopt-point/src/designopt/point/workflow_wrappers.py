@@ -74,7 +74,7 @@ def optimization_constrained_local_wrapper(
     Run SciPy Sequential Least Squares Programming (SLSQP) with optional logging and initial
     feasibility recovery.
     Return a common scalar result with optional retained feasible candidate selection.
-    The wrapper provides the toolbox workflow contract while the numerical backend remains SciPy
+    The wrapper provides the toolbox workflow rules while the numerical solver remains SciPy
     SLSQP.
 
     Linear constraints may be supplied either on ``problem`` or through these
@@ -87,7 +87,8 @@ def optimization_constrained_local_wrapper(
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
     options : Mapping[str, object] | None
-        Options forwarded to SciPy SLSQP; ``None`` uses SciPy defaults.
+        Dictionary-like option names and values forwarded to SciPy SLSQP; ``None`` uses SciPy
+        defaults.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
     log_history_limit : int | None
@@ -153,9 +154,9 @@ def optimization_genetic_algorithm_wrapper(
     equality_rhs: object | None = None,
     integer_variables: object | None = None,
 ) -> OptimizationResult:
-    """Run the native genetic algorithm with the toolbox workflow rules.
+    """Run the genetic-algorithm workflow.
 
-    Run the native genetic algorithm with optional logging, recovery, and integer coordinate
+    Run the Python genetic algorithm with optional logging, recovery, and integer coordinate
     metadata.
     Retain recovery evidence separately from the main population result.
     Population operators explore several candidates while the shared wrapper controls prepare and
@@ -167,7 +168,7 @@ def optimization_genetic_algorithm_wrapper(
         Optimization problem defining the objective, constraints, and bounds.
     options : GeneticAlgorithmOptions | None
         Population size, convergence, crossover, mutation, random number generator, and stopping
-        settings; native defaults are constructed when omitted.
+        settings; Python defaults are constructed when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
     log_history_limit : int | None
@@ -187,7 +188,8 @@ def optimization_genetic_algorithm_wrapper(
     equality_rhs : object | None
         Right-hand side corresponding to equality rows.
     integer_variables : object | None
-        Unique zero-based columns projected to integer values by the augmented problem.
+        Unique zero-based (first index is 0) columns projected to integer values by the augmented
+        problem.
 
     Returns
     -------
@@ -230,9 +232,9 @@ def optimization_pattern_search_wrapper(
     equality_matrix: object | None = None,
     equality_rhs: object | None = None,
 ) -> OptimizationResult:
-    """Run native bounded pattern search with the toolbox workflow rules.
+    """Run the bounded pattern-search workflow.
 
-    Run native bounded pattern search with optional logging, recovery, and retained feasible
+    Run Python bounded pattern search with optional logging, recovery, and retained feasible
     candidate selection.
     Forward linear metadata through the common problem representation.
     The polling algorithm remains independent of these workflow preparation policies.
@@ -248,7 +250,7 @@ def optimization_pattern_search_wrapper(
         Optimization problem defining the objective, constraints, and bounds.
     options : PatternSearchOptions | None
         Mesh expansion/contraction, polling, convergence, random number generator, and stopping
-        settings; native defaults are used when omitted.
+        settings; Python defaults are used when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
     log_history_limit : int | None
@@ -310,7 +312,7 @@ def optimization_pattern_search_local_wrapper(
 ) -> SequentialOptimizationResult:
     """Run pattern search and refine its result with Sequential Least Squares Programming (SLSQP).
 
-    Run native pattern search first, then use its returned design as the SLSQP refinement start.
+    Run Python pattern search first, then use its returned design as the SLSQP refinement start.
     Retain both phase results and merge available counts and callback logs.
     The top-level candidate and status describe the final refinement phase.
 
@@ -322,9 +324,10 @@ def optimization_pattern_search_local_wrapper(
     problem : OptimizationProblem
         Optimization problem defining the objective, constraints, and bounds.
     pattern_search_options : PatternSearchOptions | None
-        Global mesh-search settings; native defaults are used when omitted.
+        Global mesh-search settings; Python defaults are used when omitted.
     local_solver_options : Mapping[str, object] | None
-        SciPy SLSQP settings for the local refinement phase.
+        Dictionary-like setting names and values. SciPy SLSQP settings for the local refinement
+        phase.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
     log_history_limit : int | None
@@ -408,9 +411,9 @@ def optimization_pareto_search_wrapper(
     equality_matrix: object | None = None,
     equality_rhs: object | None = None,
 ) -> MultiobjectiveOptimizationResult:
-    """Run native bounded Pareto search with the toolbox workflow rules.
+    """Run Pareto search over a bounded design space.
 
-    Run native Pareto search with optional callback logs and initial feasibility recovery.
+    Run Python Pareto search with optional callback logs and initial feasibility recovery.
     When requested, check every initial point and recover a start if any point is infeasible.
     Preserve the returned nondominated archive because multiple objectives do not define one
     selected optimum.
@@ -427,7 +430,7 @@ def optimization_pareto_search_wrapper(
         Optimization problem defining the objective, constraints, and bounds.
     options : ParetoSearchOptions | None
         Population, offspring, crossover/mutation, archive convergence, random number generator,
-        and stopping settings; native defaults are used when omitted.
+        and stopping settings; Python defaults are used when omitted.
     log_evaluations : bool
         Whether to retain evaluated samples and responses in the result history.
     log_history_limit : int | None
@@ -506,7 +509,7 @@ def nonlinear_constraint_violation(
     Parameters
     ----------
     points : object
-        Sample-major design points to evaluate.
+        Design points with one sample per row to evaluate.
     constraints : NonlinearConstraints
         Constraint callbacks or evaluated constraint values.
     equality_penalty_factor : float
@@ -540,7 +543,8 @@ def _with_wrapper_metadata(
 
     Return the problem unchanged when no override is supplied; otherwise rebuild it with linear or
     integer metadata.
-    Reject simultaneous problem-owned and keyword-owned linear constraints to avoid duplicate
+    Reject linear constraints supplied both in the problem and through named arguments to avoid
+    duplicate
     residual sources.
     """
 
@@ -616,7 +620,8 @@ def _logged_problem(
 
     Return the original problem when logging is disabled. Otherwise create independent objective and
     nonlinear constraint loggers.
-    Keep affine constraints as coefficient arithmetic and preserve the nonlinear source tolerance.
+    Keep affine (linear terms plus a constant) constraints as coefficient arithmetic and
+    preserve the nonlinear source tolerance.
     """
 
     if not enabled:
@@ -703,7 +708,7 @@ def _find_feasible_initial(
         Parameters
         ----------
         points : FloatArray
-            Sample-major design points to evaluate.
+            Design points with one sample per row to evaluate.
 
         Returns
         -------

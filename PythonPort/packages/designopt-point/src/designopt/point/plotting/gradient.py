@@ -269,7 +269,7 @@ def plot_point_gradient_progress(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------
@@ -522,7 +522,7 @@ def plot_point_line_search_progress(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------

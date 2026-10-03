@@ -70,7 +70,11 @@ from designopt.point.program_models import LinearProgram, QuadraticProgram
     ]
 )
 def complex_value(request: pytest.FixtureRequest) -> np.ndarray:
-    """Include nonzero and zero imaginary values in numeric and object arrays."""
+    """Include nonzero and zero imaginary values in numeric and object arrays.
+
+    This parameterized pytest fixture supplies each controlled complex input to the requesting test.
+    NumPy dtype selects the stored element type.
+    """
     value, dtype = request.param
     return np.array([value], dtype=dtype)
 
@@ -87,7 +91,9 @@ def _problem(
 def test_model_callbacks_reject_raw_complex_values(
     complex_value: np.ndarray, boundary: str
 ) -> None:
-    """Objective and both nonlinear residual paths reject the callback's raw dtype."""
+    """Objective and both nonlinear residual paths reject the callback's original NumPy element type
+    (dtype).
+    """
     if boundary == "objective":
         evaluator = ObjectiveEvaluator(_problem(lambda points: complex_value))
 
@@ -168,7 +174,9 @@ def test_problem_and_coefficient_inputs_reject_complex_before_conversion(
     complex_value: np.ndarray,
     boundary: str,
 ) -> None:
-    """Bounds, starts and both affine constraint forms preserve the real-only contract."""
+    """Bounds, starts and both affine (linear terms plus a constant) constraint forms preserve the
+    real-only rules.
+    """
     if boundary in {"lower", "upper"}:
 
         def operation() -> object:
@@ -225,7 +233,7 @@ def test_problem_and_coefficient_inputs_reject_complex_before_conversion(
 
 @pytest.mark.parametrize("field", ["weights", "normalization", "nominal", "lower", "upper"])
 def test_scalarization_array_options_reject_complex(complex_value: np.ndarray, field: str) -> None:
-    """Sentinel-capable target arrays still require raw real numeric values."""
+    """Target arrays that permit NaN or infinity markers still require raw real numeric values."""
     with pytest.raises(ValueError, match=field):
         ScalarizationOptions(**{field: complex_value})
 
@@ -274,7 +282,7 @@ def test_numerical_derivatives_reject_complex_callback_values(
 
 @pytest.mark.parametrize("boundary", ["gradient_function", "hessian_function"])
 def test_native_local_derivatives_reject_complex(complex_value: np.ndarray, boundary: str) -> None:
-    """Injected first and second derivatives cannot enter a real direction assembly."""
+    """Caller-supplied first and second derivatives cannot enter a real direction assembly."""
     value = complex_value.reshape(1, 1) if boundary == "hessian_function" else complex_value
     with pytest.raises(ValueError, match=boundary):
         modified_newton(
@@ -297,7 +305,7 @@ def test_constrained_jacobian_rejects_complex(complex_value: np.ndarray) -> None
 
 @pytest.mark.parametrize("boundary", ["gradient", "hessian"])
 def test_scipy_derivatives_reject_complex(complex_value: np.ndarray, boundary: str) -> None:
-    """Backend derivative adapters validate the original user callback outputs."""
+    """solver derivative adapters validate the original user callback outputs."""
     value = complex_value.reshape(1, 1) if boundary == "hessian" else complex_value
     problem = OptimizationProblem.from_bounds(
         lambda points: (points[:, 0] - 2) ** 2, [0.0], [-np.inf], [np.inf]
@@ -408,7 +416,7 @@ def test_real_numerical_derivatives_keep_analytic_values() -> None:
 
 
 def test_real_bounds_and_scalarization_keep_sentinel_policies() -> None:
-    """Infinite bounds and inactive target channels keep their defined meaning."""
+    """Infinite bounds and inactive target columns keep their defined meaning."""
     assert Bounds([-np.inf], [np.inf]).contains([[1e100]])[0]
     options = ScalarizationOptions(
         nominal=[np.nan, np.nan], lower=[-np.inf, np.nan], upper=[np.inf, np.nan]

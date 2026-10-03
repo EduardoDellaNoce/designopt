@@ -1,4 +1,4 @@
-"""Check constraint channels, scalar merits, adapters, and evaluation budgets.
+"""Check constraint output groups, scalar merits, adapters, and evaluation budgets.
 
 Controlled callbacks provide known residual shapes, tolerances, and row counts.
 Positive violation weights must preserve worsening order.
@@ -54,10 +54,12 @@ from designopt.point.workflow_wrappers import optimization_constrained_local_wra
 def test_empty_constraint_shapes_cannot_remove_requested_rows(
     channel: str, shape: tuple[int, ...]
 ) -> None:
-    """Malformed empty collaborator matrices reject on either residual channel."""
+    """Malformed empty matrices returned by the supplied function reject on either residual output
+    group.
+    """
 
     def callback(points: np.ndarray) -> np.ndarray:
-        """Return the malformed controlled channel shape."""
+        """Return the malformed controlled output-group shape."""
         return np.empty(shape)
 
     constraints = (
@@ -70,7 +72,7 @@ def test_empty_constraint_shapes_cannot_remove_requested_rows(
 
 
 def test_empty_constraint_batches_preserve_schema_and_absent_channels() -> None:
-    """An explicit zero-row matrix keeps width; absent channels remain aligned."""
+    """An explicit zero-row matrix keeps width; absent output groups remain aligned."""
     constraints = NonlinearConstraints(combined=lambda points: (np.empty((0, 2)), None))
     values = constraints.evaluate(np.empty((0, 1)))
     assert values.inequality.shape == (0, 2)
@@ -181,7 +183,7 @@ def test_performance_workflow_keeps_inactive_physical_evidence(inactive_only: bo
 
 
 def test_scipy_reports_actual_analytic_derivative_work() -> None:
-    """Gradient/Hessian counts match independently observed collaborator calls."""
+    """Gradient/Hessian counts match independently observed calls to the supplied function."""
     calls = {"gradient": 0, "hessian": 0}
 
     def gradient(point: np.ndarray) -> np.ndarray:
@@ -219,7 +221,7 @@ def test_violation_merit_is_monotone_with_positive_weight_and_divisor() -> None:
 def test_missing_objective_column_rejects_but_explicit_zero_is_valid() -> None:
     """A missing output differs from a caller's valid constant-zero objective.
 
-    An empty output channel means unavailable data. A numeric zero is a valid measured
+    An empty output group means unavailable data. A numeric zero is a valid measured
     objective.
     """
     problem = OptimizationProblem(
@@ -260,7 +262,9 @@ def test_penalty_factor_and_single_column_policy_match_literal_merit() -> None:
 
 
 def test_hard_budget_reports_nonconvergence_without_exceeding_callback_rows() -> None:
-    """A rejected next batch retains a captured feasible incumbent and actual work."""
+    """A rejected next batch retains a captured feasible incumbent (best candidate so far) and
+    actual work.
+    """
     observed = []
 
     def objective(points: np.ndarray) -> np.ndarray:
@@ -319,7 +323,7 @@ def test_callback_programs_probe_within_domain_and_report_all_model_work(
 def test_unsupported_de_modes_reject_before_any_objective_work(
     options: dict[str, Any], token: str
 ) -> None:
-    """Unsupported serialization/vectorized modes have an early owned diagnostic."""
+    """Unsupported parallel or vectorized modes fail before model evaluation."""
 
     def objective(points: np.ndarray) -> np.ndarray:
         raise AssertionError("mode must reject before the model runs")
@@ -330,7 +334,7 @@ def test_unsupported_de_modes_reject_before_any_objective_work(
 
 
 def test_native_budget_includes_derivative_and_line_search_rows() -> None:
-    """A native method's numerical work shares the same actual-row cap."""
+    """A Python method's numerical work shares the same actual-row cap."""
     rows = []
 
     def objective(points: np.ndarray) -> np.ndarray:
@@ -391,7 +395,7 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
 
 
 def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation() -> None:
-    """A passed immutable spec selects a solver and enforces its option contract."""
+    """A passed read-only spec selects a solver and enforces its option rules."""
     spec = SolverSpec("analytic-local", "designopt.point.adapters.scipy_minimize", None)
     problem = OptimizationProblem(lambda points: points[:, 0] ** 2, [[0.5]], Bounds([-1.0], [1.0]))
     result = solve(problem, spec, options={"maxiter": 5})
@@ -403,7 +407,7 @@ def test_solver_spec_loads_a_small_existing_adapter_with_capability_validation()
 
 @pytest.mark.parametrize("raw", [np.array([0.0 + 0j]), np.array([0j], dtype=object)])
 def test_mapped_bound_validation_rejects_complex_before_conversion(raw: np.ndarray) -> None:
-    """Mapped bounds use the same raw real contract as ordinary point bounds."""
+    """Mapped bounds use the same raw real rules as ordinary point bounds."""
 
     class Evaluator:
         def evaluate(self, points: np.ndarray) -> np.ndarray:
@@ -433,7 +437,7 @@ def test_hard_budget_reuses_captured_final_feasibility() -> None:
         return points[:, 0] ** 2
 
     def inequality(points: np.ndarray) -> np.ndarray:
-        """Evaluate the one controlled satisfied inequality channel."""
+        """Evaluate the one controlled satisfied inequality output group."""
         rows["constraints"] += len(points)
         return points[:, 0] - 1.0
 

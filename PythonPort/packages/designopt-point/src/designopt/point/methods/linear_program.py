@@ -1,12 +1,12 @@
-"""Solve coefficient-based linear programs with the SciPy HiGHS backend.
+"""Solve coefficient-based linear programs with the SciPy HiGHS solver.
 
 Minimize c.T*x + constant subject to A*x <= b, E*x = d, and variable bounds.
-Pass validated coefficients, method selection, and backend options to HiGHS, a
+Pass validated coefficients, method selection, and solver options to HiGHS, a
 linear programming engine.
 Return LinearProgrammingResult with the candidate, objective, normalized
 status, and slack values.
 Concatenate inequality, lower-bound, and upper-bound slack in that order.
-If the backend returns no design, use a clipped zero design as a fallback
+If the solver returns no design, use a clipped zero design as a fallback
 candidate.
 The failure status remains available and prevents a successful result.
 
@@ -14,7 +14,7 @@ The constant shifts the reported objective without changing the minimizing
 design.
 The adapter returns an empty pivot history because HiGHS does not expose its
 internal pivots here.
-Use methods/simplex.py to inspect native dense tableau pivots.
+Use methods/simplex.py to inspect Python dense tableau pivots.
 
 Examples
 --------
@@ -50,23 +50,28 @@ from designopt.point.results import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LPBackendOptions(ImmutableArrayRecord):
-    """Configure the SciPy HiGHS linear programming (LP) backend.
+    """Configure the SciPy HiGHS linear programming (LP) solver.
 
-    Default to method='highs', max_iterations=100, and no additional backend
+    Default to method='highs', max_iterations=100, and no additional solver
     options.
-    Use max_iterations=None to retain the backend's own iteration limit.
+    Use max_iterations=None to retain the solver's own iteration limit.
     The method chooses automatic, dual-simplex, or interior-point solving.
-    Validate native settings here so unsupported options fail before the solve.
+    Validate HiGHS settings here so unsupported options fail before the solve.
+
+    Dual simplex changes a coefficient basis while maintaining dual feasibility.
+    Interior-point methods move through the constraint interior.
+    Presolve simplifies redundant or fixed parts before numerical optimization.
 
     Parameters
     ----------
     max_iterations : int | None
-        Nonnegative backend iteration limit, default 100. None retains the
-        backend native iteration limit.
+        Nonnegative solver iteration limit, default 100. None retains the
+        HiGHS iteration limit.
     method : {'highs', 'highs-ds', 'highs-ipm'}
         Automatic HiGHS selection, dual simplex or interior point.
     backend_options : Mapping[str, object]
-        Backend settings for presolve, display, time limits, feasibility, optimality,
+        Dictionary-like HiGHS setting names and values for
+        presolve, display, time limits, feasibility, optimality,
         and simplex dual-edge selection. Set ``maxiter`` through max_iterations.
         Do not also include it in this mapping.
     """
@@ -76,12 +81,12 @@ class LPBackendOptions(ImmutableArrayRecord):
     backend_options: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Validate method, budget, and supported backend settings.
+        """Validate method, budget, and supported solver settings.
 
-        Require a supported HiGHS method and a mapping of recognized native options.
+        Require a supported HiGHS method and a mapping of recognized HiGHS options.
         Check boolean flags, positive numerical controls, and accepted edge-weight
         strategies.
-        This validation keeps backend configuration errors separate from optimization
+        This validation keeps solver configuration errors separate from optimization
         termination.
         """
         if self.max_iterations is not None:
@@ -117,16 +122,16 @@ class LPBackendOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
     def as_scipy_options(self) -> dict[str, object]:
-        """Return a copy of the native HiGHS option mapping.
+        """Return a new dictionary containing the HiGHS option entries.
 
         If max_iterations is supplied, add it as maxiter.
-        Otherwise, leave that backend control absent so HiGHS chooses its native limit.
+        Otherwise, omit this control so HiGHS uses its own iteration limit.
         Do not modify the stored option mapping.
 
         Returns
         -------
         dict[str, object]
-            Backend settings and the explicit iteration cap when supplied.
+            HiGHS settings and the explicit iteration cap when supplied.
         """
         result = dict(self.backend_options)
         if self.max_iterations is not None:
@@ -140,27 +145,32 @@ def solve_linear_program(
     """Solve a coefficient-based linear program (LP) and return explicit termination
     evidence.
 
-    Use the selected SciPy HiGHS backend for inequalities, equalities, and variable
+    Use the selected SciPy HiGHS solver for inequalities, equalities, and variable
     bounds.
     Add the objective constant after solving and compute slack in caller
     coordinates.
     If no design is returned, expose a clipped zero candidate with the failure
     status.
-    An optimal backend status controls success; a fallback candidate alone cannot
+    An optimal solver status controls success; a fallback candidate alone cannot
     establish feasibility or optimality.
+
+    The adapter converts the coefficient model into SciPy inputs and its output into common result
+    fields.
+    Slack measures the remaining allowance in an inequality or variable bound.
 
     Parameters
     ----------
     program : LinearProgram
-        Validated coefficient-form objective, affine constraints, and bounds.
+        Validated coefficient-form objective, affine (linear terms plus a constant) constraints, and
+        bounds.
     options : LPBackendOptions | None
-        Scoped backend selection, iteration budget and native HiGHS options.
+        Scoped solver selection, iteration budget and HiGHS options.
 
     Returns
     -------
     LinearProgrammingResult
         Returned design, objective, slack, phase summaries, status, and empty pivot history.
-        Use simplex to retain native pivot records.
+        Use simplex to retain Python pivot records.
     """
 
     options = LPBackendOptions() if options is None else options

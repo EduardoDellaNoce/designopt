@@ -1,7 +1,9 @@
-"""Check plotted origins, merits, and iteration coordinates from sparse histories.
+"""Check plotted origins, merits, and iteration coordinates from histories that omit intermediate
+iterations.
 
 Literal records retain distinct iteration numbers and actual starting points.
-Curve evaluation must use the saved merit context at the recorded origin.
+Curve evaluation must use the saved objective and constraint-penalty settings at the recorded
+origin.
 Unbounded coordinates use finite display spans. Population transitions use explicit starting
 populations.
 
@@ -43,7 +45,12 @@ from designopt.point.results import (
 
 @pytest.fixture(autouse=True)
 def owned_figures() -> Iterator[None]:
-    """Release only figures created by the current test."""
+    """Release only figures created by the current test.
+
+    This pytest fixture supplies test setup and cleanup.
+    Its cleanup closes new figures even when a test fails, while preserving figures that existed
+    before it.
+    """
     existing = set(plt.get_fignums())
     try:
         yield
@@ -120,7 +127,8 @@ def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
 
 
 def test_line_curve_uses_saved_merit_at_actual_sparse_origin() -> None:
-    """Alpha zero evaluates the recorded start under the retained merit context.
+    """Alpha zero evaluates the recorded start under the retained objective and constraint-penalty
+    settings.
 
     Step size zero must evaluate the retained merit callback at the actual starting point.
     """
@@ -167,7 +175,7 @@ def test_unbounded_progress_arrows_have_finite_vertices() -> None:
 def test_sparse_population_uses_explicit_pre_step_population() -> None:
     """Current-population markers show the actual generation-five coordinates.
 
-    Sparse storage can omit the preceding generation, so the record carries its own starting
+    History storage can omit the preceding generation, so the record carries its own starting
     population.
     """
     base = _sparse_result()

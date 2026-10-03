@@ -1,7 +1,8 @@
 """Call SciPy solvers and return common DesignOpt result records.
 
-Translate bounds, constraints, termination codes, and derivative counts at the backend interface.
-Keep backend diagnostics separate so unavailable callback evidence remains explicit.
+Translate bounds, constraints, termination codes, and derivative counts at the solver
+interface.
+Keep solver diagnostics separate so unavailable callback evidence remains explicit.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,11 +30,13 @@ from designopt.point.results import (
 
 @runtime_checkable
 class _IntermediateResult(Protocol):
-    """Structural type used by SciPy's rich-result callbacks.
+    """Describe the fields supplied by SciPy intermediate-result callbacks.
 
     Describe an intermediate design x and scalar objective fun without requiring a concrete SciPy
-    result class. Structural typing lets the adapter read these fields from compatible rich callback
-    objects.
+    result class. The adapter reads these fields from any compatible callback result object.
+
+    This Protocol describes the required x and fun attributes. Compatible result classes can
+    supply them without inheritance.
     """
 
     x: FloatArray
@@ -51,12 +54,17 @@ def scipy_minimize(
     history_limit: int | None = None,
     retain_backend_result: bool = True,
 ) -> OptimizationResult:
-    """Run ``scipy.optimize.minimize`` through the unified result contract.
+    """Run ``scipy.optimize.minimize`` through the common result rules.
 
     Require one continuous starting design and a method that supports the supplied bounds and
     constraints.
-    Convert DesignOpt residual channels to SciPy constraints, then translate the backend result to
+    Convert DesignOpt residual output groups to SciPy constraints, then translate the SciPy result
+    to
     common result fields.
+
+    An adapter converts inputs and results between two interfaces.
+    Here, analytic derivatives come from supplied formulas, instead of finite differences.
+    SciPy njev and nhev report gradient and Hessian evaluation counts.
 
     Parameters
     ----------
@@ -74,9 +82,9 @@ def scipy_minimize(
     hessian : Callable | None
         Analytic Hessian returning shape ``(n_dimensions, n_dimensions)``.
         Counts record actual analytic boundary calls. Without analytic callbacks,
-        counts use the backend's njev/nhev or None when unavailable.
+        counts use the solver's njev/nhev or None when unavailable.
     retain_backend_result : bool
-        Retain the native OptimizeResult with backend-specific diagnostics.
+        Retain the SciPy OptimizeResult with solver-specific diagnostics.
     history_limit : int | None
         Optional nonnegative cap on retained callback iterations; counters
         and n_iterations include all completed work.
@@ -122,9 +130,9 @@ def scipy_minimize(
     ) -> Callable[[FloatArray], FloatArray] | None:
         """Count actual analytic calls while preserving derivative validation.
 
-        If the analytic callback is absent, return None so the backend can select its derivative
+        If the analytic callback is absent, return None so the solver can select its derivative
         policy. Otherwise count each actual callback invocation and validate the returned
-        derivative. This separates analytic work evidence from backend estimates.
+        derivative. This separates analytic work evidence from solver estimates.
         """
         if callback is None:
             return None
@@ -132,7 +140,8 @@ def scipy_minimize(
         def evaluate(point: FloatArray) -> FloatArray:
             """Validate one derivative with dimensions fixed by the problem.
 
-            Increment the analytic derivative counter before calling the collaborator. Require a
+            Increment the analytic derivative counter before calling the supplied function. Require
+            a
             gradient vector or Hessian matrix with the problem dimension. Matching these shapes
             makes the derivative compatible with SciPy coordinate operations.
             """
@@ -154,7 +163,10 @@ def scipy_minimize(
 
         If a rich callback state supplies x and fun, use those values. Otherwise evaluate the scalar
         objective at the supplied design. Save a copied point and apply the retained-history limit.
-        This records solver progress without sharing mutable design arrays.
+        This records solver progress without sharing design arrays that callers can modify.
+
+        An intermediate iterate is the design currently selected by the solver.
+        A rich result object supplies named fields as well as coordinates.
 
         Parameters
         ----------
@@ -252,11 +264,16 @@ def scipy_differential_evolution(
     history_limit: int | None = None,
     retain_backend_result: bool = True,
 ) -> OptimizationResult:
-    """Run SciPy differential evolution through the unified result contract.
+    """Run SciPy differential evolution through the common result rules.
 
     Run serial sample-row callbacks and retain optional generation records.
     Reject parallel or vectorized callback modes before model evaluation because this adapter counts
     rows at the serial interface.
+
+    Serial callbacks run one call at a time.
+    Vectorized mode combines evaluations differently, while workers distribute calls across
+    processes.
+    The counters require the supported row-oriented interface.
 
     Parameters
     ----------
@@ -270,9 +287,9 @@ def scipy_differential_evolution(
         when omitted. SciPy maxiter limits generations; explicit polish may
         add local evaluations after that budget. This bridge supports serial
         callbacks only: ``vectorized=True`` and ``workers != 1`` reject before
-        model evaluation, because the callback/accounting contract is sample-major.
+        model evaluation, because the callback inputs and work counts use one sample per row.
     retain_backend_result : bool
-        Retain the native OptimizeResult with backend-specific diagnostics.
+        Retain the SciPy OptimizeResult with solver-specific diagnostics.
     history_limit : int | None
         Optional nonnegative cap on retained generation callback records.
 
@@ -309,7 +326,7 @@ def scipy_differential_evolution(
         Parameters
         ----------
         xk : FloatArray
-            Best design under SciPy's legacy callback protocol, supported by
+            Best design under SciPy's legacy callback calling interface, supported by
             the minimum SciPy version.
         convergence : float
             SciPy population convergence measure; the adapter does not stop from it.
@@ -394,10 +411,11 @@ def scipy_differential_evolution(
 def _real_derivative(
     callback: Callable[[FloatArray], FloatArray], point: FloatArray, *, name: str
 ) -> FloatArray:
-    """Validate an analytic derivative before a backend can cast its raw output.
+    """Validate an analytic derivative before a solver can cast its raw output.
 
-    Reject complex, nonnumeric, and nonfinite derivative outputs before the backend converts them.
-    Early validation prevents a backend cast from discarding invalid imaginary components.
+    Reject complex, nonnumeric, and NaN or infinite derivative outputs before the solver
+    implementation converts them.
+    Early validation prevents a solver cast from discarding invalid imaginary components.
     """
     values = _as_real_array(callback(point), name=name)
     if not np.all(np.isfinite(values)):
@@ -406,9 +424,9 @@ def _real_derivative(
 
 
 def _backend_count(result: object, name: str) -> int | None:
-    """Keep backend-reported derivative work distinct from unavailable evidence.
+    """Keep solver-reported derivative work distinct from unavailable evidence.
 
-    Return an available backend derivative count as an integer, or None when it is unavailable.
+    Return an available solver derivative count as an integer, or None when it is unavailable.
     An unavailable count must not be reported as zero work.
     """
     value = getattr(result, name, None)
@@ -432,11 +450,11 @@ def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
 
 
 def _scipy_status(method: str, code: int, success: bool) -> OptimizationStatus:
-    """Translate backend numeric termination codes without matching message prose.
+    """Translate solver numeric termination codes without matching message prose.
 
     If SciPy reports success, return CONVERGED. Otherwise map known method-specific numeric codes to
     project statuses. Unknown codes return STOPPED. Numeric codes preserve termination meaning
-    without depending on backend message wording.
+    without depending on solver message wording.
     """
     if success:
         return OptimizationStatus.CONVERGED

@@ -1,4 +1,4 @@
-"""Check public dispatch and result consumers for additional native optimization methods.
+"""Check public dispatch and result consumers for additional Python optimization methods.
 
 Known box and equality optima check scalar solver selection.
 Inconsistent observations check residual solvers without requiring zero residuals.
@@ -38,7 +38,7 @@ from designopt.point.results import OptimizationResult
     ],
 )
 def test_named_box_methods_find_known_minimum(solver: str, options: object) -> None:
-    """Public solver selection preserves the known minimum for each native method."""
+    """Public solver selection preserves the known minimum for each Python method."""
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 0.3) ** 2,
         initial_design=[0.9],

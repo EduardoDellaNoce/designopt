@@ -57,7 +57,8 @@ def test_linear_fit_reaches_nonzero_residual_stationary_solution(
 
 
 def test_gauss_newton_linear_step_is_minimum_norm_solution() -> None:
-    """The full step solves an overdetermined affine model in one iteration.
+    """The full step solves an overdetermined affine (linear terms plus a constant) model in one
+    iteration.
 
     The linearized residual model is exact for affine residuals, so one full step reaches its
     least-squares solution.
@@ -195,7 +196,7 @@ def test_analytic_jacobian_count_matches_user_visible_callback_traffic(
     observed: list[FloatArray] = []
 
     def jacobian(point: FloatArray) -> FloatArray:
-        """Observe derivative evaluations of one affine residual."""
+        """Observe derivative evaluations of one affine (linear terms plus a constant) residual."""
         observed.append(point.copy())
         return np.ones((1, 1))
 
@@ -268,7 +269,7 @@ def test_stop_callback_observes_every_attempt_with_sparse_retention(
     seen: list[int] = []
 
     def stop(record: IterationRecord) -> bool:
-        """Request a deterministic stop after the third completed attempt."""
+        """Request a fixed stop after the third completed attempt."""
         seen.append(record.iteration)
         return record.iteration == 3
 
@@ -341,7 +342,7 @@ def test_residual_count_change_is_rejected_during_differentiation() -> None:
 def test_invalid_analytic_jacobian_is_rejected(
     jacobian: Callable[[FloatArray], FloatArray],
 ) -> None:
-    """Derivative dimension and finiteness are part of the residual contract."""
+    """Derivative dimension and finiteness are part of the residual rules."""
     problem = LeastSquaresProblem(lambda points: points, np.array([1.0]), jacobian)
     with pytest.raises(ValueError, match="jacobian"):
         gauss_newton(problem)

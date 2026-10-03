@@ -4,6 +4,9 @@ One callback updates the artists for each frame. The controller synchronizes pla
 selection.
 Exports use Matplotlib writers and restore the selected frame after saving.
 
+An artist is a drawable Matplotlib object, such as a line or marker collection.
+A writer converts animation frames into an output file.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -55,12 +58,17 @@ def plot_create_gif_video_slider(
 ) -> AnimationController:
     """Create an animation and configure its slider and exports.
 
+    Artists are drawable Matplotlib objects, such as lines and markers.
+    The update callback returns an ordered collection, such as a list or tuple, of these objects.
+    A writer encodes frames into an animation file.
+    Option mappings pair names with values, as dictionaries do.
+
     Parameters
     ----------
     figure : Figure
         Matplotlib figure containing the rendered artists.
     frame_count : int
-        Positive number of zero-based frames accepted by the update callback.
+        Positive number of zero-based (first index is 0) frames accepted by the update callback.
     update_plot_function : Callable[[int], Sequence[Artist]]
         Callback that updates and returns artists for one frame index.
     frames_per_second : float | None
@@ -82,11 +90,11 @@ def plot_create_gif_video_slider(
     frame_filename : str | None
         Filename format used for exported still frames.
     frame_save_options : Mapping[str, object] | None
-        Keyword options forwarded to :meth:`Figure.savefig` for stills.
+        Dictionary-like named options forwarded to :meth:`Figure.savefig` for stills.
     writer : str | AbstractMovieWriter | None
         Matplotlib animation writer name or writer instance.
     writer_options : Mapping[str, object] | None
-        Additional options passed to the animation writer.
+        Dictionary-like additional options passed to the animation writer.
     pause_between_frames : bool | None
         Optional delay between interactively displayed frames.
     figure_size_inches : tuple[float, float] | None

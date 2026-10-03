@@ -36,7 +36,12 @@ from designopt.point.results import (
 
 @pytest.fixture
 def owned_figures() -> Iterator[None]:
-    """Close only figures allocated during the test, including failed draws."""
+    """Close only figures allocated during the test, including failed draws.
+
+    This pytest fixture supplies test setup and cleanup.
+    Its cleanup closes new figures even when a test fails, while preserving figures that existed
+    before it.
+    """
     previous = set(plt.get_fignums())
     try:
         yield

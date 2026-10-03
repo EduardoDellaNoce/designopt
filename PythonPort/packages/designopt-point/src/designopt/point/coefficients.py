@@ -1,4 +1,5 @@
-"""Recover affine and quadratic coefficient models from callback evaluations.
+"""Recover affine (linear terms plus a constant) and quadratic coefficient models from callback
+evaluations.
 
 Use probes in the declared physical design domain and retain optional probe evidence.
 Finite probe comparisons check model consistency; they cannot prove a callback polynomial degree.
@@ -43,7 +44,7 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
     retain_probes : bool
         Retain physical probe coordinates and outputs in coefficient evidence.
     resource_policy : ResourceBudgetPolicy
-        Preallocation limits for variables, callback rows and owned memory.
+        Preallocation limits for variables, callback rows and allocated memory.
     """
 
     bounds: Bounds | None = None
@@ -78,15 +79,20 @@ class CoefficientProbeOptions(ImmutableArrayRecord):
 class FunctionEvaluation(ImmutableArrayRecord):
     """Own adapter values and retain evaluator-specific metadata.
 
-    Copy numerical callback values into immutable storage and retain optional opaque metadata.
+    Copy numerical callback values into read-only storage and retain optional application-specific
+    metadata.
     Tuple values preserve separate output groups for coefficient recovery.
+
+    The numerical values use independent read-only copies.
+    Metadata remains the supplied object, so this record does not copy or freeze its
+    application-specific contents.
 
     Parameters
     ----------
     values : object
-        Numerical output structure copied into immutable owned storage.
+        Numerical output structure copied into copied read-only storage.
     metadata : object | None
-        Opaque evaluator evidence retained by identity when supplied.
+        Application-specific evaluator evidence retained as the same object when supplied.
     """
 
     values: object
@@ -129,7 +135,8 @@ class AffineCoefficients(ImmutableArrayRecord):
     """Coefficients for ``f(x) = linear @ x + constant``.
 
     Store one linear coefficient row and constant per output column.
-    The affine model evaluates design dependence through first-order terms only.
+    The affine (linear terms plus a constant) model evaluates design dependence through
+    first-order terms only.
 
     Attributes
     ----------
@@ -149,7 +156,9 @@ class AffineCoefficients(ImmutableArrayRecord):
     )
 
     def __post_init__(self) -> None:
-        """Require real coefficient data without changing shape or sentinel policy."""
+        """Require real coefficient data without changing shape or rules for NaN and infinity
+        markers.
+        """
         object.__setattr__(self, "linear", _as_real_array(self.linear, name="linear"))
         object.__setattr__(self, "constant", _as_real_array(self.constant, name="constant"))
         ImmutableArrayRecord.__post_init__(self)
@@ -172,7 +181,9 @@ class QuadraticCoefficients(AffineCoefficients):
     quadratic: FloatArray
 
     def __post_init__(self) -> None:
-        """Require real quadratic data alongside the affine coefficient terms."""
+        """Require real quadratic data alongside the affine (linear terms plus a constant)
+        coefficient terms.
+        """
         object.__setattr__(self, "quadratic", _as_real_array(self.quadratic, name="quadratic"))
         AffineCoefficients.__post_init__(self)
 
@@ -181,7 +192,8 @@ class QuadraticCoefficients(AffineCoefficients):
 class ProgramCoefficients(ImmutableArrayRecord):
     """Standard-form linear and quadratic program coefficients.
 
-    Store standard linear program (LP) or quadratic program (QP) coefficients and affine
+    Store standard linear program (LP) or quadratic program (QP) coefficients and affine (linear
+    terms plus a constant)
     constraints.
     The standard objective uses half the quadratic form, so its quadratic matrix is the objective
     Hessian.
@@ -258,12 +270,17 @@ def extract_affine_coefficients(
     evaluation_adapter: FunctionEvaluationAdapter | None = None,
     probe_options: CoefficientProbeOptions | None = None,
 ) -> AffineCoefficients | tuple[AffineCoefficients, ...]:
-    """Recover affine coefficients from centered/scaled physical-domain probes.
+    """Recover affine (linear terms plus a constant) coefficients from centered/scaled
+    physical-domain probes.
 
     Return models for each callback output group, expressed in the original design coordinates.
     Compute linear coefficients from differences between the center and one scaled probe per free
     coordinate.
     An absent callback or empty callback sequence returns empty coefficients.
+
+    Sequence means an ordered collection of callbacks, such as a list or tuple.
+    An evaluation adapter is a supplied function that controls callback evaluation and returned
+    evidence.
 
     Parameters
     ----------
@@ -314,6 +331,10 @@ def extract_quadratic_coefficients(
     for cross terms.
     Transform the recovered centered model back to original coordinates. Exactness depends on the
     polynomial assumption and floating-point arithmetic.
+
+    Sequence means an ordered collection of callbacks, such as a list or tuple.
+    An evaluation adapter is a supplied function that controls callback evaluation and returned
+    evidence.
 
     Parameters
     ----------
@@ -472,7 +493,7 @@ def _probe_outputs(
     options: CoefficientProbeOptions,
     adapter: FunctionEvaluationAdapter | None,
 ) -> tuple[tuple[FloatArray, ...], CoefficientEvaluation | None]:
-    """Evaluate sparse probe descriptions in bounded sample-major chunks.
+    """Evaluate sparse probe descriptions in bounded chunks with one sample per row.
 
     Build physical probe batches from sparse coordinate changes and collect each stable output
     group.
@@ -534,7 +555,8 @@ def _affine_from_values(
     free: list[int],
     evaluation: CoefficientEvaluation | None,
 ) -> AffineCoefficients:
-    """Convert affine differences to original coordinates without offset scaling.
+    """Convert affine (linear terms plus a constant) differences to original coordinates without
+    offset scaling.
 
     Divide probe output differences by physical coordinate scales and subtract the center offset
     from the constant.
@@ -605,7 +627,8 @@ def extract_program_coefficients(
 ) -> ProgramCoefficients:
     """Recover and validate standard-form linear or quadratic program data.
 
-    Recover one scalar objective and affine inequality and equality coefficient rows.
+    Recover one scalar objective and affine (linear terms plus a constant) inequality and
+    equality coefficient rows.
     When validation is enabled, compare the model with independent callback samples and objective
     differences.
     Finite sample agreement supports the requested model assumption without proving polynomial
@@ -613,14 +636,14 @@ def extract_program_coefficients(
 
     This portable numeric route checks model consistency at finite samples; it
     does not certify polynomial degree or replace exact symbolic proof. It
-    supports vector functions, function sequences, and injected evaluation
+    supports vector functions, function sequences, and caller-supplied evaluation
     adapters while rejecting expressions that do not match the requested
     affine/quadratic model at independent validation points.
 
     Parameters
     ----------
     objective : BatchedFunction
-        Objective callback evaluated at sample-major points.
+        Objective callback evaluated at points with one sample per row.
     inequality_constraints : BatchedFunction | Sequence[BatchedFunction] | None
         Optional affine residual callback, sequence of callbacks, or vector-valued
         callback for inequalities of the form ``g(x) <= 0``. Each result row
@@ -764,7 +787,8 @@ def _constraint_coefficients(
 ) -> tuple[FloatArray, FloatArray, CoefficientEvaluation | None]:
     """Extract and vertically stack coefficients from constraint callbacks.
 
-    Stack recovered affine rows and constants from the constraint callback groups.
+    Stack recovered affine (linear terms plus a constant) rows and constants from the constraint
+    callback groups.
     An absent callback returns empty rows while retaining the declared design width.
     """
     if function is None or (isinstance(function, Sequence) and len(function) == 0):
@@ -927,7 +951,7 @@ def _evaluate_outputs_with_trace(
 
 
 def _normalize_output(value: object, number_points: int) -> FloatArray:
-    """Normalize one callback output to an aligned sample-major matrix.
+    """Normalize one callback output to an aligned matrix with one sample per row.
 
     Require a real sample-row output matrix with the requested row count.
     One-dimensional output becomes one column so coefficients retain consistent output orientation.

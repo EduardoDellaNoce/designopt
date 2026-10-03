@@ -11,6 +11,9 @@ curves.
 Plots use recorded results. Some optional backgrounds also evaluate objective or constraint
 callbacks.
 
+A surrogate is a model fitted to recorded observations.
+Acquisition is the score used to select the next evaluation.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """

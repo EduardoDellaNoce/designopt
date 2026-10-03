@@ -20,6 +20,7 @@ Golden-section search selects a step along the feasible ray.
 The gradient differentiates the ObjectiveEvaluator scalar, including configured constraint terms.
 The default stopping test measures absolute objective change. It does not prove stationarity or
 global optimality.
+Stationarity requires no first-order decrease along directions permitted by the bounds.
 Each retained record stores starting_point, its gradient, the final direction, and the accepted
 endpoint point.
 The restarted flag records the recurrence descent check. Bound projection is a separate safeguard.
@@ -112,7 +113,7 @@ def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: obj
     """Return the Fletcher--Reeves nonlinear conjugacy coefficient.
 
     Compare squared gradient norms to set the contribution of the preceding direction. If the
-    denominator is negligible or the ratio is nonfinite, return zero to restart with steepest
+    denominator is negligible or the ratio is NaN or infinite, return zero to restart with steepest
     descent.
 
     Parameters
@@ -127,7 +128,7 @@ def fletcher_reeves_coefficient(current_gradient: object, previous_gradient: obj
     -------
     float
         Squared current-gradient norm divided by the squared previous-gradient
-        norm. Returns ``0.0`` for a negligible denominator or nonfinite ratio.
+        norm. Returns ``0.0`` for a negligible denominator or NaN or infinite ratio.
     """
 
     current = _as_real_array(current_gradient, name="current_gradient").reshape(-1)
@@ -154,6 +155,10 @@ def conjugate_gradient(
     Use one initial continuous design with finite lower and upper bounds. The Fletcher--Reeves
     recurrence combines the current negative gradient with the preceding projected direction. A
     failed descent check restarts the recurrence before bounded line search.
+
+    A recurrence computes the new direction from the preceding direction.
+    The conjugacy coefficient weights that preceding direction.
+    Projection removes components pointing outside a reached bound.
 
     Parameters
     ----------

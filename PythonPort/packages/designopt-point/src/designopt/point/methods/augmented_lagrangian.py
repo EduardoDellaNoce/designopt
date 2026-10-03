@@ -3,7 +3,7 @@ subproblems.
 
 Accept one continuous initial point, finite bounds, and configured constraint
 residuals.
-Use native inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization for
+Use Python inverse Broyden-Fletcher-Goldfarb-Shanno (BFGS) optimization for
 each inner solve unless a callback replaces it.
 Return original objective values, residuals, counts, and outer records
 containing inner results and multiplier updates.
@@ -13,6 +13,9 @@ before success.
 Complementarity measures whether each inequality multiplier vanishes when its
 constraint is inactive.
 Bound-aware finite differences estimate the final stationarity gradient.
+Projected stationarity uses the updated Lagrangian gradient.
+It checks for significant descent directions allowed by the box.
+This first-order check does not prove a local minimum.
 
 For c <= 0, h = 0, p > 0, lambda >= 0 and mu, minimize:
 
@@ -103,8 +106,16 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     Use gradient_step=1e-6 for bound-aware final derivatives.
     The default inner solver uses Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates
     with its own LocalOptions.
-    An injected inner solver owns its configuration.
+    A caller-supplied inner solver owns its configuration.
     Callbacks and outer-history thinning do not change completed solve counts.
+
+    The Lagrangian adds constraint residuals weighted by multipliers to the objective.
+    Complementarity requires each inequality multiplier times its residual to vanish.
+    Projected stationarity uses the updated Lagrangian gradient.
+    It checks for significant descent directions allowed by the box.
+    This first-order check does not prove a local minimum.
+    functools.partial can fix a supplied solver's option arguments before the outer method calls
+    it.
 
     Attributes
     ----------
@@ -121,7 +132,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     gradient_step : float
         Positive relative finite-difference step for the stationarity check.
     inner_options : LocalOptions
-        Controls for the default BFGS inner solver. An injected inner solver
+        Controls for the default BFGS inner solver. A caller-supplied inner solver
         instead owns its configuration, for example through functools.partial.
     history_stride : int
         Retain first, latest and stride-aligned outer records.
@@ -221,6 +232,13 @@ def augmented_lagrangian(
     Multiplier updates reduce the need for continually increasing the quadratic
     penalty in this local method.
 
+    The Lagrangian adds constraint residuals weighted by multipliers to the objective.
+    Complementarity requires each inequality multiplier times its residual to vanish.
+    Projected stationarity uses the updated Lagrangian gradient.
+    It checks for significant descent directions allowed by the box.
+    This first-order check does not prove a local minimum.
+    Together with feasibility, these form the Karush-Kuhn-Tucker (KKT) optimality checks.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -238,7 +256,7 @@ def augmented_lagrangian(
     -------
     ConstrainedOptimizationResult
         Original objective, constraint residuals, complete callback accounting
-        including inner solves and probes, and immutable outer history.
+        including inner solves and probes, and read-only outer history.
     """
     controls = AugmentedLagrangianOptions() if options is None else options
     starting_point = _single_initial_point(problem)

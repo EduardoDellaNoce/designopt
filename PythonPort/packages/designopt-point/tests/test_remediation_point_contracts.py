@@ -271,7 +271,7 @@ def test_mma_fixed_coordinate_matches_the_free_problem_without_invalid_arithmeti
 
 
 def test_default_sqp_safeguards_indefinite_hessian_and_reaches_a_bounded_optimum() -> None:
-    """Negative objective curvature produces a real step and valid stationarity."""
+    """Negative objective curvature produces a real step and a valid first-order optimum."""
     problem = OptimizationProblem(
         lambda x: -(x[:, 0] ** 2),
         [[0.5]],
@@ -286,7 +286,7 @@ def test_default_sqp_safeguards_indefinite_hessian_and_reaches_a_bounded_optimum
 
 
 def test_scipy_preflight_rejects_bounds_ignoring_method_before_callback() -> None:
-    """A bound-incompatible backend cannot evaluate or certify an outside optimum."""
+    """A bound-incompatible solver cannot evaluate or certify an outside optimum."""
     calls = []
     problem = OptimizationProblem(
         lambda x: calls.append(x.copy()) or (x[:, 0] - 3.0) ** 2, [[0.5]], Bounds([0.0], [1.0])
@@ -354,7 +354,9 @@ def test_repaired_sequential_initial_point_and_value_form_one_coherent_record() 
 
 
 def test_logged_wrapper_preserves_linear_and_integer_metadata_and_residuals_once() -> None:
-    """Phase/log copies retain structured metadata and avoid double affine residuals."""
+    """Phase/log copies retain structured metadata and avoid double affine (linear terms plus a
+    constant) residuals.
+    """
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
         [[1.0]],
@@ -438,7 +440,7 @@ def test_sampling_outside_points_require_explicit_sweep_and_batch_size_is_effect
 def test_default_equality_violation_weight_and_explicit_weight_follow_normalized_residuals() -> (
     None
 ):
-    """One normalized equality channel has the same default weight as an inequality."""
+    """One normalized equality output group has the same default weight as an inequality."""
     constraints = NonlinearConstraints(
         inequality=lambda x: np.full(len(x), 2.0), equality=lambda x: np.full(len(x), 3.0)
     )
@@ -529,7 +531,9 @@ def test_bfgs_relative_curvature_accepts_small_positive_changes(
 
 
 def test_callable_programs_support_absent_constraints_and_reject_nonmatching_models() -> None:
-    """Bound-only affine/quadratic programs solve while a cubic affine claim fails."""
+    """Bound-only affine (linear terms plus a constant)/quadratic programs solve while a cubic
+    affine claim fails.
+    """
     linear = optimization_linear_programming(lambda x: x[:, 0], [0.5], [0.0], [1.0])
     quadratic = optimization_quadratic_programming(
         lambda x: (x[:, 0] - 0.25) ** 2, [0.5], [0.0], [1.0]
@@ -573,7 +577,7 @@ def test_simplex_artificial_cleanup_consumes_the_remaining_pivot_budget() -> Non
 
 
 def test_default_mma_handles_multiple_inequalities_and_equalities() -> None:
-    """The real reciprocal backend reaches an analytic feasible constrained minimum."""
+    """The real reciprocal solver reaches an analytic feasible constrained minimum."""
     problem = OptimizationProblem(
         lambda x: (x[:, 0] - 0.3) ** 2 + (x[:, 1] - 0.7) ** 2,
         [[0.5, 0.5]],
@@ -626,7 +630,9 @@ def test_bayesian_budget_completion_is_feasible_with_or_without_harmless_constra
 
 
 def test_native_constrained_zero_iterations_preserve_an_honest_budget_result() -> None:
-    """Zero outer budget evaluates the initial design without fabricating stationarity."""
+    """Zero outer budget evaluates the initial design without claiming first-order optimality that
+        no
+    verification established."""
     problem = OptimizationProblem(
         lambda x: x[:, 0] ** 2,
         [[0.5]],
@@ -647,7 +653,9 @@ def test_native_constrained_zero_iterations_preserve_an_honest_budget_result() -
 
 
 def test_scipy_analytic_derivatives_and_native_diagnostics_survive_normalization() -> None:
-    """Analytic adapter collaborators solve a known minimum and retain native evidence."""
+    """Analytic derivative functions supplied to the adapter solve a known minimum and retain Python
+    evidence.
+    """
     problem = OptimizationProblem(lambda x: (x[:, 0] - 0.4) ** 2, [[0.8]], Bounds([0.0], [1.0]))
 
     def gradient(point: FloatArray) -> FloatArray:
@@ -924,7 +932,9 @@ def test_semidefinite_qp_retains_material_null_descent_across_coordinate_units(
 
 @pytest.mark.parametrize("row_unit", [1e-12, 1.0, 1e12])
 def test_semidefinite_qp_coupled_limit_respects_scaled_constraint_rows(row_unit: float) -> None:
-    """A real affine restriction blocks the null-space descent at its analytic limit."""
+    """A real affine (linear terms plus a constant) restriction blocks the null-space descent at its
+    analytic limit.
+    """
     program = QuadraticProgram(
         np.diag([0.0, 1.0]),
         np.array([-1e-12, 0.0]),
@@ -1044,7 +1054,7 @@ def test_native_qp_removes_huge_antisymmetric_terms_from_all_objective_records()
 
 
 def test_scipy_adapter_reuses_the_coherent_symmetric_quadratic_model() -> None:
-    """Native model evaluation remains consistent when a SciPy adapter consumes it."""
+    """Python model evaluation remains consistent when a SciPy adapter consumes it."""
     program = QuadraticProgram(
         np.array([[1.0, 1e308], [-1e308, 1.0]]),
         np.array([-2.0, -2.0]),
@@ -1141,7 +1151,9 @@ def test_positive_curvature_certifies_an_unbounded_coordinate_optimum(
     expected: list[float],
     objective: float,
 ) -> None:
-    """Curvature bounds small stationarity residuals without inventing finite boxes."""
+    """Positive curvature bounds the effect of small remaining gradients without requiring finite
+    coordinate bounds.
+    """
     program = QuadraticProgram(quadratic, linear, 0.0, Bounds([-np.inf, -np.inf], [np.inf, np.inf]))
     result = solve_quadratic_program(program, [0.0, 0.0])
     assert result.status is OptimizationStatus.OPTIMAL and result.success
@@ -1151,7 +1163,8 @@ def test_positive_curvature_certifies_an_unbounded_coordinate_optimum(
 
 @pytest.mark.parametrize("row_unit", [1e-12, 1.0, 1e12])
 def test_quadratic_feasibility_repair_uses_constraint_and_coordinate_units(row_unit: float) -> None:
-    """An infeasible wide-coordinate start is repaired independently of affine row units."""
+    """An infeasible wide-coordinate start is repaired independently of affine (linear terms plus a
+    constant) row units."""
     program = QuadraticProgram(
         np.diag([0.0, 1.0]),
         np.array([-1e-12, 0.0]),

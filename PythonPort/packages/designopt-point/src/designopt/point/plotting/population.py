@@ -147,7 +147,7 @@ def animate_population(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------
@@ -224,7 +224,7 @@ def plot_population_progress(
     show_grid : bool | str
         Whether to display axes grid lines.
     stage : PopulationStage
-        Algorithm-stage renderer to use.  ``'none'`` keeps the generic
+        Algorithm-stage drawing routine to use.  ``'none'`` keeps the generic
         current/next projection, ``'auto'`` selects the differential-evolution,
         genetic-algorithm, or particle-swarm stage panels from the recorded
         iteration type, and the remaining values request one explicitly.
@@ -361,7 +361,7 @@ def plot_population_progress(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------

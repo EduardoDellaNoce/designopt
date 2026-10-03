@@ -22,6 +22,8 @@ If mirroring causes numerical rank loss before geometric convergence, rebuild
 inward coordinate vertices at the current scale.
 Bounds and rebuilding change the classical unconstrained method.
 
+Rank loss means the vertex differences no longer span all free design directions.
+
 Examples
 --------
 >>> import numpy as np
@@ -130,7 +132,7 @@ class NelderMeadIteration(IterationRecord):
     partial_shrink, or rebuild.
     simplex_diameter is the largest normalized distance from the best vertex after
     the update.
-    All arrays are immutable snapshots of the geometric search state.
+    All arrays are read-only copies of the recorded state of the geometric search state.
     """
 
     starting_simplex: FloatArray
@@ -157,6 +159,11 @@ def nelder_mead(
     Require both small vertex spread and small objective spread for convergence.
     These derivative-free stopping checks do not establish first-order
     stationarity.
+
+    A geometric simplex has one more vertex than free coordinates.
+    Its centroid is the mean of the selected vertices.
+    Rank loss means vertex differences no longer span all free directions; rebuilding restores
+    coordinate exploration.
 
     Parameters
     ----------

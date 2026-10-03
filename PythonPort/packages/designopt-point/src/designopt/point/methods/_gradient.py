@@ -5,6 +5,7 @@ They project outward direction components to zero at active bounds.
 If projection removes descent, they use the projected negative gradient.
 The default convergence rule compares successive scalar objective values rather than proving
 stationarity.
+Stationarity requires no first-order decrease along directions permitted by the bounds.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -115,7 +116,7 @@ def _gradient(
     gradient_function: GradientFunction | None,
     bounds: Bounds,
 ) -> FloatArray:
-    """Evaluate and validate an injected or finite-difference gradient.
+    """Evaluate and validate a caller-supplied or finite-difference gradient.
 
     Use bound-aware finite differences unless a gradient callback is supplied. Give the callback a
     copy of the point. Require one finite real component per variable because the direction
@@ -140,11 +141,11 @@ def _has_converged(
     tolerance: float,
     convergence_function: ConvergenceFunction | None,
 ) -> bool:
-    """Apply an injected convergence policy or objective-delta default.
+    """Apply a caller-supplied convergence policy or objective-delta default.
 
     If a callback is supplied, return its Boolean decision for the previous value, next value, and
     iteration. Otherwise compare absolute objective change with the tolerance. This default measures
-    progress rather than stationarity.
+    progress without testing whether any bound-feasible first-order descent remains.
     """
 
     if convergence_function is None:

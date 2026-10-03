@@ -212,11 +212,13 @@ class NumericalBuildingBlockTests(unittest.TestCase):
         )
 
     def test_compact_gaussian_process_and_acquisitions(self) -> None:
-        """The Gaussian process (GP) interpolates data and acquisitions match known Gaussian
-        moments.
+        """The Gaussian process (GP) interpolates data and next-evaluation scores match known
+                Gaussian means
+        and variances.
 
-        Gaussian moments provide literal expectations for improvement with stochastic and
-        deterministic predictions.
+                Gaussian means and variances give literal improvement references. Positive variance
+                represents uncertain predictions; zero variance represents one fixed predicted
+                value.
         """
 
         points = np.array([[-1.0], [0.0], [1.0]])

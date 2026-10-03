@@ -28,6 +28,11 @@ First-order stationarity can hold at a saddle with zero gradient.
 All derivatives must describe the complete evaluator scalar, including
 configured constraint terms.
 
+The infinity norm is the largest absolute component.
+A Cauchy step minimizes the quadratic model along negative-gradient motion.
+A saddle can have zero gradient while decreasing along a curved direction.
+The dimension budget permits at most one conjugate-gradient iteration per free coordinate.
+
 Examples
 --------
 >>> import numpy as np
@@ -86,6 +91,13 @@ class TrustRegionOptions(ImmutableArrayRecord):
     cg_tolerance=0.1 controls the relative model residual.
     Retain every trial by default, including rejected trials, and call
     stop_callback after each completed trial.
+
+    The trust radius limits Euclidean step length.
+    Conjugate gradient approximately solves the quadratic model through successive search
+    directions.
+    A Cauchy step minimizes that model along projected negative-gradient motion.
+    The projected-gradient infinity norm measures the largest remaining bound-feasible first-order
+    component.
 
     Attributes
     ----------
@@ -210,6 +222,13 @@ def trust_region(
     The projected-gradient check establishes first-order stationarity rather than a
     global minimum.
 
+    The trust radius limits Euclidean step length.
+    Conjugate gradient approximately solves the quadratic model through successive search
+    directions.
+    A Cauchy step minimizes that model along projected negative-gradient motion.
+    The projected-gradient infinity norm measures the largest remaining bound-feasible first-order
+    component.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -227,7 +246,7 @@ def trust_region(
     -------
     GradientOptimizationResult
         Accepted point, evaluator value, exact evaluation accounting, and
-        immutable model/acceptance history. ``subproblems`` counts CG solves.
+        read-only model/acceptance history. ``subproblems`` counts CG solves.
     """
     options = TrustRegionOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)

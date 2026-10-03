@@ -1,10 +1,10 @@
-"""Define validated linear and quadratic coefficient models shared by native solvers and external
+"""Define validated linear and quadratic coefficient models shared by Python solvers and external
 
 adapters.
 
 LinearProgram represents c.T*x + constant; QuadraticProgram represents
 x.T*Q*x + c.T*x + constant, with Hessian Q + Q.T. Constraint rows use
-A*x <= b and E*x = d. Native methods and external solver adapters share
+A*x <= b and E*x = d. Python methods and external solver adapters share
 these validated models without importing one another.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -95,7 +95,8 @@ def _symmetric_part(matrix: FloatArray) -> FloatArray:
 class LinearProgram(ImmutableArrayRecord):
     """A bounded linear program ``linear @ x + constant``.
 
-    Store linear objective coefficients, bounds, and affine constraint rows.
+    Store linear objective coefficients, bounds, and affine (linear terms plus a constant)
+    constraint rows.
     The coefficient model lets solvers evaluate the objective and residuals with array arithmetic.
 
     Attributes
@@ -126,7 +127,8 @@ class LinearProgram(ImmutableArrayRecord):
 
     @classmethod
     def from_coefficients(cls, coefficients: ProgramCoefficients, bounds: Bounds) -> LinearProgram:
-        """Construct an affine program from the standard coefficient record.
+        """Construct an affine (linear terms plus a constant) program from the standard coefficient
+        record.
 
         Copy affine objective and constraint data from a standard coefficient record.
         Reject a quadratic objective because this model represents a linear program.
@@ -141,7 +143,7 @@ class LinearProgram(ImmutableArrayRecord):
         Returns
         -------
         LinearProgram
-            Independently owned linear coefficients and residual constraints.
+            Independent copies of linear coefficients and residual constraints.
         """
         if coefficients.quadratic is not None:
             raise ValueError("quadratic coefficients require QuadraticProgram.from_coefficients.")
@@ -180,18 +182,22 @@ class LinearProgram(ImmutableArrayRecord):
 class QuadraticProgram(ImmutableArrayRecord):
     """A bounded quadratic program ``x.T @ quadratic @ x + linear @ x + constant``.
 
-    Store a convex quadratic objective and affine constraints.
+    Store a convex quadratic objective and affine (linear terms plus a constant) constraints.
     Validate the symmetric coefficient matrix as positive semidefinite after balancing its diagonal
     units.
     Only the symmetric part affects x.T @ Q @ x, so storing it gives all solver paths one objective
     model.
+
+    Positive semidefinite means nonnegative quadratic curvature in every direction.
+    Subnormal coefficients are representable floating-point values below the smallest normal
+    positive magnitude.
 
     Attributes
     ----------
     quadratic : FloatArray
         Symmetric coefficients of x.T @ Q @ x; the input symmetric part must be
         positive semidefinite. Antisymmetric terms are removed before storage,
-        so objective, derivative, native and adapter evaluations use one model.
+        so objective, derivative, Python and adapter evaluations use one model.
         Validation preserves representable subnormal diagonal coefficients and
         balances diagonal units before checking positive semidefiniteness.
         An unrepresentable symmetric half-coefficient raises ValueError.
@@ -339,7 +345,7 @@ class QuadraticProgram(ImmutableArrayRecord):
 def _constraints(
     program: LinearProgram | QuadraticProgram,
 ) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
-    """Return normalized constraint arrays established by the dataclass constructor.
+    """Return normalized constraint arrays established by the data record constructor.
 
     Return the validated inequality and equality arrays for a coefficient program.
     Construction has already normalized missing groups to their empty array representations.
@@ -366,9 +372,10 @@ def typed_program_to_problem(
     name: str | None = None,
     tolerance: float = 1e-6,
 ) -> OptimizationProblem:
-    """Expose a coefficient program through the equivalent callable problem contract.
+    """Expose a coefficient program through the equivalent function-based problem interface.
 
-    Return a callable objective and affine constraint problem equivalent to the coefficient program.
+    Return a callable objective and affine (linear terms plus a constant) constraint problem
+    equivalent to the coefficient program.
     If the start is omitted, clip zero to the bounds. A start need not satisfy affine constraints.
     The adapter preserves coefficient semantics for generic solver and plotting interfaces.
 
@@ -377,7 +384,7 @@ def typed_program_to_problem(
     program : LinearProgram | QuadraticProgram
         Objective coefficients, affine constraints, and design bounds.
     initial_design : object | None
-        One point or sample-major population within the bounds. Omitted, clip
+        One point or population with one design per row within the bounds. Omitted, clip
         the zero vector to the bounds. Affine feasibility is not required for a start.
     name : str | None
         Optional descriptive problem name.
@@ -393,13 +400,14 @@ def typed_program_to_problem(
     Raises
     ------
     ValueError
-        Initial point shape, bounds, or tolerance contract is invalid.
+        Initial point shape, bounds, or tolerance is invalid.
     """
 
     def objective(points: FloatArray) -> FloatArray:
-        """Evaluate the coefficient objective once for each sample-major design row.
+        """Evaluate the coefficient objective once for each sample design row.
 
-        Evaluate one affine or quadratic objective value per input design row.
+        Evaluate one affine (linear terms plus a constant) or quadratic objective value per input
+        design row.
         Use the stored coefficients directly so replay matches the validated program model.
         """
         samples = as_points(points, dimension=program.bounds.dimension)

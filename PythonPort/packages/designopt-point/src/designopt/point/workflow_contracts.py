@@ -1,7 +1,12 @@
-"""Define mapping protocols and result records for design optimization workflows.
+"""Define mapping calling interfaces and result records for design optimization workflows.
 
 Keep mapping responses, reconstructed designs, and solver results available through common fields.
-The protocols specify response channels without requiring a particular mapping implementation.
+The calling interfaces specify response output groups without requiring a particular mapping
+implementation.
+
+A Protocol describes required methods and fields without requiring inheritance from one concrete
+class.
+Response output groups separate performance from physical-feasibility values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +23,8 @@ from designopt.point.problem import FloatArray
 from designopt.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 # Each bundled solver validates its own options class.
-# Custom solvers can accept caller-defined options without a complete list of backend option types.
+# Custom solvers can accept caller-defined options without a complete list of solver implementation
+# option types.
 type SolverOptions = object
 type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
 type SolverFunction = Callable[..., SolverResult]
@@ -29,19 +35,22 @@ class ResponseMapping(Protocol):
     """Bottom-up mapping interface used by the mapped-design workflow.
 
     Accept full design rows and expose performance, physical feasibility, and optional metadata.
-    Objective and constraint mappers select the response channels they need.
+    Objective and constraint mappers select the response output groups they need.
+
+    This Protocol requires a response method with the stated inputs and outputs.
+    An implementation can use its own class when that method follows these rules.
     """
 
     def response(self, samples: FloatArray) -> object:
         """Return performance, physical feasibility, and optional metadata.
 
         Return one response row per design sample, with samples in rows and measures in columns.
-        Absent channels become aligned zero-column matrices at the point workflow interface.
+        Absent output groups become aligned zero-column matrices at the point workflow interface.
 
         Parameters
         ----------
         samples : FloatArray
-            Sample-major design points or recorded evaluations.
+            Design points with one sample per row or recorded evaluations.
 
         Returns
         -------
@@ -49,9 +58,9 @@ class ResponseMapping(Protocol):
             One-, two- or three-item ``(performance[, physical_feasibility,
             metadata])`` response, or an object exposing equivalent
             measure/deficit fields, including core ``MappingResult``. Absent
-            channels are ``None`` and become aligned zero-column matrices at
+            output groups are ``None`` and become aligned zero-column matrices at
             the point consumer. Objectives or constraints decide whether they
-            need a nonempty channel.
+            need a nonempty output group.
         """
 
 
@@ -60,18 +69,21 @@ class DeficitEvaluator(Protocol):
 
     Accept full design rows and return performance and physical feasibility deficits.
     The workflow uses deficit signs to distinguish satisfied requirements from violations.
+
+    This Protocol requires an evaluate method with the stated inputs and outputs.
+    An implementation can use its own class when that method follows these rules.
     """
 
     def evaluate(self, samples: FloatArray) -> object:
         """Return an object or tuple containing performance and physical deficits.
 
-        Return deficit channels and optional metadata with one row per design sample.
-        Aligned channels let score and constraint callbacks reuse the same evaluator response.
+        Return deficit output groups and optional metadata with one row per design sample.
+        Aligned output groups let score and constraint callbacks reuse the same evaluator response.
 
         Parameters
         ----------
         samples : FloatArray
-            Sample-major design points or recorded evaluations.
+            Design points with one sample per row or recorded evaluations.
 
         Returns
         -------
@@ -85,7 +97,7 @@ class DeficitEvaluator(Protocol):
 class _DeficitResponse(Protocol):
     """Store normalized performance-deficit and physical-feasibility arrays.
 
-    Expose deficit fields and optional metadata through a structural interface.
+    Expose deficit fields and optional metadata through required named fields.
     Field presence lets workflows read an evaluator response without requiring a specific concrete
     class.
     """
@@ -100,7 +112,7 @@ class _MeasureResponse(Protocol):
     """Store normalized performance-measure and physical-feasibility arrays.
 
     Expose performance and physical measure fields with optional metadata.
-    The structural interface allows mapping implementations to retain their own response classes.
+    Using required named fields allows mapping implementations to retain their own response classes.
     """
 
     performance_measure: object
@@ -112,7 +124,8 @@ class _MeasureResponse(Protocol):
 class ResponseRecord(ImmutableArrayRecord):
     """One mapped design evaluation retained by a high-level workflow.
 
-    Retain full design rows, response channels, and auxiliary metadata from one uncached mapping
+    Retain full design rows, response output groups, and auxiliary metadata from one uncached
+    mapping
     call.
     Pairing inputs and outputs preserves the explanation for a derived objective or residual.
 

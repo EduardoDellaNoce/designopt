@@ -12,7 +12,7 @@ Among infeasible candidates, prefer lower violation and then an improving
 objective when violations are close.
 Complete polling selects the best improving evaluated candidate; default
 polling stops at the first improvement.
-Expand the mesh after acceptance and contract it otherwise.
+Expand the mesh after acceptance and reduce it otherwise.
 Stop on mesh tolerance, no remaining bounded motion, a callback, or an
 evaluation/iteration budget.
 An infeasible endpoint cannot report convergence success.
@@ -79,10 +79,10 @@ class PatternSearchOptions(ImmutableArrayRecord):
     """Configure bounded coordinate polling, mesh changes, and stopping.
 
     Default to 100 iterations, 10000 objective rows, and initial_mesh_size=0.1.
-    Expand an accepted mesh by 2 and contract an unsuccessful mesh by 0.5.
+    Expand an accepted mesh by 2 and reduce an unsuccessful mesh by 0.5.
     mesh_tolerance=1e-6 controls geometric stopping; objective_tolerance=0 controls
     required feasible objective improvement.
-    Default polling stops at the first improving point and keeps a deterministic
+    Default polling stops at the first improving point and keeps a fixed
     poll order.
     History limits do not change callback visibility or actual evaluation counts.
 
@@ -181,7 +181,8 @@ class PatternSearchIteration(IterationRecord):
     poll_violations : FloatArray
         Constraint-violation measure at each evaluated poll point.
     accepted : BoolArray
-        Mask selecting the accepted poll point; all false when the incumbent is kept.
+        Mask selecting the accepted poll point; all false when the incumbent (best candidate so far)
+        is kept.
     """
 
     mesh_size: float
@@ -221,6 +222,11 @@ def pattern_search(
     Return the retained endpoint, actual residuals, counts, and mesh/poll history.
     Objective comparisons select feasible improvements; lower constraint violation
     guides an infeasible starting design.
+
+    Polling evaluates trial designs in selected directions.
+    The mesh sets their relative step spacing.
+    Expanding after improvement explores farther; contraction tests nearer designs after
+    unsuccessful polls.
 
     Parameters
     ----------

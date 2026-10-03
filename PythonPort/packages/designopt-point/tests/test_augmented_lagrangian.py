@@ -1,8 +1,9 @@
 """Check augmented Lagrangian solutions, multiplier updates, and termination behavior.
 
 Analytic equality and inequality problems provide known constrained optima and multipliers.
-Injected inner solvers exercise inaccurate, stopped, and invalid candidate outcomes.
+Caller-supplied inner solvers exercise inaccurate, stopped, and invalid candidate outcomes.
 The tests distinguish feasibility from stationarity and count model work at callback boundaries.
+Stationarity checks whether significant first-order Lagrangian descent remains within the box.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -105,7 +106,7 @@ def test_mixed_constraints_and_box_stationarity() -> None:
 def test_inaccurate_inner_solver_cannot_claim_feasible_stagnation_as_success() -> None:
     """A feasible but nonstationary frozen inner iterate must not converge.
 
-    Feasibility alone does not satisfy the constrained first-order stationarity condition.
+    Feasibility alone does not rule out significant first-order descent along feasible directions.
     """
     problem = replace(
         _equality_problem(),
@@ -242,7 +243,7 @@ def test_explicit_inner_termination_propagates_to_outer_result(status: Optimizat
     """A stopped or numerically failed inner solve cannot become outer success."""
 
     def inner(problem: OptimizationProblem) -> OptimizationResult:
-        """Represent an injected backend terminating with the requested status."""
+        """Represent a caller-supplied solver terminating with the requested status."""
         return replace(quasi_newton(problem, options=LocalOptions(max_iterations=0)), status=status)
 
     result = augmented_lagrangian(_equality_problem(), inner_optimizer=inner)
@@ -253,10 +254,10 @@ def test_explicit_inner_termination_propagates_to_outer_result(status: Optimizat
 
 @pytest.mark.parametrize("candidate", [np.array([4.0]), np.array([np.nan]), np.array([1.0, 2.0])])
 def test_invalid_inner_candidate_is_rejected(candidate: np.ndarray) -> None:
-    """The outer solver validates injected points instead of trusting backend metadata."""
+    """The outer solver validates caller-supplied points instead of trusting solver metadata."""
 
     def inner(problem: OptimizationProblem) -> OptimizationResult:
-        """Return a backend candidate that the outer solver must validate."""
+        """Return a solver candidate that the outer solver must validate."""
         return replace(
             quasi_newton(problem, options=LocalOptions(max_iterations=0)), point=candidate
         )
@@ -267,7 +268,9 @@ def test_invalid_inner_candidate_is_rejected(candidate: np.ndarray) -> None:
 
 @pytest.mark.parametrize("fixed_point,success", [(1.0, True), (0.0, False)])
 def test_all_fixed_box_requires_constraint_feasibility(fixed_point: float, success: bool) -> None:
-    """Box stationarity is automatic for fixed variables but feasibility still matters."""
+    """Fixed variables allow no box-feasible movement, but their constraint residuals must still be
+    feasible.
+    """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: (points[:, 0] - 2.0) ** 2,
         initial_design=[fixed_point],

@@ -95,7 +95,7 @@ class ObjectiveLogger:
     Separate logger instances keep nested solver histories independent.
 
     Inputs obey :func:`as_points`; the callback keeps its original vector or
-    sample-major input layout. Output layout and finiteness are validated by the
+    input layout with one sample per row. Output layout and finiteness are validated by the
     consuming evaluator, while this boundary rejects complex and nonnumeric
     values before any conversion. Scalar outputs remain scalar.
     """
@@ -142,15 +142,18 @@ class ObjectiveLogger:
 
     @property
     def history(self) -> ObjectiveLog:
-        """Return immutable copies of the exact and flattened history.
+        """Return read-only copies of the exact and flattened history.
 
-        Return an immutable record of retained exact calls and the total evaluated row count.
+        Return a read-only record of retained exact calls and the total evaluated row count.
         Copied array storage prevents later logger changes from altering an earlier returned log.
+
+        A tuple keeps its entry references fixed.
+        Independent array copies also protect numeric values from later changes to the logger.
 
         Returns
         -------
         ObjectiveLog
-            Immutable tuples preserving exact input/output call boundaries;
+            Tuples whose entries cannot be reassigned preserving exact input/output call boundaries;
             flattened ``samples`` and ``objectives`` remain available as properties.
         """
 
@@ -278,16 +281,20 @@ class ConstraintLogger:
 
     @property
     def history(self) -> ConstraintLog:
-        """Return immutable exact and flattened constraint history.
+        """Return read-only exact and flattened constraint history.
 
         Return the retained exact calls, total evaluated row count, and truncation flag as an
-        immutable log.
+        read-only log.
         The independent record preserves evidence after the logger changes.
+
+        A tuple keeps its entry references fixed.
+        Independent residual copies protect numeric evidence from later changes to the logger.
 
         Returns
         -------
         ConstraintLog
-            Immutable tuples preserving exact input/residual call boundaries.
+            Tuples whose entries cannot be reassigned preserving exact input/residual call
+            boundaries.
         """
 
         return ConstraintLog(
@@ -319,10 +326,11 @@ def _validate_history_limit(value: int | None) -> None:
 
 
 def _stack_history(values: tuple[FloatArray, ...]) -> FloatArray:
-    """Stack logged sample-major arrays while preserving an empty history.
+    """Stack logged array with one sample per rows while preserving an empty history.
 
     Convert retained arrays to rows and concatenate them in call order.
-    Return a (0,0) matrix for an empty history because no sample or channel width is available.
+    Return a (0,0) matrix for an empty history because no sample count or output-column count is
+    available.
     """
     if not values:
         return np.empty((0, 0), dtype=np.float64)

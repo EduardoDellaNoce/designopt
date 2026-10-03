@@ -38,10 +38,13 @@ class EvaluationBudgetExceededError(RuntimeError):
     Reserve an entire batch before invoking the callback, so rejected rows do not contribute model
     work.
 
+    The evaluation budget is a maximum number of design rows sent to each callback kind.
+    An incumbent is the best feasible design captured so far.
+
     Attributes
     ----------
     channel : str
-        ``objective`` or ``constraints`` channel whose next batch did not fit.
+        Callback kind, ``objective`` or ``constraints``, whose next batch exceeded its row limit.
     requested_rows : int
         Number of rows in the rejected batch; none of these rows were invoked.
     rows, batches : dict[str, int]

@@ -8,7 +8,7 @@ sequential-model history.
 Solve a move-limited linear program (LP) and check its candidate against the
 original constraints.
 If the solve or feasibility check fails, shrink the move allowance and retry.
-The default LP backend is SciPy HiGHS; an injected linear_solver can replace
+The default LP solver is SciPy HiGHS; a caller-supplied linear_solver can replace
 it.
 An optional golden-section search shortens the feasible proposal.
 Use the searched endpoint only when its original constraints are feasible;
@@ -24,6 +24,8 @@ them.
 Inequalities use c(x) <= 0, and equalities use zero residuals.
 Objective stagnation triggers final feasibility and, by default, a
 linearized-cone stationarity check.
+The cone contains directions satisfying active linearized inequalities and equalities.
+Stationarity excludes significant first-order objective decrease along those directions.
 The result remains a local calculation dependent on model smoothness and
 derivative accuracy.
 
@@ -107,7 +109,7 @@ class SlpOptions(ImmutableArrayRecord):
     Use move_limit_update=0.9, minimum_move_limit=0.05, and at most ten subproblem
     attempts per iteration.
     Enable line_search by default and leave normalize_direction false.
-    Use LPBackendOptions for the HiGHS linear programming (LP) backend.
+    Use LPBackendOptions for the HiGHS linear programming (LP) solver.
     StationarityOptions enables final linearized feasible-descent verification by
     default.
     Move limits keep first-order approximations local; reducing them cannot
@@ -150,7 +152,7 @@ class SlpOptions(ImmutableArrayRecord):
         Controls for the golden-section line search along the descent direction.
     linear_program_options : LPBackendOptions
         Controls for the HiGHS LP adapter used on each linearized subproblem;
-        method, iteration limit and validated backend settings are forwarded.
+        method, iteration limit and validated solver settings are forwarded.
     stop_callback : StopCallback | None
         Optional callback called after each iteration. Return true to request termination.
     """
@@ -234,6 +236,11 @@ def sequential_linear_programming(
     Return accepted endpoints, residuals, counts, and sequential-model history.
     Objective-change convergence is qualified by final feasibility and default
     first-order verification.
+
+    Linearization uses the current value and first derivatives to approximate nearby objective
+    and residual changes.
+    Move bounds limit the range where that approximation is used.
+    Stationarity verification checks for remaining feasible first-order descent.
 
     Parameters
     ----------

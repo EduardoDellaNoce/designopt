@@ -25,6 +25,9 @@ inverse_hessian is the matrix used to form the direction.
 update_applied is None when no update was attempted, False when rejected, and True when applied.
 reset_to_identity records the later descent safeguard independently.
 
+The inverse secant relation is H @ y = s.
+It matches observed gradient change y to the corresponding displacement s.
+
 Examples
 --------
 >>> import numpy as np
@@ -125,6 +128,10 @@ def quasi_newton(
     Broyden-Fletcher-Goldfarb-Shanno (BFGS) update estimates inverse curvature from gradient
     differences. Guarded updates and an identity reset preserve a usable descent direction before
     bounded line search.
+
+    The inverse secant relation matches gradient change to design displacement.
+    An identity reset restores ordinary negative-gradient motion when the curvature estimate
+    cannot provide descent.
 
     Parameters
     ----------

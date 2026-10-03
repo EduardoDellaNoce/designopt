@@ -11,10 +11,12 @@ x_(k+1) = clip(x_k + alpha_k*d_k).
 The negative gradient gives the direction of greatest local decrease in the Euclidean norm.
 Here phi is the ObjectiveEvaluator scalar, including the configured scalarization and constraint
 terms.
-Finite differences use probes inside the bounds. Injected gradients must differentiate the same
+Finite differences use probes inside the bounds. Caller-supplied gradients must differentiate the
+same
 scalar.
 
 The default stopping test measures absolute objective change. It does not establish stationarity.
+Stationarity requires no first-order decrease along directions permitted by the bounds.
 If a zero step leaves a projected descent direction, the solver reports NO_FEASIBLE_STEP.
 Each retained record stores the starting gradient and direction, followed by the accepted point and
 scalar value.
@@ -85,6 +87,10 @@ def steepest_descent(
     Use one initial continuous design with finite lower and upper bounds. The line search uses the
     projected negative gradient. Default convergence compares successive evaluator scalar values,
     which include configured objective and constraint terms.
+
+    Projection removes direction components pointing outside an active bound.
+    An active bound is a coordinate limit reached by the current design.
+    The negative gradient gives greatest local decrease under Euclidean distance.
 
     Parameters
     ----------

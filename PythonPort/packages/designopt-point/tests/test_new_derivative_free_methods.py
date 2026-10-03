@@ -222,7 +222,8 @@ def test_stop_callback_and_sparse_history(method: Callable[..., OptimizationResu
 def test_cma_complete_generation_budget_and_initial_incumbent() -> None:
     """A best initial point is retained and incomplete generations are not sampled.
 
-    Admit generation work as a complete batch. Keep the incumbent independently of newly sampled
+    Admit generation work as a complete batch. Keep the incumbent (best candidate so far)
+    independently of newly sampled
     candidates.
     """
     problem = OptimizationProblem.from_bounds(

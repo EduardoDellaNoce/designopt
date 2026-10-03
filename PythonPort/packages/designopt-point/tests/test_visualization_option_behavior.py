@@ -63,7 +63,7 @@ from designopt.point.results import (
 
 
 def _quadratic_problem(dimension: int, *, constrained: bool = False) -> OptimizationProblem:
-    """Create a deterministic bounded quadratic problem."""
+    """Create a repeatable bounded quadratic problem."""
 
     constraints = None
     if constrained:
@@ -146,7 +146,7 @@ def _gradient_result(
 
 
 def _population_result(dimension: int = 3) -> PopulationOptimizationResult:
-    """Create a deterministic two-generation population result."""
+    """Create a repeatable two-generation population result."""
 
     problem = _quadratic_problem(dimension)
     initial = np.vstack(
@@ -344,7 +344,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         np.testing.assert_allclose(plotted.axes[0].get_ylim(), [-1.0, 1.0])
 
     def test_result_dashboard_controls_surface_constraints_layout_and_renderer(self) -> None:
-        """Independent surface/constraint gates and stairs rendering remain available."""
+        """Independent surface/constraint switches and stairs rendering remain available."""
 
         result = _gradient_result()
         called = 0
@@ -454,7 +454,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
             assert_xy_data([axis], "history", projected)
 
     def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies(self) -> None:
-        """Pairwise progress accepts native behavior and algorithm style controls."""
+        """Pairwise progress accepts Python behavior and algorithm style controls."""
 
         result = _gradient_result()
         plotted = plot_objective_value_progress_nd(
@@ -730,7 +730,7 @@ class VisualizationOptionBehaviorTests(unittest.TestCase):
         self.assertFalse(any(line.get_visible() for line in axis.get_xgridlines()))
 
     def test_typed_option_validation_rejects_invalid_policies(self) -> None:
-        """Slider, frame, renderer, and line-discretization policies fail clearly."""
+        """Slider, frame, drawing routine, and line-discretization policies fail clearly."""
 
         with self.assertRaisesRegex(ValueError, "fit"):
             SliderOptions(left=0.8, width=0.4)

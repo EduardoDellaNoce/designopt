@@ -1,4 +1,5 @@
-"""Check numerical recovery of affine and quadratic callback coefficients.
+"""Check numerical recovery of affine (linear terms plus a constant) and quadratic callback
+coefficients.
 
 Analytic polynomials provide known constants, linear terms, and symmetric cross terms.
 Separate adapters identify objective and constraint evaluations.
@@ -25,7 +26,7 @@ from designopt.point.coefficients import (
 
 
 class CoefficientTests(unittest.TestCase):
-    """Exercise exact affine and symmetric quadratic recovery."""
+    """Exercise exact affine (linear terms plus a constant) and symmetric quadratic recovery."""
 
     def test_affine_multioutput(self) -> None:
         def function(points: np.ndarray) -> np.ndarray:
@@ -87,7 +88,9 @@ class CoefficientTests(unittest.TestCase):
             )
 
     def test_evaluation_trace_and_route_specific_adapters_are_retained(self) -> None:
-        """Objective and constraint routes keep independent evaluator provenance."""
+        """Objective and constraint routes keep independent evaluator record of the evaluator and
+        its supplied data.
+        """
 
         calls: list[str] = []
 

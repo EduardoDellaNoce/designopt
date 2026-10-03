@@ -2,7 +2,7 @@
 among callback-feasible rows.
 
 Return evaluated designs, scalar values, constraint residuals, counts, and
-retained batch-incumbent records.
+retained batch-incumbent (best candidate so far) records.
 When no row is callback-feasible, return the lowest sampled objective with
 infeasibility evidence.
 Explicit points replace the generated-sampling max_evaluations budget.
@@ -19,6 +19,10 @@ When batch_size is omitted, use one batch without a finite threshold and a
 square-root-sized batch with one.
 This direct comparison uses no gradients or population-update model.
 Useful sampled success does not certify stationarity or a global optimum.
+Stationarity requires no first-order objective decrease in a feasible direction.
+
+The feasible lattice is the set of integer-coordinate combinations allowed by the bounds.
+An incumbent is the best candidate found so far.
 
 Examples
 --------
@@ -110,7 +114,8 @@ class SamplingOptions(ImmutableArrayRecord):
         Custom function generating candidate points, used in place of the
         default sampler when supplied.
     sampling_options : Mapping[str, object] | None
-        Options mapping passed as the sampler callback's fourth positional argument.
+        Dictionary-like option names and values passed as the sampler callback's fourth positional
+        argument.
     generator : Generator | None
         NumPy Generator controlling random draws. Supply a generator rather than an integer seed.
     stop_callback : StopCallback | None
@@ -220,7 +225,7 @@ def sampling_optimization(
     sampling_function : SamplingFunction | None
         Callback used to generate candidate design points.
     sampling_options : Mapping[str, object] | None
-        Options mapping passed as the sampling callback's fourth argument.
+        Dictionary-like option names and values passed as the sampling callback's fourth argument.
 
     Returns
     -------

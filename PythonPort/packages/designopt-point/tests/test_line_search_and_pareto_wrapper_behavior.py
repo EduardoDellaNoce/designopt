@@ -2,7 +2,7 @@
 
 Controlled quadratics provide known line minima and curvature at different objective scales.
 Wrapper tests distinguish feasible-start recovery from preservation of the supplied population.
-Linear constraints and option payloads must reach the same problem used by the native search.
+Linear constraints and option values must reach the same problem used by the Python search.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -46,7 +46,7 @@ class GoldenSectionBehaviorTests(unittest.TestCase):
         """Captured quadratic targets retain their analytic minima and admissible trace."""
 
         def captured_quadratic(target: float) -> Callable[[np.ndarray], float]:
-            """Bind a target in a callable that the native search evaluates."""
+            """Bind a target in a callable that the Python search evaluates."""
 
             def objective(design: np.ndarray) -> float:
                 """Evaluate the quadratic with the captured target."""
@@ -140,7 +140,7 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
 
     @staticmethod
     def _options(seed: int) -> ParetoSearchOptions:
-        """Return a small deterministic native Pareto-search configuration."""
+        """Return a small repeatable Python Pareto-search configuration."""
 
         return ParetoSearchOptions(
             max_iterations=0,
@@ -223,7 +223,7 @@ class ParetoWrapperBehaviorTests(unittest.TestCase):
         self.assertGreaterEqual(result.initial_feasible_design[0, 0], 0.75 - 1e-6)
 
     def test_linear_constraint_keywords_participate_in_recovery(self) -> None:
-        """Convenience matrices augment the native problem without changing its API."""
+        """Convenience matrices augment the Python problem without changing its API."""
 
         problem = OptimizationProblem.from_bounds(
             self._objective,

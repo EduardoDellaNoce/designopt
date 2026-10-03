@@ -20,6 +20,9 @@ The default stopping test measures absolute objective change.
 Each retained NewtonIteration stores the starting Hessian and gradient, accepted point, and
 used_gradient_fallback flag.
 
+Positive definite means positive curvature in every nonzero direction.
+Cholesky factorization tests this by forming a triangular factor and its transpose.
+
 Examples
 --------
 >>> import numpy as np
@@ -91,6 +94,9 @@ class ModifiedNewtonOptions(LocalOptions):
     use the local quadratic objective model. A singular linear solve always falls back to the
     negative gradient.
 
+    Positive definite means positive curvature in every nonzero direction.
+    The Cholesky factorization detects whether the supplied Hessian has that property.
+
     Attributes
     ----------
     check_positive_definite : bool
@@ -151,6 +157,10 @@ def modified_newton(
     Use one initial continuous design with finite lower and upper bounds. Newton directions solve
     the stationarity equation for the local quadratic objective model. Bound projection and the line
     search limit the accepted movement.
+
+    Stationarity of the local quadratic model means its gradient is zero.
+    A Hessian with positive curvature in every direction gives a model minimum.
+    A singular Hessian does not determine a unique Newton solution.
 
     Parameters
     ----------

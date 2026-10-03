@@ -33,6 +33,9 @@ class GoldenSectionOptions:
     ``sectioning_relative_tolerance`` takes precedence when supplied.  New
     code should use the more descriptive field.
 
+    A bracket is an interval enclosing the sampled local minimum.
+    Sectioning reduces that interval by comparing interior objective samples.
+
     Attributes
     ----------
     max_iterations : int
@@ -111,6 +114,10 @@ class GoldenSectionOptions:
 class BacktrackingOptions:
     """Armijo backtracking controls.
 
+    Backtracking repeatedly shortens a trial step.
+    The Armijo rule compares actual objective decrease with a fraction of gradient-predicted
+    decrease.
+
     Attributes
     ----------
     sufficient_decrease_fraction : float
@@ -154,15 +161,18 @@ def golden_section_search(
     Return a nonnegative line step and its evaluation trace.
     First bracket a local minimum, then refine the interval and try guarded quadratic interpolation.
 
-    The search first expands or contracts an initial trial step until it
+    The search first expands or shortens an initial trial step until it
     brackets a local minimum, sections that bracket with the golden ratio,
     and finally uses a guarded quadratic interpolation.  The trace retains
     every objective call and labels all three phases.
 
+    A bracket places a lower sampled value between two higher sampled values.
+    Quadratic interpolation fits a parabola through three values and proposes its minimum.
+
     Parameters
     ----------
     objective : Callable[[FloatArray], float]
-        Objective callback evaluated at sample-major points.
+        Objective callback evaluated at points with one sample per row.
     starting_point : object
         Point from which the line search begins.
     direction : object
@@ -392,7 +402,7 @@ def _line_search_record(
     left: float,
     right: float,
 ) -> LineSearchIteration:
-    """Build one independently owned line-search trace record.
+    """Build one line-search trace record with independent data copies.
 
     Copy one evaluated design and its search interval into a trace record.
     Independent storage prevents later changes from altering previous search evidence.
@@ -443,14 +453,18 @@ def backtracking_search(
 ) -> LineSearchResult:
     """Perform an Armijo sufficient-decrease line search.
 
-    Start at maximum_step and contract the step after each rejected objective value.
+    Start at maximum_step and shorten the step after each rejected objective value.
     Accept values at or below the Armijo sufficient decrease threshold.
     If no step is accepted, return zero while retaining the last rejected trial separately.
+
+    The Armijo threshold uses the starting objective plus a fraction of the gradient-predicted
+    change.
+    This local test does not prove that the selected step minimizes the entire line.
 
     Parameters
     ----------
     objective : Callable[[FloatArray], float]
-        Objective callback evaluated at sample-major points.
+        Objective callback evaluated at points with one sample per row.
     starting_point : object
         Point from which the line search begins.
     direction : object

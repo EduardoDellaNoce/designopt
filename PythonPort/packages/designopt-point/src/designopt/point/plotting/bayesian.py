@@ -43,6 +43,9 @@ def plot_bayesian(
 ) -> PlotResult:
     """Plot a one-dimensional Bayesian surrogate, uncertainty, and samples.
 
+    The surrogate is a model fitted to stored observations.
+    Posterior predictions use those observations to update the predicted mean and uncertainty.
+
     Parameters
     ----------
     result : BayesianOptimizationResult
@@ -100,9 +103,9 @@ def plot_bayesian(
 
 
 def _tol_color(name: str) -> tuple[float, float, float]:
-    """Return a named Paul Tol bright color as three channel values.
+    """Return a named Paul Tol bright color as three red, green, and blue component values.
 
-    Convert the palette's three channels into a red, green, blue (RGB) tuple.
+    Convert the palette's three components into a red, green, blue (RGB) tuple.
     """
     channels = np.asarray(color_palette_tol(name), dtype=np.float64).reshape(-1)
     return float(channels[0]), float(channels[1]), float(channels[2])
@@ -187,6 +190,10 @@ def plot_bayesian_progress_1d(
     Each iteration also shows the previous model's expected improvement.
     The initial figure shows the initial data and its model.
 
+    A surrogate is a model fitted to observations.
+    Acquisition is the score used to choose the next evaluation.
+    Expected improvement averages possible improvement sizes under the previous prediction model.
+
     Parameters
     ----------
     result : BayesianOptimizationResult
@@ -199,7 +206,7 @@ def plot_bayesian_progress_1d(
     close_figure_after_saving : bool
         Whether to close each figure once it has been saved.
     save_options : Mapping[str, Any] | None
-        Keyword options forwarded to :meth:`Figure.savefig`.
+        Dictionary-like named options forwarded to :meth:`Figure.savefig`.
     retain_figures : bool
         Retain figures in the returned tuple. False saves and releases each figure.
     frame_stride : int
@@ -214,7 +221,7 @@ def plot_bayesian_progress_1d(
     tuple[PlotResult, ...]
         Initial-data figure followed by selected iteration figures. Empty in
         save-only mode (retain_figures=False). Expected improvement uses its
-        own labeled y-axis. frame_stride decimates iterations before plotting.
+        own labeled y-axis. frame_stride selects fewer iterations before plotting.
 
     Notes
     -----

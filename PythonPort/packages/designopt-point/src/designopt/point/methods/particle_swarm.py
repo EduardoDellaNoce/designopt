@@ -189,6 +189,10 @@ def particle_swarm(
     inertia with displacement toward personal and global best designs. Projection keeps moved
     particles inside the design domain, while the returned best design comes from remembered values.
 
+    A particle is one candidate design.
+    Its velocity is a displacement in design coordinates.
+    The cognitive term uses its own remembered best design; the social term uses the swarm best.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -200,11 +204,11 @@ def particle_swarm(
     sampling_function : PopulationSampler | None
         Callback used to generate candidate design points.
     sampling_options : Mapping[str, object] | None
-        Options mapping passed as one argument to the sampling callback.
+        Dictionary-like option names and values passed as one argument to the sampling callback.
     convergence_function : PopulationConvergence | None
         Optional callback implementing a custom convergence criterion.
     convergence_options : Mapping[str, object] | None
-        Options forwarded to the convergence callback.
+        Dictionary-like option names and values forwarded to the convergence callback.
 
     Returns
     -------

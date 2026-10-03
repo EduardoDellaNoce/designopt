@@ -2,7 +2,7 @@
 
 Resolve bundled implementations only when used.
 Explicit problem families and call styles prevent passing scalar objectives to residual or Pareto
-solver contracts.
+solver rules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,11 +30,15 @@ from designopt.point.workflow_contracts import (
 
 @dataclass(frozen=True, slots=True)
 class SolverSpec:
-    """Immutable lazy solver binding for a named problem-family adapter.
+    """Describe a named solver and load its implementation when selected.
 
     Store import paths, supported problem family, option type, and integer support for one solver.
-    Load the implementation only when selected, avoiding eager imports and mutable solver
-    registration.
+    Load the implementation only when selected. This avoids importing every solver or changing a
+    shared solver collection.
+
+    Lazy loading imports a solver only when selected.
+    A dataclass is a Python data record class. This frozen dataclass prevents callers from
+    reassigning its fields after construction.
 
     Parameters
     ----------
@@ -43,7 +47,7 @@ class SolverSpec:
     function : str
         Dotted public import path to the solver callable, loaded only on use.
     options_type : str | None
-        Dotted dataclass type path. None selects a mapping of backend options.
+        Dotted data record class path. None selects a mapping of solver options.
     integers : bool
         Whether the solver accepts declared integer variables.
     aliases : tuple[str, ...]
@@ -54,7 +58,7 @@ class SolverSpec:
     Notes
     -----
     A caller can pass a spec directly to :func:`solve` for a small extension;
-    no mutable global plugin registry or eager implementation imports are needed.
+    no modifiable global solver collection or immediate imports of every implementation are needed.
     """
 
     name: str
@@ -85,10 +89,13 @@ class SolverSpec:
         Import and return the selected callable and optional options class.
         Resolve each dotted path into its owning module and public attribute only when needed.
 
+        A dotted path names a module followed by an attribute, with periods separating the parts.
+        A callable is a function or object that supports a function call.
+
         Returns
         -------
         tuple[Callable, type | None]
-            The selected implementation and optional options dataclass.
+            The selected implementation and optional options data record.
 
         Raises
         ------
@@ -260,17 +267,21 @@ def solve(
     solver_arguments: tuple[object, ...] = (),
     solver_keyword_arguments: Mapping[str, object] | None = None,
 ) -> SolverResult:
-    """Solve a problem through one normalized, explicitly dispatched contract.
+    """Solve a problem through a common interface that selects the requested solver.
 
     Return a common scalar or Pareto result from a named solver, specification, or custom callback.
     Check problem family and options type before dispatch.
     Residual solvers require LeastSquaresProblem because scalar objective columns do not define
     residual equations.
 
-    String names select bundled solvers. Custom callables default to the native
-    ``solver(problem, *, options=...)`` contract, while ``call_style`` can expose
+    String names select bundled solvers. Custom functions default to the
+    ``solver(problem, *, options=...)`` interface, while ``call_style`` can expose
     function-based constrained/unconstrained arguments or fully custom argument
     lists without sacrificing the typed problem model.
+
+    A callable is a function or object that supports a function call.
+    Positional arguments are matched by order.
+    Keyword arguments are matched by name, using a dictionary-like mapping.
 
     Parameters
     ----------
@@ -279,23 +290,23 @@ def solve(
         ``gauss-newton`` and ``levenberg-marquardt``. Residual solvers require
         LeastSquaresProblem; they never infer residuals from scalar objectives.
     solver : str | SolverFunction | SolverSpec
-        Optimization backend invoked by the workflow.
+        Optimization solver invoked by the workflow.
     options : SolverOptions | None
-        Option dataclass required by the selected bundled solver, or a mapping
-        for SciPy/custom backends; ``None`` selects that solver's defaults.
+        Options data record required by the selected bundled solver, or a mapping
+        for SciPy/custom solvers; ``None`` selects that solver's defaults.
     call_style : SolverCallStyle
-        Custom-solver signature route: native problem, unconstrained arrays,
+        Custom-solver parameter-list choice: problem object, unconstrained arrays,
         constrained arrays, fully custom, or automatic inspection.
     solver_arguments : tuple[object, ...]
         Extra positional arguments used only with a custom solver route.
     solver_keyword_arguments : Mapping[str, object] | None
-        Extra keyword arguments used only with a custom solver route.
+        Dictionary-like extra keyword arguments used only with a custom solver route.
 
     Returns
     -------
     SolverResult
         Scalar :class:`OptimizationResult` or Pareto result returned by the
-        selected backend, including its native termination status and histories.
+        selected solver, including its original termination status and histories.
     """
 
     if isinstance(problem, LeastSquaresProblem):
@@ -367,7 +378,7 @@ def _call_custom_solver(
     solver_arguments: tuple[object, ...],
     solver_keyword_arguments: Mapping[str, object] | None,
 ) -> SolverResult:
-    """Invoke a custom solver through one explicit native call convention.
+    """Invoke a custom solver through one explicit Python call convention.
 
     Build arguments for the requested problem, constrained, unconstrained, or custom call style.
     Reject an unconstrained route when it would discard supplied constraints.
@@ -416,11 +427,15 @@ def _call_custom_solver(
 
 
 def _infer_call_style(solver: SolverFunction, problem: OptimizationProblem) -> SolverCallStyle:
-    """Infer legacy function-style custom solver calls from positional arity.
+    """Infer legacy function-style custom solver calls from positional parameter count.
 
-    Inspect positional parameter names and counts to select a custom solver signature.
-    A first parameter named problem uses the problem contract; otherwise, arity and constraint
+    Inspect positional parameter names and counts to select a custom solver parameter list.
+    A first parameter named problem selects the problem-object interface; otherwise, positional
+    parameter count and constraint
     presence select array inputs.
+
+    Positional parameters receive arguments by order.
+    Their count and names identify which problem representation the supplied solver accepts.
     """
 
     try:
@@ -442,10 +457,12 @@ def _infer_call_style(solver: SolverFunction, problem: OptimizationProblem) -> S
 
 
 def _mapping_options(value: SolverOptions | None) -> dict[str, object] | None:
-    """Return a defensive copy of optional workflow mapping settings.
+    """Copy optional named solver settings into a new dictionary.
 
-    Return None or a copied mapping of backend options.
-    Copying protects caller-owned options from changes during solver preparation.
+    Return None or a new dictionary with the supplied mapping entries.
+    Adding or replacing entries leaves the supplied mapping unchanged.
+    Nested option objects remain shared because dict(value) copies entry references, not the
+    objects themselves.
     """
     if value is None:
         return None

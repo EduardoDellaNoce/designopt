@@ -59,8 +59,12 @@ def optimize_quantities_of_interest(
 
     Return a full reconstructed candidate from a solver that varies only free design coordinates.
     Map objective and constraint values from performance and physical response arrays.
-    Reuse an identical last response across callback channels; retain records independently of that
+    Reuse an identical last response across callback output groups; retain records independently of
+    that
     cache.
+
+    Bottom-up mapping calculates model responses from design coordinates.
+    The cache stores the last input and response so identical requests can reuse model work.
 
     Parameters
     ----------
@@ -68,13 +72,13 @@ def optimize_quantities_of_interest(
         Bottom-up response provider returning performance, physical-feasibility,
         and optional metadata for full design rows.
     initial_design : object
-        Initial design point or sample-major starting population.
+        Initial design point or starting population with one design per row.
     lower : object
         Per-variable lower bounds.
     upper : object
         Per-variable upper bounds.
     objective : Callable[[FloatArray, FloatArray], FloatArray | float]
-        Objective callback evaluated at sample-major points.
+        Objective callback evaluated at points with one sample per row.
     inequality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
         Optional response-to-inequality mapper; values ``<= 0`` are feasible.
     equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
@@ -82,10 +86,10 @@ def optimize_quantities_of_interest(
     fixed_variables : object | None
         Boolean mask with one entry per design variable; true entries stay fixed.
     solver : str | SolverFunction
-        Optimization backend invoked by the workflow.
+        Optimization solver invoked by the workflow.
     options : SolverOptions | None
         Typed options for the selected solver, or a mapping for SciPy/custom
-        backends; solver defaults are used when omitted.
+        solvers; solver defaults are used when omitted.
     response_retention : {"none", "metrics", "all"}, default="metrics"
         Retain no responses, first/final responses, or every uncached response.
         This control is independent of solver history and exact-last-call caching.
@@ -124,7 +128,7 @@ def optimize_quantities_of_interest(
         Returns
         -------
         FloatArray | float
-            Objective value or sample-major objective array produced from the
+            Objective value or objective array with one sample per row produced from the
             cached performance and physical-feasibility response.
         """
         response = cache.evaluate(free_points)
@@ -179,12 +183,16 @@ def optimize_performance_score(
     Use the default deficit scoring rules or supplied good and bad scoring callbacks.
     The score ranks performance while separate weighted physical residuals enforce feasibility.
 
+    A deficit is a signed requirement residual: positive values violate a requirement, while
+    negative values give satisfaction margins.
+    A sequence supplies arguments by order; a dictionary-like mapping supplies arguments by name.
+
     Parameters
     ----------
     evaluator : DeficitEvaluator
-        Provider of sample-major performance and physical-feasibility deficits.
+        Provider of performance and physical-feasibility deficits with one sample per row.
     initial_design : object
-        Initial design point or sample-major starting population.
+        Initial design point or starting population with one design per row.
     lower : object
         Per-variable lower bounds.
     upper : object
@@ -204,10 +212,10 @@ def optimize_performance_score(
     score_good_options, score_bad_options : sequence or mapping, optional
         Positional or keyword arguments forwarded to the matching callback.
     solver : str | SolverFunction
-        Optimization backend invoked by the workflow.
+        Optimization solver invoked by the workflow.
     options : SolverOptions | None
         Typed options for the selected solver, or a mapping for SciPy/custom
-        backends; solver defaults are used when omitted.
+        solvers; solver defaults are used when omitted.
     response_retention : {"none", "metrics", "all"}, default="metrics"
         Response retention, independent of solver history and evaluation counts.
     maximum_response_records : int or None
@@ -233,13 +241,13 @@ def optimize_performance_score(
         def response(self, samples: FloatArray) -> object:
             """Evaluate and normalize the mapped model response.
 
-            Return evaluator.evaluate(samples) without changing its response channels.
+            Return evaluator.evaluate(samples) without changing its response output groups.
             The quantity workflow then normalizes the returned deficit arrays and metadata.
 
             Parameters
             ----------
             samples : FloatArray
-                Sample-major design points or recorded evaluations.
+                Design points with one sample per row or recorded evaluations.
 
             Returns
             -------
@@ -259,9 +267,9 @@ def optimize_performance_score(
         Parameters
         ----------
         performance : FloatArray
-            Sample-major performance-deficit matrix.
+            Performance-deficit matrix with one sample per row.
         _physical : FloatArray
-            Physical deficits accepted for the shared callback signature but unused.
+            Physical deficits accepted for the shared callback parameter list but unused.
 
         Returns
         -------
@@ -286,14 +294,14 @@ def optimize_performance_score(
         Multiply physical residual columns by positive weights and replace inactive -infinity values
         with -1.
         A finite negative residual marks a satisfied inactive solver constraint while retained
-        response evidence keeps its original channel value.
+        response evidence keeps its original output value.
 
         Parameters
         ----------
         _performance : FloatArray
-            Performance deficits accepted for the shared callback signature but unused.
+            Performance deficits accepted for the shared callback parameter list but unused.
         physical : FloatArray
-            Sample-major physical-feasibility deficit matrix.
+            Physical-feasibility deficit matrix with one sample per row.
 
         Returns
         -------
@@ -427,7 +435,8 @@ def _response_parts(
     """Split a response object or tuple into performance and feasibility parts.
 
     Read performance, physical, and metadata fields or a one-, two-, or three-item response tuple.
-    Normalize both response channels to the requested sample count so later mappers receive aligned
+    Normalize both response output groups to the requested sample count so later mappers receive
+    aligned
     matrices.
     """
     if isinstance(value, _DeficitResponse):
@@ -453,10 +462,11 @@ def _response_parts(
 
 
 def _response_array(value: object, sample_count: int, name: str) -> FloatArray:
-    """Normalize a workflow response component to sample-major array form.
+    """Normalize a workflow response component to array with one sample per row form.
 
     Return a finite real response matrix with one row per sample.
-    Treat None or an empty vector as a zero-column channel and resolve a vector by sample count.
+    Treat None or an empty vector as a output group with zero columns and resolve a vector by sample
+    count.
     Reject incompatible output shapes before an objective or constraint mapper consumes them.
     """
     if value is None:
@@ -501,13 +511,13 @@ def _mapped_constraints(
         Parameters
         ----------
         points : FloatArray
-            Sample-major design points to evaluate.
+            Design points with one sample per row to evaluate.
 
         Returns
         -------
         tuple[FloatArray | float, FloatArray | float]
             Inequality and equality outputs mapped from the cached response;
-            absent groups are empty sample-major matrices.
+            absent groups are empty matrices with one sample per row.
         """
         response = cache.evaluate(points)
         inequality_values: FloatArray | float = (
@@ -585,7 +595,7 @@ def _deficit_score(deficits: FloatArray, weight: object) -> FloatArray:
 def _weights(value: object, size: int) -> FloatArray:
     """Broadcast and validate finite positive objective aggregation weights.
 
-    Broadcast one finite positive weight or validate one such value per requested channel.
+    Broadcast one finite positive weight or validate one such value per requested output column.
     Positive weights preserve the residual sign and therefore preserve the feasibility convention.
     """
     weights = as_float_array(value, name="weight").reshape(-1)

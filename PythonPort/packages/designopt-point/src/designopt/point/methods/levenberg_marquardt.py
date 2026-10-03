@@ -22,6 +22,10 @@ Poor agreement increases damping, and good agreement decreases it.
 Isotropic damping applies one scale to all coordinates, so callers must choose
 suitable variable units.
 
+Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
+Normal equations multiply by J.T and can worsen numerical conditioning.
+Isotropic damping uses the same added curvature in every coordinate.
+
 Examples
 --------
 >>> import numpy as np
@@ -140,17 +144,21 @@ def levenberg_marquardt(
     records.
     A sufficiently small residual gradient is required for convergence.
 
+    Damping adds a penalty on squared step length to the linear residual model.
+    The added identity rows produce that penalty without multiplying J.T by J.
+    Larger damping therefore restricts movement more strongly.
+
     Parameters
     ----------
     problem : LeastSquaresProblem
         Explicit residual model and optional analytic Jacobian.
     options : LevenbergMarquardtOptions | None
-        Stationarity, numerical differentiation, damping, and history controls.
+        Residual-gradient convergence, numerical differentiation, damping, and history controls.
 
     Returns
     -------
     LeastSquaresResult
-        Residual vector and half-squared cost, callback counts, and immutable
+        Residual vector and half-squared cost, callback counts, and read-only
         model-agreement records for all retained accepted or rejected attempts.
     """
     if not isinstance(problem, LeastSquaresProblem):

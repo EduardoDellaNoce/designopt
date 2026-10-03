@@ -1,10 +1,11 @@
 """Solve convex quadratic programs and retain optional active-set iteration
 records.
 
-Accept quadratic coefficients, affine constraints, bounds, and one initial
+Accept quadratic coefficients, affine (linear terms plus a constant) constraints, bounds, and one
+initial
 design.
 Repair an infeasible start with a HiGHS feasibility linear program (LP).
-HiGHS is the linear programming backend used through SciPy.
+HiGHS is the linear programming solver used through SciPy.
 Return the candidate, objective, termination evidence, constraint multipliers,
 and active inequality mask.
 Append upper-bound and lower-bound inequalities after the caller's inequality
@@ -22,6 +23,8 @@ Otherwise, move toward the model minimum until an inactive inequality blocks
 the step.
 KKT conditions combine feasibility, stationarity, complementary slackness, and
 nonnegative inequality multipliers.
+Stationarity balances the objective gradient with constraint gradients weighted by multipliers.
+Complementary slackness requires each inequality multiplier times its unused allowance to vanish.
 Scale coordinates, constraint rows, and the objective before these
 calculations.
 Verify a claimed optimum with an independent convex lower bound.
@@ -86,6 +89,11 @@ class ActiveSetOptions(ImmutableArrayRecord):
     Inequality multiplier tolerance controls whether an active constraint must be
     released.
 
+    The primal value is the candidate objective.
+    The dual value is a lower bound obtained from multipliers.
+    The gap measures their difference.
+    Complementary slackness requires each inequality multiplier times its residual to vanish.
+
     Attributes
     ----------
     max_iterations : int
@@ -129,6 +137,8 @@ class QuadraticProgrammingResult(OptimizationResult):
     inequalities.
     These multipliers describe first-order stationarity and active constraints at
     the returned design.
+    Stationarity balances the objective gradient with constraint gradients weighted by these
+    multipliers.
 
     Attributes
     ----------
@@ -170,10 +180,17 @@ def solve_quadratic_program(
     program.
     Use the supplied ActiveSetOptions or its defaults.
     Return a candidate and explicit status even when repair fails.
-    Working-set tangent solves preserve active affine constraints and stop motion
+    Working-set tangent solves preserve active affine (linear terms plus a constant) constraints
+    and stop motion
     at the next inactive blocker.
     After apparent optimality, verify scaled feasibility and a convex primal/dual
     objective gap.
+
+    The working set contains constraints held at equality during a step.
+    Its tangent directions preserve those equalities.
+    The primal value is the candidate objective; the dual value is an independently calculated lower
+    bound.
+    A small gap between them supports convex optimality.
 
     Parameters
     ----------
@@ -400,8 +417,12 @@ def _quadratic_tangent_step(
     If a flat component has resolved slope, return a normalized linear descent ray
     instead.
     Discount only dot-product roundoff in that flat projection.
-    Reject a direction with nonfinite arithmetic, and recover multipliers by least
+    Reject a direction with NaN or infinite arithmetic, and recover multipliers by least
     squares.
+
+    The constraint null space contains directions that leave active residuals unchanged.
+    The reduced Hessian describes curvature along those directions.
+    Zero curvature with nonzero slope permits linear descent rather than a finite quadratic minimum.
     """
     dimension = gradient.size
     tangent = null_space(constraints) if constraints.size else np.eye(dimension)
@@ -463,6 +484,10 @@ def _quadratic_optimality_message(
     Combine box support with positive-curvature and null-space bounds for the
     objective gap.
     A finite gap within tolerance supports the reported convex optimum.
+
+    A dual lower bound lies below every feasible objective.
+    The gap compares that bound with the current candidate value.
+    Null-space bounds control linear objective changes in directions with zero curvature.
     """
     inequality_residual = inequalities @ current - inequality_rhs
     equality_residual = equalities @ current - equality_rhs

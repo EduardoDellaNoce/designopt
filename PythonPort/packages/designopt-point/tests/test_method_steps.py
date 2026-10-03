@@ -97,7 +97,7 @@ def test_newton_step_uses_curvature_to_scale_the_direction() -> None:
 
 
 def test_conjugate_gradient_reports_a_non_descent_restart() -> None:
-    """An injected negative beta produces ascent and restarts with the current gradient.
+    """A caller-supplied negative beta produces ascent and restarts with the current gradient.
 
     A restart removes the ascent recurrence term and restores negative-gradient descent.
     """

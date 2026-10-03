@@ -61,7 +61,7 @@ def convergence_criterion_max_population_variance(
     ----------
     optimum_candidate : object
         Best design in the current generation. Accepted by the common population-convergence
-        callback signature.
+        callback parameter list.
         This criterion does not use the design values.
     optimum_candidate_previous : object | None
         Best design in the preceding generation, or ``None`` when unavailable.
@@ -73,7 +73,7 @@ def convergence_criterion_max_population_variance(
         Best objective value in the preceding generation, or ``None`` when
         unavailable. This criterion does not compare successive best values.
     population : object
-        Current sample-major population.
+        Current population with one design per row.
     population_previous : object | None
         Population recorded at the preceding generation.
     objective_value_population : object
@@ -133,7 +133,7 @@ def convergence_criterion_optimum_candidate_variance(
     ----------
     optimum_candidate : object
         Best design in the current generation. Accepted by the common population-convergence
-        callback signature.
+        callback parameter list.
         This criterion does not use the design values.
     optimum_candidate_previous : object | None
         Best design in the preceding generation, or ``None`` when unavailable.
@@ -145,7 +145,7 @@ def convergence_criterion_optimum_candidate_variance(
         Best objective value in the preceding generation, or ``None`` when
         unavailable.
     population : object
-        Current sample-major population.
+        Current population with one design per row.
     population_previous : object | None
         Population recorded at the preceding generation.
     objective_value_population : object
@@ -207,7 +207,8 @@ def _initialize_population(
     """Build, project, and validate an initial population within problem bounds.
 
     Keep supplied initial rows and sample only the missing rows, then project all designs to the
-    problem domain. Reject nonfinite bounds or malformed sampled arrays. Projection applies both box
+    problem domain. Reject NaN or infinite bounds or malformed sampled arrays. Projection applies
+    both box
     bounds and integer-coordinate restrictions.
     """
     if not np.all(np.isfinite(problem.bounds.lower)) or not np.all(
@@ -265,7 +266,7 @@ def _population_has_converged(
     """Apply default or custom population convergence.
 
     Use current objective range when no convergence callback is supplied. Otherwise select the
-    eight-state or compact callback layout from its signature. Pass array copies so callback
+    eight-state or compact callback layout from its parameter list. Pass array copies so callback
     mutation cannot alter solver state.
     """
     if convergence_function is None:
@@ -293,7 +294,7 @@ def _accepts_full_convergence_state(function: PopulationConvergence) -> bool:
     """Recognize eight-state convergence callbacks without invoking them twice.
 
     Recognize callbacks with at least eight positional parameters or an optimum_candidate parameter.
-    If signature inspection fails, select the compact callback layout. Inspecting the signature
+    If parameter inspection fails, select the compact callback layout. Inspecting the signature
     avoids invoking a convergence callback twice.
     """
 

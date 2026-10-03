@@ -1,7 +1,10 @@
-"""Store solver outputs, callback counts, and iteration records in immutable result objects.
+"""Store solver outputs, callback counts, and iteration records in read-only result objects.
 
 Retain method-specific design transitions and termination evidence for later inspection.
 Separate completed work from retained history so discarding records does not change reported work.
+
+Read-only records prevent field reassignment and retain independent numerical array copies.
+These copies preserve recorded results when callers later change their input arrays.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -54,7 +57,7 @@ def _retain_history[T: _NumberedIteration](
     Parameters
     ----------
     history : list
-        Mutable retained history after appending its newest record.
+        Modifiable retained history after appending its newest record.
     stride : int
         Validated positive iteration spacing. The first and latest records
         are retained regardless of this spacing before applying the optional cap.
@@ -92,7 +95,7 @@ class EvaluationCounts(ImmutableArrayRecord):
     """Counts of evaluations performed by a solver.
 
     Report callback row counts, batch counts, derivative work, and subproblem counts.
-    Separate units let callers distinguish batched model work from backend derivative estimates.
+    Separate units let callers distinguish batched model work from solver derivative estimates.
 
     Attributes
     ----------
@@ -103,15 +106,16 @@ class EvaluationCounts(ImmutableArrayRecord):
         and equality callbacks count separately; linear coefficient arithmetic is excluded
         in solvers using callback accounting.
     gradient : int | None
-        Analytic callback calls or backend-reported gradient evaluations,
+        Analytic callback calls or solver-reported gradient evaluations,
         including numerical gradients. None means unavailable; zero means no work.
     hessian : int | None
-        Analytic callback calls or backend-reported Hessian evaluations.
+        Analytic callback calls or solver-reported Hessian evaluations.
         None means unavailable; zero means no work.
     subproblems : int
         Number of solver subproblems reported by the method.
     objective_batches, constraint_batches : int | None
-            Actual callback invocations for each channel, or None when the solver does not provide
+            Actual callback invocations for each callback kind, or None when the solver does not
+            provide
         this evidence.
     """
 
@@ -351,7 +355,7 @@ class OptimizationResult(ImmutableArrayRecord):
     Retain the selected design, objective, termination evidence, completed work counts, and optional
     histories.
     A returned candidate does not establish global optimality; success follows the selected method
-    stopping contract.
+    stopping rules.
 
     Attributes
     ----------
@@ -390,13 +394,13 @@ class OptimizationResult(ImmutableArrayRecord):
         Final bound and configured constraint feasibility when verified by the
         callback-accounted route; None means the route did not certify it.
     merit_function : Callable | None
-        Saved sample-major evaluation policy for subsequent landscape plots.
+        Saved evaluation policy with one sample per row for subsequent landscape plots.
         These later evaluations are outside the completed optimization counts.
     evaluation_options : object | None
         Saved scalarization/penalty policy used by merit_function.
     backend_result : object | None
-        Native backend output retained by adapters, including available
-        multipliers, derivatives or populations. Its fields remain backend-specific.
+        Underlying solver output retained by adapters, including available
+        multipliers, derivatives or populations. Its fields remain solver-specific.
     """
 
     problem: OptimizationProblem
@@ -509,7 +513,8 @@ class PopulationOptimizationResult(OptimizationResult):
     """Result from an optimizer that evolves a population.
 
     Retain initial and final populations with their objective values.
-    Population rows describe several candidates, while the common point field selects one incumbent.
+    Population rows describe several candidates, while the common point field selects one
+    incumbent (best candidate so far).
 
     Attributes
     ----------
@@ -553,6 +558,9 @@ class LinearProgrammingResult(OptimizationResult):
     External linear program adapters can use the same record without supplying a simplex pivot
     trace.
 
+    A slack value measures the remaining allowance in an inequality.
+    Phase I seeks a feasible basis; Phase II minimizes the original linear objective.
+
     Attributes
     ----------
     slack_values : FloatArray
@@ -576,6 +584,10 @@ class ParetoIteration(ImmutableArrayRecord):
     generation.
     A design is nondominated when no competing design improves every minimized objective without
     worsening another.
+
+    The archive stores feasible tradeoffs found so far.
+    Environmental selection means choosing survivors from the combined parent and offspring
+    populations.
 
     Attributes
     ----------
@@ -629,6 +641,10 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     Return a feasible nondominated archive with final population and termination evidence.
     Multiple objective tradeoffs do not define one universally best design, so the archive remains
     explicit.
+
+    The archive is a stored set of feasible tradeoffs.
+    Nondominated means no competing design is no worse everywhere and strictly better in at
+    least one objective.
 
     Attributes
     ----------

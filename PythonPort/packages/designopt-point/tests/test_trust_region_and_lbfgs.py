@@ -315,6 +315,7 @@ def test_stationary_but_infeasible_point_is_not_success(
     """Stationarity of an unpenalized objective does not imply constraint feasibility.
 
     Success requires constraint feasibility as well as objective stationarity.
+    Here, stationarity means the unpenalized objective has no first-order decrease within the box.
     """
     problem = OptimizationProblem.from_bounds(
         objective=lambda points: points[:, 0] ** 2,
@@ -332,7 +333,7 @@ def test_stationary_but_infeasible_point_is_not_success(
 def test_final_feasibility_honors_problem_constraint_tolerance(
     solver: Callable[..., GradientOptimizationResult],
 ) -> None:
-    """A violation below the default tolerance still fails a stricter problem contract.
+    """A violation below the default tolerance still fails stricter problem requirements.
 
     Final feasibility uses the problem tolerance rather than a looser default.
     """

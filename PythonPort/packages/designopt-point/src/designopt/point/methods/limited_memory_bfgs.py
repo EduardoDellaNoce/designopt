@@ -30,6 +30,11 @@ subspace minimization used by L-BFGS-B.
 Analytic gradients must differentiate the complete evaluator scalar, including
 configured constraint terms.
 
+A secant pair relates a design displacement to its gradient change.
+O(m*n) means storage and work grow proportionally to stored pairs times variables.
+L-BFGS-B is the bounded limited-memory BFGS method with additional bound-specific minimization
+steps.
+
 Examples
 --------
 >>> import numpy as np
@@ -85,6 +90,13 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     Permit 40 trials per search and one projected-gradient retry after a
     memory-based failure.
     Retention and callbacks remain independent of curvature memory.
+
+    A secant pair stores one design displacement and its gradient change.
+    Two loops apply the inverse-curvature estimate from those pairs.
+    The projected-gradient infinity norm measures the largest remaining bound-feasible first-order
+    component.
+    Armijo backtracking shortens a trial until actual decrease meets a fraction of predicted
+    decrease.
 
     Attributes
     ----------
@@ -163,7 +175,7 @@ class LimitedMemoryBFGSIteration(GradientIteration):
     None when no step was accepted.
     update_applied records the curvature-guard decision, and next_memory_size
     includes oldest-pair removal.
-    All arrays and search records are immutable snapshots.
+    All arrays and search records are read-only copies of the recorded state.
     """
 
     memory_steps: FloatArray
@@ -196,6 +208,13 @@ def limited_memory_bfgs(
     Convergence uses the projected-gradient infinity norm, followed by final
     configured constraint feasibility.
 
+    A secant pair stores one design displacement and its gradient change.
+    Two loops apply the inverse-curvature estimate from those pairs.
+    The projected-gradient infinity norm measures the largest remaining bound-feasible first-order
+    component.
+    Armijo backtracking shortens a trial until actual decrease meets a fraction of predicted
+    decrease.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -210,7 +229,7 @@ def limited_memory_bfgs(
     -------
     GradientOptimizationResult
         Retained design and evaluator scalar, termination status, evaluation
-        accounting, and immutable two-loop/curvature/search history.
+        accounting, and read-only two-loop/curvature/search history.
     """
     options = LimitedMemoryBFGSOptions() if options is None else options
     evaluator = ObjectiveEvaluator(problem, options.evaluation)

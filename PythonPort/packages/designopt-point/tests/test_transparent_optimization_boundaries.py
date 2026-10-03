@@ -256,7 +256,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
     def test_modified_newton_indefinite_hessian_falls_back_with_normalized_bounded_step(
         self,
     ) -> None:
-        """An injected indefinite Hessian produces a normalized bounded gradient fallback."""
+        """A caller-supplied indefinite Hessian produces a normalized bounded gradient fallback."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
@@ -291,7 +291,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(stationary.history[0].search_direction)))
 
     def test_modified_newton_rejects_wrong_hessian_width(self) -> None:
-        """An injected Hessian with the wrong problem dimension is rejected."""
+        """A caller-supplied Hessian with the wrong problem dimension is rejected."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2, [0.75], [0.0], [1.0]
@@ -412,7 +412,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
             ParticleSwarmOptions(velocity_bounds=np.array([[1.0, 0.0], [0.0, -1.0]]))
 
     def test_genetic_algorithm_wrapper_integer_keyword_projects_every_population(self) -> None:
-        """The wrapper's integer-variable option reaches the native genetic algorithm (GA) problem
+        """The wrapper's integer-variable option reaches the Python genetic algorithm (GA) problem
         model.
         """
 
@@ -451,7 +451,7 @@ class LocalAndPopulationBehaviorTests(unittest.TestCase):
 
 
 class WrapperConstraintAndPlotBehaviorTests(unittest.TestCase):
-    """Check solver signatures, constrained outcomes, and plotted history values."""
+    """Check solver parameter lists, constrained outcomes, and plotted history values."""
 
     def setUp(self) -> None:
         """Register cleanup for new test figures. Preserve existing figures."""

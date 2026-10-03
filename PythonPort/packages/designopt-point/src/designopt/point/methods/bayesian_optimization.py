@@ -25,7 +25,7 @@ Dense matrix calculations fit the GP.
 SciPy sequential least squares programming (SLSQP) is the default acquisition
 optimizer.
 Direct constraint checks or surrogate constraint means restrict acquisition;
-actual residuals qualify the incumbent.
+actual residuals qualify the incumbent (best candidate so far).
 Surrogate mean constraints do not provide a probabilistic feasibility
 guarantee.
 BayesianIteration uses the pre-evaluation model for its scores and the refitted
@@ -109,7 +109,7 @@ class BayesianOptions(ImmutableArrayRecord):
     use_surrogate_constraints=False evaluates constraints directly during
     acquisition optimization.
     Each acquisition and optional hyperparameter solve has a 100-iteration default
-    backend budget.
+    solver budget.
     These budgets control surrogate-guided exploration rather than an optimality
     certificate.
 
@@ -297,7 +297,8 @@ class BayesianIteration(IterationRecord):
         Objective surrogate refitted after this iteration's evaluations, kept so
         the per-iteration progress view can be reconstructed from the trace.
     previous_surrogate, previous_best_value : object | None, float | None
-        Pre-evaluation model and incumbent used for this acquisition. Missing
+        Pre-evaluation model and incumbent (best candidate so far) used for this acquisition.
+        Missing
         evidence is unavailable and acquisition plotting requires it.
     evaluation_offset : int | None
         Number of actual evaluations before this cycle, independent of retention.
@@ -334,7 +335,8 @@ class BayesianOptimizationResult(OptimizationResult):
     Attributes
     ----------
     useful_completion : bool
-        Finite feasible incumbent from threshold, iteration-limit or no-new-design
+        Finite feasible incumbent (best candidate so far) from threshold, iteration-limit or
+        no-new-design
         completion. This can be true when success is false at a budget limit.
     success : bool
         Whether a feasible objective threshold was reached and certified.
@@ -426,6 +428,12 @@ def bayesian_optimization(
     Actual constraint residuals qualify feasible threshold success; surrogate
     predictions alone cannot certify it.
 
+    A surrogate is a predictive model fitted to objective observations.
+    An acquisition function scores where to evaluate next using predicted improvement and
+    uncertainty.
+    Expected improvement averages possible improvement sizes; probability of improvement
+    measures the chance of beating the target.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -448,7 +456,7 @@ def bayesian_optimization(
         used when omitted.
     exploration_update : ExplorationUpdate | None
         Optional callback returning the next nonnegative exploration offset from
-        its initial value, current value, and one-based iteration. By default the
+        its initial value, current value, and one-based (first index is 1) iteration. By default the
         offset is halved after the first iteration.
     model_trainer : ModelTrainer | None
         Optional callback fitting a :class:`GaussianProcess` from points, scalar
@@ -785,7 +793,7 @@ class GaussianProcessPrediction(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GaussianProcess(ImmutableArrayRecord):
-    """Fit an immutable isotropic radial basis function (RBF) Gaussian process (GP).
+    """Fit a read-only isotropic radial basis function (RBF) Gaussian process (GP).
 
     Require nonempty finite design rows with one scalar training value per row.
     Use positive length_scale and nonnegative noise, defaulting to 1 and 1e-8.
@@ -796,6 +804,11 @@ class GaussianProcess(ImmutableArrayRecord):
     The isotropic kernel uses one length scale for every coordinate; caller
     variable scaling affects its meaning.
     Singular covariance can prevent construction when noise is insufficient.
+
+    A Gaussian process is a probabilistic function model specified by mean and covariance.
+    Isotropic means one distance scale is shared by all design coordinates.
+    Cholesky factorization writes a positive definite covariance as a triangular matrix times its
+    transpose.
 
     Attributes
     ----------
@@ -859,10 +872,14 @@ class GaussianProcess(ImmutableArrayRecord):
         Cross-covariance and the fitted Cholesky solve condition predictions on the
         stored observations.
 
+        Posterior predictions condition the model on the stored observations.
+        Cross-covariance measures dependence between query and training designs.
+        Cholesky factors permit solving the covariance system without explicitly inverting it.
+
         Parameters
         ----------
         points : object
-            Sample-major design points to evaluate.
+            Design points with one sample per row to evaluate.
         uncertainty_kind : {'response', 'latent'}
             Response uncertainty includes observation noise variance. Latent
             uncertainty describes the underlying noise-free process.
@@ -903,6 +920,10 @@ class GaussianProcess(ImmutableArrayRecord):
         If covariance factorization is singular, return negative infinity.
         This likelihood scores how well the fitted kernel explains the observed scalar
         variation.
+
+        Marginal likelihood is the observation probability density after accounting for
+        uncertainty in the modeled function.
+        Its logarithm combines fit quality with covariance size.
 
         Returns
         -------
@@ -946,10 +967,14 @@ class GaussianProcess(ImmutableArrayRecord):
         Logarithmic coordinates preserve positive length scale and observation
         variance.
 
+        Hyperparameters control the covariance model rather than individual response values.
+        Marginal likelihood scores the observations under that model.
+        L-BFGS-B is a bounded limited-memory method using gradient changes to approximate curvature.
+
         Parameters
         ----------
         training_points : object
-            Sample-major training designs with shape ``(n_samples, n_variables)``.
+            Training designs with one sample per row with shape ``(n_samples, n_variables)``.
         training_values : object
             Scalar response for each training design; flattened to
             ``(n_samples,)``.
@@ -1127,15 +1152,19 @@ def expected_improvement(
     Define improvement as current_best minus predicted mean minus exploration.
     When deviation exceeds machine epsilon, use Gaussian cumulative-probability and
     density terms.
-    Otherwise, return the positive part of deterministic improvement.
+    Otherwise, return the positive part of zero-uncertainty improvement.
     For finite valid inputs, EI is nonnegative and uses objective-value units.
     The outer optimizer validates its nonnegative exploration policy; this helper
     converts real scalar inputs without that policy check.
 
+    Expected improvement averages the positive improvement over the Gaussian predicted-value
+    distribution.
+    A zero-uncertainty prediction instead has one fixed possible value.
+
     Parameters
     ----------
     points : object
-        Sample-major design points to evaluate.
+        Design points with one sample per row to evaluate.
     model : GaussianProcess
         Fitted surrogate model used to predict responses.
     current_best : float
@@ -1178,16 +1207,19 @@ def probability_of_improvement(
     improvement target.
     For resolved nonzero deviation, use the Gaussian probability of beating that
     target.
-    Otherwise, return one for strictly positive deterministic improvement and zero
+    Otherwise, return one for strictly positive zero-uncertainty improvement and zero
     for no improvement.
     For finite valid inputs, results lie in [0, 1].
     The outer optimizer validates its exploration policy; this helper only converts
     its scalar inputs.
 
+    The probability integrates predicted values below the improvement target.
+    With zero uncertainty, the prediction either beats that target or does not.
+
     Parameters
     ----------
     points : object
-        Sample-major design points to evaluate.
+        Design points with one sample per row to evaluate.
     model : GaussianProcess
         Fitted surrogate model used to predict responses.
     current_best : float
@@ -1289,7 +1321,7 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
     """Fit one Gaussian-process model under the shared Bayesian settings.
 
     Pass kernel defaults, optional hyperparameter fitting, positive bounds, and
-    backend budget to GaussianProcess.fit.
+    solver budget to GaussianProcess.fit.
     The same policy applies to objective and surrogate-constraint columns.
     """
 
@@ -1311,7 +1343,7 @@ def _train_model(
     options: BayesianOptions,
     model_trainer: ModelTrainer | None,
 ) -> GaussianProcess:
-    """Return a built-in or injected fitted GaussianProcess instance.
+    """Return a built-in or caller-supplied fitted GaussianProcess instance.
 
     If model_trainer is supplied, pass copies of points and values with
     BayesianOptions.
@@ -1392,7 +1424,7 @@ def _negative_custom_acquisition(
 
     Pass point, model, current_best, and exploration to the selected acquisition
     callback.
-    The sign change converts acquisition maximization to the backend's minimization
+    The sign change converts acquisition maximization to the solver's minimization
     convention.
     """
 

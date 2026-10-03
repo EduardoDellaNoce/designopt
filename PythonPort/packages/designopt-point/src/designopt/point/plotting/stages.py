@@ -84,7 +84,7 @@ def _resolve_population_stage(
 ) -> PopulationStage:
     """Validate a stage request and resolve ``'auto'`` from the recorded trace.
 
-    Use the first retained record to choose an automatic stage renderer.
+    Use the first retained record to choose an automatic stage drawing routine.
     An explicit algorithm stage requires the corresponding record type.
     """
     supported = {
@@ -447,7 +447,7 @@ def _differential_evolution_stage_update(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------
@@ -649,7 +649,7 @@ def _genetic_algorithm_stage_update(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------
@@ -804,7 +804,7 @@ def _particle_swarm_stage_update(
         Parameters
         ----------
         frame : int
-            Zero-based animation frame index.
+            Zero-based (first index is 0) animation frame index.
 
         Returns
         -------

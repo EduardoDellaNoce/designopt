@@ -55,7 +55,8 @@ def test_requested_fps_controls_gif_frame_duration(
 def test_failed_animation_preserves_existing_destination(tmp_path: Path) -> None:
     """A real update failure cannot publish a partial animation.
 
-    Staged export replaces the destination only after every frame completes.
+    Export first writes a temporary file. It replaces the destination only after every frame
+    completes.
     """
     figure, axes = plt.subplots()
     (line,) = axes.plot([0.0, 1.0], [0.0, 1.0])
@@ -63,7 +64,7 @@ def test_failed_animation_preserves_existing_destination(tmp_path: Path) -> None
     try:
 
         def update(frame: int) -> tuple:
-            """Inject a rendering failure after the first saved frame."""
+            """Raise a drawing error after the first saved frame."""
             if should_fail and frame == 1:
                 raise RuntimeError("fixture_frame_failure")
             line.set_ydata([float(frame), 0.0])

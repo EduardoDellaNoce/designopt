@@ -4,34 +4,39 @@
 
 - Use response uncertainty by default for public point Gaussian process (GP) predictions.
   Name latent acquisition uncertainty explicitly.
+  Latent uncertainty concerns the modeled function without added observation noise. Acquisition scores select the next evaluation.
   Retain Bayesian design of experiments (DOE) and pre-step evidence when histories omit iterations.
+  DOE supplies initial trial designs. Pre-step evidence records the state used to choose a step.
   Validate genetic extension outputs and accepted line multipliers.
   Preserve penalty and Pareto stop reasons and structured quadratic program (QP) infeasibility.
 - Keep numerical derivative providers and final stationarity settings consistent within each solve.
   Recover physical-domain coefficients in original coordinates using probe batches and allocation limits.
   Copy nested plotting configuration, preserve unavailable derivative evidence, and protect plotting and animation resources.
-  Use literal public traces in renderer fixtures and retain selected solver integration checks.
+  Use literal public traces as controlled drawing test data and retain selected solver integration checks.
 
-- Validate empty constraint matrices while preserving declared channels.
+- Validate empty constraint matrices while preserving declared output groups.
   Preserve each combined source feasibility tolerance and reject missing objective columns.
   Keep real-valued callback validation in loggers.
   Retain inactive physical deficits in mapping records and supply finite satisfied residuals to the solver.
 - Retain affine constraints in linear program (LP) and QP result problems.
+  Affine constraints use linear terms plus a constant.
   Recover callback coefficients within declared bounds and preserve fixed coordinates.
   Count coefficient recovery and independent validation work.
-  Keep HiGHS backend options separate from native simplex options.
-- Add optional callback row limits covering the full solve, with structured budget termination and captured incumbent evidence.
-  Add seeded initial feasibility recovery, accurate SciPy derivative counts, and lazy immutable solver specifications.
-  Reject unsupported SciPy differential evolution worker and vectorized modes before model evaluation.
+  Keep HiGHS solver options separate from Python simplex options.
+- Add optional callback row limits covering the full solve, with structured row-limit termination and captured best-design evidence.
+  Add initial feasibility recovery from a supplied random seed and accurate SciPy derivative counts.
+  Add read-only solver descriptions that import implementations only when selected.
+  Reject unsupported SciPy differential evolution parallel-worker and combined-batch evaluation modes before model evaluation.
   Use explicit exact equality for value records that contain arrays.
 - Require positive violation normalization divisors and ordered output targets.
   Explain inverse penalty factor scaling and scalarizer behavior for one objective column.
+  A scalarizer combines objective columns into one minimization score.
 
-- Add native trust-region Newton and projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) methods.
+- Add Python trust-region Newton and projected limited-memory Broyden-Fletcher-Goldfarb-Shanno (BFGS) methods.
   Add Nelder-Mead, covariance matrix adaptation evolution strategy (CMA-ES), and augmented Lagrangian methods.
   Add Gauss-Newton and Levenberg-Marquardt methods for residual least-squares problems.
-  Each method has its own options, retained decisions, executable explanations, and analytic numerical tests.
-  Solver dispatch checks that the problem belongs to the required family.
+  Each method has its own options, retained decisions, executable explanations, and numerical tests with formula-based references.
+  Solver selection checks that the problem belongs to the required family.
 
 - Place each optimizer in its own `methods` module with options, iteration records, mathematical explanations, and executable examples.
   Remove old forwarding modules. Update workspace imports, examples, and application programming interface (API) references.

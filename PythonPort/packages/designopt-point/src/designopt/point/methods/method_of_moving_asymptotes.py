@@ -10,6 +10,8 @@ The standalone mma_subproblem interface also accepts approximation coefficients
 directly.
 Final feasibility and default stationarity verification qualify convergence
 after objective stagnation.
+The stationarity check searches linearized feasible directions for significant first-order objective
+decrease.
 
 Approximate each objective/inequality row by sum(p/(U-x) + q/(x-L)) + r.
 Match its current value and gradient; positive derivatives contribute to p and
@@ -101,7 +103,7 @@ class MmaOptions(ImmutableArrayRecord):
     for relaxation.
     Default asymptote_relaxation_exponent=0.5 controls that relaxation.
     move_limit_fraction=0.1 keeps move bounds strictly inside asymptotes.
-    Allow 200 iterations in the default reciprocal subproblem backend.
+    Allow 200 iterations in the default reciprocal subproblem solver.
     StationarityOptions verifies feasible local descent before accepting a
     stagnation-based convergence claim.
 
@@ -218,6 +220,10 @@ def method_of_moving_asymptotes(
     history.
     Adaptive asymptotes control reciprocal curvature and the region of each local
     approximation.
+
+    An asymptote is a coordinate where a reciprocal model term would diverge.
+    Moving these limits changes local curvature while keeping each trial safely away from a zero
+    denominator.
 
     Parameters
     ----------
@@ -457,7 +463,7 @@ def _linearized_equality(
     gradient: FloatArray,
     center: FloatArray,
 ) -> float:
-    """Return an affine equality approximation about center.
+    """Return an affine (linear terms plus a constant) equality approximation about center.
 
     Add initial_residual to gradient dotted with point-center.
     This first-order model preserves the original residual value and derivative at
@@ -496,8 +502,12 @@ def mma_subproblem(
     return OptimizationResult.
     Return that delegated result with its approximation objective and termination
     evidence.
-    Reciprocal coefficients define the local model; backend success must be
+    Reciprocal coefficients define the local model; solver success must be
     assessed from the returned status.
+
+    Separable means the reciprocal objective and inequality rows sum independent coordinate terms.
+    Asymptotes mark where those terms would diverge.
+    The selected bounds keep the denominator of each term nonzero.
 
     Parameters
     ----------
@@ -526,7 +536,7 @@ def mma_subproblem(
         Solver accepting the constructed problem and ``options`` keyword;
         the SciPy SLSQP adapter is used when omitted.
     optimization_options : Mapping[str, object] | None
-        Keyword settings forwarded to the selected subproblem optimizer.
+        Dictionary-like named settings forwarded to the selected subproblem optimizer.
 
     Returns
     -------
@@ -587,7 +597,7 @@ def mma_subproblem(
         Parameters
         ----------
         points : FloatArray
-            Sample-major design points to evaluate.
+            Design points with one sample per row to evaluate.
 
         Returns
         -------
@@ -610,12 +620,12 @@ def mma_subproblem(
 
         Select column zero from the captured approximation model.
         The optimizer uses this scalar column while combined supplies the remaining
-        residual channels.
+        residual output groups.
 
         Parameters
         ----------
         points : FloatArray
-            Sample-major design points to evaluate.
+            Design points with one sample per row to evaluate.
 
         Returns
         -------
@@ -636,7 +646,7 @@ def mma_subproblem(
         Parameters
         ----------
         points : FloatArray
-            Sample-major design points to evaluate.
+            Design points with one sample per row to evaluate.
 
         Returns
         -------

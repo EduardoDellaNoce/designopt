@@ -1,4 +1,4 @@
-"""Check plotted data, callback domains, and figure ownership.
+"""Check plotted data, callback domains, and figure creation and cleanup.
 
 Literal traces control the values available to each animation frame.
 Restricted callbacks detect invalid grid or derivative samples.
@@ -48,7 +48,12 @@ from designopt.point.results import (
 
 @pytest.fixture
 def owned_figures() -> Iterator[None]:
-    """Close only figures allocated by this test, retaining caller-owned figures."""
+    """Close only figures allocated by this test, retaining caller-owned figures.
+
+    This pytest fixture supplies test setup and cleanup.
+    Its cleanup closes new figures even when a test fails, while preserving figures that existed
+    before it.
+    """
     before = set(plt.get_fignums())
     try:
         yield

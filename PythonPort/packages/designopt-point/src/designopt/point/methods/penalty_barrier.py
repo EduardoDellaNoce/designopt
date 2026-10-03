@@ -7,8 +7,9 @@ Return original evaluator objectives, actual residuals, counts, and outer
 records containing the inner result.
 Require small objective change and feasibility, then apply the optional final
 first-order stationarity check.
+This check searches linearized feasible directions for significant first-order objective decrease.
 Inner STOPPED and NUMERICAL_ERROR statuses propagate to the outer result.
-Barrier mode requires a backend declaring supports_infinite_objective=True
+Barrier mode requires a solver declaring supports_infinite_objective=True
 before any model evaluation.
 
 For c <= 0 and h = 0, penalty mode adds (sum(max(c, 0)**2) + sum(h**2))/factor.
@@ -21,7 +22,7 @@ Smaller factor weakens the inequality barrier and strengthens equality
 penalties.
 These transformed objectives guide each inner search; final checks use the
 original constraint residuals.
-The deterministic example uses steepest descent in place of the default inner
+The repeatable example uses steepest descent in place of the default inner
 method.
 
 Examples
@@ -192,7 +193,7 @@ def penalty_factor_update(initial_penalty: float, current_penalty: float, iterat
     current_penalty : float
         Current positive factor; the default policy returns half this value.
     iteration : int
-        One-based outer iteration index; unused by the default policy.
+        One-based (first index is 1) outer iteration index; unused by the default policy.
 
     Returns
     -------
@@ -264,6 +265,8 @@ def penalty_barrier(
     numerical failures.
     Default factor updates strengthen violations; feasibility and final
     stationarity separately qualify stagnation convergence.
+    The stationarity check searches linearized feasible directions for significant first-order
+    objective decrease.
 
     Parameters
     ----------
@@ -277,8 +280,8 @@ def penalty_barrier(
     barrier : bool
         Use a logarithmic inequality barrier with squared equality penalties
         when true; otherwise use squared inequality and equality penalties.
-        For barrier mode, supply a backend declaring ``supports_infinite_objective=True``.
-        Reject a backend that requires finite objectives before model evaluation.
+        For barrier mode, supply a solver declaring ``supports_infinite_objective=True``.
+        Reject a solver that requires finite objectives before model evaluation.
 
     gradient_function : GradientFunction | None
         Optional scalar objective-gradient provider for final stationarity.

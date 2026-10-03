@@ -166,7 +166,7 @@ def plot_line_search(result: OptimizationResult, iteration: int = -1) -> PlotRes
         Local result containing ``GradientIteration`` records with line-search traces.
     iteration : int
         Index into the retained gradient iterations; negative indices follow
-        normal Python sequence semantics.
+        Python indexing: -1 selects the last record, -2 selects the second-last, and so on.
 
     Returns
     -------
@@ -539,7 +539,7 @@ def plot_point_optimization_contour_2d(
     Parameters
     ----------
     objective : Callable[[np.ndarray], object]
-        Objective callback evaluated at sample-major points.
+        Objective callback evaluated at points with one sample per row.
     bounds : object
         Two-dimensional :class:`Bounds` defining the evaluation grid.
     figure : Figure | None
@@ -551,7 +551,7 @@ def plot_point_optimization_contour_2d(
     design_variable_names : tuple[str, str] | None
         Labels for the plotted design coordinates.
     contour_options : Mapping[str, Any] | None
-        Keyword options forwarded to :meth:`matplotlib.axes.Axes.contour`.
+        Dictionary-like named options forwarded to :meth:`matplotlib.axes.Axes.contour`.
     axis_font_size : float
         Positive font size for the two coordinate labels.
     show_colorbar : bool
@@ -641,6 +641,9 @@ def plot_point_multiobjective_optimization_results(
 ) -> PlotResult:
     """Plot a Pareto archive in objective space and its first design projection.
 
+    A Pareto archive stores feasible objective tradeoffs found so far.
+    A design is nondominated when no stored design improves an objective without worsening another.
+
     Parameters
     ----------
     result : MultiobjectiveOptimizationResult
@@ -648,7 +651,8 @@ def plot_point_multiobjective_optimization_results(
     design_variable_names : tuple[str, ...] | None
         Labels for the plotted design coordinates.
     objective_value_names : tuple[str, ...] | None
-        Optional labels for objective-space axes; generated one-based labels are default.
+        Optional labels for objective-space axes; generated one-based (first index is 1) labels are
+        default.
     show_population : bool
         Overlay the final population objectives behind the Pareto archive.
     line_type : HistoryRenderer

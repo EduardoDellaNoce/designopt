@@ -17,7 +17,7 @@ changes selected coordinates.
 A trial replaces its corresponding member if its objective improves or the
 member exceeds maximum_population_age.
 Track the best design separately so an age replacement cannot lose the reported
-incumbent.
+incumbent (best candidate so far).
 The default criterion compares the current population's objective range.
 Small population spread can occur before the relevant region is explored and
 does not certify global optimality.
@@ -263,7 +263,7 @@ def roulette_wheel_selection(
     Returns
     -------
     IndexArray
-        Zero-based parent indices with shape ``(number_of_couples, 2)``.
+        Zero-based (first index is 0) parent indices with shape ``(number_of_couples, 2)``.
         Parents are distinct within each row; rows are sampled independently.
     """
 
@@ -380,7 +380,7 @@ def uniform_mutation(
     Parameters
     ----------
     parents : FloatArray
-        Sample-major parent matrix with shape ``(n_parents, n_variables)``.
+        Parent matrix with one design per row with shape ``(n_parents, n_variables)``.
     lower : FloatArray
         Per-variable lower bounds.
     upper : FloatArray
@@ -451,7 +451,7 @@ def genetic_algorithm(
         value per individual. It receives ``fitness_options`` as keywords.
     selection_function : SelectionFunction
         Callback that receives the fitness vector, random generator, and
-        ``selection_options`` and returns zero-based parent-index pairs.
+        ``selection_options`` and returns zero-based (first index is 0) parent-index pairs.
     crossover_function : CrossoverFunction
         Callback that receives paired parent matrices, the random generator,
         and ``crossover_options`` and returns two child matrices. Parent
@@ -460,25 +460,27 @@ def genetic_algorithm(
         Callback that receives selected offspring, the variable bounds, the
         random generator, and ``mutation_options`` and returns mutated designs.
     fitness_options : Mapping[str, object] | None
-        Keyword arguments forwarded to ``fitness_function``; omitted means no
+        Dictionary-like named arguments forwarded to ``fitness_function``; omitted means no
         extra arguments.
     selection_options : Mapping[str, object] | None
-        Keyword arguments forwarded to ``selection_function``; omitted means
+        Dictionary-like named arguments forwarded to ``selection_function``; omitted means
         no extra arguments.
     crossover_options : Mapping[str, object] | None
-        Keyword arguments forwarded to ``crossover_function``; omitted means
+        Dictionary-like named arguments forwarded to ``crossover_function``; omitted means
         no extra arguments.
     mutation_options : Mapping[str, object] | None
-        Keyword arguments forwarded to ``mutation_function``; omitted means no
+        Dictionary-like named arguments forwarded to ``mutation_function``; omitted means no
         extra arguments.
     sampling_function : PopulationSampler | None
         Callback used to generate candidate design points.
     sampling_options : Mapping[str, object] | None
-        Options mapping passed as the sampling callback's fourth positional argument.
+        Dictionary-like option names and values passed as the sampling callback's fourth positional
+        argument.
     convergence_function : PopulationConvergence | None
         Optional callback implementing a custom convergence criterion.
     convergence_options : Mapping[str, object] | None
-        For compact callbacks, pass this mapping as the fourth positional argument.
+        Dictionary-like setting names and values. For compact callbacks, pass this mapping
+        as the fourth positional argument.
         For eight-state callbacks, expand this mapping into keyword arguments.
 
     Returns
@@ -705,6 +707,9 @@ def arithmetic_crossover(
     Each offspring stays in the coordinate box containing its two parents because
     its weights sum to one.
 
+    A convex average uses nonnegative weights that sum to one.
+    This keeps each coordinate between the corresponding parental values.
+
     Parameters
     ----------
     parent_one : FloatArray
@@ -788,7 +793,7 @@ def boundary_mutation(
     Parameters
     ----------
     parents : FloatArray
-        Sample-major parent matrix with shape ``(n_parents, n_variables)``.
+        Parent matrix with one design per row with shape ``(n_parents, n_variables)``.
     lower : FloatArray
         Per-variable lower bounds.
     upper : FloatArray
@@ -879,7 +884,7 @@ def _call_crossover(
 
     Copy crossover_options and reject attempts to override fitness_one or
     fitness_two.
-    Supply a parent-fitness array only when signature inspection finds that keyword
+    Supply a parent-fitness array only when parameter inspection finds that keyword
     or a general keyword parameter.
     Return the callback's paired offspring matrices for the optimizer to validate.
     """
@@ -897,8 +902,11 @@ def _accepts_keyword(function: Callable[..., object], name: str) -> bool:
 
     Return true for an explicit non-positional-only parameter or a variable-keyword
     parameter.
-    If its signature cannot be inspected, return false without invoking the
+    If its parameter list cannot be inspected, return false without invoking the
     callable.
+
+    Positional-only parameters cannot receive arguments by name.
+    A variable-keyword parameter accepts additional named arguments, as Python **kwargs does.
     """
     try:
         parameters = signature(function).parameters

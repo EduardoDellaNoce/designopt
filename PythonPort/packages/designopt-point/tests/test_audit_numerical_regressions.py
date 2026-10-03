@@ -1,7 +1,7 @@
 """Check bounded optimization results against analytic solutions and numerical invariants.
 
 Controlled problems exercise active bounds, integer projection, derivative domains, and coefficient
-ownership.
+independent result storage.
 Linear and quadratic programs include degenerate constraints and directions with zero curvature.
 Retention checks compare result values and callback observations independently of stored history
 size.
@@ -153,7 +153,7 @@ def test_bounded_hessian_skips_fixed_coordinates() -> None:
 
 
 def test_free_unbounded_lp_retains_its_status() -> None:
-    """Missing backend candidates use a finite diagnostic anchor."""
+    """Missing solver candidates use a finite diagnostic anchor."""
     result = solve_linear_program(LinearProgram(np.array([1.0]), 0.0, Bounds([-np.inf], [np.inf])))
     assert result.status is OptimizationStatus.UNBOUNDED
     assert not result.success
@@ -177,7 +177,7 @@ def test_constraint_composition_survives_dataclass_replacement() -> None:
 
 
 def test_trust_constr_records_its_two_argument_callback() -> None:
-    """The advertised backend accepts and records trust-constr iterations."""
+    """The advertised solver accepts and records trust-constr iterations."""
     result = scipy_minimize(
         OptimizationProblem(lambda x: (x[:, 0] - 0.5) ** 2, [[0.2]], Bounds([0.0], [1.0])),
         method="trust-constr",
@@ -225,10 +225,11 @@ def test_sampling_initial_record_belongs_to_the_first_evaluated_row() -> None:
 
 
 def test_rank_deficient_equalities_preserve_the_convex_optimum() -> None:
-    """Redundant affine equalities do not prevent a valid quadratic programming (QP) Karush-Kuhn-
-    Tucker (KKT) solution.
+    """Redundant affine (linear terms plus a constant) equalities do not prevent a valid quadratic
+    programming (QP) Karush-Kuhn-
+        Tucker (KKT) solution.
 
-    Dependent equality rows describe the same feasible set and must not alter the solution.
+        Dependent equality rows describe the same feasible set and must not alter the solution.
     """
     program = QuadraticProgram(
         np.eye(2),
@@ -244,7 +245,7 @@ def test_rank_deficient_equalities_preserve_the_convex_optimum() -> None:
 
 
 def test_program_coefficients_are_independent_of_caller_mutation() -> None:
-    """Coefficient models own immutable copies of every retained numerical array."""
+    """Coefficient models own read-only copies of every retained numerical array."""
     linear = np.array([1.0])
     matrix = np.array([[1.0]])
     program = LinearProgram(
@@ -306,7 +307,7 @@ def test_history_decimation_keeps_results_and_callback_observations() -> None:
 
 
 def test_standard_quadratic_conversion_preserves_the_objective() -> None:
-    """The half-quadratic convention converts to the native model exactly once.
+    """The half-quadratic convention converts to the Python model exactly once.
 
     The conversion accounts for the one-half multiplier in the source quadratic convention.
     """

@@ -1,8 +1,8 @@
-"""Build literal optimization records for isolated renderer tests.
+"""Build literal optimization records for isolated drawing routine tests.
 
 Two controlled transitions include distinct proposals and survivor masks.
-The fixtures separate rendering behavior from solver execution.
-The surrogate fixture returns a known Gaussian predictive mean and standard deviation.
+The controlled test data separate rendering behavior from solver execution.
+The controlled prediction model returns a known Gaussian predictive mean and standard deviation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -113,7 +113,7 @@ def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimiza
 
 
 class ControlledSurrogate:
-    """Return known prediction values for isolated renderer traces."""
+    """Return known prediction values for isolated drawing routine traces."""
 
     def predict(
         self, points: object, *, uncertainty_kind: str = "response"

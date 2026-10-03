@@ -13,6 +13,7 @@ evaluation budget.
 Require both small normalized sampling scale and small objective spread for
 convergence.
 These checks do not certify stationarity or a global optimum.
+Stationarity requires no first-order objective decrease in a feasible direction.
 
 Sample m + sigma*C**(1/2)*z from a Gaussian distribution and rank its observed
 objectives.
@@ -29,6 +30,13 @@ This variant has no active negative weights, automatic restarts, or elitist
 parent selection.
 The reported best observation remains available even when later populations are
 worse.
+
+Whitening multiplies a step by the inverse covariance square root to remove its current directional
+scaling.
+An evolution path is a weighted accumulation of successive mean steps.
+The rank-one update uses one path outer product; the rank-mu update sums selected step outer
+products.
+Elitist parent selection would keep earlier parents in the next selection pool.
 
 Examples
 --------
@@ -95,7 +103,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     generator requires a NumPy Generator; evaluation configures objective
     scalarization.
     These sampling-spread checks measure a contracted search distribution rather
-    than stationarity.
+    than checking whether any feasible first-order objective decrease remains.
     """
 
     max_iterations: int = 300
@@ -171,12 +179,16 @@ def covariance_matrix_adaptation(
 
     Use positive parent weights and repeatedly mirrored Gaussian offspring.
     Exclude fixed coordinates and require no general constraints.
-    Return the best evaluated design and immutable distribution/population records.
+    Return the best evaluated design and read-only distribution/population records.
     The initial population contains only the evaluated initial mean.
     The final population is the last offspring batch or that initial row when no
     generation ran.
     Covariance and step-size adaptation model promising search directions from
     selected population displacements.
+
+    Covariance describes directional spread and correlation in the sampled designs.
+    Evolution paths accumulate successive mean changes to guide covariance and step-size updates.
+    Mirroring reflects an outside coordinate back through a box face.
 
     Parameters
     ----------
@@ -189,7 +201,7 @@ def covariance_matrix_adaptation(
     -------
     PopulationOptimizationResult
         Best evaluated design (including the initial mean), actual evaluation
-        counts, and immutable distribution/population history. The initial
+        counts, and read-only distribution/population history. The initial
         population is the single evaluated initial mean; the final population
         is the last evaluated offspring batch, or that same initial mean when
         no generation was evaluated.

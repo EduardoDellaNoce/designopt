@@ -45,7 +45,7 @@ from designopt.point.results import PopulationOptimizationResult
 
 
 def _quadratic_problem(dimension: int) -> OptimizationProblem:
-    """Create a deterministic bounded quadratic problem."""
+    """Create a repeatable bounded quadratic problem."""
 
     return OptimizationProblem.from_bounds(
         lambda points: np.sum(points**2, axis=1),
@@ -117,7 +117,7 @@ def _scatter_by_id(axis: plt.Axes, identifier: str) -> PathCollection:
 
 
 def _face_color(artist: PathCollection) -> np.ndarray:
-    """Return red, green, and blue channels from the scatter artist's first face color."""
+    """Return red, green, and blue components from the scatter artist's first face color."""
 
     return np.asarray(artist.get_facecolor())[0, :3]
 
@@ -568,7 +568,7 @@ class PopulationStageDispatchTest(unittest.TestCase):
             )
 
     def test_static_stage_plot_saves_through_plot_options(self) -> None:
-        """The stage renderer reuses the shared save and close policy."""
+        """The stage drawing routine reuses the shared save and close policy."""
 
         with TemporaryDirectory() as folder:
             plotted = plot_differential_evolution_progress(
@@ -597,7 +597,7 @@ class BayesianProgressTest(unittest.TestCase):
 
     @staticmethod
     def _solver_result() -> object:
-        """Run the selected solver-to-renderer integration fixture."""
+        """Run the selected solver-to-drawing routine integration test case."""
 
         problem = OptimizationProblem.from_bounds(
             lambda points: np.sum((points - 0.25) ** 2, axis=1),
@@ -617,7 +617,7 @@ class BayesianProgressTest(unittest.TestCase):
 
     @staticmethod
     def _result() -> object:
-        """Create the literal Bayesian trace for renderer-only tests."""
+        """Create the literal Bayesian trace for drawing routine-only tests."""
         return bayesian_stage_result()
 
     def test_iteration_records_retain_their_refit_surrogates(self) -> None:

@@ -1,10 +1,11 @@
-"""Evaluate vectorized optimization benchmarks and expose their registry metadata.
+"""Evaluate vectorized optimization benchmarks and expose their named benchmark collection and its
+descriptive data.
 
 Each scalar benchmark returns one value per input row. Composite benchmarks return one column for
 each objective.
 A one-dimensional input represents one design. Mathematical benchmarks validate finite inputs and
 required coordinate counts.
-Their formulas evaluate the supplied coordinates directly; registry design bounds are separate
+Their formulas evaluate the supplied coordinates directly; registered design bounds are separate
 metadata.
 The engineering model also validates positive physical inputs.
 
@@ -25,9 +26,10 @@ from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_arr
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
-    """Validate a finite sample-major benchmark input and optional width.
+    """Validate a finite benchmark input with one sample per row and optional width.
 
-    Convert a one-dimensional design to one row. Reject nonfinite values, arrays with more than two
+    Convert a one-dimensional design to one row. Reject NaN or infinite values, arrays with more
+    than two
     dimensions, or a required-width mismatch. Keeping samples in rows prevents accidental coordinate
     transposes.
     """
@@ -261,7 +263,8 @@ def styblinski_tang(points: FloatArray) -> FloatArray:
 def sum_squares(points: FloatArray) -> FloatArray:
     """Evaluate the dimension-weighted sum-squares benchmark.
 
-    Multiply each squared coordinate by its one-based coordinate index, then sum. All weights are
+    Multiply each squared coordinate by its one-based (first index is 1) coordinate index, then
+    sum. All weights are
     positive, so the origin minimizes this separable quadratic.
 
     Parameters
@@ -893,7 +896,8 @@ def levy_13(points: FloatArray) -> FloatArray:
 def forrester_2008(points: FloatArray) -> FloatArray:
     """Evaluate the one-dimensional Forrester 2008 benchmark.
 
-    Multiply a squared affine coordinate term by a sine of another affine term. The squared factor
+    Multiply a squared affine (linear terms plus a constant) coordinate term by a sine of
+    another affine term. The squared factor
     changes the amplitude of the one-dimensional oscillation.
 
     Parameters
@@ -922,8 +926,7 @@ def gramacy_lee_2012(points: FloatArray) -> FloatArray:
     ----------
     points : ndarray of shape (n_samples, 1)
         Finite coordinates with one design per row. At zero, the removable singularity is evaluated
-        by
-        its continuous extension.
+        by its continuous extension.
 
     Returns
     -------
@@ -1238,7 +1241,8 @@ def perm0db(points: FloatArray, *, beta: float = 10.0) -> FloatArray:
 def permdb(points: FloatArray, *, beta: float = 0.5) -> FloatArray:
     """Evaluate the Perm d, beta benchmark.
 
-    Scale coordinates by their one-based indices, then form coefficient-weighted power residuals
+    Scale coordinates by their one-based (first index is 1) indices, then form
+    coefficient-weighted power residuals
     relative to one. Sum squared residual totals across powers. The index scaling places the
     zero-residual design at the coordinate-index vector.
 
@@ -1456,7 +1460,7 @@ def colville_dixon_price(points: FloatArray) -> FloatArray:
     Parameters
     ----------
     points : ndarray of shape (n_samples, n_dimensions)
-        Finite sample-major coordinates; Colville requires exactly four.
+        Finite coordinates with one sample per row; Colville requires exactly four.
 
     Returns
     -------
@@ -1468,16 +1472,17 @@ def colville_dixon_price(points: FloatArray) -> FloatArray:
 
 
 # ---------------------------------------------------------------------------
-# Benchmark registry
+# Named benchmark collection.
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, eq=False)
 class BenchmarkDefinition(ImmutableArrayRecord):
-    """Metadata describing one entry of the benchmark registry.
+    """Metadata describing one entry of the named benchmark collection.
 
     Store a benchmark callback, design bounds, desired output limits, and compensation-coordinate
-    flags. Array fields are normalized and made immutable so registry entries remain stable when
+    flags. Array fields are normalized and made read-only so registered benchmark entries remain
+    stable when
     shared by callers. The callback evaluates the objective; the metadata does not constrain its
     input automatically.
 
@@ -1489,7 +1494,7 @@ class BenchmarkDefinition(ImmutableArrayRecord):
     display_name : str
         Human-readable name for display purposes.
     function : callable
-        Vectorized benchmark function accepting a sample-major array.
+        Vectorized benchmark function accepting a array with one sample per row.
     design_space_lower_bound : ndarray of shape (n_dimensions,)
         Lower bounds of the design space.
     design_space_upper_bound : ndarray of shape (n_dimensions,)
@@ -1553,10 +1558,11 @@ def _def(
     output_upper: ArrayLike,
     compensation_is_a_space: tuple[bool, ...],
 ) -> BenchmarkDefinition:
-    """Build a :class:`BenchmarkDefinition` from loosely typed registry literals.
+    """Build a :class:`BenchmarkDefinition` from loosely typed registered benchmark values.
 
-    Convert registry literals to floating-point arrays, then construct an immutable
-    BenchmarkDefinition. Centralizing this conversion gives each registry entry the same array
+    Convert registered benchmark values to floating-point arrays, then construct a read-only
+    BenchmarkDefinition. Centralizing this conversion gives each registered benchmark entry the same
+    array
     representation.
     """
 
@@ -1574,7 +1580,8 @@ def _def(
 def _uniform(bound: float, dimensions: int) -> FloatArray:
     """Return a constant bound vector repeated across ``dimensions`` variables.
 
-    Fill a floating-point vector with one bound value per coordinate. Registry entries use this
+    Fill a floating-point vector with one bound value per coordinate. Registered benchmark entries
+    use this
     representation when all coordinates have the same bound.
     """
 
@@ -2097,21 +2104,22 @@ del _BENCHMARKS
 
 
 def get_benchmark(name: str) -> BenchmarkDefinition:
-    """Look up one benchmark registry entry by its registry key.
+    """Look up one named benchmark collection entry by its registry key.
 
-    Return the registered immutable definition for the exact key. Raise KeyError if the key is
-    absent. Dictionary lookup uses the exact registry key spelling and does not modify the
+    Return the registered read-only definition for the exact key. Raise KeyError if the key is
+    absent. Dictionary lookup uses the exact registered benchmark name
+    without modifying the
     selected benchmark.
 
     Parameters
     ----------
     name : str
-        Registry key, e.g. ``"Ackley-2"`` or ``"MicroActuator3D"``.
+        Registered benchmark key, e.g. ``"Ackley-2"`` or ``"MicroActuator3D"``.
 
     Returns
     -------
     BenchmarkDefinition
-        The matching registry entry.
+        The matching registered benchmark entry.
 
     Raises
     ------

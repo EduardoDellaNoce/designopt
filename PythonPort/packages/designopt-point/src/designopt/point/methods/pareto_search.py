@@ -179,6 +179,10 @@ def pareto_search(
     A nonempty archive can report useful success at the iteration budget without
     proving completeness of the front.
 
+    A design dominates another when it is no worse in every objective and better in at least one.
+    The archive stores feasible tradeoffs found so far.
+    Crowding distance measures nearby objective gaps and favors less crowded tradeoffs.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -349,10 +353,13 @@ def nondominated_mask(objectives: object, *, tolerance: float = 0.0) -> np.ndarr
     Exact weak dominance keeps the comparison relation acyclic while tolerance
     controls significant improvement.
 
+    Weak dominance means no worse in every objective.
+    Acyclic means these comparisons cannot return through a chain to the starting row.
+
     Parameters
     ----------
     objectives : object
-        Sample-major objective values, one objective per column.
+        Objective values with one sample per row, one objective per column.
     tolerance : float
         Nonnegative margin for strict improvement. Another row must be no
         worse in every objective with exact weak dominance and better by more
@@ -407,7 +414,7 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
     """Return a finite objective matrix with one row per supplied design.
 
     For one design, normalize a one-dimensional response to one objective row.
-    Reject other shape mismatches or nonfinite values and return a copy.
+    Reject other shape mismatches or NaN or infinite values and return a copy.
     Each column remains a separate minimization objective.
     """
     raw = _as_real_array(problem.objective(points), name="objective")

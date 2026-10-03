@@ -5,14 +5,16 @@ Accept one continuous initial point, finite bounds, configured constraints, and
 optional derivative/solver callbacks.
 Return accepted designs, evaluator objectives, actual residuals, counts, and
 iteration records.
-Use the native feasible-start quadratic programming (QP) solver unless
+Use the Python feasible-start quadratic programming (QP) solver unless
 quadratic_solver replaces it.
 Shift negative Hessian curvature before passing the model to this convex
-backend.
+solver.
 Search the weighted absolute-residual merit and evaluate accepted endpoints
 with the original objective and constraints.
 Final feasibility and default stationarity verification qualify
 objective-stagnation convergence.
+The stationarity check searches linearized feasible directions for significant first-order objective
+decrease.
 
 Minimize g.T*s + 0.5*s.T*B*s with linearized constraints and displacement
 bounds.
@@ -24,6 +26,7 @@ Use explicit Hessians or guarded Broyden-Fletcher-Goldfarb-Shanno (BFGS)
 updates for B.
 When updating Lagrangian curvature, use the current multipliers at both secant
 endpoints.
+Secant endpoints are the designs whose displacement and gradient change define the curvature update.
 QP multipliers set larger weights for the L1 merit, which sums weighted
 positive inequality and absolute equality residuals.
 The stored objective_value remains the evaluator scalar rather than this
@@ -119,10 +122,15 @@ class SqpOptions(ImmutableArrayRecord):
     curvature_tolerance defaults to 1e-12, and normalize_direction defaults to
     false.
     Initialize omitted constraint multipliers to zero.
-    Use the native active-set quadratic programming backend and golden-section
+    Use the Python active-set quadratic programming solver and golden-section
     merit search by default.
     StationarityOptions separately verifies feasible local descent before accepting
     stagnation convergence.
+
+    A secant update relates design displacement to gradient change.
+    Lagrangian curvature includes constraint second derivatives weighted by multipliers.
+    Active-set optimization holds selected constraints at equality while solving each quadratic
+    step.
 
     Attributes
     ----------
@@ -246,6 +254,13 @@ def sequential_quadratic_programming(
     retained history.
     The quadratic and merit models guide local movement; final feasibility and
     stationarity checks qualify convergence.
+    Stationarity checks for significant first-order objective decrease along linearized feasible
+    directions.
+
+    Convexification shifts negative Hessian curvature so the step model has nonnegative
+    curvature in every direction.
+    Lagrange multipliers weight constraint effects.
+    The merit function combines the objective and constraint violation to compare trial steps.
 
     Parameters
     ----------
@@ -510,6 +525,10 @@ def _merit_value(
     captured iteration weights.
     This L1 merit sums constraint magnitudes to guide line search while the result
     stores the ordinary evaluator scalar.
+
+    L1 denotes a sum of absolute magnitudes.
+    Here, satisfied inequalities contribute zero and equality residuals contribute their absolute
+    values.
     """
 
     value = evaluator.scalar(point)

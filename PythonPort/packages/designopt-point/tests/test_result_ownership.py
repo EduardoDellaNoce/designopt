@@ -1,4 +1,4 @@
-"""Check ownership and read-only storage in optimization records.
+"""Check independent copies and read-only storage in optimization records.
 
 Modify caller arrays after record construction to detect shared writable storage.
 Attempt writes through returned arrays to verify that retained numerical evidence remains stable.

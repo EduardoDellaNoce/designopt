@@ -8,6 +8,7 @@ For the complete package family, including X-Ray and optional workbook and palet
 See the [workspace documentation](../../README.md) for development and release procedures.
 
 Use real numerical inputs and callback outputs. This requirement includes residuals, derivatives, scalarizers, and policy controls.
+A scalarizer combines objective columns into one score for minimization.
 The validators reject complex arrays before conversion, including complex values inside object arrays and values with zero imaginary parts.
 They accept real numeric object arrays.
 Design bounds can use outward infinite limits. Missing targets and barrier values keep their documented NaN and infinity rules.
@@ -43,7 +44,7 @@ Explicit iteration loops make the methods easy to compare.
 | Sequential quadratic programming | [sequential_quadratic_programming.py](src/designopt/point/methods/sequential_quadratic_programming.py) |
 | Method of moving asymptotes | [method_of_moving_asymptotes.py](src/designopt/point/methods/method_of_moving_asymptotes.py) |
 | Penalty/barrier outer iteration | [penalty_barrier.py](src/designopt/point/methods/penalty_barrier.py) |
-| Native two-phase simplex | [simplex.py](src/designopt/point/methods/simplex.py) |
+| Python two-phase simplex | [simplex.py](src/designopt/point/methods/simplex.py) |
 | Active-set quadratic programming | [active_set.py](src/designopt/point/methods/active_set.py) |
 | SciPy HiGHS linear-program adapter | [linear_program.py](src/designopt/point/methods/linear_program.py) |
 
@@ -61,14 +62,17 @@ This implementation uses projected limited-memory BFGS (L-BFGS). It differs from
 
 For derivative-free optimization, inspect the reflection, expansion, and contraction decisions in `nelder_mead`.
 Then inspect the sampling distribution and evolution paths in `covariance_matrix_adaptation`.
+An evolution path accumulates successive mean movements to guide later sampling.
 Both methods require finite box bounds, remove fixed coordinates from the search, and reject general constraints.
 Nelder-Mead uses a geometric simplex of trial designs.
 The linear programming (LP) method named `simplex` instead pivots a coefficient model between feasible bases.
+A basis selects variables determined by the constraint equations. A pivot exchanges one selected variable.
 
 Compare `augmented_lagrangian` with `penalty_barrier` to inspect the effect of multiplier updates.
 The augmented Lagrangian outer records retain the inner solve, original objective, multiplier changes, and three residual checks.
 These checks measure feasibility, stationarity, and complementarity. All three must pass for success.
 Stationarity measures the first-order optimality residual. Complementarity measures consistency between inequality activity and its multiplier.
+Their product must vanish at a complementary solution.
 
 `gauss_newton` and `levenberg_marquardt` require [`LeastSquaresProblem`](src/designopt/point/least_squares.py).
 Supply residual samples in matrix rows, one initial design, and an optional Jacobian for one design.
@@ -95,7 +99,7 @@ starting_point → gradient → search_direction → step_size → point, object
 
 The gradient and curvature belong to `starting_point`.
 `point`, `objective_value`, and `evaluation` describe the accepted endpoint.
-Native gradient records require `starting_point`, including when `history_stride` omits intermediate steps.
+Python gradient records require `starting_point`, including when `history_stride` omits intermediate steps.
 These two states make each retained transition understandable without the omitted records.
 
 Scalar results expose `point`, `objective_value`, `initial_point`, and `initial_objective_value`.
@@ -113,6 +117,7 @@ Population records combine the generation operators with the population after se
 Read the owning module to identify the timing of each field.
 Genetic fitness belongs to the parent population; the stored population follows survivor selection.
 Bayesian acquisition scores use the model before candidate evaluation; the stored surrogate is the refitted model.
+A surrogate predicts objectives from observations. An acquisition score uses predicted improvement and uncertainty to choose another evaluation.
 Retained history can be shorter than the completed iteration count.
 
 ## Shared definitions
@@ -124,7 +129,7 @@ Retained history can be shorter than the completed iteration count.
   Methods using `ObjectiveEvaluator` differentiate and report its configured scalar, which can differ from the raw objective.
 - [`differentiation.py`](src/designopt/point/differentiation.py) and [`line_search.py`](src/designopt/point/line_search.py) contain shared numerical routines.
   Optimizers reuse these routines instead of maintaining copies.
-- [`options.py`](src/designopt/point/options.py) and [`results.py`](src/designopt/point/results.py) define common contracts.
+- [`options.py`](src/designopt/point/options.py) and [`results.py`](src/designopt/point/results.py) define common input and result rules.
   These include `LocalOptions`, `PopulationOptions`, `GradientIteration`, and `OptimizationResult`.
 - [`program_models.py`](src/designopt/point/program_models.py) defines coefficient models for LP and quadratic programming (QP).
   A QP uses `x.T @ Q @ x + c.T @ x + constant`, so its Hessian is `Q + Q.T`.
@@ -143,22 +148,23 @@ python run_all_tests.py packages/designopt-point/tests --fail-on-skips --junit-f
 python -m pytest --doctest-modules packages/designopt-point/src/designopt/point/methods -p no:cacheprovider
 ```
 
-Run workspace qualification with `run_local_quality_checks.py` and the existing specialized local lanes.
-Store evidence below `artifacts`.
+Run workspace qualification with `run_local_quality_checks.py` and the existing specialized local test groups.
+Store generated check reports below `artifacts`.
 
 ## Solver evidence and retention
 
 Callback-accounted results retain configured bound and constraint feasibility, actual callback row and batch counts, and completed iteration identifiers.
+Row limits cap evaluated designs; batch counts measure callback invocations.
 Inspect `feasible`, `converged`, `budget_exhausted`, and the method-specific meaning of `success` together.
 Sampling and Pareto methods can return useful feasible results at a budget limit without certifying convergence.
 Bayesian `success` and `converged` require a feasible objective threshold.
 `useful_completion` separately identifies a finite feasible incumbent after threshold, budget, or no-new-design termination.
 
-Population methods preserve supplied initial designs, including when callers inject a sampler or request zero generations.
+Population methods preserve supplied initial designs, including when callers supply a sampler or request zero generations.
 Integer starts are projected before callbacks. Wrapper phase and log copies retain structured metadata.
 
 Set `history_limit` to cap selected iteration records after stride thinning.
-This applies to native local, population, constrained, Bayesian, pattern, sampling, and Pareto methods.
+This applies to Python local, population, constrained, Bayesian, pattern, sampling, and Pareto methods.
 Local options separately control endpoint decompositions, line search traces, and derivatives.
 Bayesian options separately control per-iteration surrogate and candidate records.
 With Bayesian `history_limit=0`, retain no acquisition records while preserving completed iteration counts.
@@ -173,27 +179,31 @@ For a continuous evaluation sweep, set `outside_points="sweep"` explicitly.
 Batch sizes work independently of objective thresholds.
 Bayesian methods evaluate each design once by default.
 For noisy repeated evaluations, set `allow_repeated_evaluations=True` explicitly.
-Normalized constraint channels use an equality violation weight of 1 by default.
+Normalized constraint output groups use an equality violation weight of 1 by default.
 Armijo search accepts equality at the sufficient decrease threshold.
 If backtracking fails, the accepted step is zero and the last rejected trial remains separately available.
 
-The native simplex method scales design movement ranges and constraint rows.
-It maintains an explicit constraint basis and one total pivot budget across both phases and cleanup.
+The Python simplex method scales design movement ranges and constraint rows.
+It maintains an explicit constraint basis and one total pivot limit across both phases and cleanup.
+Phase I finds a feasible basis. Phase II minimizes the original objective.
 It also checks an independent dual lower bound, including residual costs over the movement ranges.
 A dual bound gives an independently calculated lower limit on the minimized objective.
 
 The active-set QP solver scales Karush-Kuhn-Tucker (KKT) coordinates and uses a convex dual lower bound.
 KKT conditions combine stationarity, feasibility, and multiplier complementarity for constrained optimality.
 The solver retains every positive tangent eigenvalue.
+Tangent directions preserve active constraint equalities; their eigenvalues measure curvature along independent directions.
 Positive curvature bounds residual effects on unbounded coordinates.
-A null-space slope instead needs a feasible design bound or produces an unbounded result.
+A null-space direction has zero quadratic curvature.
+A nonzero slope in that direction needs a feasible design bound or produces an unbounded result.
 
 Convexity validation preserves representable subnormal coefficients when forming the symmetric matrix part.
 Subnormal coefficients are floating-point values smaller than the smallest normal positive value.
 The validator balances diagonal units before checking positive semidefiniteness (PSD).
+A PSD matrix has nonnegative quadratic curvature in every direction.
 The stored model uses symmetric coefficients so canceling antisymmetric terms cannot corrupt objective evaluations or adapter records.
 
 The method of moving asymptotes (MMA) supports fixed coordinates.
 Sequential quadratic programming (SQP) safeguards indefinite Hessians before passing them to its convex QP subsolver.
 Numerical coefficient validation checks finite samples and cannot prove polynomial degree.
-See the [point guide](../../docs/point-optimization.md) for effective backend controls, finite-box restrictions, and native method differences.
+See the [point guide](../../docs/point-optimization.md) for effective solver controls, finite-box restrictions, and Python method differences.

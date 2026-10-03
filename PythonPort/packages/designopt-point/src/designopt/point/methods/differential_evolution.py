@@ -18,6 +18,8 @@ Each retained DifferentialEvolutionIteration stores the source population, donor
 vectors, trial vectors, and selection masks.
 Its population contains the designs after accepted replacements.
 
+A Bernoulli decision is a random yes-or-no choice with the configured crossover probability.
+
 Examples
 --------
 >>> import numpy as np
@@ -164,11 +166,11 @@ def differential_evolution(
     sampling_function : PopulationSampler | None
         Callback used to generate candidate design points.
     sampling_options : Mapping[str, object] | None
-        Options mapping passed as one argument to the sampling callback.
+        Dictionary-like option names and values passed as one argument to the sampling callback.
     convergence_function : PopulationConvergence | None
         Optional callback implementing a custom convergence criterion.
     convergence_options : Mapping[str, object] | None
-        Options forwarded to the convergence callback.
+        Dictionary-like option names and values forwarded to the convergence callback.
 
     Returns
     -------

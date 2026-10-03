@@ -28,6 +28,9 @@ def _stencil(
     Fixed coordinates have zero derivatives. The dimensionless polynomial
     system gives central stencils in the interior and one-sided stencils at
     endpoints, without evaluating the callback outside the supplied bounds.
+
+    A stencil is the set of probe offsets and weights used for one derivative.
+    Central probes lie on both sides; one-sided probes stay on the available side.
     """
     relative_step = _as_real_scalar(relative_step, name="relative_step")
     if relative_step <= 0.0 or not np.isfinite(relative_step):
@@ -73,6 +76,10 @@ def finite_difference_gradient(
     Use central three-point weights inside bounds and one-sided weights near an endpoint.
     A fixed coordinate contributes zero because no independent movement is allowed.
 
+    A stencil is a set of probe positions and derivative weights.
+    Central probes use both sides of the point.
+    One-sided probes use the side permitted by the bounds.
+
     Parameters
     ----------
     function : Callable[[FloatArray], float]
@@ -115,6 +122,10 @@ def finite_difference_jacobian(
 
     Return output derivatives in rows and design coordinate derivatives in columns.
     Approximate each derivative with polynomial weights from bounded three-point probes.
+
+    A stencil is a set of probe positions and derivative weights.
+    Central probes use both sides of the point.
+    One-sided probes use the side permitted by the bounds.
 
     Parameters
     ----------
@@ -174,6 +185,10 @@ def finite_difference_hessian(
     Return a symmetric matrix of second derivatives for a finite scalar objective.
     Use second derivative weights for diagonal entries and products of first derivative weights for
     mixed entries.
+
+    A stencil is a set of probe positions and derivative weights.
+    Central probes use both sides of the point.
+    One-sided probes use the side permitted by the bounds.
 
     Parameters
     ----------
@@ -287,6 +302,9 @@ def bfgs_inverse_update(
     that step.
     When a guard fails, return an unchanged matrix copy and False.
 
+    The inverse secant relation is H @ y = s, where s is displacement and y is gradient change.
+    Positive s.T @ y permits an update consistent with positive curvature.
+
     Parameters
     ----------
     inverse_hessian : object
@@ -338,6 +356,9 @@ def bfgs_hessian_update(
     The Broyden-Fletcher-Goldfarb-Shanno (BFGS) formula satisfies the direct secant relation for
     that step.
     When a guard fails, return an unchanged matrix copy and False.
+
+    The direct secant relation is B @ s = y, where s is displacement and y is gradient change.
+    Positive s.T @ y permits an update consistent with positive curvature.
 
     Parameters
     ----------

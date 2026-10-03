@@ -26,7 +26,7 @@ from designopt.point.benchmarks import (
 
 
 class BenchmarkRegistryStructureTests(unittest.TestCase):
-    """Check registered benchmark domains and output schemas."""
+    """Check registered benchmark domains and output layouts."""
 
     def test_every_entry_is_well_formed(self) -> None:
         self.assertTrue(BENCHMARK_REGISTRY)
@@ -71,7 +71,7 @@ class BenchmarkRegistryStructureTests(unittest.TestCase):
                     self.assertEqual(value.shape, (1, n_outputs))
 
     def test_gramacy_lee_evaluates_at_its_registered_lower_bound(self) -> None:
-        """The registry's zero endpoint uses the function's continuous limit."""
+        """The benchmark collection's zero endpoint uses the function's continuous limit."""
 
         entry = get_benchmark("GramacyLee2012")
         value = entry.function(entry.design_space_lower_bound[None, :])

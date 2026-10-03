@@ -44,7 +44,7 @@ def evaluate_optimization_constraint(
 
     A single returned array is interpreted as inequality residuals.  A
     two-item tuple is interpreted as inequality and equality residuals.  The
-    arrays are normalized to sample-major matrices and the final flag reports
+    arrays are normalized to matrices with one sample per row and the final flag reports
     whether the callback used the single-output form.
 
     Parameters
@@ -52,7 +52,7 @@ def evaluate_optimization_constraint(
     constraint_function : Callable[..., object]
         Constraint callback returning inequality and equality values.
     design_sample : object
-        One design vector or sample-major matrix of designs passed to the
+        One design vector or design matrix with one sample per row passed to the
         constraint callback after normalization to two dimensions.
     *args : object
         Additional positional arguments forwarded unchanged to the constraint
@@ -393,7 +393,8 @@ def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArr
     """Build safe per-objective divisors from configured normalization values.
 
     Use supplied normalization divisors, or derive divisors from target widths and magnitudes.
-    Replace unusable derived divisors with 1 so normalization does not divide by zero or a nonfinite
+    Replace unusable derived divisors with 1 so normalization does not divide by zero or a NaN or
+    infinite
     value.
     """
     if options.normalization is not None:
@@ -533,7 +534,7 @@ class ObjectiveEvaluator:
     """Evaluate a problem consistently while recording evaluation counts.
 
     Evaluate raw objectives, scalarize multiple columns, and add configured constraint terms.
-    Optionally retain immutable records that explain the final merit value for each sample.
+    Optionally retain read-only records that explain the final merit value for each sample.
     """
 
     def __init__(
@@ -557,12 +558,12 @@ class ObjectiveEvaluator:
         Parameters
         ----------
         points : object
-            Sample-major design points to evaluate.
+            Design points with one sample per row to evaluate.
 
         Returns
         -------
         tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]
-            Scalar merit vector with shape ``(n_samples,)`` and immutable
+            Scalar merit vector with shape ``(n_samples,)`` and read-only
             per-sample records in the same order as the input rows.
         """
 
@@ -573,7 +574,8 @@ class ObjectiveEvaluator:
     ) -> tuple[FloatArray, tuple[ObjectiveEvaluation, ...]]:
         """Share merit validation while allocating records only for retained evaluations.
 
-        Validate callback channels and apply the same scalar merit formula with or without retained
+        Validate callback output groups and apply the same scalar merit formula with or without
+        retained
         records.
         Skipping record allocation reduces storage without changing merit values.
         """
