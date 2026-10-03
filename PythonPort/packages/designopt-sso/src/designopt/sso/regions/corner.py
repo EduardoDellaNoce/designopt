@@ -458,6 +458,10 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         count or seed refines independently without changing the scalar
         ``measure`` property's configured estimate. No caller random number generator (RNG) is
         consumed.
+
+        Uniformly sample the proposal box and scale its volume by the fraction inside the region.
+        This is Monte Carlo estimation.
+        Reusing an estimate for the same count and seed is memoization.
         """
         return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 

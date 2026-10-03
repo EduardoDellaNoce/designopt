@@ -39,7 +39,11 @@ from designopt.sso.regions import ComponentLayout, PlanarRegion
 
 @pytest.fixture(autouse=True)
 def _close_figures() -> Iterator[None]:
-    """Close figures created by the test even when a test assertion fails."""
+    """Close figures created by the test even when a test assertion fails.
+
+    This test fixture controls figure state around each test. Its cleanup after the test is
+    teardown.
+    """
     previous = set(plt.get_fignums())
     try:
         yield

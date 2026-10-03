@@ -18,6 +18,9 @@ def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
     """Convert points to a finite matrix with the required number of columns. Each row is one
     sample.
 
+    Converting an accepted input form to the required numeric array type is coercion. Validation
+    rejects invalid values before later calculations.
+
     Parameters
     ----------
     value : array-like

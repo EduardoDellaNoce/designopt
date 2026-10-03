@@ -21,6 +21,9 @@ from designopt.sso.plotting import evaluate_selective_projection, plot_selective
 def _analytic(samples: np.ndarray) -> DesignEvaluation:
     """Return deficits from a weighted sum plus a constant, with distinct raw values for each
     sample.
+
+    A weighted sum plus a constant is an affine map. Its known relation between raw values and
+    deficits supplies an analytic reference.
     """
     raw = 2 * samples[:, :1] + 3
     return DesignEvaluation(

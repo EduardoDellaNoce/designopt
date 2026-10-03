@@ -402,7 +402,11 @@ def _interval_bound(
     dimension: int,
     name: str,
 ) -> np.ndarray:
-    """Broadcast and validate one design-space bound."""
+    """Replicate a scalar or validate one design-space bound.
+
+    A scalar bound is explicitly repeated for every design coordinate. This is scalar replication.
+    Supplied vectors must already have the required length.
+    """
 
     values = np.asarray(default if supplied is None else supplied, dtype=float)
     if values.ndim == 0:

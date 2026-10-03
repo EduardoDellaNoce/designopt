@@ -55,7 +55,11 @@ from .models import (
 
 @runtime_checkable
 class DesignEvaluator(Protocol):
-    """Input and result rules for evaluators that return portable data with one sample per row."""
+    """Input and result rules for evaluators that return portable data with one sample per row.
+
+    Objects qualify by providing the specified evaluate method, without inheriting a common concrete
+    class. This is structural typing; Protocol declares the required interface.
+    """
 
     def evaluate(self, samples: FloatArray) -> object:
         """Evaluate candidate data using the enclosing workflow input and result rules.
@@ -87,6 +91,9 @@ class CompositeDesignEvaluator(DesignEvaluator, Protocol):
 
 def coerce_evaluation(value: object, number_samples: int) -> DesignEvaluation:
     """Convert a supported evaluator result to :class:`DesignEvaluation`.
+
+    Converting supported tuples or objects to one standard result type is coercion. Required row
+    counts still validate before the result is accepted.
 
     Parameters
     ----------
@@ -367,6 +374,8 @@ class MappingEvaluator(ImmutableArrayRecord):
     default feasibility measure.
     A bottom-up mapping converts design coordinates into model quantities.
     The evaluator compares these raw quantities with limits to obtain signed requirement deficits.
+
+    Translating mapping outputs into the standard evaluation interface makes this object an adapter.
 
     Parameters
     ----------
@@ -1128,6 +1137,9 @@ class CompensationOptimizer(Protocol):
     """Required interface for bounded B-space optimizers used by compensation evaluation.
     A space contains caller-fixed variables. B space contains variables adjusted to compensate for
     each A design.
+
+    An object qualifies by supplying the required call method. This is structural typing, expressed
+    by Python Protocol.
     """
 
     def __call__(
@@ -1521,6 +1533,10 @@ class CompensationEvaluator:
     accepts A-space rows by default, or full-space rows when
     ``accept_full_space_sample`` is enabled, and always returns one deficit row
     per input row in original order.
+
+    For each fixed A design, store model evaluations under their B-design input key. Reusing an
+    evaluation for an identical B design is memoization. The nearest-start store is a separate cache
+    of candidate designs. Noisy repeats bypass evaluation memoization.
 
     Attributes
     ----------

@@ -83,6 +83,9 @@ def _bind_common_cache(
     Reset answers when the geometry or policy snapshot changes. Retain region and configured
     function
     references so their identities remain valid while the cache owns the key.
+
+    Discarding saved answers when the problem changes is cache invalidation. This prevents old
+    feasibility evidence from being reused for new geometry or settings.
     """
     cache.bind_problem(_common_problem_key(regions, finder, score_factory))
     cache._problem_owners = (tuple(regions), finder, score_factory)

@@ -390,6 +390,9 @@ def _read_workbook(
     A formula cache stores the most recent numeric result saved by Excel. This reader does not
     recalculate formulas.
 
+    The reader reuses numeric formula results previously saved by Excel. These stored results form a
+    formula cache; reading them does not recalculate formulas.
+
     Notes
     -----
     Check worksheet dimensions before reading data, open the workbook read-only, and use cached

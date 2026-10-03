@@ -30,6 +30,9 @@ class FamilyRegionQuery(Protocol):
     Built-in Python box, hull, planar, corner and analytical regions implement RegionQuery
     directly. User adapters may instead provide these lower/upper and contains
     queries. This capability requires no sampling or trimming operations.
+
+    Objects qualify by providing these bounds and membership methods. This is structural typing;
+    Protocol declares the required interface.
     """
 
     @property

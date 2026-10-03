@@ -29,6 +29,9 @@ class BoundedOptimizer(Protocol):
     Accept a scalar objective, initial vector, coordinate bounds, and optional nonpositive-feasible
     constraint. Return a proposed design, cost, and solver output for independent validation by the
     family workflow.
+
+    Objects qualify by supplying the required call method. This is structural typing; Protocol
+    declares the optimizer interface.
     """
 
     def __call__(

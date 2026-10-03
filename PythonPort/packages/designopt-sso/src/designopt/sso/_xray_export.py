@@ -2,6 +2,9 @@
 
 Write projection tables and compressed NumPy archives from retained session evidence.
 
+Converting retained values into file representations is serialization. Recorded inputs and operation
+details describe how results arose; this is provenance.
+
 Notes
 -----
 Freshness and resource checks run before output publication. Tagged values distinguish
@@ -33,6 +36,9 @@ class _ExportSession(Protocol):
 
     Provide configuration, retained results, revisions, identities, work plans, and
     operation metadata.
+
+    Accepting objects by the fields and methods they provide is structural typing. Python Protocol
+    declares this required interface.
 
     Notes
     -----
@@ -72,6 +78,9 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
 
     Describe current inputs, completed projections, optimization completion, effective
     options, generator states, and resource policy.
+
+    Recorded inputs, generator state, and producing configuration describe the result's provenance.
+    Provenance records how data arose; it cannot reproduce hidden model state.
 
     Notes
     -----
@@ -172,6 +181,9 @@ def _portable_value(
     The element budget limits visited values; the depth limit bounds how deeply records can be
     nested.
 
+    This conversion prepares values for serialization: representing data in a format that can be
+    saved or transmitted. Unsupported objects remain tagged rather than reconstructed.
+
     Notes
     -----
     Recursively convert mappings, sequences, arrays, and public declared Python record fields. A
@@ -229,6 +241,9 @@ def _callback_record(callback: object | None) -> dict[str, object]:
     """Return a configured function reference and its hidden-state limitation.
 
     Return unavailable status for None. Otherwise, record its module and qualified name.
+
+    The recorded module and qualified name describe the supplied function or evaluator object. Such
+    descriptive data is metadata.
 
     Notes
     -----

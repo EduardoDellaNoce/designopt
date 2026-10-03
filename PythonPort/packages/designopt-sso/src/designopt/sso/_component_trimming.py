@@ -440,6 +440,10 @@ def _named_removal_cost(
 ) -> np.ndarray:
     """Reduce a named trimming criterion over active removal candidates.
 
+    A membership mask with one column applies to every candidate column. Its column axis has length
+    one, a singleton dimension.
+    NumPy expands that compatible axis during array operations; this is broadcasting.
+
     Parameters
     ----------
     criterion : str

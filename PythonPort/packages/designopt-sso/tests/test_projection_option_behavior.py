@@ -26,7 +26,11 @@ from designopt.sso.plotting import (
 
 @pytest.fixture(autouse=True)
 def _close_owned_figures() -> Iterator[None]:
-    """Close this test's figures even if an assertion fails."""
+    """Close this test's figures even if an assertion fails.
+
+    This test fixture controls figure state around each test. Its cleanup after the test is
+    teardown.
+    """
     existing = set(plt.get_fignums())
     try:
         yield

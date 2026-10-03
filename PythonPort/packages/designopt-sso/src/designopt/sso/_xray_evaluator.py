@@ -42,6 +42,9 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
     An empty active mask leaves the evaluation unchanged. A declared mask must match the
     performance or raw performance width.
 
+    This wrapper changes how an existing evaluator supplies performance deficits. A wrapper that
+    adapts an existing interface is an adapter.
+
     Notes
     -----
     Columns correspond to declared quantities by position. Setting inactive deficits to
@@ -101,6 +104,9 @@ def evaluate_projection_batches(
     factors.
     Its schema specifies column count and element data type. Every channel must align with sample
     rows.
+
+    A normalization row can apply to every sample row. Repeating compatible length-one axes during
+    array operations is broadcasting.
 
     Notes
     -----

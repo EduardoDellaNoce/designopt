@@ -454,6 +454,10 @@ class XRayController:
     def select_nearest(self, pair: tuple[int, int], x: float, y: float) -> np.ndarray | None:
         """Select the projected sample nearest an axes coordinate.
 
+        The independent row arrays are defensive copies: editing a returned row cannot change
+        retained selection data.
+        Functions called after selection are callbacks.
+
         Parameters
         ----------
         pair : tuple[int, int]
@@ -728,6 +732,9 @@ class XRayController:
         its deadline.
         That configured function can continue, but its isolated result remains discarded.
         Use wait to override the worker-waiting rule.
+
+        Closing the figures releases their graphical resources. This is resource cleanup. Timed-out
+        model functions may remain running.
         """
         if self._closed:
             return
@@ -1014,6 +1021,9 @@ class XRayController:
 
         Show at most six variables and six requirements on their current pages.
         Bind each widget to the controller configured function that updates domain state.
+
+        A widget calls its configured function when an input event occurs. Such an event-driven
+        function is a callback.
 
         Parameters
         ----------

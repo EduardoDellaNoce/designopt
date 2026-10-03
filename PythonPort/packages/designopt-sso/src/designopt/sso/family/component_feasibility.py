@@ -127,6 +127,10 @@ class CommonDesignFinder(Protocol):
 
     Accept a region collection and return a CommonDesignResult. The result distinguishes a verified
     feasible witness from a proven empty intersection or an unresolved search miss.
+
+    A function or object supporting function-call syntax is callable. Objects qualify by supplying
+    the required call method, an example of structural typing. Python Protocol declares that
+    interface.
     """
 
     def __call__(self, regions: Sequence[CandidateRegion]) -> CommonDesignResult:
@@ -259,6 +263,9 @@ def find_common_design(
     Existing active/definition samples are pooled and ranked by their worst
     region score before the optional continuous score search.  Configured function option
     mappings are expanded as keyword arguments.
+
+    The best verified candidate retained so far is the incumbent. An unsuccessful refinement cannot
+    replace its verified feasibility with an unverified claim.
 
     Parameters
     ----------

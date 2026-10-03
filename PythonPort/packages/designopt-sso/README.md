@@ -17,12 +17,16 @@ See the [workspace documentation](../../README.md) for development and release p
 Grouping functions bind `SearchCache` to the region geometry, finder, score, solver, and constraints.
 Reuse verified shared designs and failures supported by an infeasibility proof.
 A bounded search that finds no design remains unresolved and can be retried.
-A cache stores verified results for later reuse. A revision signal reports a change to the underlying problem.
+A cache stores verified results for later reuse.
+Reusing a completed solve for the same canonical group or assignment key is memoization.
+Stored infeasibility proofs also support pruning larger groups.
+A revision signal reports a change to the underlying problem.
 If caller-supplied functions or regions change without a revision signal, call `cache.reset()`.
 The cache cannot detect internal state changes that have no observable revision.
 
 Common-design refinement and continuous family optimization keep an established feasible candidate when a solver proposal is invalid or worse.
 They recompute accepted costs with the objective function.
+The best verified design retained so far is the incumbent.
 This preserves verified designs instead of treating every solver return as a new valid result.
 A shared design, also called a witness, lies inside every region in its group.
 
@@ -39,6 +43,7 @@ For complete execution, `maximum_schemes` checks the required assignment count b
 For partial execution, it also limits assignments during the operation.
 These rules prevent construction of an unexpectedly large complete assignment set.
 
+Draw proposals and keep only points inside the required regions. This is rejection sampling.
 Rejection samplers request only the remaining rows and unused proposal allowance.
 For both all-feasible and individual-feasible sampling, `maximum_evaluations` limits all generated proposals in the operation.
 The count includes fresh rows used to fill padding.
@@ -121,7 +126,10 @@ Undefined normalization is `NaN`.
 Consolidation growth is `None` in iteration records and `NaN` in numeric metric series.
 
 Planar and corner `estimate_measure` methods return the value, sample count, evaluations, seed, cache status, and estimated standard error.
+Uniformly sample the proposal box and scale its volume by the observed inside fraction.
+This is Monte Carlo estimation.
 Each read-only geometry stores its own reusable estimates.
+Reusing an estimate for the same sample-count and seed key is memoization.
 Changing the requested sample count or seed refines the estimate independently of the configured scalar `measure` property.
 Estimates use a local random generator and default to a 100000-row limit.
 They leave the optimizer's or caller's generator unchanged.
@@ -129,6 +137,7 @@ The standard error estimates sampling uncertainty. It does not prove feasibility
 
 ## Custom callbacks
 
+A function supplied for the workflow to call is a callback.
 A custom evaluated sampler must return the requested number of finite real rows inside the active candidate.
 A custom function receives documented inputs and must return results with the documented shapes and values.
 A custom trimmer must return a finite nonnegative measure and contained, supported geometry.

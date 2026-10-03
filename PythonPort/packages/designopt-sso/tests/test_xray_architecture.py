@@ -12,7 +12,11 @@ import designopt.sso.xray as facade
 
 
 def test_xray_records_retain_facade_pickle_references() -> None:
-    """The decomposition preserves serialized references to the public module."""
+    """The decomposition preserves serialized references to the public module.
+
+    Python pickle saves object data with references to their defining modules. This conversion to
+    saved data is serialization.
+    """
     variable = facade.DesignVariable("x", -1.0, 1.0, -0.25, 0.25)
     restored = pickle.loads(pickle.dumps(variable))
     assert restored == variable

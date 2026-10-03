@@ -851,7 +851,11 @@ def _configure_callback(
     *,
     callback_name: str = "callback",
 ) -> object:
-    """Create a nested function that retains table option values for later calls."""
+    """Create a nested function that retains option values for later calls.
+
+    The workflow calls the supplied function during execution; this makes it a callback. The
+    enclosing wrapper retains options for later calls, a closure.
+    """
 
     if raw_options is None or (
         isinstance(raw_options, Sequence)
@@ -999,7 +1003,12 @@ def _batch_generator(
     seed: int | None,
     random_state: int | np.random.Generator | None,
 ) -> np.random.Generator:
-    """Give every case an identical, independent initial random state."""
+    """Construct a case generator from a seed or copied generator state.
+
+    With a seed or supplied generator, each case receives the same independent starting state.
+    This controlled state makes sampling reproducible for identical inputs.
+    Without either, each case receives a fresh unseeded generator.
+    """
 
     if seed is not None:
         return np.random.default_rng(seed)

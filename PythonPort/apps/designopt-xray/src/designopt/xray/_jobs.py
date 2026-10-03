@@ -10,6 +10,8 @@ copied domain configuration.
 The live controller session therefore remains unchanged until the controller commits a completed
 result.
 
+The worker and controller can make progress independently. This overlapping progress is concurrency.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -212,6 +214,8 @@ class XRayJobService:
         """Create an idle service with a caller-configurable deadline scheduler.
 
         The scheduler creates a timer that calls the timeout function after the allowed seconds.
+
+        A function that the timer calls after its deadline is a callback.
         """
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xray-job")
         self._events: SimpleQueue[XRayJobEvent] = SimpleQueue()
@@ -330,6 +334,9 @@ class XRayJobService:
 
     def cancel(self, handle: XRayJobHandle) -> bool:
         """Request cancellation of the identified job.
+
+        The worker must observe this request at a cancellation check. This is cooperative
+        cancellation.
 
         Parameters
         ----------

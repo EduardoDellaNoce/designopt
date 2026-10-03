@@ -50,6 +50,9 @@ class XRayProjectionResult(ImmutableArrayRecord):
     Keep projection and evaluation records in pair order, with effective options,
     generator state, and the admitted work plan.
 
+    Inputs, initial generator state, and configuration identifiers record how these results arose.
+    Such producing information is provenance.
+
     Attributes
     ----------
     projections : tuple[ProjectionEvaluation, ...]
@@ -796,6 +799,9 @@ class XRaySession:
 
         Include producing-input status, built-in Python results, effective options, and unavailable
         output arrays.
+
+        Converting this record into a portable file representation is serialization. Recorded inputs
+        and operation details provide provenance, describing how results arose.
 
         Notes
         -----

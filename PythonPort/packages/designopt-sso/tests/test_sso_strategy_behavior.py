@@ -767,7 +767,11 @@ class CandidatePlotBehaviorTests(unittest.TestCase):
         self.existing_figures = set(plt.get_fignums())
 
     def tearDown(self) -> None:
-        """Close only figures created by this plotting test."""
+        """Close only figures created by this plotting test.
+
+        Cleanup performed after a test is teardown. Preserve earlier caller figures so this test
+        does not alter unrelated state.
+        """
 
         for number in set(plt.get_fignums()) - self.existing_figures:
             plt.close(number)

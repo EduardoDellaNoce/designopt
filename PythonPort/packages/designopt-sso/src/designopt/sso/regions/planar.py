@@ -107,7 +107,7 @@ class PlanarCut(ImmutableArrayRecord):
         Returns
         -------
         float
-            Signed threshold used by the corner-cut half-space test.
+            Signed threshold used by the planar-cut half-space test.
         """
 
         return float(self.anchor @ self.direction)
@@ -507,6 +507,10 @@ class PlanarRegion(ImmutableArrayRecord):
         count or seed refines independently without changing the scalar
         ``measure`` property's configured estimate. No caller random number generator (RNG) is
         consumed.
+
+        Uniformly sample the proposal box and scale its volume by the fraction inside the region.
+        This is Monte Carlo estimation.
+        Reusing an estimate for the same count and seed is memoization.
         """
         return _estimate_measure(self, number_samples, seed, maximum_evaluations, refresh)
 
@@ -522,6 +526,9 @@ class PlanarRegion(ImmutableArrayRecord):
         ``distance_to_plane_tolerance`` is a nonnegative additive tolerance in
         projected plane coordinates.  If omitted, the configured tolerance or
         a scale-aware floating-point tolerance is used.
+
+        Each cut compares a point's dot product with a plane threshold. Such an inequality defines a
+        half-space; retained points satisfy every half-space.
 
         Parameters
         ----------

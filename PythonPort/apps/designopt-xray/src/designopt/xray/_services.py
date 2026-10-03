@@ -37,6 +37,9 @@ def _import_evaluator(reference: str) -> Callable[..., Any]:
     These methods provide the accepted evaluator interface. Importing the module executes its
     Python code.
     Invalid references and missing attributes raise ValueError.
+
+    A function or object that accepts function-call syntax is a callable. Objects provide that
+    syntax through __call__.
     """
     module_name, separator, attribute = reference.partition(":")
     if not separator or not module_name or not attribute:

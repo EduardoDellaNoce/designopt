@@ -634,7 +634,11 @@ def _series_styles(
     line_styles: Sequence[str] | str | None,
     common: PlotOptions,
 ) -> tuple[dict[str, Any], ...]:
-    """Broadcast and validate line styles and colors for every plotted series."""
+    """Replicate shared styles and validate settings for each series.
+
+    A shared marker or line-style string is explicitly repeated for every series. This is
+    replication. Supplied per-series sequences must already have the required length.
+    """
     shown_labels = (
         tuple(str(index + 1) for index in range(count)) if labels is None else tuple(labels)
     )

@@ -378,6 +378,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
     def classify(self, samples: object) -> RegionClassification:
         """Classify points by the maximum signed facet violation.
 
+        For a generated hull, each facet inequality retains one side of a plane, a half-space. Their
+        intersection defines the convex hull.
+
         Parameters
         ----------
         samples : object

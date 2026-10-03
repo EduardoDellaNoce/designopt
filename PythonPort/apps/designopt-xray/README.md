@@ -95,6 +95,7 @@ A full repository checkout includes `PythonPort/examples/application_examples/xr
 The application distribution does not include those scripts or workbooks.
 
 The controller stores its figures, widgets, and editor navigation in `XRayViewState`.
+It creates and closes these windows. This responsibility is resource ownership.
 Pass `XRayRenderPolicy` to `create_xray_gui` to validate rendering work before drawing or saving.
 The policy limits panel count, physical size, dpi, and raster-buffer memory.
 A raster buffer stores image pixels before display or export.
@@ -108,13 +109,15 @@ Changing the bound domain clears old samples so they cannot be used with a diffe
 Before combining results, projection batches validate every raw-output and deficit channel.
 A channel is a named output array, such as raw performance measures or normalized deficits.
 Its column count and element type must agree across batches. Each row belongs to one design sample.
+This required column-and-type layout is the output schema.
 Limits for one evaluator call remain separate from total-work and evidence-storage limits.
 
 General projection rendering can retain only projected coordinates, labels, and scores.
 In that mode, raw arrays are explicitly unavailable.
 Session NPZ exports preserve raw measures, deficits, normalization and range metadata, and a versioned JavaScript Object Notation (JSON) record.
 The record separates resolved operation inputs, completion details, effective work plans, and initial random number generator (RNG) states from domain defaults.
-This records part of the execution evidence.
+Converting these records into portable file representations is serialization.
+The recorded inputs and producing configuration describe how results arose. This is provenance.
 It cannot verify hidden state inside caller-supplied model functions.
 
 `controller.job_service.worker_diagnostics()` reports running model functions and functions that exceeded their deadlines.

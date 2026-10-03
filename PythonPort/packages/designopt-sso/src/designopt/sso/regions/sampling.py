@@ -155,7 +155,10 @@ def _sampling_options(
     options: Mapping[str, object] | None,
     name: str,
 ) -> dict[str, object]:
-    """Copy and validate a sampler's scoped keyword options."""
+    """Copy and validate a sampler's scoped keyword options.
+
+    Only the outer dictionary is new; its option values remain shared. This is a shallow copy.
+    """
 
     if options is None:
         return {}
@@ -197,6 +200,11 @@ def sample_all_feasible(
     cancellation: Callable[[], bool] | None = None,
 ) -> SamplingResult:
     """Rejection-sample complete designs feasible in every component region.
+
+    Draw proposals from component boxes and keep only designs inside every component region. This is
+    rejection sampling.
+    With uniform proposals, conditioning on acceptance gives a uniform distribution over the
+    retained region.
 
     Parameters
     ----------
@@ -365,6 +373,9 @@ def sample_individual_feasible(
     Fresh box proposals fill missing component values in padding rows, within the remaining proposal
     allowances.
     If an incomplete partition is permitted, uncovered columns remain ``NaN``.
+
+    Each component accepts proposals only when they lie inside its region. This is rejection
+    sampling, applied separately before assembling complete designs.
 
     Parameters
     ----------
@@ -658,6 +669,10 @@ def sample_set_hit_and_run(
     A chain is a sequence of accepted designs. A chord is the bounded segment along one sampled
     direction.
     Each step samples a position along that segment and tests membership before accepting it.
+
+    Under the default rules, the next accepted point depends on the current point and newly sampled
+    randomness. This is a Markov-chain walk. Finite walks and candidate selection can produce
+    correlated or nonuniform samples; they do not guarantee independent uniform output.
 
     Parameters
     ----------

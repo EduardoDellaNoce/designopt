@@ -13,6 +13,9 @@ class.
 An enum defines a fixed set of named choices. A mask contains true or false for each sample.
 A seed initializes a random generator; its state identifies the current point in its draw sequence.
 
+Values that can change in place are mutable. The stored numeric array elements cannot change here;
+these arrays are immutable.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -87,7 +90,11 @@ def _coerce_enum[EnumT: StrEnum](
 
 
 class GrowthAdaptationStrategy(Protocol):
-    """Required interface for computing a multiplicative exploration-growth factor."""
+    """Required interface for computing a multiplicative exploration-growth factor.
+
+    A function or object qualifies by providing the stated call method. This is structural typing,
+    declared with Python Protocol.
+    """
 
     def __call__(
         self,

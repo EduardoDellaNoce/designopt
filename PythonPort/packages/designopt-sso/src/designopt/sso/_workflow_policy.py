@@ -131,7 +131,13 @@ def _adapt_growth(
     dimension: int,
     options: CommonSsoOptions,
 ) -> float:
-    """Adapt and clip a growth rate according to the configured policy."""
+    """Adapt and clip a growth rate according to the configured policy.
+
+    Values below a permitted interval are replaced by its lower endpoint; values above it use the
+    upper endpoint. This is clipping.
+    The method clips purity, the adaptation factor, and the final growth rate to their separate
+    configured intervals.
+    """
     if purity >= 1 and options.do_not_adapt_on_full_purity:
         return rate
     clipped = float(

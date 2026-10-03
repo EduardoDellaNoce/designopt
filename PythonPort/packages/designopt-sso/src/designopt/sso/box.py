@@ -173,6 +173,9 @@ def box_measure_minimum_length(
 def sample_box(box: Box, number_samples: int, rng: np.random.Generator) -> FloatArray:
     """Draw independent uniformly distributed points from a box.
 
+    Each sample uses the same lower and upper interval vectors. NumPy repeats these vectors across
+    sample rows, called broadcasting.
+
     Parameters
     ----------
     box : Box

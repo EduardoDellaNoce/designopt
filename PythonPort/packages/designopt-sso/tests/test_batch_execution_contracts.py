@@ -36,7 +36,11 @@ from designopt.sso.models import ComponentIterationRecord
 
 @pytest.fixture(autouse=True)
 def restore_owned_figures() -> Iterator[None]:
-    """Close only figures created by this controlled operation."""
+    """Close only figures created by this controlled operation.
+
+    This test fixture controls figure state around each test. Its cleanup after the test is
+    teardown.
+    """
     previous = set(plt.get_fignums())
     try:
         yield

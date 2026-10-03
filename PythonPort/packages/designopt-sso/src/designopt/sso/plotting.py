@@ -59,7 +59,11 @@ def _slice_coordinates(
     fixed_variables: object | None,
     dimensions: tuple[int, ...] | None = None,
 ) -> tuple[tuple[int, ...], FloatArray]:
-    """Build free-coordinate indices and fixed values for a region slice."""
+    """Build free-coordinate indices and fixed values for a region slice.
+
+    Some coordinates stay fixed while the remaining coordinates vary. This cross-section of the full
+    region is a slice.
+    """
     dimension = region.bounds.dimension
     if fixed_variables is None:
         if dimension != plot_dimension:
@@ -504,6 +508,9 @@ class SelectiveProjectionPlotResult(ImmutableArrayRecord):
     The regular plotting return remains the backward-compatible
     ``(figure, projections)`` pair.  Callers requesting ``return_result=True``
     receive this richer Python result record instead.
+
+    Generator state and effective options describe how the plotted results arose. This descriptive
+    data is metadata; its record of producing inputs is provenance.
     """
 
     figure: Figure
@@ -1047,6 +1054,10 @@ def plot_selective_projection(
     solution box.
     Matplotlib Artist objects are plotted lines, points, or patches. The caller retains control of
     supplied figures.
+
+    Displaying selected coordinates of full designs is coordinate projection. An array axis of
+    length one is a singleton dimension. NumPy expands compatible singleton dimensions during limit
+    arithmetic; this is broadcasting.
 
     Parameters
     ----------
@@ -1721,6 +1732,9 @@ def _emit_metric_views(
     owns_figures: bool = False,
 ) -> tuple[Figure, ...]:
     """Format, save and return metric figures, closing figures created by this operation on failure.
+
+    Closing figures created by this operation is resource cleanup. Caller-supplied figures remain
+    the caller's cleanup responsibility, called resource ownership.
 
     Parameters
     ----------

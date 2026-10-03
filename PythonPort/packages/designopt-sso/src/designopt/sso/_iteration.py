@@ -36,6 +36,9 @@ def _retained_fields(
     The receiving record copies selected arrays so later caller edits cannot change saved data.
     Disabled fields remain
     ``None``; grouped options enable the corresponding independent fields.
+
+    The stored copies protect earlier observations from later caller changes. These are defensive
+    copies; the constructor creates them.
     """
     return dict(
         evaluated_samples=(

@@ -53,7 +53,11 @@ from designopt.sso.plotting import (
 
 @pytest.fixture(autouse=True)
 def close_test_figures() -> Iterator[None]:
-    """Restore only the figures created by this controlled test."""
+    """Restore only the figures created by this controlled test.
+
+    This test fixture controls figure state around each test. Its cleanup after the test is
+    teardown.
+    """
     before = set(plt.get_fignums())
     try:
         yield

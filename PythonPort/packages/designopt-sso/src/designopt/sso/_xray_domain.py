@@ -228,6 +228,9 @@ class XRayDomain:
         Return a validated copy with the same identity and revision. Keep evaluator and
         sampler configured functions shared with the caller.
 
+        Supported nested option values are copied recursively, a deep copy of that supported data.
+        Evaluator and sampler objects remain shared references.
+
         Notes
         -----
         Value records and option values are copied through construction. Hidden configured function

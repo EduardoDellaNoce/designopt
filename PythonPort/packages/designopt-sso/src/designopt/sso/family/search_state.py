@@ -288,6 +288,10 @@ class SearchCache:
     Changing the problem requires discarding old answers because their feasibility and cost may no
     longer apply.
 
+    Looking up a completed solve by its canonical input key is memoization. Stored subset proofs
+    also support pruning supersets. Results remain reusable only while their problem and policy
+    remain unchanged.
+
     Attributes
     ----------
     common_designs : MutableMapping[PatternKey, CommonDesignResult]
@@ -348,6 +352,9 @@ class SearchCache:
 
         Normalize subset order before lookup. Ignore search misses because they are unresolved
         rather than reusable conclusions. Count a hit only when a conclusive stored result exists.
+
+        Finding a stored answer for this input key is a cache hit. An absent conclusive answer is a
+        cache miss.
 
         Parameters
         ----------

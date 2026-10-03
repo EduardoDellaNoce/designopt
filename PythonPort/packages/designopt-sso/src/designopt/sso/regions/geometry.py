@@ -390,9 +390,8 @@ def geometry_is_subset(
 
     Convex comparisons allow the normalized linear programming (LP) feasibility tolerance of 1e-9.
     Corner comparisons check every cell and face in the common axis partition,
-    within the explicit point-work cap. Mixed corner/convex containment is an
-    unsupported configured function input and result rules rather than an unproved containment
-    claim.
+    within the explicit point-work cap. Mixed corner/convex containment raises an error instead of
+    making an unproved containment claim.
     """
     from .corner import CornerRemovalRegion
 

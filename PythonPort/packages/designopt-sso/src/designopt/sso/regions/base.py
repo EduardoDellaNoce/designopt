@@ -251,7 +251,13 @@ def _estimate_measure(
     maximum_evaluations: int | None,
     refresh: bool,
 ) -> MeasureEstimate:
-    """Estimate one read-only region without changing caller random number generator (RNG) state."""
+    """Estimate one read-only region without changing caller random number generator (RNG) state.
+
+    Count uniformly sampled points inside the region and multiply their fraction by proposal-box
+    volume. This is Monte Carlo estimation.
+    Reusing the saved estimate for an identical count and seed is memoization. A local generator
+    isolates sampling from caller state.
+    """
     seed = _integer(seed, "seed")
     count = (
         _positive_integer(number_samples, "number_samples")
@@ -315,6 +321,9 @@ class RegionQuery(Protocol):
     input and result rules. Classification uses rows containing one sample each and authoritative
     inclusive
     membership labels. Sampling and trimming are independent capabilities.
+
+    Objects qualify by providing the listed methods and properties. This is structural typing;
+    Protocol declares the required interface.
     """
 
     @property
@@ -361,6 +370,9 @@ class CandidateRegion(RegionQuery, Protocol):
     property or a particular internal storage layout.
     A required interface specifies methods and properties. Any region object providing them can use
     this interface.
+
+    Accepting any object that provides this interface is structural typing. Python Protocol declares
+    the required geometry methods and properties.
     """
 
     @property

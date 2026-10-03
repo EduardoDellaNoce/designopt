@@ -37,6 +37,8 @@ class XRayViewState:
     windows and controls.
     The engine retains numeric evidence and selected model values.
     A handle is a Python reference to a figure, axes, control, or plotted object.
+
+    The controller creates and closes these windows. This responsibility is resource ownership.
     """
 
     figure: Figure | None = None

@@ -36,6 +36,9 @@ def _retain_figure(
     file per figure. It defaults
     to ``("png",)`` and is not forwarded to :meth:`Figure.savefig`.
     An iterable is a collection whose entries Python can read one at a time.
+
+    Closing the figure releases its graphical resources. This is resource cleanup; only close when
+    the caller requests it.
     """
     if not any(item is figure for item in figures):
         figures.append(figure)
