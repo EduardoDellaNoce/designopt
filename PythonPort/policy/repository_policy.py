@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import tomllib
 from collections.abc import Sequence
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from policy import documentation_policy
 from policy.api_documentation import undocumented_names
+from tooling.workspace import discover_workspace
 
 
 @dataclass(frozen=True)
@@ -59,39 +61,75 @@ def discover_component_owners(root: Path) -> dict[str, tuple[str, ...]]:
     New suites automatically belong to their buildable project. No maintained
     suite list participates in qualification.
     """
-    projects = [
-        root,
-        *sorted(root.glob("packages/*")),
-        *sorted(root.glob("apps/*")),
-        root / "examples",
-    ]
     owners: dict[str, tuple[str, ...]] = {}
-    for project in projects:
-        metadata = project / "pyproject.toml"
-        if not metadata.is_file():
-            continue
-        name = tomllib.loads(metadata.read_text(encoding="utf-8"))["project"]["name"]
+    for project in discover_workspace(root):
         suites = tuple(
             path.relative_to(root).as_posix()
-            for path in sorted((project / "tests").rglob("test_*.py"))
+            for path in sorted((project.root / "tests").rglob("test_*.py"))
         )
-        owners[name] = suites
+        owners[project.name] = suites
     return owners
+
+
+def private_distribution_import_errors(root: Path) -> list[Diagnostic]:
+    """Reject literal imports of private modules or symbols across distributions.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        Python workspace whose buildable source projects define ownership.
+
+    Returns
+    -------
+    list of Diagnostic
+        Cross-owner private import failures for the local static policy lane.
+        Imports within the same owning distribution remain valid. This is a
+        literal import policy; dynamic lookup and attribute access are outside
+        its scope and behavioral qualification remains independently required.
+    """
+    workspace = root.resolve()
+    projects = tuple(item for item in discover_workspace(workspace) if item.buildable)
+    import_owners = {
+        public_root: project.name for project in projects for public_root in project.import_roots
+    }
+    errors: list[Diagnostic] = []
+    for project in projects:
+        for path in sorted((project.root / "src").rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                imports: tuple[tuple[str, tuple[str, ...]], ...] = ()
+                if isinstance(node, ast.Import):
+                    imports = tuple((alias.name, ()) for alias in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    imports = ((node.module, tuple(alias.name for alias in node.names)),)
+                for module, symbols in imports:
+                    for public_root, owner in import_owners.items():
+                        if owner == project.name or not (
+                            module == public_root or module.startswith(public_root + ".")
+                        ):
+                            continue
+                        private_module = any(part.startswith("_") for part in module.split("."))
+                        private_symbols = tuple(name for name in symbols if name.startswith("_"))
+                        if private_module or private_symbols:
+                            errors.append(
+                                Diagnostic(
+                                    "private-distribution-import",
+                                    f"{path.relative_to(workspace).as_posix()}:{node.lineno}",
+                                    f"{project.name} imports private API from {owner}: "
+                                    f"{module} {', '.join(private_symbols)}".strip(),
+                                )
+                            )
+    return errors
 
 
 def check_repository(root: Path) -> list[Diagnostic]:
     """Run local static policy separately from numerical and behavioral tests."""
     root = root.resolve()
     errors: list[Diagnostic] = []
-    projects = [
-        root,
-        *sorted((root / "packages").glob("*")),
-        *sorted((root / "apps").glob("*")),
-        root / "examples",
-    ]
-    for project in projects:
-        if (project / "pyproject.toml").is_file():
-            errors.extend(metadata_errors(project))
+    for project in discover_workspace(root):
+        errors.extend(metadata_errors(project.root))
     errors.extend(
         Diagnostic("api-documentation", name, "Public name is undocumented")
         for name in undocumented_names(root)
@@ -106,6 +144,7 @@ def check_repository(root: Path) -> list[Diagnostic]:
             check(root)
         except (AssertionError, ValueError, OSError) as error:
             errors.append(Diagnostic("documentation", str(root / "docs"), str(error)))
+    errors.extend(private_distribution_import_errors(root))
     owners = discover_component_owners(root)
     if not any(owners.values()):
         errors.append(Diagnostic("suite-discovery", str(root), "No Python behavior suites"))

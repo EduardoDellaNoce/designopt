@@ -11,7 +11,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..models import Box
+from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.geometry import Box
+
 from .base import (
     RegionClassification,
     RegionDefinition,
@@ -23,8 +25,8 @@ from .base import (
 type AnalyticalScoreFunction = Callable[..., object]
 
 
-@dataclass(frozen=True, slots=True)
-class AnalyticalRegion:
+@dataclass(frozen=True, slots=True, eq=False)
+class AnalyticalRegion(ImmutableArrayRecord):
     """Analytical candidate region for tests and demonstrations only.
 
     The score function receives sample-major points followed by
@@ -87,6 +89,8 @@ class AnalyticalRegion:
             and self.definition.samples.shape[1] != self.bounds.dimension
         ):
             raise ValueError("definition and bounds dimensions differ")
+
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def sampling_box(self) -> Box:

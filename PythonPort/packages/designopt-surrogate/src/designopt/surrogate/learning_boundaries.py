@@ -1,0 +1,254 @@
+"""Silent learning data boundaries shared by training and validation workflows.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+import numpy as np
+
+from designopt.core import BottomUpMapping, MappingResult
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.geometry import Box
+from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
+
+
+class BoxSamplingFunction(Protocol):
+    """Generate sample-major points in an axis-aligned design box."""
+
+    def __call__(
+        self,
+        design_space: Box,
+        number_samples: int,
+        rng: np.random.Generator,
+        **options: object,
+    ) -> FloatArray:
+        """Return the requested finite in-box design batch.
+
+        Parameters
+        ----------
+        design_space : Box
+            Inclusive design domain.
+        number_samples : int
+            Requested positive row count.
+        rng : numpy.random.Generator
+            Caller-owned random source.
+        **options : object
+            Scoped sampler-specific controls.
+
+        Returns
+        -------
+        ndarray of shape (number_samples, design_space.dimension)
+            Finite sample-major designs within the box.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class BottomUpEvaluation(ImmutableArrayRecord):
+    """Retain validated outputs from one bottom-up mapping evaluation.
+
+    Parameters
+    ----------
+    performance, physical_feasibility : ndarray or None
+        Available finite response matrices, shaped (n_samples, n_outputs).
+        None preserves an unavailable channel; it does not mean a zero response.
+    metadata : object, optional
+        Collaborator evidence. Ordinary array/container evidence is snapshotted;
+        opaque collaborator objects retain identity under value equality.
+    """
+
+    performance: FloatArray | None
+    physical_feasibility: FloatArray | None
+    metadata: object | None = None
+
+
+def _use_performance(measure_choice: str | int) -> bool:
+    """Resolve a measure selector: True selects performance, False physical feasibility."""
+
+    if isinstance(measure_choice, bool):
+        raise ValueError("measure_choice must select performance or physical feasibility")
+    if isinstance(measure_choice, (int, np.integer)):
+        if int(measure_choice) not in (1, 2):
+            raise ValueError("numeric measure_choice must be one or two")
+        return int(measure_choice) == 1
+    normalized = str(measure_choice).casefold().replace("-", "").replace("_", "")
+    if normalized in {"performance", "solution"}:
+        return True
+    if normalized == "physicalfeasibility":
+        return False
+    raise ValueError("measure_choice must be 'performance' or 'physical-feasibility'")
+
+
+def _as_optional_measure(value: object, rows: int, name: str) -> FloatArray | None:
+    """Normalize an optional measure matrix while retaining ``None`` as unavailable."""
+    if value is None:
+        return None
+    array = _real_numeric_array(value, name=name)
+    if array.ndim == 1:
+        array = array[:, None]
+    if array.ndim != 2 or array.shape[0] != rows or np.any(~np.isfinite(array)):
+        raise ValueError(f"{name} must be a finite sample-major matrix")
+    return array
+
+
+def _evaluate_bottom_up(
+    mapping: BottomUpMapping | Callable[[FloatArray], object],
+    designs: FloatArray,
+) -> BottomUpEvaluation:
+    """Normalize native mapping outputs and callable response batches.
+
+    Parameters
+    ----------
+    mapping : BottomUpMapping or callable
+        A response-capable mapping, or callable returning MappingResult, a
+        (performance, physical_feasibility[, metadata]) tuple, or performance only.
+    designs : ndarray of shape (n_samples, n_dimensions)
+        Finite designs already validated by the workflow.
+
+    Returns
+    -------
+    BottomUpEvaluation
+        Finite sample-major available channels with one row per design. Vector
+        responses become one column; None preserves an unavailable channel.
+
+    Raises
+    ------
+    ValueError
+        If tuple structure, numeric type, row alignment or finiteness is invalid.
+    """
+
+    raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
+    performance_value: object
+    physical_value: object
+    metadata: object
+    if isinstance(raw, MappingResult):
+        performance_value = raw.performance
+        physical_value = raw.physical_feasibility
+        metadata = raw.metadata
+    elif isinstance(raw, tuple):
+        if len(raw) not in (2, 3):
+            raise ValueError("bottom-up mapping tuples must contain two or three values")
+        performance_value, physical_value = raw[:2]
+        metadata = raw[2] if len(raw) == 3 else None
+    else:
+        performance_value, physical_value, metadata = raw, None, None
+    return BottomUpEvaluation(
+        _as_optional_measure(performance_value, designs.shape[0], "performance"),
+        _as_optional_measure(physical_value, designs.shape[0], "physical_feasibility"),
+        metadata,
+    )
+
+
+def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
+    """Select the requested performance or physical response matrix from a bottom-up evaluation."""
+    chosen = evaluation.performance if use_performance else evaluation.physical_feasibility
+    if chosen is None:
+        name = "performance" if use_performance else "physical-feasibility"
+        raise ValueError(f"bottom-up mapping did not return the selected {name} measures")
+    return chosen
+
+
+def _validate_box_sample(
+    sample: object,
+    design_space: Box,
+    *,
+    expected_rows: int | None = None,
+) -> FloatArray:
+    """Validate a finite sample-major batch against its requested box schema.
+
+    Parameters
+    ----------
+    sample : array_like
+        Nonempty real numeric sample-major design batch.
+    design_space : Box
+        Inclusive domain and required design width.
+    expected_rows : int, optional
+        Required sampler row count. Omission permits any positive count.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, design_space.dimension)
+        Validated float64 designs.
+
+    Raises
+    ------
+    ValueError
+        If numeric type, shape, row count, finiteness or membership is invalid.
+    """
+    designs = _real_numeric_array(sample, name="sampling designs")
+    if (
+        designs.ndim != 2
+        or designs.shape[1] != design_space.dimension
+        or designs.shape[0] == 0
+        or (expected_rows is not None and designs.shape[0] != expected_rows)
+        or np.any(~np.isfinite(designs))
+        or not np.all(design_space.classify(designs)[0])
+    ):
+        raise ValueError("sampling function returned invalid or out-of-bounds designs")
+    return designs
+
+
+def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
+    """Mark exact repeated designs without allocating an all-pairs comparison."""
+    known = {tuple(row) for row in existing}
+    return np.asarray([tuple(row) in known for row in proposed], dtype=np.bool_)
+
+
+def _stable_unique_rows(values: FloatArray) -> FloatArray:
+    """Keep first occurrences of exactly duplicated sample rows in their original order."""
+    _, indices = np.unique(values, axis=0, return_index=True)
+    return values[np.sort(indices)]
+
+
+def _evaluation_limit(value: int | None, *, name: str = "max_evaluations") -> int | float:
+    """Validate a hard current-run row or fit budget; None is unlimited."""
+    if value is None:
+        return np.inf
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a nonnegative integer or None")
+    return value
+
+
+def _model_training_data(model: RetainedPredictionModel) -> tuple[FloatArray, FloatArray]:
+    """Read aligned finite retained observations from a fitted predictor.
+
+    Parameters
+    ----------
+    model : RetainedPredictionModel
+        Fitted predictor with readable accepted designs and measures.
+
+    Returns
+    -------
+    tuple of ndarray
+        Independent (designs, measures) matrices with matching nonzero row count.
+        A retained response vector becomes one output column.
+
+    Raises
+    ------
+    ValueError
+        If observations are unavailable, nonnumeric, empty, nonfinite or unpaired.
+    """
+    designs = model.design_samples
+    measures = model.measures
+    if designs is None or measures is None:
+        raise ValueError("initial_model must contain fitted training data")
+    x = _real_numeric_array(designs, "design_samples")
+    y = _real_numeric_array(measures, "measures")
+    if y.ndim == 1:
+        y = y[:, None]
+    if (
+        x.ndim != 2
+        or x.shape[0] == 0
+        or y.ndim != 2
+        or y.shape[0] != x.shape[0]
+        or np.any(~np.isfinite(x))
+        or np.any(~np.isfinite(y))
+    ):
+        raise ValueError("initial_model training data must be finite aligned matrices")
+    return x.copy(), y.copy()

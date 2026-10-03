@@ -10,6 +10,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from ._sample_contracts import _points
 from .models import (
     Box,
     ComponentSamplingStrategy,
@@ -24,7 +25,7 @@ from .regions import (
     PlanarRegion,
     sample_individual_feasible,
 )
-from .regions.base import _points
+from .regions.geometry import validate_geometry_comparable
 
 
 def _combined_sampling_box(
@@ -202,19 +203,18 @@ def _initial_component_regions(
 ) -> tuple[tuple[CandidateRegion, ...], object]:
     """Validate initial component input and construct any missing regions."""
 
-    if isinstance(initial_design, Sequence) and not isinstance(
-        initial_design,
-        (Box, np.ndarray, list),
-    ):
-        regions: tuple[CandidateRegion, ...] = tuple(initial_design)
+    entries = (
+        tuple(initial_design)
+        if isinstance(initial_design, Sequence)
+        and not isinstance(initial_design, (str, bytes, Box, np.ndarray))
+        else ()
+    )
+    region_flags = tuple(callable(getattr(entry, "classify", None)) for entry in entries)
+    if any(region_flags):
+        if not all(region_flags):
+            raise ValueError("initial regions cannot be mixed with numeric coordinates")
+        regions: tuple[CandidateRegion, ...] = entries
         initial: object = regions
-    elif (
-        isinstance(initial_design, (tuple, list))
-        and initial_design
-        and hasattr(initial_design[0], "classify")
-    ):
-        regions = tuple(initial_design)
-        initial = regions
     else:
         initial_box = coerce_box(initial_design)
         if initial_box.dimension != design_space.dimension:
@@ -255,6 +255,7 @@ def _initial_component_regions(
 
 def _require_trimming_capabilities(region: CandidateRegion) -> None:
     """Require the geometry and lifecycle capabilities needed by components."""
+    validate_geometry_comparable(region)
     methods = ("classify", "expanded", "initialize_from_box", "propose_trimming", "apply_trimming")
     if not all(callable(getattr(region, name, None)) for name in methods):
         raise ValueError(

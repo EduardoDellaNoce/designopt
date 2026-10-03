@@ -154,8 +154,8 @@ def test_application_inputs_reject_complex_values_before_mechanical_evaluation(
     """Application definitions preserve raw inputs for the owning real validator."""
     value = np.asarray(getattr(orthogonal_application, parameter), dtype=complex).copy()
     value[0, 0] += 2.0j
-    definition = replace(orthogonal_application, **{parameter: value})
     with pytest.raises(ValueError, match=parameter):
+        definition = replace(orthogonal_application, **{parameter: value})
         evaluate_truss_bar_properties([[1.0, 1.0, 10.0, 2.0, 10.0] * 2], definition)
 
 
@@ -164,8 +164,8 @@ def test_application_connectivity_is_validated_before_length_indexing(
     orthogonal_application: TrussApplicationDefinition, connectivity: list[list[float]]
 ) -> None:
     """Fractional or out-of-range node pairs raise the owned connectivity error."""
-    definition = replace(orthogonal_application, connectivity=np.asarray(connectivity))
     with pytest.raises(ValueError, match="connectivity"):
+        definition = replace(orthogonal_application, connectivity=np.asarray(connectivity))
         evaluate_truss_bar_properties([[1.0, 1.0, 10.0, 2.0, 10.0] * 2], definition)
 
 
@@ -182,8 +182,8 @@ def test_movable_node_inputs_reject_complex_coordinates(
         positions[0, 0] += 2.0j
     else:
         designs = designs.astype(complex) + 2.0j
-    definition = replace(orthogonal_application, node_positions=positions)
     with pytest.raises(ValueError, match=complex_parameter):
+        definition = replace(orthogonal_application, node_positions=positions)
         evaluate_movable_node_truss(designs, definition, cross_section_areas=1.0, young_moduli=10.0)
 
 

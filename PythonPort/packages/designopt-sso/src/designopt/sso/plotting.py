@@ -24,8 +24,8 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.figure import Figure
 
-from designopt.core import BottomUpMapping
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core import BottomUpMapping, DeficitScoringPolicy
+from designopt.core.arrays import ImmutableArrayRecord, as_float_array
 from designopt.sso.box_plotting import plot_box as plot_box
 from designopt.sso.box_plotting import plot_intervals as plot_intervals
 
@@ -46,6 +46,7 @@ from .models import (
     DesignEvaluation,
     FloatArray,
     OptimizationPhase,
+    ProjectionEvaluation,
     RequirementSpace,
 )
 from .regions import CandidateRegion
@@ -65,7 +66,7 @@ def _slice_coordinates(
                 f"a {plot_dimension}D plot of a {dimension}D region requires fixed_variables"
             )
         return tuple(range(dimension)), np.full(dimension, np.nan)
-    fixed = np.asarray(fixed_variables, dtype=float).reshape(-1)
+    fixed = as_float_array(fixed_variables, name="fixed_variables").reshape(-1)
     if fixed.shape != (dimension,):
         raise ValueError("fixed_variables must have one value per region dimension")
     free = tuple(int(index) for index in np.flatnonzero(np.isnan(fixed)))
@@ -82,6 +83,113 @@ def _slice_coordinates(
             raise ValueError("dimensions must match the free coordinates in fixed_variables")
         free = tuple(dimensions)
     return free, fixed
+
+
+@dataclass(frozen=True, slots=True)
+class SlicePlotPolicy:
+    """Bound slice grids, full design embeddings, and rendering buffers.
+
+    Parameters
+    ----------
+    maximum_cells : int, default=1100000
+        Maximum classified grid positions and rendered edge-grid positions.
+    maximum_bytes : int, default=268435456
+        Conservative total allocation estimate, including full-dimensional
+        designs, mesh coordinates, classification masks and rendering buffers.
+        Callback and Matplotlib internal allocations are outside this estimate.
+    classification_batch_size : int, default=10000
+        Maximum designs passed to one region classification call.
+    """
+
+    maximum_cells: int = 1_100_000
+    maximum_bytes: int = 256 * 1024**2
+    classification_batch_size: int = 10_000
+
+    def __post_init__(self) -> None:
+        """Reject nonintegral, Boolean and nonpositive resource limits."""
+        for name in ("maximum_cells", "maximum_bytes", "classification_batch_size"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+
+
+_DEFAULT_SLICE_PLOT_POLICY = SlicePlotPolicy()
+
+
+def _slice_grid_size(
+    dimension: int, plot_dimension: int, step_size: float, policy: SlicePlotPolicy
+) -> int:
+    """Preflight slice allocations using overflow-safe Python integer products.
+
+    Parameters
+    ----------
+    dimension, plot_dimension : int
+        Full design width and displayed coordinate count, respectively.
+    step_size : float
+        Positive fractional grid spacing within the conservative axis limit.
+    policy : SlicePlotPolicy
+        Cell, byte and classifier-batch limits.
+
+    Returns
+    -------
+    int
+        Inclusive axis coordinate count needed by the validated grid.
+
+    Raises
+    ------
+    ValueError
+        If spacing or any estimated allocation exceeds its policy.
+    """
+    if not isinstance(policy, SlicePlotPolicy):
+        raise TypeError("allocation_policy must be SlicePlotPolicy")
+    if not np.isfinite(step_size) or step_size <= 0 or 1.0 / step_size > 1_000_000:
+        raise ValueError("step_size exceeds the plotting grid budget")
+    segments = max(1, int(np.ceil(1.0 / step_size)))
+    axis_size = segments + 1
+    cells = (segments if plot_dimension == 3 else axis_size) ** plot_dimension
+    edges = axis_size**plot_dimension
+    if max(cells, edges) > policy.maximum_cells:
+        raise ValueError("plotting grid exceeds maximum_cells")
+    estimated = cells * (8 * dimension + 8 * plot_dimension + 32)
+    estimated += edges * (8 * plot_dimension + 32) + axis_size * plot_dimension * 8
+    if estimated > policy.maximum_bytes:
+        raise ValueError("plotting grid exceeds maximum_bytes")
+    return axis_size
+
+
+def _classify_slice(
+    region: CandidateRegion,
+    coordinates: Sequence[FloatArray],
+    free: tuple[int, ...],
+    fixed: FloatArray,
+    policy: SlicePlotPolicy,
+) -> np.ndarray:
+    """Classify grid coordinates in bounded full-dimensional batches.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Geometry collaborator supplying row-aligned membership.
+    coordinates : sequence of numpy.ndarray
+        Equal-length flattened displayed coordinates.
+    free : tuple of int
+        Full-design indices occupied by the displayed coordinates.
+    fixed : numpy.ndarray
+        Fixed full-dimensional coordinate template.
+    policy : SlicePlotPolicy
+        Maximum rows in each classifier call.
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean membership aligned with the flattened grid.
+    """
+    inside = np.empty(coordinates[0].size, dtype=bool)
+    for start in range(0, inside.size, policy.classification_batch_size):
+        stop = min(inside.size, start + policy.classification_batch_size)
+        points = _complete_slice(tuple(values[start:stop] for values in coordinates), free, fixed)
+        inside[start:stop] = region.classify(points).is_inside
+    return inside
 
 
 def _grid_axis(lower: float, upper: float, step_size: float) -> FloatArray:
@@ -113,6 +221,7 @@ def plot_candidate_space_1d(
     *,
     step_size: float = 0.001,
     fixed_variables: object | None = None,
+    allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     y_value: float = 0.0,
     **kwargs: object,
 ) -> tuple[object, ...]:
@@ -130,6 +239,8 @@ def plot_candidate_space_1d(
         Values held fixed for dimensions not shown on the one-dimensional axes.
     y_value : float
         Vertical coordinate used to display the one-dimensional region.
+    allocation_policy : SlicePlotPolicy
+        Grid, embedded-design byte and classification batch limits.
     **kwargs : object
         Matplotlib line properties for every connected interval; supplied
         values override the default black color and two-point line width.
@@ -140,13 +251,13 @@ def plot_candidate_space_1d(
         Matplotlib artists representing the region and its retained evidence.
     """
 
+    _slice_grid_size(region.bounds.dimension, 1, step_size, allocation_policy)
     free, fixed = _slice_coordinates(
         region, 1, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
     )
     index = free[0]
     values = _grid_axis(region.bounds.lower[index], region.bounds.upper[index], step_size)
-    points = _complete_slice((values,), free, fixed)
-    inside = region.classify(points).is_inside
+    inside = _classify_slice(region, (values,), free, fixed, allocation_policy)
     transitions = np.diff(np.pad(inside.astype(int), (1, 1)))
     starts = np.flatnonzero(transitions == 1)
     stops = np.flatnonzero(transitions == -1) - 1
@@ -167,6 +278,7 @@ def plot_candidate_space_2d(
     *,
     step_size: float = 0.001,
     fixed_variables: object | None = None,
+    allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     **kwargs: object,
 ) -> object:
     """Plot the zero boundary of a two-dimensional candidate-space slice.
@@ -181,6 +293,8 @@ def plot_candidate_space_2d(
         Positive fractional grid spacing relative to each coordinate span.
     fixed_variables : object | None
         Values held fixed for dimensions not shown on the two-dimensional axes.
+    allocation_policy : SlicePlotPolicy
+        Grid, embedded-design byte and classification batch limits.
     **kwargs : object
         Matplotlib contour properties, or box-artist properties when the whole
         sampled slice lies inside the candidate region.
@@ -191,16 +305,16 @@ def plot_candidate_space_2d(
         A contour set, or box artists when the entire slice is inside.
     """
 
+    _slice_grid_size(region.bounds.dimension, 2, step_size, allocation_policy)
     free, fixed = _slice_coordinates(
         region, 2, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
     )
     x = _grid_axis(region.bounds.lower[free[0]], region.bounds.upper[free[0]], step_size)
     y = _grid_axis(region.bounds.lower[free[1]], region.bounds.upper[free[1]], step_size)
-    if x.size * y.size * (region.bounds.dimension + 8) * 8 > 256 * 1024**2:
-        raise ValueError("step_size exceeds the plotting grid budget")
     x_grid, y_grid = np.meshgrid(x, y)
-    points = _complete_slice((x_grid.ravel(), y_grid.ravel()), free, fixed)
-    inside = region.classify(points).is_inside.reshape(x_grid.shape)
+    inside = _classify_slice(
+        region, (x_grid.ravel(), y_grid.ravel()), free, fixed, allocation_policy
+    ).reshape(x_grid.shape)
     style = cast(dict[str, Any], kwargs)
     if np.all(inside):
         return plot_box(
@@ -220,6 +334,7 @@ def plot_candidate_space_3d(
     *,
     step_size: float = 0.01,
     fixed_variables: object | None = None,
+    allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     **kwargs: object,
 ) -> tuple[object, ...]:
     """Plot a voxelized boundary of a three-dimensional candidate-space slice.
@@ -234,6 +349,8 @@ def plot_candidate_space_3d(
         Positive fractional grid spacing relative to each coordinate span.
     fixed_variables : object | None
         Values held fixed for dimensions not shown on the three-dimensional axes.
+    allocation_policy : SlicePlotPolicy
+        Grid, embedded-design byte and classification batch limits.
     **kwargs : object
         Matplotlib voxel properties. Supplied face color, edge color, or alpha
         overrides the translucent candidate-region defaults.
@@ -244,6 +361,7 @@ def plot_candidate_space_3d(
         Matplotlib artists representing the three-dimensional region and evidence.
     """
 
+    _slice_grid_size(region.bounds.dimension, 3, step_size, allocation_policy)
     free, fixed = _slice_coordinates(
         region, 3, fixed_variables, cast(tuple[int, ...] | None, kwargs.pop("_dimensions", None))
     )
@@ -252,11 +370,10 @@ def plot_candidate_space_3d(
         for index in free
     )
     centers = tuple((values[:-1] + values[1:]) / 2 for values in axes_values)
-    if np.prod([axis.size for axis in centers]) > 1_100_000:
-        raise ValueError("step_size exceeds the plotting cell budget")
     grids = np.meshgrid(*centers, indexing="ij")
-    points = _complete_slice(tuple(grid.ravel() for grid in grids), free, fixed)
-    inside = region.classify(points).is_inside.reshape(grids[0].shape)
+    inside = _classify_slice(
+        region, tuple(grid.ravel() for grid in grids), free, fixed, allocation_policy
+    ).reshape(grids[0].shape)
 
     edge_grids = np.meshgrid(*axes_values, indexing="ij")
     style = cast(dict[str, Any], kwargs)
@@ -278,6 +395,7 @@ def plot_region(
     dimensions: tuple[int, ...] | None = None,
     fixed_variables: object | None = None,
     step_size: float | None = None,
+    allocation_policy: SlicePlotPolicy = _DEFAULT_SLICE_PLOT_POLICY,
     **kwargs: object,
 ) -> object:
     """Plot a one-, two-, or three-dimensional candidate-space slice.
@@ -294,6 +412,8 @@ def plot_region(
         Values held fixed for dimensions omitted from the selected projection.
     step_size : float | None
         Positive fractional grid spacing relative to each coordinate span.
+    allocation_policy : SlicePlotPolicy
+        Grid, full-dimensional byte and classification batch policy shared by all slice paths.
     **kwargs : object
         Artist properties forwarded unchanged to the selected one-, two-, or
         three-dimensional candidate-space renderer.
@@ -324,7 +444,7 @@ def plot_region(
             center = (region.bounds.lower + region.bounds.upper) / 2
             fixed[fixed_indices] = center[fixed_indices]
         elif fixed_variables is not None:
-            supplied = np.asarray(fixed_variables, dtype=float).reshape(-1)
+            supplied = as_float_array(fixed_variables, name="fixed_variables").reshape(-1)
             if supplied.shape == (region.bounds.dimension,):
                 fixed = supplied
             elif supplied.shape == (len(fixed_indices),):
@@ -337,7 +457,9 @@ def plot_region(
         plot_dimension = (
             region.bounds.dimension
             if fixed_variables is None
-            else int(np.count_nonzero(np.isnan(np.asarray(fixed_variables, dtype=float))))
+            else int(
+                np.count_nonzero(np.isnan(as_float_array(fixed_variables, name="fixed_variables")))
+            )
         )
     if plot_dimension == 1:
         style = cast(dict[str, Any], kwargs)
@@ -346,6 +468,7 @@ def plot_region(
             region,
             step_size=0.001 if step_size is None else step_size,
             fixed_variables=fixed_variables,
+            allocation_policy=allocation_policy,
             **style,
         )
     if plot_dimension == 2:
@@ -355,6 +478,7 @@ def plot_region(
             region,
             step_size=0.001 if step_size is None else step_size,
             fixed_variables=fixed_variables,
+            allocation_policy=allocation_policy,
             **style,
         )
     if plot_dimension == 3:
@@ -364,58 +488,13 @@ def plot_region(
             region,
             step_size=0.01 if step_size is None else step_size,
             fixed_variables=fixed_variables,
+            allocation_policy=allocation_policy,
             **style,
         )
     raise ValueError("candidate-space plotting supports one to three free dimensions")
 
 
-@dataclass(frozen=True, slots=True)
-class ProjectionEvaluation(ImmutableArrayRecord):
-    """Evaluated samples, deficits, and labels for one two-variable projection.
-
-    ``samples`` is sample major; deficit matrices share its row count and label
-    arrays have shape ``(n_samples,)``.
-
-    Attributes
-    ----------
-    dimensions : tuple[int, int]
-        Ordered unique zero-based coordinates shown on the axes.
-    samples : FloatArray
-        Sample-major values; rows index designs or observations.
-    score : FloatArray
-        Scalar or row-aligned ranking score.
-    is_good : np.ndarray
-        Boolean state or row-aligned classification mask.
-    is_feasible : np.ndarray
-        Boolean state or row-aligned classification mask.
-    requirement_violated : np.ndarray
-        One-based performance-requirement index assigned to each unacceptable
-        sample; zero marks rows with no selected performance violation.
-    design_space : Box
-        Axis-aligned lower/upper design bounds.
-    solution_box : Box
-        Axis-aligned lower and upper limits in design-variable order.
-    """
-
-    dimensions: tuple[int, int]
-    samples: FloatArray
-    score: FloatArray
-    is_good: np.ndarray
-    is_feasible: np.ndarray
-    requirement_violated: np.ndarray
-    design_space: Box
-    solution_box: Box
-    performance_measure: FloatArray | None = None
-    physical_feasibility_measure: FloatArray | None = None
-    performance_deficit: FloatArray | None = None
-    physical_feasibility_deficit: FloatArray | None = None
-    evaluator_output: object | None = None
-    performance_active: np.ndarray | None = None
-    physical_feasibility_active: np.ndarray | None = None
-    samples_are_projected: bool = False
-
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SelectiveProjectionPlotResult(ImmutableArrayRecord):
     """Composed projection figure plus reproducibility and layout metadata.
 
@@ -430,6 +509,87 @@ class SelectiveProjectionPlotResult(ImmutableArrayRecord):
     initial_rng_state: Mapping[str, object]
     evaluation_options: Mapping[str, object]
     plot_options: Mapping[str, object]
+
+
+def _projection_work_plan(
+    solution_box: Box,
+    design_space: Box,
+    desired_pairs: tuple[tuple[int, int], ...] | None,
+    number_samples: int,
+    maximum_evaluation_batch_size: int,
+    maximum_total_samples: int,
+    maximum_evidence_bytes: int,
+    retain_full_evidence: bool,
+) -> tuple[int, int]:
+    """Validate projection work before materializing pairs, samples or figures.
+
+    Parameters
+    ----------
+    solution_box, design_space : Box
+        Retained solution bounds and containing full design domain.
+    desired_pairs : tuple of tuple of int or None
+        Explicit zero-based pairs, or all unique pairs without materializing them.
+    number_samples : int
+        Positive rows per pair.
+    maximum_evaluation_batch_size, maximum_total_samples, maximum_evidence_bytes : int
+        Positive hard evaluator batch, total row and retained allocation caps.
+    retain_full_evidence : bool
+        Whether each output retains full designs rather than projected coordinates.
+
+    Returns
+    -------
+    pair_count, base_bytes : tuple of int
+        Number of pairs and conservative known-width owned allocation estimate.
+        Callback channel widths are bounded after their first evaluation.
+
+    Raises
+    ------
+    ValueError
+        If bounds, indices, counts or resource controls are invalid or exceeded.
+    """
+    for name, value in (
+        ("maximum_evaluation_batch_size", maximum_evaluation_batch_size),
+        ("maximum_total_samples", maximum_total_samples),
+        ("maximum_evidence_bytes", maximum_evidence_bytes),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if not isinstance(retain_full_evidence, bool):
+        raise TypeError("retain_full_evidence must be bool")
+    if (
+        solution_box.dimension != design_space.dimension
+        or np.any(solution_box.lower < design_space.lower)
+        or np.any(solution_box.upper > design_space.upper)
+    ):
+        raise ValueError("solution_box must be contained within design_space")
+    if (
+        isinstance(number_samples, bool)
+        or not isinstance(number_samples, int)
+        or number_samples < 1
+    ):
+        raise ValueError("number_samples must be a positive integer")
+    automatic_count = design_space.dimension * (design_space.dimension - 1) // 2
+    pair_count = automatic_count if desired_pairs is None else len(desired_pairs)
+    if number_samples * pair_count > maximum_total_samples:
+        raise ValueError("projection work exceeds maximum_total_samples")
+    retained_width = design_space.dimension if retain_full_evidence else 2
+    base_bytes = number_samples * (
+        8 * design_space.dimension + pair_count * (8 * retained_width + 32)
+    )
+    if base_bytes > maximum_evidence_bytes:
+        raise ValueError("projection allocation exceeds maximum_evidence_bytes")
+    if desired_pairs is not None:
+        for pair in desired_pairs:
+            if (
+                not isinstance(pair, tuple)
+                or len(pair) != 2
+                or any(isinstance(index, bool) or not isinstance(index, int) for index in pair)
+                or pair[0] == pair[1]
+                or min(pair) < 0
+                or max(pair) >= design_space.dimension
+            ):
+                raise ValueError("desired_pairs must contain distinct valid zero-based indices")
+    return pair_count, base_bytes
 
 
 def evaluate_selective_projection(
@@ -450,6 +610,8 @@ def evaluate_selective_projection(
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: object | None = None,
     physical_feasibility_active: object | None = None,
+    performance_scoring: DeficitScoringPolicy | None = None,
+    physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
     performance_measure_upper_limit: float | FloatArray | None = None,
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
@@ -483,6 +645,8 @@ def evaluate_selective_projection(
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for acceptable
         labels and violation indices; ``None`` selects every column.
+    performance_scoring, physical_scoring : DeficitScoringPolicy or None
+        Independent ranking policies; disabled requirements are neutral negative infinity.
     physical_feasibility_active : object | None
         Boolean vector selecting physical-deficit columns for feasibility
         labels; ``None`` selects every column.
@@ -513,38 +677,23 @@ def evaluate_selective_projection(
 
     from ._xray_evaluator import evaluate_projection_batches
 
-    for name, value in (
-        ("maximum_evaluation_batch_size", maximum_evaluation_batch_size),
-        ("maximum_total_samples", maximum_total_samples),
-        ("maximum_evidence_bytes", maximum_evidence_bytes),
-    ):
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"{name} must be a positive integer")
-    if not isinstance(retain_full_evidence, bool):
-        raise TypeError("retain_full_evidence must be bool")
-    generator = np.random.default_rng() if rng is None else rng
-    if (
-        solution_box.dimension != design_space.dimension
-        or np.any(solution_box.lower < design_space.lower)
-        or np.any(solution_box.upper > design_space.upper)
-    ):
-        raise ValueError("solution_box must be contained within design_space")
-    if (
-        isinstance(number_samples, bool)
-        or not isinstance(number_samples, int)
-        or number_samples < 1
-    ):
-        raise ValueError("number_samples must be a positive integer")
-    automatic_count = design_space.dimension * (design_space.dimension - 1) // 2
-    pair_count = automatic_count if desired_pairs is None else len(desired_pairs)
-    if number_samples * pair_count > maximum_total_samples:
-        raise ValueError("projection work exceeds maximum_total_samples")
-    retained_width = design_space.dimension if retain_full_evidence else 2
-    base_bytes = number_samples * (
-        8 * design_space.dimension + pair_count * (8 * retained_width + 32)
+    pair_count, base_bytes = _projection_work_plan(
+        solution_box,
+        design_space,
+        desired_pairs,
+        number_samples,
+        maximum_evaluation_batch_size,
+        maximum_total_samples,
+        maximum_evidence_bytes,
+        retain_full_evidence,
     )
-    if base_bytes > maximum_evidence_bytes:
-        raise ValueError("projection allocation exceeds maximum_evidence_bytes")
+    for name, policy in (
+        ("performance_scoring", performance_scoring),
+        ("physical_scoring", physical_scoring),
+    ):
+        if policy is not None and not isinstance(policy, DeficitScoringPolicy):
+            raise TypeError(f"{name} must be DeficitScoringPolicy or None")
+    generator = np.random.default_rng() if rng is None else rng
     pairs = (
         tuple(combinations(range(design_space.dimension), 2))
         if desired_pairs is None
@@ -552,14 +701,6 @@ def evaluate_selective_projection(
     )
     if marker_colors_criterion not in {"worst", "random"}:
         raise ValueError("marker_colors_criterion must be 'worst' or 'random'")
-    for pair in pairs:
-        if (
-            len(pair) != 2
-            or pair[0] == pair[1]
-            or min(pair) < 0
-            or max(pair) >= design_space.dimension
-        ):
-            raise ValueError("desired_pairs must contain distinct valid zero-based indices")
     option_values = {} if sampling_options is None else dict(sampling_options)
     effective_evaluator = cast(DesignEvaluator, evaluator)
     if hasattr(evaluator, "response"):
@@ -584,9 +725,10 @@ def evaluate_selective_projection(
         if sampling_method is None:
             samples = generator.uniform(lower, upper, (number_samples, design_space.dimension))
         else:
-            samples = np.asarray(
+            samples = as_float_array(
                 sampling_method(projection_box, number_samples, rng=generator, **option_values),
-                dtype=np.float64,
+                name="sampling_method samples",
+                ndim=2,
             )
         if samples.shape != (number_samples, design_space.dimension) or np.any(
             ~np.isfinite(samples)
@@ -673,11 +815,14 @@ def evaluate_selective_projection(
             "physical_feasibility_active",
         )
         active_performance = performance.copy()
-        active_performance[:, ~performance_mask] = 0.0
+        active_performance[:, ~performance_mask] = -np.inf
         active_physical = physical.copy()
-        active_physical[:, ~physical_mask] = 0.0
+        active_physical[:, ~physical_mask] = -np.inf
         labels = label_evaluation(
-            DesignEvaluation(active_performance, active_physical), requirement_space
+            DesignEvaluation(active_performance, active_physical),
+            requirement_space,
+            performance_scoring=performance_scoring,
+            physical_scoring=physical_scoring,
         )
         is_good = np.all(active_performance <= 0.0, axis=1)
         is_feasible = np.all(active_physical <= 0.0, axis=1)
@@ -860,6 +1005,7 @@ def plot_selective_projection(
     maximum_evaluation_batch_size: int = 10_000,
     maximum_total_samples: int = 2_000_000,
     maximum_evidence_bytes: int = 512 * 1024**2,
+    maximum_axes: int = 256,
     retain_full_evidence: bool = True,
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     rng: np.random.Generator | None = None,
@@ -868,6 +1014,8 @@ def plot_selective_projection(
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: object | None = None,
     physical_feasibility_active: object | None = None,
+    performance_scoring: DeficitScoringPolicy | None = None,
+    physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
     performance_measure_upper_limit: float | FloatArray | None = None,
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
@@ -904,6 +1052,8 @@ def plot_selective_projection(
         Maximum sample rows passed to a row-wise evaluator per call.
     maximum_total_samples : int
         Total sample-work cap across all requested pairs.
+    maximum_axes : int
+        Hard limit on requested views and axes grid cells before figure creation.
     maximum_evidence_bytes : int
         Bound on owned numeric sample and evaluation evidence.
     retain_full_evidence : bool
@@ -922,6 +1072,8 @@ def plot_selective_projection(
     performance_active : object | None
         Boolean vector selecting performance-deficit columns for acceptable
         labels and violation indices; ``None`` selects every column.
+    performance_scoring, physical_scoring : DeficitScoringPolicy or None
+        Independent ranking policies; disabled requirements are neutral negative infinity.
     physical_feasibility_active : object | None
         Boolean vector selecting physical-deficit columns for feasibility
         labels; ``None`` selects every column.
@@ -983,11 +1135,20 @@ def plot_selective_projection(
 
     generator = np.random.default_rng() if rng is None else rng
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
-    pair_count = len(
-        tuple(combinations(range(design_space.dimension), 2))
-        if desired_pairs is None
-        else desired_pairs
+    pair_count, _ = _projection_work_plan(
+        solution_box,
+        design_space,
+        desired_pairs,
+        number_samples,
+        maximum_evaluation_batch_size,
+        maximum_total_samples,
+        maximum_evidence_bytes,
+        retain_full_evidence,
     )
+    if isinstance(maximum_axes, bool) or not isinstance(maximum_axes, int) or maximum_axes < 1:
+        raise ValueError("maximum_axes must be a positive integer")
+    if pair_count > maximum_axes:
+        raise ValueError("projection layout exceeds maximum_axes")
     if not pair_count:
         raise ValueError("at least one projection pair is required")
     if figure is not None and axes is not None:
@@ -999,7 +1160,7 @@ def plot_selective_projection(
     if plot_grid is None:
         if not isinstance(columns, int) or isinstance(columns, bool) or columns <= 0:
             raise ValueError("columns must be a positive integer")
-        rows = int(np.ceil(pair_count / columns))
+        rows = (pair_count + columns - 1) // columns
         grid_columns = columns
     else:
         if len(plot_grid) != 2 or any(
@@ -1010,6 +1171,9 @@ def plot_selective_projection(
         rows, grid_columns = plot_grid
         if rows * grid_columns < pair_count:
             raise ValueError("plot_grid does not have room for every projection")
+
+    if rows * grid_columns > maximum_axes:
+        raise ValueError("projection layout exceeds maximum_axes")
 
     owns_figure = figure is None and axes is None
     target_figure = None
@@ -1063,6 +1227,8 @@ def plot_selective_projection(
             marker_colors_criterion=marker_colors_criterion,
             performance_active=performance_active,
             physical_feasibility_active=physical_feasibility_active,
+            performance_scoring=performance_scoring,
+            physical_scoring=physical_scoring,
             performance_measure_lower_limit=performance_measure_lower_limit,
             performance_measure_upper_limit=performance_measure_upper_limit,
             physical_feasibility_lower_limit=physical_feasibility_lower_limit,
@@ -1114,6 +1280,8 @@ def plot_selective_projection(
             "marker_colors_criterion": marker_colors_criterion,
             "performance_active": performance_active,
             "physical_feasibility_active": physical_feasibility_active,
+            "performance_scoring": performance_scoring,
+            "physical_scoring": physical_scoring,
             "performance_measure_lower_limit": performance_measure_lower_limit,
             "performance_measure_upper_limit": performance_measure_upper_limit,
             "physical_feasibility_lower_limit": physical_feasibility_lower_limit,
@@ -1121,6 +1289,7 @@ def plot_selective_projection(
         }
         plot_provenance: dict[str, object] = {
             "plot_grid": (rows, grid_columns),
+            "maximum_axes": maximum_axes,
             "axes_labels": axes_labels,
             "projection_options": {} if projection_options is None else dict(projection_options),
         }
@@ -1334,6 +1503,7 @@ def _metric_views(
         else "normalized box measure ($V/V_{ds}$)"
     )
     views: list[tuple[str, Figure]] = []
+    owned: list[Figure] = []
 
     def start(ylabel: str | None = None, xlabel: str = "iteration step") -> tuple[Figure, Axes]:
         """Create one metric axes with the shared iteration-step abscissa.
@@ -1351,6 +1521,7 @@ def _metric_views(
             The newly created figure and its single axes.
         """
         figure, axis = plt.subplots()
+        owned.append(figure)
         axis.set_xlabel(xlabel)
         if ylabel is not None:
             axis.set_ylabel(ylabel)
@@ -1377,145 +1548,152 @@ def _metric_views(
             axis.legend()
         views.append((name, figure))
 
-    figure, axis = start(measure_label)
-    axis.plot(steps, metrics.measure_before_trim, label="before trimming operation", **options)
-    axis.plot(steps, metrics.measure_after_trim, label="after trimming operation", **options)
-    finish("TotalMeasure", figure, axis)
+    try:
+        figure, axis = start(measure_label)
+        axis.plot(steps, metrics.measure_before_trim, label="before trimming operation", **options)
+        axis.plot(steps, metrics.measure_after_trim, label="after trimming operation", **options)
+        finish("TotalMeasure", figure, axis)
 
-    normalized_before = _normalized_before_trim(metrics)
-    figure, axis = start(normalized_label)
-    if normalized_before is not None:
-        axis.plot(steps, normalized_before, label="before trimming operation", **options)
-    axis.plot(steps, metrics.normalized_measure, label="after trimming operation", **options)
-    finish("TotalMeasureNormalized", figure, axis)
+        normalized_before = _normalized_before_trim(metrics)
+        figure, axis = start(normalized_label)
+        if normalized_before is not None:
+            axis.plot(steps, normalized_before, label="before trimming operation", **options)
+        axis.plot(steps, metrics.normalized_measure, label="after trimming operation", **options)
+        finish("TotalMeasureNormalized", figure, axis)
 
-    if component:
-        before = _metric_series(
-            metrics,
-            "component_measure_before_trim_normalized",
-            "normalized_component_measure_before_trim",
-        )
-        after = _metric_series(
-            metrics,
-            "component_measure_after_trim_normalized",
-            "normalized_component_measure_after_trim",
-        )
-        normalized_components = before is not None or after is not None
-        if before is None:
-            before = _metric_series(metrics, "component_measure_before_trim")
-        if after is None:
-            after = _metric_series(metrics, "component_measure_after_trim")
-        if before is not None or after is not None:
-            figure, axis = start(
-                "normalized component measures ($V_i/V_{i,ds}$)"
-                if normalized_components
-                else "component measures"
+        if component:
+            before = _metric_series(
+                metrics,
+                "component_measure_before_trim_normalized",
+                "normalized_component_measure_before_trim",
             )
-            for label, values in (("before", before), ("after", after)):
-                if values is None:
-                    continue
-                columns = np.atleast_2d(values)
-                if columns.shape[0] == steps.size and columns.ndim == 2:
-                    for index in range(columns.shape[1]):
-                        axis.plot(
-                            steps,
-                            columns[:, index],
-                            label=f"component {index + 1} {label} trimming",
-                            **options,
-                        )
-            finish("ComponentMeasures", figure, axis)
-    else:
-        before = _metric_series(
-            metrics,
-            "design_variable_interval_size_before_trim_normalized",
-            "normalized_interval_size_before_trim",
-            "interval_size_before_trim_normalized",
-        )
-        after = _metric_series(
-            metrics,
-            "design_variable_interval_size_after_trim_normalized",
-            "normalized_interval_size_after_trim",
-            "interval_size_after_trim_normalized",
-        )
-        if before is not None or after is not None:
-            figure, axis = start("normalized design variable interval sizes ($I_i/I_{i,ds}$)")
-            for label, values in (("before", before), ("after", after)):
-                if values is None:
-                    continue
-                columns = np.atleast_2d(values)
-                if columns.shape[0] == steps.size and columns.ndim == 2:
-                    for index in range(columns.shape[1]):
-                        axis.plot(
-                            steps,
-                            columns[:, index],
-                            label=f"design variable {index + 1} {label} trimming",
-                            **options,
-                        )
-            finish("IntervalSizeNormalized", figure, axis)
+            after = _metric_series(
+                metrics,
+                "component_measure_after_trim_normalized",
+                "normalized_component_measure_after_trim",
+            )
+            normalized_components = before is not None or after is not None
+            if before is None:
+                before = _metric_series(metrics, "component_measure_before_trim")
+            if after is None:
+                after = _metric_series(metrics, "component_measure_after_trim")
+            if before is not None or after is not None:
+                figure, axis = start(
+                    "normalized component measures ($V_i/V_{i,ds}$)"
+                    if normalized_components
+                    else "component measures"
+                )
+                for label, values in (("before", before), ("after", after)):
+                    if values is None:
+                        continue
+                    columns = np.atleast_2d(values)
+                    if columns.shape[0] == steps.size and columns.ndim == 2:
+                        for index in range(columns.shape[1]):
+                            axis.plot(
+                                steps,
+                                columns[:, index],
+                                label=f"component {index + 1} {label} trimming",
+                                **options,
+                            )
+                finish("ComponentMeasures", figure, axis)
+        else:
+            before = _metric_series(
+                metrics,
+                "design_variable_interval_size_before_trim_normalized",
+                "normalized_interval_size_before_trim",
+                "interval_size_before_trim_normalized",
+            )
+            after = _metric_series(
+                metrics,
+                "design_variable_interval_size_after_trim_normalized",
+                "normalized_interval_size_after_trim",
+                "interval_size_after_trim_normalized",
+            )
+            if before is not None or after is not None:
+                figure, axis = start("normalized design variable interval sizes ($I_i/I_{i,ds}$)")
+                for label, values in (("before", before), ("after", after)):
+                    if values is None:
+                        continue
+                    columns = np.atleast_2d(values)
+                    if columns.shape[0] == steps.size and columns.ndim == 2:
+                        for index in range(columns.shape[1]):
+                            axis.plot(
+                                steps,
+                                columns[:, index],
+                                label=f"design variable {index + 1} {label} trimming",
+                                **options,
+                            )
+                finish("IntervalSizeNormalized", figure, axis)
 
-    figure, axis = start("growth rate")
-    axis.plot(steps, metrics.growth_rate, **options)
-    finish("GrowthRate", figure, axis)
+        figure, axis = start("growth rate")
+        axis.plot(steps, metrics.growth_rate, **options)
+        finish("GrowthRate", figure, axis)
 
-    figure, axis = start("number of sample points")
-    for label, values in _labeled_sample_counts(metrics):
-        axis.plot(steps[: values.size], values, label=label, **options)
-    finish("NumberLabelSamplePoints", figure, axis)
-
-    ratio_steps, ratio = _measure_change_ratio(metrics)
-    figure, axis = start(None)
-    axis.plot(ratio_steps, ratio, label="$V_i/V_{i-1}$", **options)
-    axis.plot(steps, metrics.purity, label="sample purity", **options)
-    axis.axhline(1.0, color="black", linestyle="--")
-    axis.set_ylim(0.0, 2.0)
-    finish("TotalMeasureRelativeRatio", figure, axis)
-
-    figure, axis = start(normalized_label, xlabel="sample purity")
-    axis.plot(
-        metrics.purity,
-        metrics.normalized_measure if normalized_before is None else normalized_before,
-        **{"linestyle": "-", "marker": ".", **options},
-    )
-    finish("NormalizedMeasureSample", figure, axis, phase_marker=False)
-
-    figure = plt.figure()
-    axes_3d = cast(Any, figure.add_subplot(projection="3d"))
-    axes_3d.plot(
-        metrics.cumulative_evaluations,
-        metrics.purity,
-        metrics.normalized_measure if normalized_before is None else normalized_before,
-        **{"linestyle": "-", "marker": ".", **options},
-    )
-    axes_3d.set(
-        xlabel="total number of function evaluations",
-        ylabel="sample purity",
-        zlabel=normalized_label,
-    )
-    views.append(("TotalEvaluationsPurityNormalizedMeasure", figure))
-
-    if component:
-        padding = _metric_series(metrics, "padding_ratio", "ratio_padding")
-        if padding is not None:
-            figure, axis = start("ratio of padding samples")
-            axis.plot(steps[: padding.size], padding, **options)
-            finish("PaddingRatio", figure, axis)
-
-    stages = _COMPONENT_TIME_STAGES if component else _BOX_TIME_STAGES
-    stage_series = tuple(
-        (label, values)
-        for stage, label in stages
-        if (values := _stage_time_series(metrics, stage)) is not None
-    )
-    if stage_series:
-        figure, axis = start("time elapsed (s)")
-        for label, values in stage_series:
+        figure, axis = start("number of sample points")
+        for label, values in _labeled_sample_counts(metrics):
             axis.plot(steps[: values.size], values, label=label, **options)
-        finish("TimeElapsed", figure, axis, phase_marker=False)
+        finish("NumberLabelSamplePoints", figure, axis)
 
-    figure, axis = start("total time elapsed (s)")
-    axis.plot(steps, metrics.cumulative_time, **options)
-    finish("TotalTimeElapsed", figure, axis, phase_marker=False)
-    return tuple(views)
+        ratio_steps, ratio = _measure_change_ratio(metrics)
+        figure, axis = start(None)
+        axis.plot(ratio_steps, ratio, label="$V_i/V_{i-1}$", **options)
+        axis.plot(steps, metrics.purity, label="sample purity", **options)
+        axis.axhline(1.0, color="black", linestyle="--")
+        axis.set_ylim(0.0, 2.0)
+        finish("TotalMeasureRelativeRatio", figure, axis)
+
+        figure, axis = start(normalized_label, xlabel="sample purity")
+        axis.plot(
+            metrics.purity,
+            metrics.normalized_measure if normalized_before is None else normalized_before,
+            **{"linestyle": "-", "marker": ".", **options},
+        )
+        finish("NormalizedMeasureSample", figure, axis, phase_marker=False)
+
+        figure = plt.figure()
+        owned.append(figure)
+        axes_3d = cast(Any, figure.add_subplot(projection="3d"))
+        axes_3d.plot(
+            metrics.cumulative_evaluations,
+            metrics.purity,
+            metrics.normalized_measure if normalized_before is None else normalized_before,
+            **{"linestyle": "-", "marker": ".", **options},
+        )
+        axes_3d.set(
+            xlabel="total number of function evaluations",
+            ylabel="sample purity",
+            zlabel=normalized_label,
+        )
+        views.append(("TotalEvaluationsPurityNormalizedMeasure", figure))
+
+        if component:
+            padding = _metric_series(metrics, "padding_ratio", "ratio_padding")
+            if padding is not None:
+                figure, axis = start("ratio of padding samples")
+                axis.plot(steps[: padding.size], padding, **options)
+                finish("PaddingRatio", figure, axis)
+
+        stages = _COMPONENT_TIME_STAGES if component else _BOX_TIME_STAGES
+        stage_series = tuple(
+            (label, values)
+            for stage, label in stages
+            if (values := _stage_time_series(metrics, stage)) is not None
+        )
+        if stage_series:
+            figure, axis = start("time elapsed (s)")
+            for label, values in stage_series:
+                axis.plot(steps[: values.size], values, label=label, **options)
+            finish("TimeElapsed", figure, axis, phase_marker=False)
+
+        figure, axis = start("total time elapsed (s)")
+        axis.plot(steps, metrics.cumulative_time, **options)
+        finish("TotalTimeElapsed", figure, axis, phase_marker=False)
+        return tuple(views)
+
+    except BaseException:
+        for figure in owned:
+            plt.close(figure)
+        raise
 
 
 def _emit_metric_views(
@@ -1525,16 +1703,46 @@ def _emit_metric_views(
     close_after_saving: bool,
     save_options: Mapping[str, Any] | None,
     figure_formatter: Callable[[Figure], object] | None,
+    owns_figures: bool = False,
 ) -> tuple[Figure, ...]:
-    """Format, optionally save, and return single-run metric figures in order."""
+    """Format, save and return metric figures, releasing owned suites on failure.
+
+    Parameters
+    ----------
+    views : sequence of tuple of str and Figure
+        Ordered export names and existing view figures.
+    save_folder : path_like or None
+        Trusted export root; None disables saving.
+    close_after_saving : bool
+        Close a figure after all its requested formats save successfully.
+    save_options : mapping or None
+        Save options accepted by the shared figure exporter.
+    figure_formatter : callable or None
+        Callback invoked before saving each view.
+    owns_figures : bool, default=False
+        True closes every supplied view if formatting or saving raises. False
+        preserves borrowed figures; the caller owns any failure cleanup.
+
+    Returns
+    -------
+    tuple of Figure
+        Completed figure suite in input order, with ownership transferred.
+    """
     folder = None if save_folder is None else Path(save_folder)
     style = {} if save_options is None else dict(save_options)
     figures: list[Figure] = []
-    for name, figure in views:
-        if figure_formatter is not None:
-            figure_formatter(figure)
-        _retain_figure(figures, figure, folder, name, close_after_saving, style)
-    return tuple(figures)
+    try:
+        for name, figure in views:
+            if figure_formatter is not None:
+                figure_formatter(figure)
+            _retain_figure(figures, figure, folder, name, close_after_saving, style)
+        return tuple(figures)
+
+    except BaseException:
+        if owns_figures:
+            for _, figure in views:
+                plt.close(figure)
+        raise
 
 
 def plot_box_metrics(
@@ -1588,6 +1796,7 @@ def plot_box_metrics(
         close_after_saving=close_after_saving,
         save_options=save_options,
         figure_formatter=figure_formatter,
+        owns_figures=True,
     )
 
 
@@ -1643,6 +1852,7 @@ def plot_component_metrics(
         close_after_saving=close_after_saving,
         save_options=save_options,
         figure_formatter=figure_formatter,
+        owns_figures=True,
     )
 
 

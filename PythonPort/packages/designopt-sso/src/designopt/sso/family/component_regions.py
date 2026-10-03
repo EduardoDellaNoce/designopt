@@ -7,17 +7,23 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 from numpy.typing import NDArray
 
-from designopt.core.arrays import FloatArray
+from designopt.core.arrays import FloatArray, as_float_array
+from designopt.sso.regions.base import RegionClassification, RegionQuery, _binary_labels
 
 
 @runtime_checkable
-class CandidateRegion(Protocol):
-    """Minimal geometry contract required by product-family algorithms."""
+class FamilyRegionQuery(Protocol):
+    """Alternative family-only bounds/contains membership query contract.
+
+    Native box, hull, planar, corner and analytical regions implement RegionQuery
+    directly. User adapters may instead provide these lower/upper and contains
+    queries. This capability requires no sampling or trimming operations.
+    """
 
     @property
     def lower_bounds(self) -> FloatArray:
@@ -55,6 +61,19 @@ class CandidateRegion(Protocol):
             Boolean membership mask with one entry per design row.
         """
         ...
+
+
+@runtime_checkable
+class ScoredFamilyRegionQuery(FamilyRegionQuery, Protocol):
+    """Family adapter that additionally supplies its own geometric ranking score."""
+
+    def classify(self, samples: object) -> RegionClassification | tuple[object, object]:
+        """Return row-aligned membership and score, preserving the adapter's ranking."""
+        ...
+
+
+type CandidateRegion = RegionQuery | FamilyRegionQuery
+"""Bounded read-only membership capability accepted by family algorithms."""
 
 
 def common_bounds(regions: Sequence[CandidateRegion]) -> tuple[FloatArray, FloatArray] | None:
@@ -106,19 +125,19 @@ def _region_classification(
     designs: FloatArray,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
     """Return normalized classification data for a candidate region."""
-    candidate: Any = region
-    if hasattr(candidate, "classify"):
+    candidate = region
+    if isinstance(candidate, (RegionQuery, ScoredFamilyRegionQuery)):
         result = candidate.classify(designs)
-        if hasattr(result, "is_inside") and hasattr(result, "score"):
-            inside = np.asarray(result.is_inside, dtype=np.bool_).reshape(-1)
-            score = np.asarray(result.score, dtype=np.float64).reshape(-1)
+        if isinstance(result, RegionClassification):
+            inside = _binary_labels(result.is_inside, designs.shape[0])
+            score = as_float_array(result.score, name="region score").reshape(-1)
         elif isinstance(result, tuple) and len(result) >= 2:
-            inside = np.asarray(result[0], dtype=np.bool_).reshape(-1)
-            score = np.asarray(result[1], dtype=np.float64).reshape(-1)
+            inside = _binary_labels(result[0], designs.shape[0])
+            score = as_float_array(result[1], name="region score").reshape(-1)
         else:
             raise TypeError("region classify() must return membership and score")
-    elif hasattr(candidate, "contains"):
-        inside = np.asarray(candidate.contains(designs), dtype=np.bool_).reshape(-1)
+    elif isinstance(candidate, FamilyRegionQuery):
+        inside = _binary_labels(candidate.contains(designs), designs.shape[0])
         lower, upper = _region_bounds(region)
         scale = np.maximum(upper - lower, np.finfo(np.float64).eps)
         envelope_score = np.max(
@@ -135,7 +154,9 @@ def _region_classification(
 
 def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
     """Construct or evaluate internal matrix data."""
-    candidates = np.asarray(value, dtype=np.float64)
+    candidates = as_float_array(value, name=name)
+    if candidates.ndim == 2 and candidates.shape[1] != dimension:
+        raise ValueError(f"{name} width must match the region dimension")
     if candidates.size == 0:
         return np.empty((0, dimension), dtype=np.float64)
     if candidates.ndim == 1:
@@ -147,7 +168,7 @@ def _candidate_matrix(value: object, dimension: int, name: str) -> FloatArray:
 
 def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
     """Construct or evaluate internal vector data."""
-    vector = np.asarray(value, dtype=np.float64)
+    vector = as_float_array(value, name=name)
     if vector.ndim != 1 or vector.size != size or np.any(~np.isfinite(vector)):
         raise ValueError(f"{name} must be a finite vector of length {size}")
     return vector
@@ -156,7 +177,7 @@ def _candidate_vector(value: object, size: int, name: str) -> FloatArray:
 def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatArray:
     """Return retained definition rows labeled as inside."""
 
-    candidate: Any = region
+    candidate = region
     definition = getattr(candidate, "definition", None)
     if (
         definition is not None
@@ -164,7 +185,7 @@ def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatAr
         and hasattr(definition, "is_inside")
     ):
         samples = _candidate_matrix(definition.samples, dimension, "region definition samples")
-        inside = np.asarray(definition.is_inside, dtype=np.bool_).reshape(-1)
+        inside = _binary_labels(definition.is_inside, samples.shape[0])
         if inside.shape != (samples.shape[0],):
             raise ValueError("region definition labels must match its samples")
         return samples[inside]
@@ -172,15 +193,31 @@ def _region_existing_samples(region: CandidateRegion, dimension: int) -> FloatAr
 
 
 def _constraint_values(value: object) -> FloatArray:
-    """Build or evaluate internal optimizer constraints."""
+    """Normalize finite family constraints to nonpositive-feasible residuals.
+
+    Plain arrays represent inequalities. A two-item tuple represents inequality
+    and equality arrays; equality is feasible within absolute tolerance 1e-8.
+    Both box and component family workflows use this boundary.
+
+    Parameters
+    ----------
+    value : object
+        Real inequality array or an inequality/equality tuple.
+
+    Returns
+    -------
+    FloatArray
+        Flattened inequality channels followed by tolerance-adjusted absolute
+        equality residuals, when supplied.
+    """
     if isinstance(value, tuple):
         if len(value) != 2:
             raise ValueError("constraint tuple must contain inequality and equality values")
-        inequality = np.asarray(value[0], dtype=np.float64).reshape(-1)
-        equality = np.asarray(value[1], dtype=np.float64).reshape(-1)
+        inequality = as_float_array(value[0], name="constraint inequality").reshape(-1)
+        equality = as_float_array(value[1], name="constraint equality").reshape(-1)
         result = np.concatenate((inequality, np.abs(equality) - 1e-8))
     else:
-        result = np.asarray(value, dtype=np.float64).reshape(-1)
+        result = as_float_array(value, name="constraint_function").reshape(-1)
     if np.any(~np.isfinite(result)):
         raise ValueError("constraint_function must return finite values")
     return result
@@ -188,13 +225,13 @@ def _constraint_values(value: object) -> FloatArray:
 
 def _region_bounds(region: CandidateRegion) -> tuple[FloatArray, FloatArray]:
     """Return normalized bounds data for a candidate region."""
-    candidate: Any = region
-    if hasattr(candidate, "lower_bounds") and hasattr(candidate, "upper_bounds"):
-        lower = np.asarray(candidate.lower_bounds, dtype=np.float64)
-        upper = np.asarray(candidate.upper_bounds, dtype=np.float64)
-    elif hasattr(candidate, "bounds"):
-        lower = np.asarray(candidate.bounds.lower, dtype=np.float64)
-        upper = np.asarray(candidate.bounds.upper, dtype=np.float64)
+    candidate = region
+    if isinstance(candidate, FamilyRegionQuery):
+        lower = as_float_array(candidate.lower_bounds, name="region lower_bounds")
+        upper = as_float_array(candidate.upper_bounds, name="region upper_bounds")
+    elif isinstance(candidate, (RegionQuery, ScoredFamilyRegionQuery)):
+        lower = as_float_array(candidate.bounds.lower, name="region lower_bounds")
+        upper = as_float_array(candidate.bounds.upper, name="region upper_bounds")
     else:
         raise TypeError("candidate regions must expose bounds or lower/upper_bounds")
     if (

@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
@@ -23,12 +23,14 @@ from designopt.core.arrays import (
     ImmutableArrayRecord,
     IntArray,
     as_float_array,
-    as_integer_array,
     as_samples,
 )
 from designopt.core.mapping import MappingResult
+from designopt.truss._numerics import positive_product_quotient, require_available_values
 from designopt.truss.analysis import (
+    TrussGeometry,
     TrussModel,
+    TrussWorkPolicy,
     _row_norm,
     _validate_connectivity,
     analyze_truss,
@@ -39,7 +41,7 @@ type MaterialEstimator = Callable[[FloatArray], FloatArray]
 type MaterialFeasibilityEstimator = Callable[[FloatArray, FloatArray], FloatArray]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class TrussApplicationDefinition(ImmutableArrayRecord):
     """Geometry, supports, and loads shared by application-level truss models.
 
@@ -61,8 +63,38 @@ class TrussApplicationDefinition(ImmutableArrayRecord):
     node_forces: FloatArray
     connectivity: IntArray
 
+    def __post_init__(self) -> None:
+        """Validate physical source data even when no designs will be evaluated."""
+        positions = as_samples(self.node_positions, name="node_positions", finite=False)
+        if not positions.size or np.any(np.isinf(positions)):
+            raise ValueError("node_positions must be nonempty, finite or movable NaN coordinates")
+        forces = as_samples(self.node_forces, name="node_forces")
+        raw_supports = np.asarray(self.prescribed_displacements)
+        supports = (
+            raw_supports
+            if raw_supports.dtype == np.bool_
+            else as_float_array(self.prescribed_displacements, name="prescribed_displacements")
+        )
+        if forces.shape != positions.shape or supports.shape != positions.shape:
+            raise ValueError("node_forces and prescribed_displacements must match node_positions")
+        if np.any(np.isinf(supports)):
+            raise ValueError("prescribed_displacements must be finite or free NaN markers")
+        connectivity = _validate_connectivity(
+            self.connectivity, len(positions), require_distinct_nodes=True
+        )
+        if not len(connectivity):
+            raise ValueError("connectivity must contain at least one element")
+        for name, value in (
+            ("node_positions", positions),
+            ("node_forces", forces),
+            ("prescribed_displacements", supports),
+            ("connectivity", connectivity),
+        ):
+            object.__setattr__(self, name, value)
+        ImmutableArrayRecord.__post_init__(self)
 
-@dataclass(frozen=True, slots=True)
+
+@dataclass(frozen=True, slots=True, eq=False)
 class TrussBarEvaluation(ImmutableArrayRecord):
     """Performance and physical-feasibility measures for truss-bar designs.
 
@@ -78,10 +110,67 @@ class TrussBarEvaluation(ImmutableArrayRecord):
     performance: FloatArray
     physical_feasibility: FloatArray
     performance_names: tuple[str, ...] = ()
+    work_policy: TrussWorkPolicy = field(default_factory=TrussWorkPolicy)
+    owned_memory_estimate_bytes: int = 0
+
+    def __post_init__(self) -> None:
+        """Retain only finite available channels in owning sample-major snapshots."""
+        performance = as_samples(self.performance, name="performance")
+        feasibility = as_samples(self.physical_feasibility, name="physical_feasibility")
+        if performance.shape[0] != feasibility.shape[0]:
+            raise ValueError("physical_feasibility rows must match performance")
+        if self.performance_names and len(self.performance_names) != performance.shape[1]:
+            raise ValueError("performance_names must describe each performance column")
+        object.__setattr__(self, "performance", performance)
+        object.__setattr__(self, "physical_feasibility", feasibility)
+        ImmutableArrayRecord.__post_init__(self)
 
     def to_mapping_result(self) -> MappingResult:
         """Return finite measures and column metadata for core evaluators."""
         return MappingResult(self.performance, self.physical_feasibility, self.performance_names)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PreparedTrussApplication(ImmutableArrayRecord):
+    """Owning fixed-geometry context reusable across separately evaluated batches.
+
+    ``definition`` must contain finite fixed coordinates. Geometry assembly maps,
+    lengths, supports and material-independent rigidity are prepared once. Every
+    material candidate rebuilds its stiffness matrix and factorization. The scoped
+    ``work_policy`` estimates owned arrays; sparse factor fill and callback-owned
+    work remain external to the exact estimate.
+    """
+
+    definition: TrussApplicationDefinition
+    work_policy: TrussWorkPolicy = field(default_factory=TrussWorkPolicy)
+    geometry: TrussGeometry = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Prepare validated fixed geometry without retaining material state."""
+        geometry = prepare_truss_geometry(
+            _model(
+                self.definition,
+                np.ones(_number_elements(self.definition)),
+                np.ones(_number_elements(self.definition)),
+            ),
+            work_policy=self.work_policy,
+        )
+        object.__setattr__(self, "geometry", geometry)
+        ImmutableArrayRecord.__post_init__(self)
+
+    def evaluate(
+        self,
+        designs: object,
+        *,
+        material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+    ) -> TrussBarEvaluation:
+        """Evaluate five-property designs with this prepared geometry and policy."""
+        return evaluate_truss_bar_properties(
+            designs,
+            self.definition,
+            prepared=self,
+            material_feasibility_estimator=material_feasibility_estimator,
+        )
 
 
 def two_bar_continuous_stiffness(
@@ -176,6 +265,8 @@ def evaluate_truss_bar_properties(
     definition: TrussApplicationDefinition,
     *,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+    work_policy: TrussWorkPolicy | None = None,
+    prepared: PreparedTrussApplication | None = None,
 ) -> TrussBarEvaluation:
     """Evaluate variable tube geometry and material properties per truss bar.
 
@@ -189,6 +280,13 @@ def evaluate_truss_bar_properties(
     material_feasibility_estimator : callable, optional
         Called as ``estimator(modulus, density)`` for each sample and must
         return one finite score per element.
+
+    work_policy : TrussWorkPolicy | None, optional
+        Default owned-array limits and batch_size=256 when omitted. Returned
+        arrays must fit; sparse factor fill and collaborator work are external.
+    prepared : PreparedTrussApplication | None, optional
+        Reuse fixed-geometry qualification across calls. Source definition and
+        any explicit policy must match the context.
 
     Returns
     -------
@@ -210,27 +308,45 @@ def evaluate_truss_bar_properties(
     if samples.shape[1] != 5 * number_elements:
         raise ValueError("designs must contain five consecutive properties per element")
     number_samples = samples.shape[0]
-    names = truss_performance_names(definition)
+    context = _prepared_context(definition, work_policy, prepared)
+    names = truss_performance_names(definition, normalized_stress=True)
+    estimate = _batch_estimate(
+        context.work_policy,
+        number_samples,
+        len(names),
+        number_elements * (2 if material_feasibility_estimator is not None else 1),
+        number_elements,
+    )
     performance = np.empty((number_samples, len(names)), dtype=np.float64)
-    feasibility_columns = number_elements * (2 if material_feasibility_estimator else 1)
+    feasibility_columns = number_elements * (2 if material_feasibility_estimator is not None else 1)
     feasibility = np.empty((number_samples, feasibility_columns), dtype=np.float64)
-    lengths = _element_lengths(definition)
-    geometry = None
+    lengths = context.geometry.lengths
     for index, sample in enumerate(samples):
         properties = sample.reshape(number_elements, 5)
         radius, thickness, modulus, density, yield_strength = properties.T
-        area = np.pi * (radius**2 - (radius - thickness) ** 2)
-        moment = (np.pi / 4.0) * (radius**4 - (radius - thickness) ** 4)
-        if np.any(area <= 0.0) or np.any(moment <= 0.0):
+        fraction = thickness / radius
+        if np.any(fraction >= 2.0):
             raise ValueError("tube thickness must produce positive area and inertia")
+        area = positive_product_quotient(
+            (np.pi, radius, thickness, 2.0 - fraction), name="tube area"
+        )
         model = _model(definition, area, modulus)
-        if geometry is None:
-            geometry = prepare_truss_geometry(model)
-        result = analyze_truss(model, geometry=geometry)
-        total_mass = float(np.sum(density * area * lengths))
-        critical_load = np.pi**2 * modulus * moment / lengths**2
-        stress_ratio = np.abs(result.stress) / yield_strength
-        buckling_ratio = np.maximum(result.axial_forces[:, 0], 0.0) / critical_load
+        result = analyze_truss(model, geometry=context.geometry)
+        total_mass = float(np.sum(positive_product_quotient((density, area, lengths), name="mass")))
+        critical_load = positive_product_quotient(
+            (np.pi**2, modulus, area, radius, radius, 1.0 + (1.0 - fraction) ** 2),
+            (4.0, lengths, lengths),
+            name="Euler load",
+        )
+        stress_ratio = positive_product_quotient(
+            (np.abs(result.stress),), (yield_strength,), name="stress ratio", allow_zero=True
+        )
+        buckling_ratio = positive_product_quotient(
+            (np.maximum(result.axial_forces[:, 0], 0.0),),
+            (critical_load,),
+            name="buckling ratio",
+            allow_zero=True,
+        )
         tip_displacement = [
             _load_direction_displacement(result.displacements, definition.node_forces)
         ]
@@ -248,7 +364,7 @@ def evaluate_truss_bar_properties(
                     "material_feasibility_estimator must return one finite score per element"
                 )
             feasibility[index, number_elements:] = material_score
-    return TrussBarEvaluation(performance, feasibility, names)
+    return TrussBarEvaluation(performance, feasibility, names, context.work_policy, estimate)
 
 
 def evaluate_truss_bar_properties_fixed_material(
@@ -257,6 +373,9 @@ def evaluate_truss_bar_properties_fixed_material(
     *,
     density: object,
     yield_strength: object,
+    material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+    work_policy: TrussWorkPolicy | None = None,
+    prepared: PreparedTrussApplication | None = None,
 ) -> TrussBarEvaluation:
     """Evaluate radius/thickness/modulus designs with fixed material properties.
 
@@ -269,6 +388,16 @@ def evaluate_truss_bar_properties_fixed_material(
     density, yield_strength : array_like
         Positive scalar, per-element vector, or sample-by-element matrix.
 
+    work_policy : TrussWorkPolicy | None, optional
+        Default owned-array limits and batch_size=256 when omitted. Returned
+        arrays must fit; sparse factor fill and collaborator work are external.
+    prepared : PreparedTrussApplication | None, optional
+        Reuse fixed-geometry qualification across calls. Source definition and
+        any explicit policy must match the context.
+    material_feasibility_estimator : callable | None, optional
+        Forwarded to the full evaluator; None omits the independent material
+        channel. Every supplied callable contributes one deficit per element.
+
     Returns
     -------
     TrussBarEvaluation
@@ -280,17 +409,31 @@ def evaluate_truss_bar_properties_fixed_material(
     samples = _positive_samples(designs, block_count=3 * number_elements)
     if samples.shape[1] != 3 * number_elements:
         raise ValueError("designs must contain radius, thickness, and modulus per element")
+    context = _prepared_context(definition, work_policy, prepared)
+    names = truss_performance_names(definition, normalized_stress=True)
+    width = number_elements * (2 if material_feasibility_estimator is not None else 1)
+    estimate = _batch_estimate(
+        context.work_policy, len(samples), len(names), width, number_elements
+    )
     density_matrix = _element_property(density, samples.shape[0], number_elements, "density")
     strength_matrix = _element_property(
         yield_strength, samples.shape[0], number_elements, "yield_strength"
     )
-    expanded = np.empty((samples.shape[0], 5 * number_elements), dtype=np.float64)
-    for index, sample in enumerate(samples):
-        properties = sample.reshape(number_elements, 3)
-        expanded[index] = np.column_stack(
-            (properties, density_matrix[index], strength_matrix[index])
-        ).reshape(-1)
-    return evaluate_truss_bar_properties(expanded, definition)
+    performance = np.empty((len(samples), len(names)))
+    feasibility = np.empty((len(samples), width))
+    for start in range(0, len(samples), context.work_policy.batch_size):
+        end = min(start + context.work_policy.batch_size, len(samples))
+        properties = samples[start:end].reshape(-1, number_elements, 3)
+        expanded = np.concatenate(
+            (properties, density_matrix[start:end, :, None], strength_matrix[start:end, :, None]),
+            axis=2,
+        ).reshape(-1, 5 * number_elements)
+        current = context.evaluate(
+            expanded, material_feasibility_estimator=material_feasibility_estimator
+        )
+        performance[start:end] = current.performance
+        feasibility[start:end] = current.physical_feasibility
+    return TrussBarEvaluation(performance, feasibility, names, context.work_policy, estimate)
 
 
 def evaluate_truss_bar_properties_dependent_material(
@@ -299,6 +442,9 @@ def evaluate_truss_bar_properties_dependent_material(
     *,
     density_estimator: MaterialEstimator,
     yield_strength_estimator: MaterialEstimator,
+    material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+    work_policy: TrussWorkPolicy | None = None,
+    prepared: PreparedTrussApplication | None = None,
 ) -> TrussBarEvaluation:
     """Evaluate tube designs whose density and strength depend on modulus.
 
@@ -312,6 +458,16 @@ def evaluate_truss_bar_properties_dependent_material(
         Vectorized functions receiving the ``(n_samples, n_elements)`` modulus
         matrix and returning scalar, element, or sample-by-element properties.
 
+    work_policy : TrussWorkPolicy | None, optional
+        Default owned-array limits and batch_size=256 when omitted. Returned
+        arrays must fit; sparse factor fill and collaborator work are external.
+    prepared : PreparedTrussApplication | None, optional
+        Reuse fixed-geometry qualification across calls. Source definition and
+        any explicit policy must match the context.
+    material_feasibility_estimator : callable | None, optional
+        Forwarded to the full evaluator; None omits the independent material
+        channel. Every supplied callable contributes one deficit per element.
+
     Returns
     -------
     TrussBarEvaluation
@@ -320,6 +476,14 @@ def evaluate_truss_bar_properties_dependent_material(
 
     number_elements = _number_elements(definition)
     samples = _positive_samples(designs, block_count=3 * number_elements)
+    context = _prepared_context(definition, work_policy, prepared)
+    _batch_estimate(
+        context.work_policy,
+        len(samples),
+        2 + 2 * number_elements,
+        number_elements * (2 if material_feasibility_estimator is not None else 1),
+        number_elements,
+    )
     modulus = samples.reshape(samples.shape[0], number_elements, 3)[:, :, 2]
     density = as_float_array(density_estimator(modulus), name="density_estimator")
     strength = as_float_array(yield_strength_estimator(modulus), name="yield_strength_estimator")
@@ -328,6 +492,9 @@ def evaluate_truss_bar_properties_dependent_material(
         definition,
         density=density,
         yield_strength=strength,
+        material_feasibility_estimator=material_feasibility_estimator,
+        work_policy=work_policy,
+        prepared=context,
     )
 
 
@@ -340,6 +507,7 @@ def evaluate_movable_node_truss(
     density: object | None = None,
     moments_of_inertia: object | None = None,
     available_measures_only: bool = False,
+    work_policy: TrussWorkPolicy | None = None,
 ) -> FloatArray:
     """Evaluate displacement, mass, stress, and buckling for movable nodes.
 
@@ -358,6 +526,10 @@ def evaluate_movable_node_truss(
         suitable for ``CallableMapping`` and ``SurrogateMapping``. Use
         :func:`truss_performance_names` with the same availability flags for
         column metadata. The default preserves explicit ``-inf`` sentinels.
+
+    work_policy : TrussWorkPolicy | None, optional
+        Default owned-array limits and batch_size=256 when omitted. Returned
+        arrays must fit; sparse factor fill and collaborator work are external.
 
     Returns
     -------
@@ -392,6 +564,8 @@ def evaluate_movable_node_truss(
         if moments_of_inertia is None
         else _single_element_property(moments_of_inertia, number_elements, "moments_of_inertia")
     )
+    policy = TrussWorkPolicy() if work_policy is None else work_policy
+    _batch_estimate(policy, len(samples), 2 + 2 * number_elements, 0, number_elements)
     output = np.empty(
         (samples.shape[0], 2 + 2 * number_elements),
         dtype=np.float64,
@@ -405,16 +579,24 @@ def evaluate_movable_node_truss(
             definition.node_forces,
             definition.connectivity,
         )
-        result = analyze_truss(_model(current, areas, moduli))
+        result = analyze_truss(_model(current, areas, moduli), work_policy=policy)
         lengths = _element_lengths(current)
         total_mass = (
-            -np.inf if element_density is None else float(np.sum(element_density * lengths * areas))
+            -np.inf
+            if element_density is None
+            else float(
+                np.sum(positive_product_quotient((element_density, lengths, areas), name="mass"))
+            )
         )
         buckling = (
             np.full(number_elements, -np.inf)
             if moments is None
-            else np.maximum(result.axial_forces[:, 0], 0.0)
-            / (np.pi**2 * moduli * moments / lengths**2)
+            else positive_product_quotient(
+                (np.maximum(result.axial_forces[:, 0], 0.0), lengths, lengths),
+                (np.pi**2, moduli, moments),
+                name="buckling ratio",
+                allow_zero=True,
+            )
         )
         output[index] = np.concatenate(
             (
@@ -428,8 +610,8 @@ def evaluate_movable_node_truss(
         keep = np.ones(output.shape[1], dtype=np.bool_)
         keep[1] = density is not None
         keep[2 + number_elements :] = moments_of_inertia is not None
-        return output[:, keep]
-    return output
+        return require_available_values(output[:, keep], name="performance")
+    return require_available_values(output, name="performance", allow_absent=True)
 
 
 def truss_performance_names(
@@ -437,18 +619,21 @@ def truss_performance_names(
     *,
     include_mass: bool = True,
     include_buckling: bool = True,
+    normalized_stress: bool = False,
 ) -> tuple[str, ...]:
     """Describe ordered application output columns using zero-based indices.
 
     The first scalar displacement column is present even for zero load.
     Disable mass/buckling names when requesting only available movable-truss
     measures and their corresponding optional properties are absent. Material
-    models normalize stress by yield strength; movable models return stress.
+    models normalize stress by yield strength; set normalized_stress=True for
+    their ratio names. Movable models use the default physical stress names.
     """
     names = ["displacement_in_load_direction"]
     if include_mass:
         names.append("mass")
-    names.extend(f"stress[{index}]" for index in range(_number_elements(definition)))
+    stress_name = "stress_to_yield_ratio" if normalized_stress else "stress"
+    names.extend(f"{stress_name}[{index}]" for index in range(_number_elements(definition)))
     if include_buckling:
         names.extend(f"buckling_ratio[{index}]" for index in range(_number_elements(definition)))
     return tuple(names)
@@ -486,8 +671,7 @@ def _parallel_stiffness(
     interpolation_points: int,
 ) -> FloatArray:
     """Integrate two spatially varying axial compliances and add stiffnesses."""
-    if any(not np.isfinite(length) or length <= 0.0 for length in lengths):
-        raise ValueError("lengths must be positive and finite")
+    length_values = _single_element_property(lengths, 2, "lengths")
     if (
         isinstance(interpolation_points, (bool, np.bool_))
         or not isinstance(interpolation_points, (int, np.integer))
@@ -498,20 +682,30 @@ def _parallel_stiffness(
     for index in range(area_1.shape[0]):
         stiffness = 0.0
         for length, modulus, area in (
-            (lengths[0], modulus_1[index], area_1[index]),
-            (lengths[1], modulus_2[index], area_2[index]),
+            (length_values[0], modulus_1[index], area_1[index]),
+            (length_values[1], modulus_2[index], area_2[index]),
         ):
-            base = np.linspace(0.0, length, area.size)
-            fine = np.linspace(0.0, length, interpolation_points)
+            base = np.linspace(0.0, 1.0, area.size)
+            fine = np.linspace(0.0, 1.0, interpolation_points)
+            modulus_scale = np.max(modulus)
+            area_scale = np.max(area)
             if area.size == 1:
-                modulus_fine = np.full(interpolation_points, modulus[0])
-                area_fine = np.full(interpolation_points, area[0])
+                modulus_fine = np.ones(interpolation_points)
+                area_fine = np.ones(interpolation_points)
             else:
-                modulus_fine = PchipInterpolator(base, modulus)(fine)
-                area_fine = PchipInterpolator(base, area)(fine)
-            stiffness += 1.0 / trapezoid(1.0 / (modulus_fine * area_fine), fine)
+                modulus_fine = PchipInterpolator(base, modulus / modulus_scale)(fine)
+                area_fine = PchipInterpolator(base, area / area_scale)(fine)
+            with np.errstate(divide="ignore", over="ignore"):
+                compliance = 1.0 / (modulus_fine * area_fine)
+            require_available_values(compliance, name="continuous compliance")
+            integral = trapezoid(compliance, fine)
+            stiffness += float(
+                positive_product_quotient(
+                    (modulus_scale, area_scale), (length, integral), name="continuous stiffness"
+                )
+            )
         result[index] = stiffness
-    return result
+    return require_available_values(result, name="continuous stiffness")
 
 
 def _model(
@@ -531,11 +725,46 @@ def _model(
 
 
 def _number_elements(definition: TrussApplicationDefinition) -> int:
-    """Validate two-node connectivity and return its element count."""
-    connectivity = as_integer_array(definition.connectivity, name="connectivity", ndim=2)
-    if connectivity.ndim != 2 or connectivity.shape[1] != 2:
-        raise ValueError("definition connectivity must be an n-element-by-2 matrix")
-    return int(connectivity.shape[0])
+    """Return the element count of a validated application definition."""
+    return int(definition.connectivity.shape[0])
+
+
+def _prepared_context(
+    definition: TrussApplicationDefinition,
+    work_policy: TrussWorkPolicy | None,
+    prepared: PreparedTrussApplication | None,
+) -> PreparedTrussApplication:
+    """Normalize one effective fixed-geometry context and its scoped policy."""
+    if prepared is None:
+        return PreparedTrussApplication(
+            definition, TrussWorkPolicy() if work_policy is None else work_policy
+        )
+    if prepared.definition != definition:
+        raise ValueError("prepared definition must match geometry, supports and loads")
+    if work_policy is not None and work_policy != prepared.work_policy:
+        raise ValueError("work_policy must match prepared context")
+    return prepared
+
+
+def _batch_estimate(
+    policy: TrussWorkPolicy,
+    rows: int,
+    performance_width: int,
+    feasibility_width: int,
+    elements: int,
+) -> int:
+    """Preflight returned snapshots and bounded expanded design workspace."""
+    policy.resource_policy.require_at_most(int(rows), "maximum_samples", "truss batch")
+    estimate = (
+        16 * int(rows) * (int(performance_width) + int(feasibility_width) + 2 * int(elements))
+    )
+    estimate += (
+        16
+        * min(int(rows), int(policy.batch_size))
+        * (int(performance_width) + int(feasibility_width) + 5 * int(elements))
+    )
+    policy.resource_policy.require_at_most(estimate, "maximum_memory_estimate_bytes", "truss batch")
+    return estimate
 
 
 def _element_lengths(definition: TrussApplicationDefinition) -> FloatArray:

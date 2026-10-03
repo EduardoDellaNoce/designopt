@@ -17,9 +17,8 @@ from designopt.sso.family.assignment_enumeration import (
     DEFAULT_MAXIMUM_SCHEMES,
     OrderMode,
     _enforce_work_limit,
+    _normalize_order_mode,
     _validate_work_limit,
-    all_assignment_schemes,
-    all_commonality_patterns,
 )
 from designopt.sso.family.assignment_models import (
     AssignmentScheme,
@@ -29,6 +28,7 @@ from designopt.sso.family.assignment_models import (
     _is_component_pattern_sequence,
     _pattern_matrix,
 )
+from designopt.sso.regions.base import _binary_labels
 
 
 @overload
@@ -42,6 +42,7 @@ def assignment_schemes_from_commonality(
     order: OrderMode = "by_groups",
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
+    maximum_states: int | None = 1_000_000,
 ) -> tuple[AssignmentScheme, ...]:
     """Filter assignment schemes for one component type.
 
@@ -88,6 +89,7 @@ def assignment_schemes_from_commonality(
     order: OrderMode = "by_groups",
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
+    maximum_states: int | None = 1_000_000,
 ) -> ComponentAssignmentSchemes:
     """Filter assignment schemes for multiple component types.
 
@@ -135,6 +137,7 @@ def assignment_schemes_from_commonality(
     order: OrderMode = "by_groups",
     maximum_schemes: int | None = DEFAULT_MAXIMUM_SCHEMES,
     maximum_patterns: int | None = DEFAULT_MAXIMUM_PATTERNS,
+    maximum_states: int | None = 1_000_000,
 ) -> tuple[AssignmentScheme, ...] | ComponentAssignmentSchemes:
     """Filter assignment schemes using valid and invalid sharing patterns.
 
@@ -176,6 +179,7 @@ def assignment_schemes_from_commonality(
 
     maximum_schemes = _validate_work_limit(maximum_schemes, "maximum_schemes")
     maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
+    maximum_states = _validate_work_limit(maximum_states, "maximum_states")
     if _is_component_pattern_sequence(patterns):
         assert isinstance(patterns, Sequence)
         component_patterns = tuple(patterns)
@@ -197,6 +201,7 @@ def assignment_schemes_from_commonality(
                 order=order,
                 maximum_schemes=remaining_schemes,
                 maximum_patterns=remaining_patterns,
+                maximum_states=maximum_states,
             )
             results.append(result)
             if remaining_schemes is not None:
@@ -215,6 +220,7 @@ def assignment_schemes_from_commonality(
         order=order,
         maximum_schemes=maximum_schemes,
         maximum_patterns=maximum_patterns,
+        maximum_states=maximum_states,
     )
 
 
@@ -259,6 +265,7 @@ def _assignment_schemes_from_commonality_single(
     order: OrderMode,
     maximum_schemes: int | None,
     maximum_patterns: int | None,
+    maximum_states: int | None,
 ) -> tuple[AssignmentScheme, ...]:
     """Filter assignment schemes for one component type."""
 
@@ -276,34 +283,26 @@ def _assignment_schemes_from_commonality_single(
     if is_valid is None:
         valid = np.ones(binary.shape[0], dtype=np.bool_)
     else:
-        valid = np.asarray(is_valid, dtype=np.bool_)
+        valid = (
+            np.ones(binary.shape[0], dtype=np.bool_)
+            if np.asarray(is_valid).size == 0
+            else _binary_labels(is_valid, binary.shape[0], "is_valid")
+        )
         if valid.size == 0:
             valid = np.ones(binary.shape[0], dtype=np.bool_)
         if valid.shape != (binary.shape[0],):
             raise ValueError("is_valid must contain one flag per pattern")
-    candidates = (
-        tuple(assignment_schemes)
-        if assignment_schemes is not None and len(assignment_schemes) > 0
-        else all_assignment_schemes(
-            binary.shape[1],
-            order=order,
-            maximum_schemes=maximum_schemes,
-        )
-    )
-    _enforce_work_limit(len(candidates), maximum_schemes, "assignment filtering")
     invalid = [row for row in binary[~valid]]
-    if unspecified_are_invalid:
-        specified = {tuple(bool(entry) for entry in row) for row in binary}
-        invalid.extend(
-            row
-            for row in all_commonality_patterns(
-                binary.shape[1],
-                exclude_singletons=True,
-                sort_by_shared_count=False,
-                maximum_patterns=maximum_patterns,
-            )
-            if tuple(bool(entry) for entry in row) not in specified
+    if assignment_schemes is None or len(assignment_schemes) == 0:
+        groups = _pruned_commonality_schemes(
+            binary, valid, unspecified_are_invalid, maximum_schemes, maximum_states
         )
+        if _normalize_order_mode(order) == "by_groups":
+            groups.sort(key=lambda labels: (max(labels, default=-1) + 1, labels))
+        return tuple(AssignmentScheme(group) for group in groups)
+    candidates = tuple(assignment_schemes)
+    _enforce_work_limit(len(candidates), maximum_states, "assignment filtering states")
+    specified = {tuple(np.flatnonzero(row)) for row in binary} if unspecified_are_invalid else set()
     minimal_invalid: list[BoolArray] = []
     for pattern in sorted(invalid, key=lambda row: int(np.sum(row))):
         if not any(np.all(previous <= pattern) for previous in minimal_invalid):
@@ -323,6 +322,15 @@ def _assignment_schemes_from_commonality_single(
             ``True`` when no minimal invalid pattern is contained within a
             single assignment group.
         """
+        if unspecified_are_invalid:
+            for members in scheme.memberships:
+                member_set = set(members)
+                required = 2 ** len(members) - len(members) - 1
+                listed = sum(
+                    len(pattern) > 1 and set(pattern) <= member_set for pattern in specified
+                )
+                if listed != required:
+                    return False
         for pattern in minimal_invalid:
             indices = np.flatnonzero(pattern)
             if indices.size <= 1 or len({scheme.groups[index] for index in indices}) == 1:
@@ -332,4 +340,53 @@ def _assignment_schemes_from_commonality_single(
     for scheme in candidates:
         if len(scheme.groups) != binary.shape[1]:
             raise ValueError("assignment width must match commonality-pattern width")
-    return tuple(scheme for scheme in candidates if allowed(scheme))
+    result = tuple(scheme for scheme in candidates if allowed(scheme))
+    _enforce_work_limit(len(result), maximum_schemes, "assignment filtering results")
+    return result
+
+
+def _pruned_commonality_schemes(
+    patterns: BoolArray,
+    valid: BoolArray,
+    unspecified_are_invalid: bool,
+    maximum_schemes: int | None,
+    maximum_states: int | None,
+) -> list[tuple[int, ...]]:
+    """Enumerate assignments while forbidden subsets prune partial groups.
+
+    The emitted-result and explored-state caps have separate units. A partial
+    group is rejected as soon as it contains a forbidden pattern or lacks a
+    required specified subset, so sparse restrictions never require the Bell
+    universe to be materialized first.
+    """
+    n_variants = patterns.shape[1]
+    invalid = [frozenset(np.flatnonzero(row).tolist()) for row in patterns[~valid]]
+    specified = {frozenset(np.flatnonzero(row).tolist()) for row in patterns}
+    groups: list[tuple[int, ...]] = []
+    stack: list[tuple[tuple[int, ...], tuple[frozenset[int], ...]]] = [((), ())]
+    states = 0
+    while stack:
+        labels, members = stack.pop()
+        states += 1
+        _enforce_work_limit(states, maximum_states, "assignment filtering states")
+        if len(labels) == n_variants:
+            _enforce_work_limit(len(groups) + 1, maximum_schemes, "assignment filtering results")
+            groups.append(labels)
+            continue
+        variant = len(labels)
+        for group in reversed(range(len(members) + 1)):
+            selected = members[group] | {variant} if group < len(members) else frozenset({variant})
+            if any(pattern <= selected for pattern in invalid):
+                continue
+            if unspecified_are_invalid:
+                required = 2 ** len(selected) - len(selected) - 1
+                listed = sum(len(pattern) > 1 and pattern <= selected for pattern in specified)
+                if listed != required:
+                    continue
+            updated = list(members)
+            if group == len(members):
+                updated.append(selected)
+            else:
+                updated[group] = selected
+            stack.append(((*labels, group), tuple(updated)))
+    return groups

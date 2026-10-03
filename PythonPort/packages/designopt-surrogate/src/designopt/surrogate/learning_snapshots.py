@@ -1,0 +1,187 @@
+"""Shared model-history retention contracts for learning consumers.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any, Protocol
+
+
+class ModelParameterSnapshotter[T](Protocol):
+    """Extract a bounded, replay-relevant parameter snapshot from a model."""
+
+    def __call__(self, model: T) -> object:
+        """Return lightweight parameters describing ``model`` before update.
+
+        Parameters
+        ----------
+        model : T
+            Fitted pre-update regression or classification model selected by
+            the snapshot policy; no unused fit/update capability is required.
+
+        Returns
+        -------
+        object
+            Parameter or state payload to retain in the iteration record. The
+            active-learning workflow deep-copies the payload before storing it.
+        """
+        ...
+
+
+class SnapshotMode(StrEnum):
+    """Available active-learning history retention modes."""
+
+    METRICS_ONLY = "metrics-only"
+    PARAMETERS = "parameters"
+    CHECKPOINTS = "checkpoints"
+    FULL_MODELS = "full-models"
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveLearningSnapshotPolicy:
+    """Deterministic retention policy for pre-update active-learning state.
+
+    ``METRICS_ONLY`` retains no extra model state and is the memory-safe
+    default. ``PARAMETERS`` calls ``parameter_snapshotter`` only at retained
+    iterations. ``CHECKPOINTS`` deep-copies full models at its cadence, while
+    ``FULL_MODELS`` preserves the legacy every-iteration behavior.
+
+    Parameters
+    ----------
+    mode : SnapshotMode, default=SnapshotMode.METRICS_ONLY
+        Kind of snapshot retained in iteration records.
+    cadence : int, default=1
+        Positive one-based interval for parameter and checkpoint snapshots.
+    retain_final : bool, default=True
+        Also retain the final iteration when it is off cadence. The final
+        post-update model is always present in the result independently.
+    parameter_snapshotter : ModelParameterSnapshotter, optional
+        Required only for ``PARAMETERS`` mode and rejected for other modes.
+    """
+
+    mode: SnapshotMode = SnapshotMode.METRICS_ONLY
+    cadence: int = 1
+    retain_final: bool = True
+    parameter_snapshotter: ModelParameterSnapshotter[Any] | None = field(
+        default=None,
+        repr=False,
+    )
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, SnapshotMode):
+            raise TypeError("mode must be SnapshotMode")
+        if isinstance(self.cadence, bool) or not isinstance(self.cadence, int):
+            raise TypeError("cadence must be an integer")
+        if self.cadence <= 0:
+            raise ValueError("cadence must be positive")
+        if not isinstance(self.retain_final, bool):
+            raise TypeError("retain_final must be bool")
+        if self.mode is SnapshotMode.PARAMETERS:
+            if self.parameter_snapshotter is None:
+                raise ValueError("parameter snapshots require parameter_snapshotter")
+        elif self.parameter_snapshotter is not None:
+            raise ValueError("parameter_snapshotter is only valid for parameter snapshots")
+        if self.mode is SnapshotMode.FULL_MODELS and (self.cadence != 1 or not self.retain_final):
+            raise ValueError("full-model snapshots retain every iteration")
+
+    def retains_iteration(
+        self, iteration: int, total_iterations: int, *, actual_final: bool = False
+    ) -> bool:
+        """Return whether a one-based iteration retains additional state.
+
+        Parameters
+        ----------
+        iteration : int
+            One-based iteration being recorded.
+        actual_final : bool, default=False
+            Whether this is the actual final round, including early termination.
+        total_iterations : int
+            Nonnegative total number of requested iterations.
+
+        Returns
+        -------
+        bool
+            ``True`` when the configured policy retains this iteration.
+        """
+
+        if (
+            isinstance(iteration, bool)
+            or not isinstance(iteration, int)
+            or isinstance(total_iterations, bool)
+            or not isinstance(total_iterations, int)
+            or total_iterations < 0
+            or iteration < 1
+            or iteration > total_iterations
+        ):
+            raise ValueError("iteration must lie within the requested iteration count")
+        if self.mode is SnapshotMode.METRICS_ONLY:
+            return False
+        if self.mode is SnapshotMode.FULL_MODELS:
+            return True
+        return iteration % self.cadence == 0 or (
+            self.retain_final and (actual_final or iteration == total_iterations)
+        )
+
+
+def _resolve_snapshot_policy(
+    save_models: bool,
+    snapshot_policy: ActiveLearningSnapshotPolicy | None,
+) -> ActiveLearningSnapshotPolicy:
+    """Normalize the legacy Boolean and typed policy to one retention contract."""
+
+    if not isinstance(save_models, bool):
+        raise TypeError("save_models must be bool")
+    if snapshot_policy is not None and not isinstance(
+        snapshot_policy, ActiveLearningSnapshotPolicy
+    ):
+        raise TypeError("snapshot_policy must be ActiveLearningSnapshotPolicy or None")
+    if save_models:
+        return ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)
+    return ActiveLearningSnapshotPolicy() if snapshot_policy is None else snapshot_policy
+
+
+def _capture_model_snapshot[T](
+    policy: ActiveLearningSnapshotPolicy,
+    model: T,
+    iteration: int,
+    total_iterations: int,
+    *,
+    actual_final: bool = False,
+) -> tuple[object | None, T | None]:
+    """Capture policy-selected pre-update parameters or a complete model.
+
+    Parameters
+    ----------
+    policy : ActiveLearningSnapshotPolicy
+        Mode, cadence and final-round retention controls.
+    model : T
+        Fitted pre-update model, without requiring a common fitting protocol.
+    iteration, total_iterations : int
+        Current one-based round and requested nonnegative round count.
+    actual_final : bool, default=False
+        Current completed round is final because of configured work or progress.
+
+    Returns
+    -------
+    tuple
+        Deep-copied (parameter_payload, model_snapshot), with only the selected
+        mode populated. Both entries are None when no state is retained.
+
+    Raises
+    ------
+    ValueError
+        If the current iteration lies outside the requested range.
+    """
+
+    if not policy.retains_iteration(iteration, total_iterations, actual_final=actual_final):
+        return None, None
+    if policy.mode is SnapshotMode.PARAMETERS:
+        snapshotter = policy.parameter_snapshotter
+        assert snapshotter is not None
+        return copy.deepcopy(snapshotter(model)), None
+    return None, copy.deepcopy(model)

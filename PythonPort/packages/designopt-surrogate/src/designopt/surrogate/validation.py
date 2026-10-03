@@ -8,30 +8,49 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core import (
     BottomUpMapping,
-    deficit_to_label_score,
-    measure_to_deficit,
+    DeficitConversionPolicy,
+    DeficitScoringPolicy,
 )
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box, bounding_boxes
 from designopt.core.resources import ResourceBudgetPolicy
 from designopt.surrogate.active_learning import (
+    uniform_design_box_sampler,
+)
+from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
+from designopt.surrogate.learning_boundaries import (
     BoxSamplingFunction,
     _chosen_measure,
     _evaluate_bottom_up,
     _use_performance,
-    uniform_design_box_sampler,
+    _validate_box_sample,
+)
+from designopt.surrogate.learning_work import (
+    LearningLedger,
+    LearningWorkEvidence,
+    LearningWorkPolicy,
+    effective_work_policy,
 )
 from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
-from designopt.surrogate.model_protocols import SurrogateModel
+from designopt.surrogate.model_protocols import (
+    PredictionModel,
+    RetainedPredictionModel,
+    TrainableModel,
+    _real_numeric_array,
+    validate_prediction_batch,
+)
 
-ModelFactory = Callable[[], SurrogateModel]
+ModelFactory = Callable[[], TrainableModel]
+FitAdapter = Callable[
+    [TrainableModel, FloatArray, FloatArray, FloatArray | None, FitMetadataPolicy], TrainableModel
+]
 
 CROSS_VALIDATION_PARTITION_SEED = 0
 """Seed of the fallback generator that shuffles balanced cross-validation folds.
@@ -43,7 +62,7 @@ generator through calling code.
 """
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CrossValidationFold(ImmutableArrayRecord):
     """Training, validation, model, prediction, and metrics for one fold."""
 
@@ -52,12 +71,12 @@ class CrossValidationFold(ImmutableArrayRecord):
     measure_training: FloatArray
     design_validation: FloatArray
     measure_validation: FloatArray
-    model: SurrogateModel
+    model: TrainableModel
     predicted_measure_validation: FloatArray
     metrics: RegressionMetrics
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CrossValidationResult(ImmutableArrayRecord):
     """Out-of-fold predictions, fold details, and the fitted all-data model.
 
@@ -70,13 +89,14 @@ class CrossValidationResult(ImmutableArrayRecord):
     true_measures: FloatArray
     fold_index: NDArray[np.int64]
     metrics: RegressionMetrics
-    model: SurrogateModel
+    model: TrainableModel
     fold_metrics: tuple[RegressionMetrics, ...] = ()
     folds: tuple[CrossValidationFold, ...] = ()
     save_only_performance_metrics: bool = False
+    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyThresholdResult(ImmutableArrayRecord):
     """Observed surrogate classification reliability on a validation sample."""
 
@@ -89,9 +109,11 @@ class UncertaintyThresholdResult(ImmutableArrayRecord):
     evaluated_label: NDArray[np.bool_]
     predicted_label: NDArray[np.bool_]
     is_misclassified: NDArray[np.bool_]
+    conversion_policy: DeficitConversionPolicy | None = None
+    scoring_policy: DeficitScoringPolicy | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyValidationIteration(ImmutableArrayRecord):
     """New bottom-up evaluations made during one score-stratified batch."""
 
@@ -108,7 +130,7 @@ class UncertaintyValidationIteration(ImmutableArrayRecord):
     checked_indices: NDArray[np.int64]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     """Uncertainty-score search result with a complete evaluation trace."""
 
@@ -121,6 +143,9 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     evaluated_score: FloatArray
     evaluated_label: FloatArray
     iterations: tuple[UncertaintyValidationIteration, ...]
+    conversion_policy: DeficitConversionPolicy | None = None
+    scoring_policy: DeficitScoringPolicy | None = None
+    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
 
 
 def cross_validate(
@@ -135,6 +160,11 @@ def cross_validate(
     rng: np.random.Generator | None = None,
     logging_level: int | str | None = None,
     n_predictors: int | None = None,
+    training_weights: FloatArray | None = None,
+    diagnostic_weights: FloatArray | None = None,
+    fit_metadata: FitMetadataPolicy | None = None,
+    fit_adapter: FitAdapter | None = None,
+    work_policy: LearningWorkPolicy | None = None,
 ) -> CrossValidationResult:
     """Fit deterministic folds without depending on scikit-learn.
 
@@ -166,6 +196,18 @@ def cross_validate(
     logging_level : int or str, optional
         Standard logging severity used for one progress message per fold. No
         progress messages are emitted when omitted.
+    training_weights : ndarray, optional
+        Observation vector or covariance matrix passed to each fit. Covariance
+        matrices are subset on both training-row axes; final fitting uses all rows.
+    diagnostic_weights : ndarray of shape (n_samples,), optional
+        Independent nonnegative reporting weights, subset for fold metrics.
+    fit_metadata : FitMetadataPolicy, optional
+        Row-associated fitting payloads selected with each training fold.
+    fit_adapter : callable, optional
+        Receives (model, designs, measures, training_weights, fit_metadata) and
+        returns the fitted model. Use for metadata beyond native adapters.
+    work_policy : LearningWorkPolicy, optional
+        Predictor-row, fold-round, retained-training and evidence controls.
     n_predictors : int, optional
         Predictor count excluding the intercept. Omission uses the fitted
         model's ``n_predictors`` when available; otherwise adjusted R-squared
@@ -183,8 +225,8 @@ def cross_validate(
     arbitrary positive labels are normalized in first-appearance order.  The
     ``data_validation_partition`` keyword takes precedence over the legacy ``n_folds`` name.
     """
-    x = np.asarray(design_samples, dtype=np.float64)
-    y = np.asarray(measures, dtype=np.float64)
+    x = _real_numeric_array(design_samples, "design_samples")
+    y = _real_numeric_array(measures, "measures")
     if x.ndim != 2:
         raise ValueError("design_samples must be two-dimensional")
     if y.ndim == 1:
@@ -205,7 +247,8 @@ def cross_validate(
     else:
         assignments = np.asarray(partition)
         if (
-            assignments.ndim != 1
+            np.iscomplexobj(assignments)
+            or assignments.ndim != 1
             or assignments.shape[0] != x.shape[0]
             or not np.issubdtype(assignments.dtype, np.number)
             or np.any(~np.isfinite(assignments))
@@ -240,6 +283,68 @@ def cross_validate(
     else:
         raise ValueError("logging_level must be an integer, string, or None")
 
+    if np.any(~np.isfinite(x)) or np.any(~np.isfinite(y)):
+        raise ValueError("cross-validation data must be finite")
+    training = (
+        None
+        if training_weights is None
+        else _real_numeric_array(training_weights, "training_weights")
+    )
+    if training is not None and (
+        training.shape not in {(x.shape[0],), (x.shape[0], x.shape[0])}
+        or np.any(~np.isfinite(training))
+    ):
+        raise ValueError("training_weights must be aligned vector or covariance matrix")
+    diagnostics = observation_weights(diagnostic_weights, x.shape[0])
+    metadata = (fit_metadata or FitMetadataPolicy()).subset(np.arange(x.shape[0]), x.shape[0])
+    ledger = LearningLedger(effective_work_policy(work_policy, ResourceBudgetPolicy()))
+    ledger.require_training(x.shape[0])
+    if (
+        ledger.policy.maximum_predictor_rows is not None
+        and x.shape[0] > ledger.policy.maximum_predictor_rows
+    ):
+        raise OverflowError("maximum_predictor_rows insufficient for cross-validation rows")
+    if (
+        ledger.policy.maximum_proposal_rounds is not None
+        and number_folds > ledger.policy.maximum_proposal_rounds
+    ):
+        raise OverflowError("maximum_proposal_rounds insufficient for cross-validation folds")
+    if not save_only_performance_metrics and ledger.policy.retain_trace:
+        ledger.require_retention(number_folds * x.shape[0] * (3 * x.shape[1] + 3 * y.shape[1]) * 8)
+
+    def fit_rows(indices: np.ndarray) -> TrainableModel:
+        """Fit a fresh model with metadata selected on both covariance axes."""
+        weights = (
+            None
+            if training is None
+            else (training[indices] if training.ndim == 1 else training[np.ix_(indices, indices)])
+        )
+        selected_metadata = metadata.subset(indices, x.shape[0])
+        model = model_factory()
+        if fit_adapter is not None:
+            model = fit_adapter(model, x[indices], y[indices], weights, selected_metadata)
+        elif (
+            weights is None
+            and not selected_metadata.static_options
+            and not selected_metadata.row_metadata
+        ):
+            model = model.fit(x[indices], y[indices])
+        else:
+            from inspect import signature
+
+            parameters = signature(model.fit).parameters
+            keywords: dict[str, object] = {}
+            if weights is not None:
+                weight_name = (
+                    "sample_weights" if "sample_weights" in parameters else "sample_weight"
+                )
+                keywords[weight_name] = weights
+            if selected_metadata.static_options or selected_metadata.row_metadata:
+                keywords["fit_metadata"] = selected_metadata
+            model = model.fit(x[indices], y[indices], **keywords)
+        ledger.fit_completed(model)
+        return model
+
     predictions = np.empty_like(y)
     fold_records: list[CrossValidationFold] = []
     fold_metrics: list[RegressionMetrics] = []
@@ -252,15 +357,27 @@ def cross_validate(
                 fold + 1,
                 number_folds,
             )
-        model = model_factory().fit(x[~held_out], y[~held_out])
-        fold_prediction = model.predict(x[held_out]).mean
+        if not ledger.begin_round():
+            raise OverflowError("maximum_proposal_rounds insufficient for cross-validation folds")
+        model = fit_rows(np.flatnonzero(~held_out))
+        ledger.request_prediction(int(np.count_nonzero(held_out)))
+        fold_prediction = validate_prediction_batch(
+            model.predict(x[held_out]), int(np.count_nonzero(held_out)), y.shape[1]
+        ).mean
+        ledger.completed_predictor_rows += int(np.count_nonzero(held_out))
+        ledger.completed_rounds += 1
         predictions[held_out] = fold_prediction
         predictors = (
             n_predictors if n_predictors is not None else getattr(model, "n_predictors", None)
         )
-        metrics = regression_metrics(y[held_out], fold_prediction, n_predictors=predictors)
+        metrics = regression_metrics(
+            y[held_out],
+            fold_prediction,
+            sample_weights=None if diagnostics is None else diagnostics[held_out],
+            n_predictors=predictors,
+        )
         fold_metrics.append(metrics)
-        if not save_only_performance_metrics:
+        if not save_only_performance_metrics and ledger.policy.retain_trace:
             fold_records.append(
                 CrossValidationFold(
                     fold=fold,
@@ -273,7 +390,10 @@ def cross_validate(
                     metrics=metrics,
                 )
             )
-    fitted = model_factory().fit(x, y)
+    for record in fold_records:
+        ledger.retain(record)
+    fitted = fit_rows(np.arange(x.shape[0]))
+    ledger.retain((predictions, y, folds, fitted))
     return CrossValidationResult(
         predictions=predictions,
         true_measures=y.copy(),
@@ -281,6 +401,7 @@ def cross_validate(
         metrics=regression_metrics(
             y,
             predictions,
+            sample_weights=diagnostics,
             n_predictors=n_predictors
             if n_predictors is not None
             else getattr(fitted, "n_predictors", None),
@@ -289,18 +410,38 @@ def cross_validate(
         fold_metrics=tuple(fold_metrics),
         folds=tuple(fold_records),
         save_only_performance_metrics=bool(save_only_performance_metrics),
+        work=ledger.evidence(),
     )
 
 
+def _frozen_conversion(
+    policy: DeficitConversionPolicy | None,
+    lower_limits: object,
+    upper_limits: object,
+    reference: FloatArray,
+) -> DeficitConversionPolicy:
+    """Infer a common normalization once from the declared observed reference."""
+    conversion = policy or DeficitConversionPolicy(
+        lower_limit=lower_limits, upper_limit=upper_limits
+    )
+    if conversion.normalize_with_measure:
+        _, factor = conversion.convert(_real_numeric_array(reference, "normalization_reference"))
+        conversion = replace(conversion, normalization_factor=factor, normalize_with_measure=False)
+    return conversion
+
+
 def validate_uncertainty_threshold(
-    model: SurrogateModel,
+    model: PredictionModel,
     validation_designs: FloatArray,
     evaluated_measures: FloatArray,
     *,
     lower_limits: object = -np.inf,
     upper_limits: object = np.inf,
+    conversion_policy: DeficitConversionPolicy | None = None,
+    scoring_policy: DeficitScoringPolicy | None = None,
+    normalization_reference: FloatArray | None = None,
 ) -> UncertaintyThresholdResult:
-    """Find the smallest absolute predicted score with observed misclassification.
+    """Find the maximum absolute predicted score with observed misclassification.
 
     Parameters
     ----------
@@ -315,21 +456,31 @@ def validate_uncertainty_threshold(
         Inclusive measure limits accepted by :func:`measure_to_deficit`; NaN
         retains its unavailable-limit sentinel semantics.
 
+    conversion_policy : DeficitConversionPolicy, optional
+        Scoped normalization and directional limit weights. Overrides limit
+        arguments when supplied. Observed normalization is frozen to reference.
+    scoring_policy : DeficitScoringPolicy, optional
+        Requirement weights and aggregation applied to every data source.
+    normalization_reference : ndarray, optional
+        Reference measures used once to infer normalization. Defaults to evaluated
+        validation measures here and retained training measures in score search.
+
     Returns
     -------
     UncertaintyThresholdResult
         Copied validation data, predictions, evaluated/predicted labels and
-        scores, the misclassification mask, and the minimum absolute predicted
+        scores, the misclassification mask, and the maximum absolute predicted
         score among errors. ``threshold`` is positive infinity when no error is
         observed.
 
     ``np.inf`` is returned when the supplied validation data contains no
     classification errors, explicitly signaling that no finite uncertainty
-    boundary was observed.
+    boundary was observed. Treat abs(score) <= threshold as uncertain; this
+    observed-data envelope is not a certificate for unsampled designs.
     """
 
-    designs = np.asarray(validation_designs, dtype=float)
-    evaluated = np.asarray(evaluated_measures, dtype=float)
+    designs = _real_numeric_array(validation_designs, "validation_designs")
+    evaluated = _real_numeric_array(evaluated_measures, "evaluated_measures")
     if evaluated.ndim == 1:
         evaluated = evaluated[:, None]
     if (
@@ -341,16 +492,25 @@ def validate_uncertainty_threshold(
         or np.any(~np.isfinite(evaluated))
     ):
         raise ValueError("validation designs and measures must be aligned finite matrices")
-    prediction = model.predict(designs).mean
+    prediction = validate_prediction_batch(
+        model.predict(designs), designs.shape[0], evaluated.shape[1]
+    ).mean
     if prediction.shape != evaluated.shape:
         raise ValueError("model predictions and evaluated measures must have equal shapes")
-    predicted_deficit, _ = measure_to_deficit(prediction, lower_limits, upper_limits)
-    evaluated_deficit, _ = measure_to_deficit(evaluated, lower_limits, upper_limits)
-    predicted_label, predicted_score = deficit_to_label_score(predicted_deficit)
-    evaluated_label, evaluated_score = deficit_to_label_score(evaluated_deficit)
+    conversion = _frozen_conversion(
+        conversion_policy,
+        lower_limits,
+        upper_limits,
+        evaluated if normalization_reference is None else normalization_reference,
+    )
+    scoring = scoring_policy or DeficitScoringPolicy()
+    predicted_deficit, _ = conversion.convert(prediction)
+    evaluated_deficit, _ = conversion.convert(evaluated)
+    predicted_label, predicted_score = scoring.score(predicted_deficit)
+    evaluated_label, evaluated_score = scoring.score(evaluated_deficit)
     misclassified = predicted_label != evaluated_label
     threshold = (
-        float(np.min(np.abs(predicted_score[misclassified]))) if np.any(misclassified) else np.inf
+        float(np.max(np.abs(predicted_score[misclassified]))) if np.any(misclassified) else np.inf
     )
     return UncertaintyThresholdResult(
         threshold,
@@ -362,12 +522,14 @@ def validate_uncertainty_threshold(
         evaluated_label,
         predicted_label,
         misclassified,
+        conversion,
+        scoring,
     )
 
 
 def find_uncertainty_score(
     bottom_up_mapping: BottomUpMapping | Callable[[FloatArray], object],
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     lower_limits: object,
     upper_limits: object,
     *,
@@ -379,8 +541,12 @@ def find_uncertainty_score(
     rng: np.random.Generator | None = None,
     maximum_evaluations: int = 1000,
     resource_policy: ResourceBudgetPolicy | None = None,
+    conversion_policy: DeficitConversionPolicy | None = None,
+    scoring_policy: DeficitScoringPolicy | None = None,
+    normalization_reference: FloatArray | None = None,
+    work_policy: LearningWorkPolicy | None = None,
 ) -> UncertaintyScoreSearchResult:
-    """Estimate the smallest observed error score over score-stratified candidates.
+    """Estimate the maximum observed error score over score-stratified candidates.
 
     Parameters
     ----------
@@ -413,6 +579,15 @@ def find_uncertainty_score(
         NaN, and no observed misclassification returns an infinite threshold.
     resource_policy : ResourceBudgetPolicy, optional
         Bounds candidate arrays/counts and the expensive-row cap.
+    conversion_policy : DeficitConversionPolicy, optional
+        Scoped normalization and directional limit weights. Overrides limit
+        arguments when supplied. Observed normalization is frozen to reference.
+    scoring_policy : DeficitScoringPolicy, optional
+        Requirement weights and aggregation applied to every data source.
+    normalization_reference : ndarray, optional
+        Reference measures used once to infer normalization. Defaults to evaluated
+        validation measures here and retained training measures in score search.
+
     Returns
     -------
     UncertaintyScoreSearchResult
@@ -424,7 +599,7 @@ def find_uncertainty_score(
     Candidates are sorted by absolute predicted score and up to
     ``maximum_evaluations`` (default 1000) evenly spaced ranks are evaluated.
     Every candidate is checked when the pool fits that budget. This makes no
-    monotone-error assumption. The threshold is the smallest observed error
+    monotone-error assumption. The threshold is the maximum observed error
     score, or infinity if none is observed, consistent with the standalone
     validator. Unchecked NaN rows report coverage explicitly; this finite-sample
     diagnostic is not a reliability certificate for unsampled designs.
@@ -439,6 +614,7 @@ def find_uncertainty_score(
             qualifier = "nonnegative" if allow_zero else "positive"
             raise ValueError(f"{name} must be a {qualifier} integer")
     resource = resource_policy or ResourceBudgetPolicy()
+    ledger = LearningLedger(effective_work_policy(work_policy, resource))
     resource.require_at_most(number_candidate_samples, "maximum_samples", "uncertainty candidates")
     if resource_policy is not None:
         maximum_evaluations = min(maximum_evaluations, resource.maximum_evaluations)
@@ -447,14 +623,14 @@ def find_uncertainty_score(
     measure_train = model.measures
     if training is None or measure_train is None:
         raise ValueError("model must contain fitted training designs and measures")
-    training_designs = np.asarray(training, dtype=float)
+    training_designs = _real_numeric_array(training, "training designs")
     if training_designs.ndim == 2:
         resource.estimate_allocation(
             number_candidate_samples,
             training_designs.shape[1] + 8,
             operation="uncertainty candidates",
         )
-    training_measures = np.asarray(measure_train, dtype=float)
+    training_measures = _real_numeric_array(measure_train, "training measures")
     if training_measures.ndim == 1:
         training_measures = training_measures[:, None]
     if (
@@ -466,25 +642,33 @@ def find_uncertainty_score(
         or np.any(~np.isfinite(training_measures))
     ):
         raise ValueError("model training data must be finite aligned matrices")
-    train_deficit, _ = measure_to_deficit(
-        training_measures,
+    ledger.require_training(training_designs.shape[0])
+    ledger.require_retention(
+        number_candidate_samples * (training_designs.shape[1] + training_measures.shape[1] + 5) * 8
+    )
+    conversion = _frozen_conversion(
+        conversion_policy,
         lower_limits,
         upper_limits,
+        training_measures if normalization_reference is None else normalization_reference,
     )
-    train_label, _ = deficit_to_label_score(train_deficit)
+    scoring = scoring_policy or DeficitScoringPolicy()
+    train_deficit, _ = conversion.convert(training_measures)
+    train_label, _ = scoring.score(train_deficit)
     _, sampling_box = bounding_boxes(
         training_designs,
         train_label if np.any(train_label) else None,
     )
     generator = np.random.default_rng() if rng is None else rng
-    candidates = np.asarray(
+    candidates = _validate_box_sample(
         sampling_function(
             sampling_box,
             number_candidate_samples,
             generator,
             **dict(sampling_options or {}),
         ),
-        dtype=float,
+        sampling_box,
+        expected_rows=number_candidate_samples,
     )
     if candidates.shape != (number_candidate_samples, training_designs.shape[1]) or np.any(
         ~np.isfinite(candidates)
@@ -492,15 +676,15 @@ def find_uncertainty_score(
         raise ValueError(
             "sampling_function must return a finite number_candidate_samples-by-dimension matrix"
         )
-    predicted_measures = model.predict(candidates).mean
+    ledger.request_prediction(candidates.shape[0])
+    predicted_measures = validate_prediction_batch(
+        model.predict(candidates), candidates.shape[0], training_measures.shape[1]
+    ).mean
+    ledger.completed_predictor_rows += candidates.shape[0]
     if predicted_measures.shape[1] != training_measures.shape[1]:
         raise ValueError("model prediction width does not match its training measures")
-    predicted_deficit, _ = measure_to_deficit(
-        predicted_measures,
-        lower_limits,
-        upper_limits,
-    )
-    predicted_label, predicted_score = deficit_to_label_score(predicted_deficit)
+    predicted_deficit, _ = conversion.convert(predicted_measures)
+    predicted_label, predicted_score = scoring.score(predicted_deficit)
     order = np.argsort(np.abs(predicted_score), kind="stable")
     candidates = candidates[order]
     predicted_deficit = predicted_deficit[order]
@@ -520,6 +704,8 @@ def find_uncertainty_score(
     )
     batch_size = 2 * number_neighbor_evaluations + 1
     for iteration, start in enumerate(range(0, coverage.size, batch_size), 1):
+        if not ledger.begin_round():
+            break
         check = coverage[start : start + batch_size]
         evaluate_indices = check
         if evaluate_indices.size:
@@ -527,8 +713,8 @@ def find_uncertainty_score(
             measures = _chosen_measure(evaluation, use_performance)
             if measures.shape[1] != predicted_measures.shape[1]:
                 raise ValueError("evaluated and predicted measure widths must match")
-            deficit, _ = measure_to_deficit(measures, lower_limits, upper_limits)
-            label_batch, score_batch = deficit_to_label_score(deficit)
+            deficit, _ = conversion.convert(measures)
+            label_batch, score_batch = scoring.score(deficit)
             evaluated_label[evaluate_indices] = label_batch
             evaluated_score[evaluate_indices] = score_batch
             performance = evaluation.performance
@@ -539,25 +725,37 @@ def find_uncertainty_score(
             performance = None
             physical = None
             metadata = None
-        records.append(
-            UncertaintyValidationIteration(
-                iteration,
-                candidates[evaluate_indices].copy(),
-                performance,
-                physical,
-                metadata,
-                predicted_deficit[evaluate_indices].copy(),
-                predicted_score[evaluate_indices].copy(),
-                predicted_label[evaluate_indices].copy(),
-                evaluated_score[evaluate_indices].copy(),
-                np.asarray(evaluated_label[evaluate_indices], dtype=bool),
-                check.copy(),
-            )
+        record = UncertaintyValidationIteration(
+            iteration,
+            candidates[evaluate_indices].copy(),
+            performance,
+            physical,
+            metadata,
+            predicted_deficit[evaluate_indices].copy(),
+            predicted_score[evaluate_indices].copy(),
+            predicted_label[evaluate_indices].copy(),
+            evaluated_score[evaluate_indices].copy(),
+            np.asarray(evaluated_label[evaluate_indices], dtype=bool),
+            check.copy(),
         )
+        ledger.completed_rounds += 1
+        if ledger.policy.retain_trace:
+            ledger.retain(record)
+            records.append(record)
     observed = np.isfinite(evaluated_label)
     errors = observed & (predicted_label != evaluated_label)
-    threshold = float(np.min(np.abs(predicted_score[errors]))) if np.any(errors) else np.inf
+    threshold = float(np.max(np.abs(predicted_score[errors]))) if np.any(errors) else np.inf
 
+    ledger.retain(
+        (
+            candidates,
+            predicted_deficit,
+            predicted_score,
+            predicted_label,
+            evaluated_score,
+            evaluated_label,
+        )
+    )
     return UncertaintyScoreSearchResult(
         threshold,
         sampling_box,
@@ -568,4 +766,7 @@ def find_uncertainty_score(
         evaluated_score.copy(),
         evaluated_label.copy(),
         tuple(records),
+        conversion,
+        scoring,
+        ledger.evidence(),
     )

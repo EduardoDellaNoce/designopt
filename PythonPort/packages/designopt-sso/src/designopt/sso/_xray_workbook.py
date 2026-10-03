@@ -10,7 +10,6 @@ import re
 from collections.abc import Mapping, Sequence
 from colorsys import hls_to_rgb, rgb_to_hls
 from dataclasses import dataclass
-from itertools import islice
 from numbers import Real
 from pathlib import Path
 from typing import Any, cast
@@ -22,8 +21,14 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 import numpy as np
 
-from designopt.core.io import parse_spreadsheet_value
-from designopt.core.io.workbooks import _validate_archive_members
+from designopt.core.io import (
+    WorkbookReadLimits,
+    WorksheetXMLInfo,
+    iter_bounded_worksheet_rows,
+    parse_spreadsheet_value,
+    preflight_workbook_worksheets,
+    validate_archive_members,
+)
 from designopt.core.plotting.colors import (
     convert_base10hexcode_to_rgb,
     convert_color_name_or_hexcode_to_rgb,
@@ -183,7 +188,7 @@ def _validate_xlsx_members(
     limits : XRayResourceLimits
         Workbook and worksheet resource policy.
     """
-    _validate_archive_members(members, limits)
+    validate_archive_members(members, limits)
     theme_members = [
         member for member in members if re.fullmatch(r"xl/theme/[^/]+\.xml", member.filename)
     ]
@@ -204,8 +209,6 @@ def _validate_xlsx_members(
             f"Box X-Ray workbook contains {len(worksheet_members):,} worksheets; "
             f"the configured limit is {limits.maximum_sheets:,}"
         )
-    for member in worksheet_members:
-        _validate_worksheet_xml_dimension(archive, member, limits)
 
 
 def _validate_workbook_sheet_count(
@@ -262,47 +265,6 @@ def _validate_workbook_sheet_count(
         raise ValueError("Box X-Ray workbook metadata XML is malformed") from error
 
 
-def _validate_worksheet_xml_dimension(
-    archive: ZipFile,
-    member: ZipInfo,
-    limits: XRayResourceLimits,
-) -> None:
-    """Preflight the early OOXML worksheet dimension without full materialization."""
-    inspection_limit = min(limits.maximum_theme_bytes, 2 * 1024 * 1024)
-    with archive.open(member) as stream:
-        prefix = stream.read(inspection_limit + 1)
-    dimension = re.search(rb"<dimension\b[^>]*\bref=[\"']([^\"']+)[\"']", prefix)
-    if dimension is None:
-        if len(prefix) > inspection_limit:
-            raise ValueError(
-                f"worksheet {member.filename!r} has no bounded early dimension declaration"
-            )
-        return
-    reference = dimension.group(1).decode("ascii", errors="strict").split(":")[-1]
-    coordinate = re.fullmatch(r"\$?([A-Za-z]+)\$?([1-9][0-9]*)", reference)
-    if coordinate is None:
-        raise ValueError(f"worksheet {member.filename!r} has an invalid dimension")
-    column = 0
-    for character in coordinate.group(1).upper():
-        column = column * 26 + ord(character) - ord("A") + 1
-    row = int(coordinate.group(2))
-    if row > limits.maximum_worksheet_rows:
-        raise ValueError(
-            f"worksheet declares {row:,} rows; the configured limit is "
-            f"{limits.maximum_worksheet_rows:,}"
-        )
-    if column > limits.maximum_worksheet_columns:
-        raise ValueError(
-            f"worksheet declares {column:,} columns; the configured limit is "
-            f"{limits.maximum_worksheet_columns:,}"
-        )
-    if row * column > limits.maximum_worksheet_cells:
-        raise ValueError(
-            f"worksheet declares {row * column:,} cells; the configured limit is "
-            f"{limits.maximum_worksheet_cells:,}"
-        )
-
-
 _SHEET_NAMES = (
     "Design Variables",
     "Constant Parameters",
@@ -335,6 +297,9 @@ def _read_workbook(
         raise ImportError(
             "Box X-Ray workbook parsing requires: pip install 'designopt-core[io]'"
         ) from error
+    info = {
+        item.title: item for item in preflight_workbook_worksheets(path, _reader_limits(limits))
+    }
     workbook = cast(Any, load_workbook(path, read_only=True, data_only=True))
     try:
         missing = [name for name in _SHEET_NAMES if name not in workbook.sheetnames]
@@ -345,60 +310,69 @@ def _read_workbook(
             maximum_bytes=limits.maximum_theme_bytes,
         )
         return {
-            name: _worksheet_rows(workbook[name], theme_colors, limits) for name in _SHEET_NAMES
+            name: _worksheet_rows(workbook[name], theme_colors, limits, info=info.get(name))
+            for name in _SHEET_NAMES
         }
     finally:
         workbook.close()
+
+
+_NUMERIC_WORKBOOK_HEADERS = frozenset(
+    {
+        "designspacelowerbound",
+        "designspaceupperbound",
+        "solutionboxlowerbound",
+        "solutionboxupperbound",
+        "criticallowervalue",
+        "criticaluppervalue",
+        "value",
+    }
+)
+
+
+def _reader_limits(limits: XRayResourceLimits) -> WorkbookReadLimits:
+    """Adapt X-Ray workbook admission to the shared bounded reader policy.
+
+    Parameters
+    ----------
+    limits : XRayResourceLimits
+        Validated X-Ray file/archive, actual worksheet and text limits.
+
+    Returns
+    -------
+    WorkbookReadLimits
+        Matching scoped reader limits without relaxing any X-Ray bound.
+    """
+    return WorkbookReadLimits(
+        maximum_file_bytes=limits.maximum_workbook_bytes,
+        maximum_rows=limits.maximum_worksheet_rows,
+        maximum_columns=limits.maximum_worksheet_columns,
+        maximum_cells=limits.maximum_worksheet_cells,
+        maximum_cell_text_length=limits.maximum_string_length,
+        maximum_archive_members=limits.maximum_archive_members,
+        maximum_archive_expanded_bytes=limits.maximum_archive_expanded_bytes,
+        maximum_archive_compression_ratio=limits.maximum_archive_compression_ratio,
+    )
 
 
 def _worksheet_rows(
     worksheet: object,
     theme_colors: tuple[str, ...] = (),
     limits: XRayResourceLimits | None = None,
+    *,
+    info: WorksheetXMLInfo | None = None,
 ) -> _WorksheetData:
     """Extract worksheet rows metadata from the workbook representation."""
     sheet = cast(Any, worksheet)
     resource_limits = XRayResourceLimits() if limits is None else limits
-    declared_rows = getattr(sheet, "max_row", None)
-    declared_columns = getattr(sheet, "max_column", None)
-    if isinstance(declared_rows, int) and declared_rows > resource_limits.maximum_worksheet_rows:
-        raise ValueError(
-            f"worksheet declares {declared_rows:,} rows; the configured limit is "
-            f"{resource_limits.maximum_worksheet_rows:,}"
-        )
-    if (
-        isinstance(declared_columns, int)
-        and declared_columns > resource_limits.maximum_worksheet_columns
-    ):
-        raise ValueError(
-            f"worksheet declares {declared_columns:,} columns; the configured limit is "
-            f"{resource_limits.maximum_worksheet_columns:,}"
-        )
-    if (
-        isinstance(declared_rows, int)
-        and isinstance(declared_columns, int)
-        and declared_rows * declared_columns > resource_limits.maximum_worksheet_cells
-    ):
-        raise ValueError(
-            f"worksheet declares {declared_rows * declared_columns:,} cells; the "
-            f"configured limit is {resource_limits.maximum_worksheet_cells:,}"
-        )
-    rows = list(islice(sheet.iter_rows(), resource_limits.maximum_worksheet_rows + 1))
-    if len(rows) > resource_limits.maximum_worksheet_rows:
-        raise ValueError(
-            f"worksheet exceeds the configured {resource_limits.maximum_worksheet_rows:,}-row limit"
-        )
-    if any(len(row) > resource_limits.maximum_worksheet_columns for row in rows):
-        raise ValueError(
-            "worksheet exceeds the configured "
-            f"{resource_limits.maximum_worksheet_columns:,}-column limit"
-        )
-    cell_count = sum(len(row) for row in rows)
-    if cell_count > resource_limits.maximum_worksheet_cells:
-        raise ValueError(
-            f"worksheet contains {cell_count:,} cells; the configured limit is "
-            f"{resource_limits.maximum_worksheet_cells:,}"
-        )
+    rows = cast(
+        list[tuple[Any, ...]],
+        list(
+            iter_bounded_worksheet_rows(
+                sheet, limits=_reader_limits(resource_limits), values_only=False, info=info
+            )
+        ),
+    )
     if not rows:
         return _WorksheetData(frozenset(), (), theme_colors)
     headers = [_canonical_header(cell.value) for cell in rows[0]]
@@ -407,6 +381,32 @@ def _worksheet_rows(
         raise ValueError("worksheet canonical headers must be unique")
     output: list[_WorkbookRow] = []
     for cells in rows[1:]:
+        if info is not None:
+            for header, cell in zip(headers, cells, strict=False):
+                coordinate = getattr(cell, "coordinate", "").upper()
+                if (
+                    header in _NUMERIC_WORKBOOK_HEADERS
+                    and coordinate in info.uncached_formula_coordinates
+                ):
+                    raise ValueError(
+                        f"worksheet {info.title!r} cell {cell.coordinate} has an uncached formula; "
+                        "recalculate and save the workbook to cache its numeric result, "
+                        "or use a literal number"
+                    )
+                numeric_limit = header in _NUMERIC_WORKBOOK_HEADERS and (
+                    header != "value" or info.title == "Constant Parameters"
+                )
+                if numeric_limit and coordinate in info.formula_coordinates:
+                    try:
+                        cached = _numeric_entry(cell.value)
+                    except (TypeError, ValueError):
+                        cached = np.nan
+                    if np.isnan(cached):
+                        raise ValueError(
+                            f"worksheet {info.title!r} cell {coordinate} "
+                            "has no usable numeric cache; "
+                            "recalculate and save the workbook, or use a literal number"
+                        )
         values = {
             header: cell.value for header, cell in zip(headers, cells, strict=False) if header
         }

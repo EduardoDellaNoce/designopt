@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol, Self, runtime_checkable
+from inspect import signature
+from typing import Any, Literal, Protocol, Self, cast, runtime_checkable
 
 import numpy as np
 
@@ -104,7 +105,7 @@ def _appended_training_matrices(
     return np.vstack((previous_designs, x)), np.vstack((previous_measures, y))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class Prediction(ImmutableArrayRecord):
     """Mean predictions and optional marginal standard deviations."""
 
@@ -180,6 +181,41 @@ def select_prediction(
     )
 
 
+def validate_prediction_batch(
+    prediction: Prediction,
+    expected_rows: int,
+    expected_columns: int | None = None,
+) -> Prediction:
+    """Require one finite prediction row per query and the declared output width.
+
+    Parameters
+    ----------
+    prediction : Prediction
+        Independently validated prediction value returned by a collaborator.
+    expected_rows : int
+        Number of requested query rows, including zero for a known-width batch.
+    expected_columns : int, optional
+        Required response width when the consumer knows its schema.
+
+    Returns
+    -------
+    Prediction
+        The accepted immutable prediction.
+
+    Raises
+    ------
+    ValueError
+        If the prediction batch is not aligned with the requested schema.
+    """
+    if not isinstance(prediction, Prediction):
+        raise ValueError("prediction_batch must be a Prediction")
+    if prediction.mean.shape[0] != expected_rows or (
+        expected_columns is not None and prediction.mean.shape[1] != expected_columns
+    ):
+        raise ValueError("prediction_batch must match query rows and output width")
+    return prediction
+
+
 def predict_measures(
     model: PredictionModel,
     design_samples: FloatArray,
@@ -203,7 +239,10 @@ def predict_measures(
         ``n_samples`` rows.
     """
 
-    return select_prediction(model.predict(design_samples), measure_index)
+    designs = _matrix(design_samples, "design_samples")
+    return select_prediction(
+        validate_prediction_batch(model.predict(designs), designs.shape[0]), measure_index
+    )
 
 
 class PredictionModel(Protocol):
@@ -214,11 +253,61 @@ class PredictionModel(Protocol):
         ...
 
 
+def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Prediction:
+    """Query latent uncertainty when the predictor explicitly supports its name.
+
+    Parameters
+    ----------
+    model : PredictionModel
+        Fitted predictor. A declared uncertainty_kind parameter accepts latent;
+        generic predictors receive only the standard positional design batch.
+    designs : ndarray of shape (n_samples, n_dimensions)
+        Validated sample-major acquisition query designs.
+
+    Returns
+    -------
+    Prediction
+        Query-aligned prediction, preserving its named uncertainty metadata.
+
+    Raises
+    ------
+    ValueError
+        If the predictor returns a malformed batch.
+
+    Notes
+    -----
+    Native GP public predictions default to response uncertainty. Existing
+    acquisitions use latent function uncertainty explicitly, including when
+    invoked directly outside a learning workflow. Generic collaborators own
+    the uncertainty supplied through their ordinary prediction contract.
+    """
+    prediction = (
+        cast(Any, model).predict(designs, uncertainty_kind="latent")
+        if "uncertainty_kind" in signature(model.predict).parameters
+        else model.predict(designs)
+    )
+    return validate_prediction_batch(prediction, designs.shape[0])
+
+
 class TrainableModel(PredictionModel, Protocol):
     """Prediction capability with paired-data fitting."""
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit paired sample-major designs and responses."""
+        ...
+
+
+class RetainedPredictionModel(PredictionModel, Protocol):
+    """Prediction capability with readable accepted training observations."""
+
+    @property
+    def design_samples(self) -> FloatArray | None:
+        """Return paired sample-major input designs, or None before fitting."""
+        ...
+
+    @property
+    def measures(self) -> FloatArray | None:
+        """Return paired sample-major responses, or None before fitting."""
         ...
 
 
@@ -318,9 +407,11 @@ def _positive_integer(value: int, name: str) -> int:
 __all__ = [
     "Prediction",
     "PredictionModel",
+    "RetainedPredictionModel",
     "SurrogateModel",
     "TrainableModel",
     "UpdatingModel",
     "predict_measures",
     "select_prediction",
+    "validate_prediction_batch",
 ]

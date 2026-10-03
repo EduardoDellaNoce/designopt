@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Protocol
 
 import numpy as np
@@ -29,6 +29,7 @@ class BoundedOptimizer(Protocol):
         lower_bounds: FloatArray,
         upper_bounds: FloatArray,
         constraint: InequalityConstraint | None,
+        **options: object,
     ) -> OptimizationResult:
         """Minimize an objective subject to bounds and ``constraint(x) <= 0``."""
 
@@ -39,6 +40,10 @@ def scipy_bounded_optimizer(
     lower_bounds: FloatArray,
     upper_bounds: FloatArray,
     constraint: InequalityConstraint | None,
+    *,
+    options: Mapping[str, object] | None = None,
+    tolerance: float | None = None,
+    jacobian: Callable[[FloatArray], FloatArray] | str | None = None,
 ) -> OptimizationResult:
     """Use SciPy SLSQP as the default bounded continuous optimizer.
 
@@ -53,12 +58,25 @@ def scipy_bounded_optimizer(
     upper_bounds : FloatArray
         Upper limit, scalar or broadcast-compatible array.
     constraint : InequalityConstraint | None
-        Callable evaluating the scalar constraint or its row-aligned values.
+        Callable returning nonpositive-feasible residuals for one design.
+    options : mapping or None
+        SLSQP controls: maxiter (positive integer), ftol, eps, finite_diff_rel_step
+        (positive finite values) and disp (Boolean). Unknown settings raise.
+    tolerance : float or None
+        Positive finite SciPy stopping tolerance; None retains backend defaults.
+    jacobian : callable, {"2-point", "3-point", "cs"}, or None
+        Objective derivative callable or finite-difference mode. None retains
+        SLSQP defaults; complex-step requires a complex-compatible objective.
 
     Returns
     -------
     OptimizationResult
-        Optimization result including the best design and retained diagnostics.
+        Final design, independently evaluated objective, and opaque backend trace.
+
+    Raises
+    ------
+    ValueError
+        Bounds, initial design or solver controls violate their contracts.
     """
 
     lower = as_vector(lower_bounds, name="lower_bounds")
@@ -66,6 +84,40 @@ def scipy_bounded_optimizer(
     initial = as_vector(initial_design, name="initial_design", size=lower.size)
     if np.any(lower > upper):
         raise ValueError("lower bounds must not exceed upper bounds")
+    if options is not None and not isinstance(options, Mapping):
+        raise TypeError("options must be a mapping or None")
+    settings = dict(options or {})
+    supported = {"maxiter", "ftol", "eps", "disp", "finite_diff_rel_step"}
+    unknown = set(settings) - supported
+    if unknown:
+        raise ValueError(f"unsupported SLSQP options: {sorted(unknown)}")
+    if "maxiter" in settings and (
+        isinstance(settings["maxiter"], bool)
+        or not isinstance(settings["maxiter"], (int, np.integer))
+        or settings["maxiter"] < 1
+    ):
+        raise ValueError("maxiter must be a positive integer")
+    for name in ("ftol", "eps", "finite_diff_rel_step"):
+        if name in settings:
+            values = np.asarray(settings[name])
+            if (
+                values.dtype.kind not in "iuf"
+                or not np.all(np.isfinite(values))
+                or np.any(values <= 0)
+            ):
+                raise ValueError(f"{name} must be finite and positive")
+    if "disp" in settings and not isinstance(settings["disp"], (bool, np.bool_)):
+        raise ValueError("disp must be Boolean")
+    if tolerance is not None and (
+        isinstance(tolerance, bool) or not np.isfinite(tolerance) or tolerance <= 0
+    ):
+        raise ValueError("tolerance must be finite and positive or None")
+    if (
+        jacobian is not None
+        and not callable(jacobian)
+        and jacobian not in {"2-point", "3-point", "cs"}
+    ):
+        raise ValueError("jacobian must be a callable or supported differentiation mode")
     scipy_constraints: tuple[dict[str, object], ...] = ()
     if constraint is not None:
 
@@ -91,6 +143,9 @@ def scipy_bounded_optimizer(
         method="SLSQP",
         bounds=list(zip(lower, upper, strict=True)),
         constraints=scipy_constraints,
+        options=settings,
+        tol=tolerance,
+        jac=jacobian,
     )
     design = np.asarray(result.x, dtype=np.float64)
     cost = float(objective(design))

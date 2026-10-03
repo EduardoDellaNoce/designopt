@@ -14,13 +14,13 @@ from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designopt.core.resources import ResourceBudgetPolicy
-from designopt.surrogate.classifier_plotting import _marching_tetrahedra
-from designopt.surrogate.model_protocols import SurrogateModel
+from designopt.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
+from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 
 
 def plot_surrogate_boundary(
     axes: Axes,
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     performance_limit: float,
     *,
     measure_index: int = 0,
@@ -38,7 +38,7 @@ def plot_surrogate_boundary(
     axes : matplotlib.axes.Axes
         Axes modified by the plotted markers, contour, or surface collection.
         Three free dimensions require three-dimensional axes.
-    model : SurrogateModel
+    model : RetainedPredictionModel
         Fitted model whose retained designs define the plotting bounds.
     performance_limit : float
         Predicted measure level to locate.
@@ -104,7 +104,7 @@ def plot_surrogate_boundary(
     fixed = (
         np.full(train.shape[1], np.nan)
         if fixed_variables is None
-        else np.asarray(fixed_variables, dtype=float).reshape(-1)
+        else _real_numeric_array(fixed_variables, "fixed_variables").reshape(-1)
     )
     if fixed.shape != (train.shape[1],) or np.any(np.isinf(fixed)):
         raise ValueError("fixed_variables must match the design dimension")

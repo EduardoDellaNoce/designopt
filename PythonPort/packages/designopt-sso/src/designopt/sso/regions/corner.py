@@ -13,15 +13,15 @@ from itertools import product
 import numpy as np
 
 from designopt.core import deficit_to_label_score
-from designopt.core.arrays import ImmutableArrayRecord, as_vector
-from designopt.core.geometry import grow_box
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
+from designopt.core.geometry import Box, grow_box
 
-from ..models import BoolArray, Box, FloatArray
 from .base import (
     MEASURE_ESTIMATION_SEED,
     MeasureEstimate,
     RegionClassification,
     RegionDefinition,
+    _binary_labels,
     _definition_boxes,
     _estimate_measure,
     _points,
@@ -34,7 +34,7 @@ from .base import (
 from .trimming import CornerTrimmingOptions
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CornerCut(ImmutableArrayRecord):
     """Axis-aligned corner-removal anchor and orientation.
 
@@ -104,15 +104,13 @@ def prune_corner_cuts(
             if np.array_equal(cut.corner_direction, other.corner_direction)
         ]
         threshold = cut.signed_anchor
-        dominated = any(
-            np.all(retained[index].signed_anchor <= threshold + tolerance) for index in matching
-        )
+        dominated = any(np.all(retained[index].signed_anchor <= threshold) for index in matching)
         if dominated:
             continue
         retained = [
             other
             for index, other in enumerate(retained)
-            if index not in matching or not np.all(threshold <= other.signed_anchor + tolerance)
+            if index not in matching or not np.all(threshold <= other.signed_anchor)
         ]
         retained.append(cut)
     return tuple(retained)
@@ -143,31 +141,53 @@ def _detailed_corner_prune(
     *,
     use_only_anchors: bool,
     batch_size: int,
+    maximum_cells: int = 100_000,
 ) -> tuple[CornerCut, ...]:
-    """Run the batched point-to-corner redundancy projection check."""
+    """Delete cuts sequentially only after a bounded rectilinear proof.
 
-    selected = tuple(cuts)
-    if len(selected) <= 1:
-        return selected
-    points_to_move = np.vstack([cut.anchor for cut in selected]) if use_only_anchors else evidence
-    if points_to_move.size == 0:
-        return selected
-    redundant = np.zeros(len(selected), dtype=bool)
-    for start in range(0, len(selected), batch_size):
-        for index in range(start, min(start + batch_size, len(selected))):
-            cut = selected[index]
-            sign = np.where(cut.corner_direction, -1.0, 1.0)
-            distance = (points_to_move - cut.anchor) * sign
-            collapsing = np.all(distance < 0, axis=1) | np.all(distance > 0, axis=1)
-            movable = points_to_move[~collapsing]
-            if movable.shape[0] == 0:
-                continue
-            movable_distance = distance[~collapsing]
-            candidates = movable - np.maximum(movable_distance, 0.0) * sign
-            candidates = np.clip(candidates, bounds.lower, bounds.upper)
-            if not np.any(_classify_corner_geometry(selected, bounds, candidates)):
-                redundant[index] = True
-    return tuple(cut for cut, remove in zip(selected, redundant, strict=True) if not remove)
+    Anchors partition each coordinate into open cells and singleton faces.
+    Membership is constant on every resulting product stratum. One midpoint
+    or endpoint per stratum is therefore an exact certificate for these open
+    orthant cuts, including lower-dimensional and empty retained geometry.
+    If the explicit point-work cap is insufficient, every cut is retained.
+    Finite evidence and projection choices do not establish redundancy.
+    """
+    del evidence, use_only_anchors
+    maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
+    selected = list(cuts)
+    axes = []
+    for dimension in range(bounds.dimension):
+        knots = np.unique(
+            np.r_[
+                bounds.lower[dimension],
+                bounds.upper[dimension],
+                [
+                    cut.anchor[dimension]
+                    for cut in selected
+                    if bounds.lower[dimension] < cut.anchor[dimension] < bounds.upper[dimension]
+                ],
+            ]
+        )
+        axes.append(np.sort(np.r_[knots, knots[:-1] + (knots[1:] - knots[:-1]) / 2]))
+    count = int(np.prod([axis.size for axis in axes], dtype=object))
+    if count > maximum_cells:
+        return tuple(selected)
+    for cut in tuple(selected):
+        others = [other for other in selected if other is not cut]
+        redundant = True
+        iterator = product(*axes)
+        from itertools import islice
+
+        while batch := list(islice(iterator, batch_size)):
+            points = np.asarray(batch)
+            without = _classify_corner_geometry(others, bounds, points)
+            with_cut = _classify_corner_geometry((cut,), bounds, points)
+            if np.any(without & ~with_cut):
+                redundant = False
+                break
+        if redundant:
+            selected.remove(cut)
+    return tuple(selected)
 
 
 def _detach_corner_cuts(
@@ -196,8 +216,8 @@ def _detach_corner_cuts(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class CornerRemovalRegion:
+@dataclass(frozen=True, slots=True, eq=False)
+class CornerRemovalRegion(ImmutableArrayRecord):
     """Candidate region formed by removing oriented corner orthants.
 
     Each :class:`CornerCut` anchor and Boolean direction identifies one open
@@ -242,6 +262,8 @@ class CornerRemovalRegion:
     check_redundancy_cadence : int
         Number of update-time pruning events between detailed corner-cut
         checks; the counter resets after each detailed check.
+    redundancy_maximum_cells : int
+        Maximum rectilinear proof points; insufficient work retains every cut.
     redundancy_batch_size : int
         Nonnegative count controlling redundancy batch size.
     perform_detailed_redundancy_check : bool
@@ -277,6 +299,7 @@ class CornerRemovalRegion:
     check_duplicate_points_update: bool = True
     check_redundancy_cadence: int = 10
     redundancy_batch_size: int = 64
+    redundancy_maximum_cells: int = 100_000
     perform_detailed_redundancy_check: bool = True
     use_only_other_anchors_in_redundancy_check: bool = True
     measure_estimation_factor: int = 10
@@ -287,7 +310,11 @@ class CornerRemovalRegion:
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     _estimate_cache: dict[tuple[int, int], MeasureEstimate] = field(
-        default_factory=dict, init=False, repr=False, compare=False
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+        metadata={"immutable": "opaque"},
     )
 
     def __post_init__(self) -> None:
@@ -306,6 +333,7 @@ class CornerRemovalRegion:
         for name in (
             "check_redundancy_cadence",
             "redundancy_batch_size",
+            "redundancy_maximum_cells",
             "measure_estimation_factor",
         ):
             object.__setattr__(self, name, _positive_integer(getattr(self, name), name))
@@ -338,6 +366,8 @@ class CornerRemovalRegion:
                 self.sampling_bounds.upper > self.bounds.upper
             ):
                 raise ValueError("sampling bounds must lie inside design bounds")
+        if any(not isinstance(cut, CornerCut) for cut in self.cuts):
+            raise TypeError("cuts must contain CornerCut records")
         if any(cut.anchor.size != self.bounds.dimension for cut in self.cuts):
             raise ValueError("corner cut dimensions differ from the region")
         if (
@@ -345,6 +375,9 @@ class CornerRemovalRegion:
             and self.definition.samples.shape[1] != self.bounds.dimension
         ):
             raise ValueError("definition and bounds dimensions differ")
+
+        object.__setattr__(self, "cuts", tuple(self.cuts))
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def sampling_box(self) -> Box:
@@ -561,8 +594,9 @@ class CornerRemovalRegion:
             New immutable region containing the supplied corner cuts and evidence.
         """
 
-        del is_inside
         points = _points(samples, self.bounds.dimension)
+        if is_inside is not None:
+            _binary_labels(is_inside, points.shape[0])
         supplied = () if trimming_information is None else tuple(trimming_information)
         return self.updated(
             supplied,
@@ -626,6 +660,7 @@ class CornerRemovalRegion:
                         evidence,
                         use_only_anchors=self.use_only_other_anchors_in_redundancy_check,
                         batch_size=self.redundancy_batch_size,
+                        maximum_cells=self.redundancy_maximum_cells,
                     )
         provisional = replace(
             self,
@@ -802,6 +837,7 @@ class CornerRemovalRegion:
                     self.definition.samples,
                     use_only_anchors=self.use_only_other_anchors_in_redundancy_check,
                     batch_size=self.redundancy_batch_size,
+                    maximum_cells=self.redundancy_maximum_cells,
                 )
         if self.detach_tolerance > 0 and anchors:
             anchors = _detach_corner_cuts(

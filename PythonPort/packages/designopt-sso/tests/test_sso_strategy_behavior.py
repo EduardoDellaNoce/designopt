@@ -373,7 +373,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             )
 
     def test_padding_is_bounded_supplemented_and_passed_to_trimming(self) -> None:
-        """Apply maximum truncation before minimum padding supplementation."""
+        """Supplement retained padding within the requested hard maximum."""
 
         trimmer = RecordingComponentTrimmer()
         padding = np.array([[0.1, 0.9], [0.9, 0.1]])
@@ -382,7 +382,7 @@ class ComponentBehaviorTests(unittest.TestCase):
             maximum_consolidation_iterations=0,
             number_samples=2,
             minimum_padding=3,
-            maximum_padding=1,
+            maximum_padding=3,
             candidate_sampler=FixedComponentSampler(padding=padding),
             trimmer=trimmer,
             use_shape_samples_exploration=False,

@@ -15,15 +15,15 @@ from scipy.optimize import linprog
 from scipy.spatial import ConvexHull
 
 from designopt.core import deficit_to_label_score
-from designopt.core.arrays import ImmutableArrayRecord, as_vector
-from designopt.core.geometry import grow_box
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_vector
+from designopt.core.geometry import Box, grow_box
 
-from ..models import BoolArray, Box, FloatArray, IntArray
 from .base import (
     MEASURE_ESTIMATION_SEED,
     MeasureEstimate,
     RegionClassification,
     RegionDefinition,
+    _binary_labels,
     _binary_logical,
     _definition_boxes,
     _estimate_measure,
@@ -38,13 +38,14 @@ from .base import (
 from .trimming import PlanarTrimmingOptions
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class PlanarCut(ImmutableArrayRecord):
     """One normalized inward-facing half-space cut.
 
     A point is inside when ``point @ direction >= threshold``, where
     ``direction = inward_normal / normalization``.  All vectors have shape
-    ``(dimension,)``; near-zero normalization entries are replaced by one.
+    ``(dimension,)``; zero normalization entries are replaced by one. Ratios
+    outside floating-point range use a positive rescaling of the same direction.
 
     Attributes
     ----------
@@ -82,10 +83,15 @@ class PlanarCut(ImmutableArrayRecord):
         Returns
         -------
         FloatArray
-            Normalized cut direction pointing away from the removed corner.
+            Scaled cut direction pointing toward the retained half-space. If the
+            direct ratio is unrepresentable, an equivalent unit direction is used.
         """
 
-        return self.inward_normal / self.normalization
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            direction = self.inward_normal / self.normalization
+        if np.all(np.isfinite(direction)) and np.any(direction != 0):
+            return direction
+        return _unit_cut_direction(self)
 
     @property
     def threshold(self) -> float:
@@ -98,6 +104,33 @@ class PlanarCut(ImmutableArrayRecord):
         """
 
         return float(self.anchor @ self.direction)
+
+
+def _unit_cut_direction(cut: PlanarCut) -> FloatArray:
+    """Normalize a nonzero cut direction without multiplying extreme scales.
+
+    Parameters
+    ----------
+    cut : PlanarCut
+        Valid finite nonzero normal and finite nonzero normalization entries.
+
+    Returns
+    -------
+    FloatArray
+        Unit direction for the same retained half-space. Logarithmic ratios
+        avoid overflow and complete underflow before unit normalization.
+    """
+    nonzero = cut.inward_normal != 0
+    magnitude = np.log(np.abs(cut.inward_normal[nonzero])) - np.log(
+        np.abs(cut.normalization[nonzero])
+    )
+    scaled = np.zeros(cut.anchor.size)
+    scaled[nonzero] = (
+        np.sign(cut.inward_normal[nonzero])
+        * np.sign(cut.normalization[nonzero])
+        * np.exp(magnitude - np.max(magnitude))
+    )
+    return scaled / np.linalg.norm(scaled)
 
 
 def prune_planar_cuts(
@@ -143,12 +176,8 @@ def prune_planar_cuts(
     selected: list[PlanarCut] = []
     normalized: list[tuple[FloatArray, float]] = []
     for cut in cuts:
-        direction = cut.direction
-        norm = float(np.linalg.norm(direction))
-        if norm <= np.finfo(float).eps:
-            continue
-        unit = direction / norm
-        threshold = cut.threshold / norm
+        unit = _unit_cut_direction(cut)
+        threshold = float(cut.anchor @ unit)
         parallel_index = next(
             (
                 index
@@ -222,8 +251,8 @@ def _detailed_planar_prune(
     return prune_planar_cuts(cuts, bounds, detailed=True)
 
 
-@dataclass(frozen=True, slots=True)
-class PlanarRegion:
+@dataclass(frozen=True, slots=True, eq=False)
+class PlanarRegion(ImmutableArrayRecord):
     """Candidate region formed by a design box and planar half-space cuts.
 
     The region is the intersection of ``bounds``, retained-definition bounds,
@@ -311,7 +340,11 @@ class PlanarRegion:
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     _estimate_cache: dict[tuple[int, int], MeasureEstimate] = field(
-        default_factory=dict, init=False, repr=False, compare=False
+        default_factory=dict,
+        init=False,
+        repr=False,
+        compare=False,
+        metadata={"immutable": "opaque"},
     )
     _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -366,6 +399,8 @@ class PlanarRegion:
                 self.sampling_bounds.upper > self.bounds.upper
             ):
                 raise ValueError("sampling bounds must lie inside design bounds")
+        if any(not isinstance(cut, PlanarCut) for cut in self.cuts):
+            raise TypeError("cuts must contain PlanarCut records")
         if any(cut.anchor.size != self.bounds.dimension for cut in self.cuts):
             raise ValueError("planar cut dimensions differ from the region")
         if (
@@ -373,6 +408,9 @@ class PlanarRegion:
             and self.definition.samples.shape[1] != self.bounds.dimension
         ):
             raise ValueError("definition and bounds dimensions differ")
+
+        object.__setattr__(self, "cuts", tuple(self.cuts))
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def sampling_box(self) -> Box:
@@ -613,8 +651,9 @@ class PlanarRegion:
             New immutable region containing the supplied cuts and sample evidence.
         """
 
-        del is_inside
         points = _points(samples, self.bounds.dimension)
+        if is_inside is not None:
+            _binary_labels(is_inside, points.shape[0])
         supplied = () if trimming_information is None else tuple(trimming_information)
         definition = RegionDefinition(points, np.ones(points.shape[0], dtype=bool))
         return self.updated(supplied, definition)
@@ -750,6 +789,8 @@ class PlanarRegion:
             consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
             normalize_variables=self.trimming_options.normalize_variables,
             tolerance=self.trimming_options.tolerance,
+            maximum_candidates=self.trimming_options.maximum_candidates,
+            maximum_work_bytes=self.trimming_options.maximum_work_bytes,
         )
 
     def apply_trimming(

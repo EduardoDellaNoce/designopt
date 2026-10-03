@@ -80,8 +80,10 @@ def test_compensation_verifies_stale_solver_evidence_and_counts_every_row() -> N
     assert evaluator.precomputed_optimal_sample is None
 
 
-def test_compensation_counts_callback_work_and_final_verification_without_retention() -> None:
-    """Model row accounting includes arbitrary injected solver work and verification."""
+def test_compensation_counts_callback_work_and_reuses_final_verification_without_retention() -> (
+    None
+):
+    """Actual row accounting includes solver work while owned verification reuses evidence."""
     observed: list[np.ndarray] = []
 
     def base(samples: np.ndarray) -> DesignEvaluation:
@@ -99,7 +101,7 @@ def test_compensation_counts_callback_work_and_final_verification_without_retent
         return CompensationOptimizationStep(np.array([0.1]), result, 999)
 
     result = _compensation(base, optimizer=solver).evaluate(np.array([[0.4], [0.5]]))
-    np.testing.assert_array_equal(result.metadata.number_of_evaluations, [4, 4])
+    np.testing.assert_array_equal(result.metadata.number_of_evaluations, [3, 3])
     assert sum(result.metadata.number_of_evaluations) == len(observed)
     assert result.metadata.optimization_method_output is None
     assert result.metadata.final_evaluation_source == ("verified", "verified")
@@ -278,7 +280,7 @@ def test_empty_compensation_batch_retains_unconditional_empty_counts() -> None:
         """Reject any unintended model evaluation."""
         raise AssertionError(f"unexpected rows {len(samples)}")
 
-    result = _compensation(unexpected).evaluate(np.empty((0, 1)))
+    result = _compensation(unexpected, requirement_widths=(1, 0)).evaluate(np.empty((0, 1)))
     assert result.metadata.number_of_evaluations.shape == (0,)
     assert result.metadata.final_evaluation_source == ()
 

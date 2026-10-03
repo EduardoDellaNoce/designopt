@@ -12,13 +12,14 @@ from itertools import product
 
 import numpy as np
 
-from designopt.core.geometry import ConvexPolytope, convex_hull
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designopt.core.geometry import Box, ConvexPolytope, convex_hull
 
-from ..models import BoolArray, Box, FloatArray
 from .base import (
     RegionClassification,
     RegionDefinition,
     TrimmingGeometryUnavailableError,
+    _binary_labels,
     _definition_boxes,
     _merge_labeled_evidence,
     _points,
@@ -29,8 +30,8 @@ from .base import (
 from .trimming import PlanarTrimmingOptions
 
 
-@dataclass(frozen=True, slots=True)
-class ConvexHullRegion:
+@dataclass(frozen=True, slots=True, eq=False)
+class ConvexHullRegion(ImmutableArrayRecord):
     """Convex candidate region represented by vertices and facet equations.
 
     Facet rows follow SciPy's ``normal @ point + offset <= 0`` convention.
@@ -58,6 +59,9 @@ class ConvexHullRegion:
     normalize_growth_direction : bool
         If true, scale vertex-to-center directions by the design-domain widths
         before normalizing hull-growth directions.
+    classification_tolerance : float | None
+        Absolute facet acceptance tolerance. None derives local roundoff; outer
+        design bounds remain hard. Copies retain this membership policy.
     trimming_options : PlanarTrimmingOptions
         Immutable validated removal-proposal settings owned by this region.
     """
@@ -71,6 +75,7 @@ class ConvexHullRegion:
     normalize_variables: bool = False
     normalize_growth_direction: bool = False
     sampling_bounds: Box | None = None
+    classification_tolerance: float | None = None
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
     _classification_hull: ConvexPolytope | None = field(
         init=False,
@@ -82,6 +87,12 @@ class ConvexHullRegion:
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _validate_design_bounds(self.bounds)
+        if self.classification_tolerance is not None and (
+            isinstance(self.classification_tolerance, bool)
+            or not np.isfinite(self.classification_tolerance)
+            or self.classification_tolerance < 0
+        ):
+            raise ValueError("classification_tolerance must be finite and nonnegative or None")
         if not isinstance(self.trimming_options, PlanarTrimmingOptions):
             raise TypeError("trimming_options must be PlanarTrimmingOptions")
         if self.sampling_bounds is not None and (
@@ -107,13 +118,16 @@ class ConvexHullRegion:
         if self.vertices is None or self.equations is None or self.volume is None:
             if not (self.vertices is None and self.equations is None and self.volume is None):
                 raise ValueError("vertices, equations, and volume must be supplied together")
+            ImmutableArrayRecord.__post_init__(self)
             return
         vertices = _points(self.vertices, self.bounds.dimension, "vertices")
-        equations = np.asarray(self.equations, dtype=float)
+        equations = as_float_array(self.equations, name="equations")
         if equations.ndim != 2 or equations.shape[1] != self.bounds.dimension + 1:
             raise ValueError("equations must have dimension + 1 columns")
         if not np.isfinite(equations).all() or not np.isfinite(self.volume) or self.volume < 0:
             raise ValueError("equations and volume must be finite and volume nonnegative")
+        if not vertices.shape[0]:
+            raise ValueError("vertices must contain at least one hull vertex")
         if np.any(vertices < self.bounds.lower) or np.any(vertices > self.bounds.upper):
             raise ValueError("vertices must lie inside candidate-region bounds")
         relative_vertices = vertices - vertices[0]
@@ -137,6 +151,8 @@ class ConvexHullRegion:
             ),
         )
 
+        ImmutableArrayRecord.__post_init__(self)
+
     @classmethod
     def fit(
         cls,
@@ -146,6 +162,7 @@ class ConvexHullRegion:
         *,
         sampling_box_slack: float = 0.0,
         trimming_options: PlanarTrimmingOptions | None = None,
+        classification_tolerance: float | None = None,
         normalize_variables: bool = False,
         normalize_growth_direction: bool = False,
     ) -> ConvexHullRegion:
@@ -168,6 +185,8 @@ class ConvexHullRegion:
             If true, scale vertex-to-center directions by the design-domain
             widths before normalizing hull-growth directions.
 
+        classification_tolerance : float | None
+            Absolute facet tolerance; None uses local roundoff estimation.
         trimming_options : PlanarTrimmingOptions | None
             Owned proposal settings; None selects the default immutable record.
 
@@ -177,7 +196,7 @@ class ConvexHullRegion:
             Fitted hull and retained labeled evidence.
         """
         points = _points(samples, bounds.dimension)
-        labels = np.asarray(is_inside, dtype=bool)
+        labels = _binary_labels(is_inside, points.shape[0])
         if labels.shape != (points.shape[0],):
             raise ValueError("is_inside must have one entry per sample")
         if np.any(points < bounds.lower) or np.any(points > bounds.upper):
@@ -204,6 +223,7 @@ class ConvexHullRegion:
             sampling_box_slack,
             normalize_variables,
             normalize_growth_direction,
+            classification_tolerance=classification_tolerance,
             trimming_options=PlanarTrimmingOptions()
             if trimming_options is None
             else trimming_options,
@@ -280,7 +300,7 @@ class ConvexHullRegion:
         labels = (
             np.ones(points.shape[0], dtype=bool)
             if is_inside is None
-            else np.asarray(is_inside, dtype=bool)
+            else _binary_labels(is_inside, points.shape[0])
         )
         return type(self).fit(
             self.bounds,
@@ -290,6 +310,7 @@ class ConvexHullRegion:
             trimming_options=self.trimming_options,
             normalize_variables=self.normalize_variables,
             normalize_growth_direction=self.normalize_growth_direction,
+            classification_tolerance=self.classification_tolerance,
         )
 
     def generate_candidate_space(
@@ -365,7 +386,12 @@ class ConvexHullRegion:
             return RegionClassification(*self.sampling_box.classify(points))
         if self._classification_hull is None:
             raise RuntimeError("initialized hull is missing classification geometry")
-        is_inside, score = self._classification_hull.classify(points)
+        is_inside, score = self._classification_hull.classify(
+            points, tolerance=self.classification_tolerance
+        )
+        if self.classification_tolerance is not None:
+            score = score - self.classification_tolerance
+        score = np.where(is_inside, np.minimum(score, 0.0), score)
         bounds_inside, bounds_score = self.bounds.classify(points)
         return RegionClassification(is_inside & bounds_inside, np.maximum(score, bounds_score))
 
@@ -422,6 +448,8 @@ class ConvexHullRegion:
             consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
             normalize_variables=self.trimming_options.normalize_variables,
             tolerance=self.trimming_options.tolerance,
+            maximum_candidates=self.trimming_options.maximum_candidates,
+            maximum_work_bytes=self.trimming_options.maximum_work_bytes,
         )
 
     def apply_trimming(
@@ -444,7 +472,7 @@ class ConvexHullRegion:
             Updated region retaining its validated object configuration.
         """
         points = _points(samples, self.bounds.dimension)
-        labels = np.asarray(is_inside, dtype=bool)
+        labels = _binary_labels(is_inside, points.shape[0])
         if labels.shape != (points.shape[0],):
             raise ValueError("is_inside must have one entry per sample")
         fit_scale = (
@@ -536,4 +564,5 @@ class ConvexHullRegion:
             trimming_options=self.trimming_options,
             normalize_variables=self.normalize_variables,
             normalize_growth_direction=self.normalize_growth_direction,
+            classification_tolerance=self.classification_tolerance,
         )

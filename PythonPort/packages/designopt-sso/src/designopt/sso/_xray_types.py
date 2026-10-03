@@ -54,6 +54,14 @@ class XRayWorkPlan:
     export_byte_estimate : int
         Conservative combined CSV/NPZ byte estimate for evaluated projection
         data. Evaluator-owned arbitrary metadata is intentionally excluded.
+    numeric_channel_layout : tuple[tuple[str, int, int], ...]
+        Effective numeric channel names, column widths and dtype bytes per
+        element discovered from the first validated evaluator chunk. Empty
+        until those response schemas are available.
+    retained_numeric_bytes, temporary_numeric_bytes : int
+        Effective numeric-channel retention and aggregation working-set bytes,
+        excluding samples/labels covered by the base estimate. Zero before
+        the evaluator schema becomes available.
     """
 
     pairs: tuple[tuple[int, int], ...]
@@ -64,6 +72,9 @@ class XRayWorkPlan:
     memory_estimate_bytes: int
     export_row_count: int
     export_byte_estimate: int
+    numeric_channel_layout: tuple[tuple[str, int, int], ...] = ()
+    retained_numeric_bytes: int = 0
+    temporary_numeric_bytes: int = 0
 
     def __post_init__(self) -> None:
         """Validate internal consistency without allocating workload arrays."""
@@ -78,13 +89,22 @@ class XRayWorkPlan:
             raise ValueError("pairs must contain nonnegative integer index pairs")
         object.__setattr__(self, "pairs", normalized_pairs)
         for item in fields(self):
-            if item.name == "pairs":
+            if item.name in {"pairs", "numeric_channel_layout"}:
                 continue
             value = getattr(self, item.name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise ValueError(f"{item.name} must be a nonnegative integer")
         if self.samples_per_pair <= 0:
             raise ValueError("samples_per_pair must be a positive integer")
+        layout = tuple(tuple(channel) for channel in self.numeric_channel_layout)
+        for name, width, itemsize in layout:
+            if not isinstance(name, str) or not name:
+                raise ValueError("numeric channel names must be nonempty text")
+            if isinstance(width, bool) or not isinstance(width, int) or width < 0:
+                raise ValueError("numeric channel widths must be nonnegative integers")
+            if isinstance(itemsize, bool) or not isinstance(itemsize, int) or itemsize < 1:
+                raise ValueError("numeric channel item sizes must be positive integers")
+        object.__setattr__(self, "numeric_channel_layout", layout)
         expected = len(self.pairs) * self.samples_per_pair
         if self.sample_count != expected or self.evaluation_count != expected:
             raise ValueError("sample and evaluation counts must match pairs x samples_per_pair")
@@ -407,6 +427,11 @@ class DesignVariable:
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _nonempty_name(self.name, "design-variable")
+        for name in ("lower", "upper", "box_lower", "box_upper"):
+            value = np.asarray(getattr(self, name))
+            if value.ndim != 0 or value.dtype.kind not in "iuf":
+                raise ValueError("design-variable bounds must be real scalars")
+            object.__setattr__(self, name, float(value))
         values = np.asarray([self.lower, self.upper, self.box_lower, self.box_upper])
         if np.any(~np.isfinite(values)):
             raise ValueError("design-variable bounds must be finite")
@@ -461,6 +486,11 @@ class QuantityOfInterest:
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         _nonempty_name(self.name, "quantity-of-interest")
+        for name in ("lower", "upper"):
+            value = np.asarray(getattr(self, name))
+            if value.ndim != 0 or value.dtype.kind not in "iuf":
+                raise ValueError("quantity-of-interest limits must be real scalars")
+            object.__setattr__(self, name, float(value))
         if np.isnan(self.lower) or np.isnan(self.upper) or self.lower > self.upper:
             raise ValueError("quantity-of-interest limits must be ordered real values")
         if not isinstance(self.active, bool):

@@ -11,7 +11,7 @@ import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 from scipy.optimize import minimize_scalar
@@ -21,24 +21,48 @@ from designopt.core import BottomUpMapping
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.core.resources import ResourceBudgetPolicy
+from designopt.surrogate.acquisition import (
+    AcquisitionOptimizationResult,
+    accepted_optimizer_designs,
+)
 from designopt.surrogate.active_learning import (
-    ActiveLearningSnapshotPolicy,
+    gaussian_misclassification_acquisition,
+    uniform_design_box_sampler,
+)
+from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
-    SnapshotMode,
-    _capture_model_snapshot,
     _chosen_measure,
     _evaluate_bottom_up,
     _evaluation_limit,
     _existing_rows,
-    _resolve_snapshot_policy,
     _stable_unique_rows,
     _use_performance,
-    gaussian_misclassification_acquisition,
-    uniform_design_box_sampler,
+    _validate_box_sample,
+)
+from designopt.surrogate.learning_snapshots import (
+    ActiveLearningSnapshotPolicy,
+    SnapshotMode,
+    _capture_model_snapshot,
+    _resolve_snapshot_policy,
+)
+from designopt.surrogate.learning_work import (
+    CountedPredictionModel,
+    LearningBudgetExceededError,
+    LearningLedger,
+    LearningRunOptions,
+    LearningWorkEvidence,
+    LearningWorkPolicy,
+    effective_work_policy,
 )
 from designopt.surrogate.logging_options import logging_level as _logging_level
-from designopt.surrogate.model_protocols import _real_numeric_array
+from designopt.surrogate.model_protocols import (
+    RetainedPredictionModel,
+    _acquisition_prediction,
+    _real_numeric_array,
+    select_prediction,
+    validate_prediction_batch,
+)
 from designopt.surrogate.models import (
     CascadeForwardSurrogate,
     GaussianProcessSurrogate,
@@ -46,6 +70,7 @@ from designopt.surrogate.models import (
     SurrogateModel,
 )
 from designopt.surrogate.sampling import (
+    _candidate_count,
     sample_exploration_optimal_acquisition,
     sample_exploration_random,
     sample_limit_optimal_acquisition,
@@ -119,7 +144,7 @@ class CandidateOptimizer(Protocol):
         design_space: Box,
         starts: FloatArray,
         rng: np.random.Generator,
-    ) -> FloatArray: ...
+    ) -> AcquisitionOptimizationResult | FloatArray: ...
 
 
 type DirectionSampler = Callable[
@@ -128,11 +153,11 @@ type DirectionSampler = Callable[
 ]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CandidateRequest(ImmutableArrayRecord):
     """Complete context passed to an injectable candidate strategy."""
 
-    model: SurrogateModel
+    model: RetainedPredictionModel
     design_space: Box
     lower_limits: FloatArray
     upper_limits: FloatArray
@@ -145,7 +170,7 @@ class CandidateRequest(ImmutableArrayRecord):
     acquisition_parameters: object = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CandidateSelection(ImmutableArrayRecord):
     """Selected designs and their acquisition values."""
 
@@ -155,10 +180,11 @@ class CandidateSelection(ImmutableArrayRecord):
     candidate_acquisition: FloatArray | None = None
     is_in_requested_region: np.ndarray | None = None
     used_region_fallback: bool = False
+    optimizer_result: AcquisitionOptimizationResult | None = None
 
     def __post_init__(self) -> None:
-        designs = np.asarray(self.designs, dtype=float)
-        acquisition = np.asarray(self.acquisition, dtype=float).reshape(-1)
+        designs = _real_numeric_array(self.designs, "designs")
+        acquisition = _real_numeric_array(self.acquisition, "acquisition").reshape(-1)
         if designs.ndim != 2 or acquisition.shape != (designs.shape[0],):
             raise ValueError("selected designs and acquisition values have incompatible shapes")
         if np.any(~np.isfinite(designs)) or np.any(~np.isfinite(acquisition)):
@@ -172,8 +198,10 @@ class CandidateSelection(ImmutableArrayRecord):
         if self.candidates is not None or self.candidate_acquisition is not None:
             if self.candidates is None or self.candidate_acquisition is None:
                 raise ValueError("candidate designs and scores must be saved together")
-            candidates = np.asarray(self.candidates, dtype=float)
-            candidate_scores = np.asarray(self.candidate_acquisition, dtype=float).reshape(-1)
+            candidates = _real_numeric_array(self.candidates, "candidates")
+            candidate_scores = _real_numeric_array(
+                self.candidate_acquisition, "candidate_acquisition"
+            ).reshape(-1)
             if candidates.ndim != 2 or candidate_scores.shape != (candidates.shape[0],):
                 raise ValueError("candidate designs and scores have incompatible shapes")
             object.__setattr__(self, "candidates", candidates.copy())
@@ -192,7 +220,7 @@ class RegionalSamplingFunction(Protocol):
 
     def __call__(
         self,
-        model: SurrogateModel,
+        model: RetainedPredictionModel,
         design_space: Box,
         measure_index: int,
         lower_limit: object,
@@ -217,7 +245,7 @@ class RegionalCandidateStrategy:
     def __call__(self, request: CandidateRequest) -> CandidateSelection:
         if request.measure_index is None:
             raise ValueError("regional sampling requires a measure_index")
-        designs = np.asarray(
+        designs = _real_numeric_array(
             self.sampling_function(
                 request.model,
                 request.design_space,
@@ -227,7 +255,7 @@ class RegionalCandidateStrategy:
                 request.acquisition_parameters,
                 rng=request.rng,
             ),
-            dtype=float,
+            "sampling_function",
         )
         if (
             designs.ndim != 2
@@ -236,7 +264,7 @@ class RegionalCandidateStrategy:
             or (designs.shape[0] > 0 and not np.all(request.design_space.classify(designs)[0]))
         ):
             raise ValueError("regional sampling returned invalid designs")
-        return CandidateSelection(designs, np.zeros(designs.shape[0], dtype=float))
+        return CandidateSelection(designs, np.zeros(designs.shape[0], dtype=np.float64))
 
 
 def uniform_candidate_sampler(
@@ -297,7 +325,7 @@ def normal_direction_sampler(
     while np.any(zero):
         directions[zero] = rng.normal(size=(int(np.sum(zero)), dimension))
         zero = np.linalg.norm(directions, axis=1) == 0.0
-    return np.asarray(directions, dtype=np.float64)
+    return _real_numeric_array(directions, "directions")
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,19 +353,27 @@ class DirectionalLineOptimizer:
         design_space: Box,
         starts: FloatArray,
         rng: np.random.Generator,
-    ) -> FloatArray:
+    ) -> AcquisitionOptimizationResult:
         points = _validate_candidates(starts, design_space)
         output = points.copy()
+        converged = True
+        predictor_rows = 0
+        optimizer_iterations = 0
+        status_codes: list[int] = []
         for index, start in enumerate(points):
             best = start.copy()
-            best_score = float(np.asarray(acquisition(best[None, :])).reshape(-1)[0])
-            directions = np.asarray(
+            predictor_rows += 1
+            start_value = _real_numeric_array(acquisition(best[None, :]), "acquisition").reshape(-1)
+            if start_value.shape != (1,) or not np.isfinite(start_value[0]):
+                raise ValueError("acquisition must return one finite value per design")
+            best_score = float(start_value[0])
+            directions = _real_numeric_array(
                 self.direction_sampler(
                     self.number_directions,
                     design_space.dimension,
                     rng,
                 ),
-                dtype=np.float64,
+                "direction_sampler",
             )
             if directions.shape != (self.number_directions, design_space.dimension):
                 raise ValueError("direction_sampler returned an invalid matrix")
@@ -379,8 +415,15 @@ class DirectionalLineOptimizer:
                     float
                         Negative acquisition used by scalar minimization.
                     """
+                    nonlocal predictor_rows
+                    predictor_rows += 1
                     design = current_start + step * current_direction
-                    return -float(np.asarray(acquisition(design[None, :])).reshape(-1)[0])
+                    value = _real_numeric_array(
+                        acquisition(design[None, :]), "acquisition"
+                    ).reshape(-1)
+                    if value.shape != (1,) or not np.isfinite(value[0]):
+                        raise ValueError("acquisition must return one finite value per design")
+                    return -float(value[0])
 
                 result = minimize_scalar(
                     objective,
@@ -388,12 +431,22 @@ class DirectionalLineOptimizer:
                     bounds=(lower_step, upper_step),
                     options={"maxiter": self.maximum_iterations},
                 )
+                converged = converged and bool(result.success)
+                optimizer_iterations += int(result.nit)
+                status_codes.append(int(result.status))
                 candidate = start + float(result.x) * direction
                 score = -float(result.fun)
                 if score > best_score:
                     best, best_score = candidate, score
             output[index] = best
-        return output
+        return AcquisitionOptimizationResult(
+            output,
+            converged=converged,
+            termination_reason="converged" if converged else "nonconvergence",
+            predictor_rows=predictor_rows,
+            optimizer_iterations=optimizer_iterations,
+            status_codes=tuple(status_codes),
+        )
 
 
 def _validate_candidates(candidates: object, design_space: Box) -> FloatArray:
@@ -423,19 +476,25 @@ def _select_candidates(
     number_selected: int,
     optimizer: CandidateOptimizer | None,
     save_candidates: bool,
+    nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
 ) -> CandidateSelection:
     """Choose the highest-scoring finite candidate rows with stable tie ordering."""
-    scores = np.asarray(objective(candidates), dtype=float).reshape(-1)
+    scores = _real_numeric_array(objective(candidates), "objective").reshape(-1)
     if scores.shape != (candidates.shape[0],) or np.any(~np.isfinite(scores)):
         raise ValueError("acquisition must return one finite value per candidate")
     selected_count = min(number_selected, candidates.shape[0])
     order = np.argsort(-scores, kind="stable")[:selected_count]
+    optimizer_result = None
     if optimizer is not None:
+        outcome = optimizer(objective, request.design_space, candidates[order], request.rng)
+        optimizer_result = outcome if isinstance(outcome, AcquisitionOptimizationResult) else None
         refined = _validate_candidates(
-            optimizer(objective, request.design_space, candidates[order], request.rng),
+            accepted_optimizer_designs(
+                outcome, request.design_space, nonconvergence=nonconvergence
+            ),
             request.design_space,
         )
-        refined_scores = np.asarray(objective(refined), dtype=float).reshape(-1)
+        refined_scores = _real_numeric_array(objective(refined), "objective").reshape(-1)
         if refined_scores.shape != (refined.shape[0],) or np.any(~np.isfinite(refined_scores)):
             raise ValueError("acquisition returned invalid refined scores")
         candidates = np.vstack((candidates, refined))
@@ -446,6 +505,7 @@ def _select_candidates(
         scores[order],
         candidates if save_candidates else None,
         scores if save_candidates else None,
+        optimizer_result=optimizer_result,
     )
 
 
@@ -474,6 +534,7 @@ class LimitCandidateStrategy:
     number_candidates: int = 1_000
     number_selected: int = 1
     save_candidates: bool = False
+    nonconvergence: Literal["use_candidate", "error"] = "use_candidate"
     acquisition_function: LimitAcquisitionFunction = gaussian_misclassification_acquisition
     exploration_factor: float = 0.0
 
@@ -483,6 +544,8 @@ class LimitCandidateStrategy:
             self.number_selected,
             self.exploration_factor,
         )
+        if self.nonconvergence not in {"use_candidate", "error"}:
+            raise ValueError("nonconvergence must be use_candidate or error")
         ResourceBudgetPolicy().require_at_most(
             self.number_candidates, "maximum_samples", "limit candidate pool"
         )
@@ -506,17 +569,16 @@ class LimitCandidateStrategy:
             ndarray of shape (n_samples,)
                 Gaussian limit-acquisition score for each candidate.
             """
-            prediction = request.model.predict(designs)
+            prediction = validate_prediction_batch(
+                _acquisition_prediction(request.model, designs),
+                designs.shape[0],
+                request.lower_limits.size,
+            )
             lower = request.lower_limits
             upper = request.upper_limits
             if request.measure_index is not None:
                 index = request.measure_index
-                prediction = Prediction(
-                    prediction.mean[:, index : index + 1],
-                    None
-                    if prediction.standard_deviation is None
-                    else prediction.standard_deviation[:, index : index + 1],
-                )
+                prediction = select_prediction(prediction, index)
                 lower = lower[index : index + 1]
                 upper = upper[index : index + 1]
             return self.acquisition_function(
@@ -533,6 +595,7 @@ class LimitCandidateStrategy:
             self.number_selected,
             self.optimizer,
             self.save_candidates,
+            self.nonconvergence,
         )
 
 
@@ -545,9 +608,12 @@ class ExplorationCandidateStrategy:
     number_candidates: int = 1_000
     number_selected: int = 1
     save_candidates: bool = False
+    nonconvergence: Literal["use_candidate", "error"] = "use_candidate"
 
     def __post_init__(self) -> None:
         _validate_strategy_options(self.number_candidates, self.number_selected, 0.0)
+        if self.nonconvergence not in {"use_candidate", "error"}:
+            raise ValueError("nonconvergence must be use_candidate or error")
         ResourceBudgetPolicy().require_at_most(
             self.number_candidates, "maximum_samples", "exploration candidate pool"
         )
@@ -572,7 +638,11 @@ class ExplorationCandidateStrategy:
                 Predictive deviation when available, otherwise distance to the
                 nearest retained training design.
             """
-            prediction: Prediction = request.model.predict(designs)
+            prediction = validate_prediction_batch(
+                _acquisition_prediction(request.model, designs),
+                designs.shape[0],
+                request.lower_limits.size,
+            )
             if prediction.standard_deviation is not None:
                 if request.measure_index is None:
                     scores = np.max(prediction.standard_deviation, axis=1)
@@ -607,11 +677,18 @@ class ExplorationCandidateStrategy:
             self.number_selected,
             self.optimizer,
             self.save_candidates,
+            self.nonconvergence,
         )
         if request.measure_index is None:
             return selection
-        pool_mean = request.model.predict(candidates).mean[:, request.measure_index]
-        selected_mean = request.model.predict(selection.designs).mean[:, request.measure_index]
+        pool_mean = validate_prediction_batch(
+            request.model.predict(candidates), candidates.shape[0], request.lower_limits.size
+        ).mean[:, request.measure_index]
+        selected_mean = validate_prediction_batch(
+            request.model.predict(selection.designs),
+            selection.designs.shape[0],
+            request.lower_limits.size,
+        ).mean[:, request.measure_index]
 
         def membership(mean: FloatArray) -> np.ndarray:
             """Apply strict outside or inclusive between-limit membership."""
@@ -629,7 +706,7 @@ class ExplorationCandidateStrategy:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class TopDownIteration(ImmutableArrayRecord):
     """One limit/exploration iteration and its bottom-up evaluation trace."""
 
@@ -649,7 +726,7 @@ class TopDownIteration(ImmutableArrayRecord):
     repeated_evaluations: int = 0
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class TopDownActiveLearningResult(ImmutableArrayRecord):
     """Trained model, full data, initialization data, options, and iterations."""
 
@@ -675,6 +752,8 @@ class TopDownActiveLearningResult(ImmutableArrayRecord):
     evaluated_rows: int = 0
     stop_reason: str = "iterations_completed"
     model_fits: int = 0
+    effective_options: LearningRunOptions | None = None
+    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
 
 
 def _measure(
@@ -702,7 +781,7 @@ def _limits(value: object, columns: int, *, lower: bool) -> FloatArray:
     """Broadcast and validate lower/upper limits for the model output width."""
     omitted_default = -np.inf if lower else 0.0
     nan_default = -np.inf if lower else np.inf
-    array = np.asarray(omitted_default if value is None else value, dtype=float)
+    array = _real_numeric_array(omitted_default if value is None else value, "numeric values")
     result = np.broadcast_to(array, (columns,)).copy()
     result[np.isnan(result)] = nan_default
     return result
@@ -730,6 +809,9 @@ def train_top_down(
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
+    work_policy: LearningWorkPolicy | None = None,
+    trace_sink: Callable[[TopDownIteration], None] | None = None,
 ) -> TopDownActiveLearningResult:
     """Train a surrogate by alternating limit and exploration selections.
 
@@ -777,18 +859,38 @@ def train_top_down(
         are uncharged. The final batch is truncated to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
+    resource_policy : ResourceBudgetPolicy, optional
+        Known array/sample/evaluation controls. Opaque backend workspaces are excluded.
+    work_policy : LearningWorkPolicy, optional
+        Operation-wide predictor, proposal, retained-training and trace limits,
+        including all counterpart limit and exploration routes.
+    trace_sink : callable, optional
+        Receive each completed TopDownIteration; retain_trace=False in work_policy
+        streams records without accumulating iteration history.
 
     Returns
     -------
     TopDownActiveLearningResult
         Final model, complete training matrices, normalized limits, initial RNG
-        state, and one trace record per requested iteration.
+        state, effective controls, completed work and optionally retained records.
+
+    Raises
+    ------
+    ValueError
+        If controls, sampling/prediction batches or evaluated measures are invalid.
+    OverflowError
+        If declared allocation, retained-training or evidence caps are exceeded.
     """
 
     if iterations < 0:
         raise ValueError("iterations must be nonnegative")
+    no_progress = 0
+    resource = resource_policy or ResourceBudgetPolicy()
+    ledger = LearningLedger(effective_work_policy(work_policy, resource))
     resolved_snapshot_policy = _resolve_snapshot_policy(save_models, snapshot_policy)
     limit = _evaluation_limit(max_evaluations)
+    if resource_policy is not None:
+        limit = min(limit, resource.maximum_evaluations)
     fit_limit = _evaluation_limit(maximum_model_fits, name="maximum_model_fits")
     evaluated_rows, fits = 0, 0
     stop_reason = "iterations_completed"
@@ -811,14 +913,20 @@ def train_top_down(
             designs = designs[: int(limit)]
         if not designs.shape[0] or fit_limit == 0:
             raise ValueError("initialization requires an evaluation and model fit")
+        resource.require_at_most(designs.shape[0], "maximum_samples", "top-down initialization")
+        resource.estimate_allocation(
+            designs.shape[0], designs.shape[1], copies=3, operation="top-down initialization"
+        )
+        ledger.require_training(designs.shape[0])
         measures = _measure(measure_function, designs)
         model = model_factory().fit(designs, measures)
         evaluated_rows, fits = designs.shape[0], 1
+        ledger.fit_completed(model)
     else:
         if initial_model.design_samples is None or initial_model.measures is None:
             raise ValueError("initial_model must contain fitted training data")
         designs = _validate_candidates(initial_model.design_samples, design_space)
-        measures = np.asarray(initial_model.measures, dtype=float)
+        measures = _real_numeric_array(initial_model.measures, "measures")
         if measures.ndim == 1:
             measures = measures[:, None]
         if (
@@ -828,6 +936,7 @@ def train_top_down(
         ):
             raise ValueError("initial_model measures must be a finite aligned matrix")
         model = initial_model
+    ledger.require_training(designs.shape[0])
     initial_design_data = designs.copy()
     lower = _limits(lower_limits, measures.shape[1], lower=True)
     upper = _limits(upper_limits, measures.shape[1], lower=False)
@@ -839,6 +948,19 @@ def train_top_down(
     exploration_selector = (
         ExplorationCandidateStrategy() if exploration_strategy is None else exploration_strategy
     )
+    per_route_bytes = sum(
+        strategy.number_candidates * (design_space.dimension + 1) * 8
+        for strategy in (limit_selector, exploration_selector)
+        if isinstance(strategy, (LimitCandidateStrategy, ExplorationCandidateStrategy))
+        and strategy.save_candidates
+    )
+    ledger.preflight_history(
+        model,
+        iterations,
+        measures.shape[1] * 3 * per_route_bytes,
+        measures.shape[1] * 5,
+        resolved_snapshot_policy,
+    )
     records: list[TopDownIteration] = []
     acquisition_parameters = acquisition_parameters_initial
 
@@ -849,6 +971,9 @@ def train_top_down(
         if fits >= fit_limit:
             stop_reason = "fit_budget"
             break
+        if not ledger.begin_round():
+            stop_reason = "proposal_round_budget"
+            break
         if iteration > 1 and acquisition_parameters_update_function is not None:
             acquisition_parameters = acquisition_parameters_update_function(
                 acquisition_parameters, iteration
@@ -856,122 +981,140 @@ def train_top_down(
         do_exploration = (
             pure_exploration_cadence is not None and iteration % pure_exploration_cadence == 0
         )
+        prediction_model = CountedPredictionModel(model, ledger)
         selections: list[CandidateSelection] = []
         mode = CandidateMode.EXPLORATION if do_exploration else CandidateMode.LIMIT
-        if individual_limit_cadence is not None and iteration % individual_limit_cadence == 0:
-            # Sample every finite upper limit before every finite lower limit.
-            for measure_index in range(measures.shape[1]):
-                if np.isfinite(upper[measure_index]):
-                    request_lower = np.full_like(lower, -np.inf)
-                    request_upper = np.full_like(upper, np.inf)
-                    request_upper[measure_index] = upper[measure_index]
-                    selections.append(
-                        limit_selector(
-                            CandidateRequest(
-                                model,
-                                design_space,
-                                request_lower,
-                                request_upper,
-                                iteration,
-                                CandidateMode.LIMIT,
-                                generator,
-                                measure_index,
-                                None,
-                                float(upper[measure_index]),
-                                acquisition_parameters,
+        try:
+            if individual_limit_cadence is not None and iteration % individual_limit_cadence == 0:
+                # Sample every finite upper limit before every finite lower limit.
+                for measure_index in range(measures.shape[1]):
+                    if np.isfinite(upper[measure_index]):
+                        request_lower = np.full_like(lower, -np.inf)
+                        request_upper = np.full_like(upper, np.inf)
+                        request_upper[measure_index] = upper[measure_index]
+                        selections.append(
+                            limit_selector(
+                                CandidateRequest(
+                                    prediction_model,
+                                    design_space,
+                                    request_lower,
+                                    request_upper,
+                                    iteration,
+                                    CandidateMode.LIMIT,
+                                    generator,
+                                    measure_index,
+                                    None,
+                                    float(upper[measure_index]),
+                                    acquisition_parameters,
+                                )
                             )
                         )
-                    )
-            for measure_index in range(measures.shape[1]):
-                if np.isfinite(lower[measure_index]):
-                    request_lower = np.full_like(lower, -np.inf)
-                    request_upper = np.full_like(upper, np.inf)
-                    request_lower[measure_index] = lower[measure_index]
+                for measure_index in range(measures.shape[1]):
+                    if np.isfinite(lower[measure_index]):
+                        request_lower = np.full_like(lower, -np.inf)
+                        request_upper = np.full_like(upper, np.inf)
+                        request_lower[measure_index] = lower[measure_index]
+                        selections.append(
+                            limit_selector(
+                                CandidateRequest(
+                                    prediction_model,
+                                    design_space,
+                                    request_lower,
+                                    request_upper,
+                                    iteration,
+                                    CandidateMode.LIMIT,
+                                    generator,
+                                    measure_index,
+                                    float(lower[measure_index]),
+                                    None,
+                                    acquisition_parameters,
+                                )
+                            )
+                        )
+            elif individual_limit_cadence is not None:
+                for measure_index in range(measures.shape[1]):
+                    if not np.isfinite(lower[measure_index]) and not np.isfinite(
+                        upper[measure_index]
+                    ):
+                        continue
                     selections.append(
                         limit_selector(
                             CandidateRequest(
-                                model,
+                                prediction_model,
                                 design_space,
-                                request_lower,
-                                request_upper,
+                                lower,
+                                upper,
                                 iteration,
                                 CandidateMode.LIMIT,
                                 generator,
                                 measure_index,
                                 float(lower[measure_index]),
-                                None,
+                                float(upper[measure_index]),
                                 acquisition_parameters,
                             )
                         )
                     )
-        elif individual_limit_cadence is not None:
-            for measure_index in range(measures.shape[1]):
-                if not np.isfinite(lower[measure_index]) and not np.isfinite(upper[measure_index]):
-                    continue
-                selections.append(
-                    limit_selector(
-                        CandidateRequest(
-                            model,
-                            design_space,
-                            lower,
-                            upper,
-                            iteration,
-                            CandidateMode.LIMIT,
-                            generator,
-                            measure_index,
-                            float(lower[measure_index]),
-                            float(upper[measure_index]),
-                            acquisition_parameters,
-                        )
-                    )
-                )
-        if do_exploration:
-            for measure_index in range(measures.shape[1]):
-                regions: list[tuple[float | None, float | None]] = [
-                    (float(lower[measure_index]), float(upper[measure_index]))
-                ]
-                if np.isfinite(upper[measure_index]):
-                    regions.append((None, float(upper[measure_index])))
-                if np.isfinite(lower[measure_index]):
-                    regions.append((float(lower[measure_index]), None))
-                for region_lower, region_upper in regions:
-                    selections.append(
-                        exploration_selector(
-                            CandidateRequest(
-                                model,
-                                design_space,
-                                lower,
-                                upper,
-                                iteration,
-                                CandidateMode.EXPLORATION,
-                                generator,
-                                measure_index,
-                                region_lower,
-                                region_upper,
-                                acquisition_parameters,
+            if do_exploration:
+                for measure_index in range(measures.shape[1]):
+                    regions: list[tuple[float | None, float | None]] = [
+                        (float(lower[measure_index]), float(upper[measure_index]))
+                    ]
+                    if np.isfinite(upper[measure_index]):
+                        regions.append((None, float(upper[measure_index])))
+                    if np.isfinite(lower[measure_index]):
+                        regions.append((float(lower[measure_index]), None))
+                    for region_lower, region_upper in regions:
+                        selections.append(
+                            exploration_selector(
+                                CandidateRequest(
+                                    prediction_model,
+                                    design_space,
+                                    lower,
+                                    upper,
+                                    iteration,
+                                    CandidateMode.EXPLORATION,
+                                    generator,
+                                    measure_index,
+                                    region_lower,
+                                    region_upper,
+                                    acquisition_parameters,
+                                )
                             )
                         )
-                    )
-        model_parameters_before, model_before = _capture_model_snapshot(
-            resolved_snapshot_policy,
-            model,
-            iteration,
-            iterations,
-        )
+        except LearningBudgetExceededError:
+            stop_reason = "predictor_row_budget"
+            break
         if not selections:
-            records.append(
-                TopDownIteration(
-                    iteration,
-                    mode,
-                    np.empty((0, design_space.dimension)),
-                    np.empty((0, measures.shape[1])),
-                    np.empty(0),
-                    (),
-                    acquisition_parameters,
-                    model_before,
-                    model_parameters_before_update=model_parameters_before,
-                )
+            no_progress += 1
+            actual_final = (
+                no_progress >= ledger.policy.maximum_no_progress_rounds
+                or iteration == iterations
+                or ledger.proposal_rounds == ledger.policy.maximum_proposal_rounds
+                or ledger.requested_predictor_rows == ledger.policy.maximum_predictor_rows
             )
+            model_parameters_before, model_before = _capture_model_snapshot(
+                resolved_snapshot_policy, model, iteration, iterations, actual_final=actual_final
+            )
+            record = TopDownIteration(
+                iteration,
+                mode,
+                np.empty((0, design_space.dimension)),
+                np.empty((0, measures.shape[1])),
+                np.empty(0),
+                (),
+                acquisition_parameters,
+                model_before,
+                model_parameters_before_update=model_parameters_before,
+            )
+            ledger.completed_rounds += 1
+            if ledger.policy.retain_trace:
+                ledger.retain(record)
+                records.append(record)
+            if trace_sink is not None:
+                trace_sink(record)
+            if no_progress >= ledger.policy.maximum_no_progress_rounds and iteration < iterations:
+                stop_reason = "no_novel_designs"
+                break
             continue
         for selection in selections:
             if selection.designs.shape[1] != design_space.dimension or not np.all(
@@ -992,6 +1135,19 @@ def train_top_down(
         if np.isfinite(limit):
             remaining = int(limit - evaluated_rows)
             proposed, acquisition = proposed[:remaining], acquisition[:remaining]
+        ledger.require_training(designs.shape[0] + proposed.shape[0])
+        no_progress = no_progress + 1 if not proposed.shape[0] else 0
+        actual_final = (
+            evaluated_rows + proposed.shape[0] >= limit
+            or fits + int(bool(proposed.shape[0])) >= fit_limit
+            or no_progress >= ledger.policy.maximum_no_progress_rounds
+            or iteration == iterations
+            or ledger.proposal_rounds == ledger.policy.maximum_proposal_rounds
+            or ledger.requested_predictor_rows == ledger.policy.maximum_predictor_rows
+        )
+        model_parameters_before, model_before = _capture_model_snapshot(
+            resolved_snapshot_policy, model, iteration, iterations, actual_final=actual_final
+        )
         if proposed.shape[0]:
             selected_measures = _measure(measure_function, proposed, measures.shape[1])
             designs = np.vstack((designs, proposed))
@@ -999,23 +1155,31 @@ def train_top_down(
             model = model.update(proposed, selected_measures)
             evaluated_rows += proposed.shape[0]
             fits += 1
+            ledger.fit_completed(model)
         else:
             selected_measures = np.empty((0, measures.shape[1]), dtype=float)
-        records.append(
-            TopDownIteration(
-                iteration,
-                mode,
-                proposed,
-                selected_measures,
-                acquisition,
-                tuple(selections),
-                acquisition_parameters,
-                model_before,
-                model_parameters_before_update=model_parameters_before,
-                skipped_repeated_evaluations=0 if allow_repeated_evaluations else repeated,
-                repeated_evaluations=repeated if allow_repeated_evaluations else 0,
-            )
+        record = TopDownIteration(
+            iteration,
+            mode,
+            proposed,
+            selected_measures,
+            acquisition,
+            tuple(selections),
+            acquisition_parameters,
+            model_before,
+            model_parameters_before_update=model_parameters_before,
+            skipped_repeated_evaluations=0 if allow_repeated_evaluations else repeated,
+            repeated_evaluations=repeated if allow_repeated_evaluations else 0,
         )
+        ledger.completed_rounds += 1
+        if ledger.policy.retain_trace:
+            ledger.retain(record)
+            records.append(record)
+        if trace_sink is not None:
+            trace_sink(record)
+        if no_progress >= ledger.policy.maximum_no_progress_rounds and iteration < iterations:
+            stop_reason = "no_novel_designs"
+            break
     return TopDownActiveLearningResult(
         model,
         designs,
@@ -1031,6 +1195,23 @@ def train_top_down(
         evaluated_rows=evaluated_rows,
         stop_reason=stop_reason,
         model_fits=fits,
+        effective_options=LearningRunOptions(
+            iterations,
+            0,
+            None if np.isinf(limit) else int(limit),
+            None if np.isinf(fit_limit) else int(fit_limit),
+            allow_repeated_evaluations,
+            resource,
+            ledger.policy,
+            initial_rng_state,
+            {
+                "snapshot_policy": resolved_snapshot_policy,
+                "individual_limit_cadence": individual_limit_cadence,
+                "pure_exploration_cadence": pure_exploration_cadence,
+                "acquisition_parameters_initial": acquisition_parameters_initial,
+            },
+        ),
+        work=ledger.evidence(),
     )
 
 
@@ -1043,7 +1224,7 @@ def _configured_regional_strategy(
     options = {**common_options, **route_options}
 
     def sample(
-        model: SurrogateModel,
+        model: RetainedPredictionModel,
         design_space: Box,
         measure_index: int,
         lower_limit: object,
@@ -1074,7 +1255,7 @@ def _configured_regional_strategy(
         ndarray of shape (n_candidates, n_dimensions)
             Candidate rows returned by the configured sampler.
         """
-        return np.asarray(
+        return _real_numeric_array(
             function(
                 model,
                 design_space,
@@ -1085,7 +1266,7 @@ def _configured_regional_strategy(
                 rng=rng,
                 **options,
             ),
-            dtype=np.float64,
+            "function",
         )
 
     return RegionalCandidateStrategy(sample)
@@ -1098,7 +1279,7 @@ def _initial_region(value: Box | FloatArray | None, design_space: Box) -> Box:
     if isinstance(value, Box):
         region = value
     else:
-        array = np.asarray(value, dtype=np.float64)
+        array = _real_numeric_array(value, "value")
         if array.shape != (2, design_space.dimension) or np.any(~np.isfinite(array)):
             raise ValueError("new_model_initial_region must have shape (2, dimension)")
         region = Box(array[0], array[1])
@@ -1119,6 +1300,7 @@ def train_top_down_mapping(
     upper_limits: object = None,
     *,
     model_type: str = "gaussian",
+    point_candidate_count: int = 1_000,
     initial_model: SurrogateModel | None = None,
     model_factory: ConfigurableModelFactory | None = None,
     model_options: Mapping[str, object] | None = None,
@@ -1149,6 +1331,9 @@ def train_top_down_mapping(
     allow_repeated_evaluations: bool = False,
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
+    work_policy: LearningWorkPolicy | None = None,
+    trace_sink: Callable[[TopDownIteration], None] | None = None,
 ) -> TopDownActiveLearningResult:
     """Train top-down directly from a bottom-up mapping and design bounds.
 
@@ -1169,6 +1354,9 @@ def train_top_down_mapping(
         Finite design bounds.
     lower_limits, upper_limits : array_like, optional
         Limits for the selected measure columns.
+    point_candidate_count : int, default=1000
+        Default point-model candidates per route. Larger reviewed pools, including
+        one million, require an explicit request. Acquisition state overrides it.
     model_type : {"gaussian", "point-prediction"}
         Native default model and regional sampling family.
     initial_model : SurrogateModel, optional
@@ -1240,12 +1428,27 @@ def train_top_down_mapping(
         are uncharged. The final batch is truncated to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
+    resource_policy : ResourceBudgetPolicy, optional
+        Known sample/allocation/evaluation controls, forwarded to maintained
+        regional sampler defaults when explicitly supplied.
+    work_policy : LearningWorkPolicy, optional
+        Operation-wide work, progress and trace-retention controls.
+    trace_sink : callable, optional
+        Receives completed TopDownIteration records with all available bottom-up
+        channels and metadata, including when retain_trace=False.
 
     Returns
     -------
     TopDownActiveLearningResult
         Model, full training data, enriched bottom-up traces, normalized options,
         and the initial RNG state.
+
+    Raises
+    ------
+    ValueError
+        If initialization, controls or collaborator outputs violate the contract.
+    OverflowError
+        If declared sample, allocation, training or evidence caps are exceeded.
     """
 
     if (
@@ -1257,7 +1460,17 @@ def train_top_down_mapping(
     if not np.isfinite(new_model_initial_region_growth) or new_model_initial_region_growth < 0:
         raise ValueError("new_model_initial_region_growth must be nonnegative and finite")
     design_space = Box(design_space_lower, design_space_upper)
+    resource = resource_policy or ResourceBudgetPolicy()
+    work = work_policy or LearningWorkPolicy()
     limit = _evaluation_limit(max_evaluations)
+    if resource_policy is not None:
+        limit = min(limit, resource.maximum_evaluations)
+    if (
+        isinstance(point_candidate_count, bool)
+        or not isinstance(point_candidate_count, int)
+        or point_candidate_count < 1
+    ):
+        raise ValueError("point_candidate_count must be a positive integer")
     normalized_model_type = model_type.casefold().replace("_", "-")
     default_limit: ConfigurableRegionalSamplingFunction
     default_exploration: ConfigurableRegionalSamplingFunction
@@ -1271,9 +1484,25 @@ def train_top_down_mapping(
         default_factory = CascadeForwardSurrogate
         default_limit = sample_limit_random
         default_exploration = sample_exploration_random
-        default_parameters = 1_000_000
+        default_parameters = point_candidate_count
     else:
         raise ValueError("model_type must be 'gaussian' or 'point-prediction'")
+
+    effective_candidate_count = 0
+    if normalized_model_type == "point-prediction":
+        candidate_parameters = (
+            default_parameters
+            if acquisition_parameters_initial is None
+            else acquisition_parameters_initial
+        )
+        if isinstance(candidate_parameters, (int, np.integer)) or (
+            isinstance(candidate_parameters, Mapping)
+            and any(
+                name in candidate_parameters
+                for name in ("NumberOfCandidates", "number_of_candidates")
+            )
+        ):
+            effective_candidate_count = _candidate_count(candidate_parameters, resource)
 
     level = _logging_level(logging_level)
     output_logger = logging.getLogger(__name__) if logger is None else logger
@@ -1293,6 +1522,8 @@ def train_top_down_mapping(
         return factory_source(**options)
 
     evaluations: list[BottomUpEvaluation] = []
+    initial_evaluation_data: BottomUpEvaluation | None = None
+    latest_evaluation: BottomUpEvaluation | None = None
     use_performance = _use_performance(measure_choice)
 
     def evaluate(designs: FloatArray) -> FloatArray:
@@ -1308,12 +1539,46 @@ def train_top_down_mapping(
         ndarray of shape (n_samples, n_measures)
             Selected performance or physical-feasibility measures.
         """
+        nonlocal initial_evaluation_data, latest_evaluation
         evaluation = _evaluate_bottom_up(bottom_up_mapping, designs)
-        evaluations.append(evaluation)
+        latest_evaluation = evaluation
+        if initial_model is None and initial_evaluation_data is None:
+            initial_evaluation_data = evaluation
+        if work.retain_trace:
+            evaluations.append(evaluation)
         return _chosen_measure(evaluation, use_performance)
+
+    def stream_record(record: TopDownIteration) -> None:
+        """Stream complete bottom-up channels without retaining prior evaluations.
+
+        Parameters
+        ----------
+        record : TopDownIteration
+            Newly completed low-level selection/evaluation evidence.
+        """
+        if trace_sink is None:
+            return
+        if record.selected_designs.shape[0] and latest_evaluation is not None:
+            record = replace(
+                record,
+                performance=latest_evaluation.performance,
+                physical_feasibility=latest_evaluation.physical_feasibility,
+                mapping_metadata=latest_evaluation.metadata,
+            )
+        trace_sink(record)
 
     if initial_model is None:
         number_initial_evaluations = int(min(number_initial_evaluations, limit))
+        resource.require_at_most(
+            number_initial_evaluations, "maximum_samples", "top-down initialization"
+        )
+        resource.estimate_allocation(
+            number_initial_evaluations,
+            design_space.dimension,
+            copies=3,
+            operation="top-down initialization",
+        )
+        LearningLedger(work).require_training(number_initial_evaluations)
         if number_initial_evaluations == 0:
             raise ValueError("initialization requires an evaluation")
         region = _initial_region(new_model_initial_region, design_space).grown(
@@ -1322,22 +1587,26 @@ def train_top_down_mapping(
         initial_options = {} if initial_sampling_options is None else dict(initial_sampling_options)
         if level is not None:
             output_logger.log(level, "Performing initial top-down sampling")
-        initial_designs = np.asarray(
+        initial_designs = _real_numeric_array(
             initial_sampling_function(
                 region,
                 number_initial_evaluations,
                 generator,
                 **initial_options,
             ),
-            dtype=np.float64,
+            "initial_sampling_function",
         )
-        initial_designs = _validate_candidates(initial_designs, region)
+        initial_designs = _validate_box_sample(
+            initial_designs, region, expected_rows=number_initial_evaluations
+        )
         if not allow_repeated_evaluations:
             initial_designs = _stable_unique_rows(initial_designs)
     else:
         initial_designs = np.empty((0, design_space.dimension), dtype=np.float64)
 
     common_options = {} if sampling_common_options is None else dict(sampling_common_options)
+    if resource_policy is not None:
+        common_options.setdefault("resource_policy", resource)
     if limit_strategy is None:
         limit_selector: CandidateStrategy = _configured_regional_strategy(
             default_limit if sampling_limits_function is None else sampling_limits_function,
@@ -1398,6 +1667,9 @@ def train_top_down_mapping(
         allow_repeated_evaluations=allow_repeated_evaluations,
         max_evaluations=max_evaluations,
         maximum_model_fits=maximum_model_fits,
+        resource_policy=resource_policy,
+        work_policy=work,
+        trace_sink=stream_record if trace_sink is not None else None,
         pure_exploration_cadence=pure_exploration_cadence,
         acquisition_parameters_initial=(
             default_parameters
@@ -1414,7 +1686,7 @@ def train_top_down_mapping(
     evaluation_index = 0
     initial_evaluation: BottomUpEvaluation | None = None
     if initial_model is None:
-        initial_evaluation = evaluations[0]
+        initial_evaluation = initial_evaluation_data
         evaluation_index = 1
     enriched_iterations: list[TopDownIteration] = []
     for record in result.iterations:
@@ -1431,11 +1703,31 @@ def train_top_down_mapping(
                 mapping_metadata=evaluation.metadata,
             )
         )
+    if level is not None:
+        output_logger.log(
+            level, "Completed %d rounds; %s", result.work.completed_rounds, result.stop_reason
+        )
+    assert result.effective_options is not None
+    effective = replace(
+        result.effective_options,
+        candidate_count=effective_candidate_count,
+        initial_rng_state=initial_rng_state,
+        route_options={
+            **dict(result.effective_options.route_options or {}),
+            "model_type": normalized_model_type,
+            "point_candidate_count": point_candidate_count,
+            "model_options": options,
+            "sampling_common_options": common_options,
+            "sampling_limits_options": dict(sampling_limits_options or {}),
+            "sampling_exploration_options": dict(sampling_exploration_options or {}),
+        },
+    )
     return replace(
         result,
+        effective_options=effective,
         initial_rng_state=initial_rng_state,
         iterations=tuple(enriched_iterations),
-        initial_designs=initial_designs.copy(),
+        initial_designs=(result.initial_designs if initial_model is None else initial_designs),
         initial_performance=(
             None if initial_evaluation is None else initial_evaluation.performance
         ),

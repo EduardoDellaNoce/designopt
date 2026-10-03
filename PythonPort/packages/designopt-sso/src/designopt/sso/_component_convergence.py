@@ -36,7 +36,8 @@ def _component_converged(
             and performed_trim
             and purity >= options.exploration_purity
             and all(
-                geometry_change(prior, current) <= options.exploration_geometry_tolerance
+                geometry_change(prior, current, policy=options.geometry_work)
+                <= options.exploration_geometry_tolerance
                 for prior, current in zip(prior_regions, current_regions, strict=True)
             )
         )

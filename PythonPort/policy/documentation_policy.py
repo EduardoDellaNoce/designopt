@@ -14,6 +14,8 @@ from collections import defaultdict
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from tooling.workspace import discover_workspace
+
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = PYTHON_ROOT.parent
 _INLINE_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\n]+)\)")
@@ -137,12 +139,7 @@ def check_documented_extras_exist_in_project_metadata(python_root: Path = PYTHON
 def check_python_project_ranges_agree(python_root: Path = PYTHON_ROOT) -> None:
     """All publishable workspace projects declare the same Python range."""
 
-    pyprojects = (
-        python_root / "pyproject.toml",
-        *sorted(python_root.glob("packages/*/pyproject.toml")),
-        *sorted(python_root.glob("apps/*/pyproject.toml")),
-        *sorted(python_root.glob("examples/pyproject.toml")),
-    )
+    pyprojects = (project.root / "pyproject.toml" for project in discover_workspace(python_root))
     ranges = {
         tomllib.loads(path.read_text(encoding="utf-8"))["project"]["requires-python"]
         for path in pyprojects

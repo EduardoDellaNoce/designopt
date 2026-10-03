@@ -4,15 +4,12 @@ Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
 
+from designopt.surrogate.acquisition import AcquisitionOptimizationResult
 from designopt.surrogate.active_learning import (
     ActiveLearningResult,
-    ActiveLearningSnapshotPolicy,
     BayesianMeasureSelection,
     BayesianUncertaintyOptions,
     BayesianUncertaintyResult,
-    BottomUpEvaluation,
-    ModelParameterSnapshotter,
-    SnapshotMode,
     gaussian_misclassification_acquisition,
     gaussian_misclassification_probability,
     scipy_uncertainty_optimizer,
@@ -37,7 +34,21 @@ from designopt.surrogate.classifier_plotting import (
     plot_classifier_training_data_2d,
     plot_classifier_training_data_3d,
 )
+from designopt.surrogate.fitting import FitMetadataPolicy
+from designopt.surrogate.learning_boundaries import BottomUpEvaluation
+from designopt.surrogate.learning_snapshots import (
+    ActiveLearningSnapshotPolicy,
+    ModelParameterSnapshotter,
+    SnapshotMode,
+)
+from designopt.surrogate.learning_work import (
+    LearningRunOptions,
+    LearningWorkEvidence,
+    LearningWorkPolicy,
+)
 from designopt.surrogate.metrics import RegressionMetrics, regression_metrics
+from designopt.surrogate.model_protocols import validate_prediction_batch
+from designopt.surrogate.model_selection import ModelSelectionPolicy
 from designopt.surrogate.models import (
     CascadeForwardSurrogate,
     GaussianProcessSurrogate,
@@ -104,6 +115,7 @@ from designopt.surrogate.validation import (
 )
 
 __all__: list[str] = [
+    "AcquisitionOptimizationResult",
     "ActiveLearningResult",
     "ActiveLearningSnapshotPolicy",
     "BayesianMeasureSelection",
@@ -119,10 +131,15 @@ __all__: list[str] = [
     "CrossValidationResult",
     "DirectionalLineOptimizer",
     "ExplorationCandidateStrategy",
+    "FitMetadataPolicy",
     "GaussianProcessSurrogate",
+    "LearningRunOptions",
+    "LearningWorkEvidence",
+    "LearningWorkPolicy",
     "LimitCandidateStrategy",
     "LinearSurrogate",
     "ModelParameterSnapshotter",
+    "ModelSelectionPolicy",
     "NonlinearSurrogate",
     "PolynomialSurrogate",
     "Prediction",
@@ -184,5 +201,6 @@ __all__: list[str] = [
     "uniform_candidate_sampler",
     "uniform_design_box_sampler",
     "uniform_direction_sampler",
+    "validate_prediction_batch",
     "validate_uncertainty_threshold",
 ]

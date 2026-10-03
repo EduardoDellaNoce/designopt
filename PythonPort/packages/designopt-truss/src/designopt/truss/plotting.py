@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, suppress
 from typing import Any, cast
 
 import numpy as np
@@ -17,7 +18,7 @@ from matplotlib.markers import MarkerStyle
 from mpl_toolkits.mplot3d.art3d import Line3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
-from designopt.core.arrays import FloatArray, IntArray, as_samples
+from designopt.core.arrays import FloatArray, IntArray, as_float_array, as_samples
 
 type ArtistOptions = Mapping[str, object]
 type TrussLineCollection = LineCollection | Line3DCollection
@@ -35,6 +36,38 @@ _MARKER_OPTION_NAMES = frozenset(
 )
 
 
+@contextmanager
+def _artist_transaction(axes: Axes) -> Iterator[None]:
+    """Roll back only this plotting operation's artists and borrowed axes view."""
+    children = set(axes.get_children())
+    figure_axes = set(axes.figure.axes)
+    bounds = axes.dataLim.frozen()
+    limits = (axes.get_xlim(), axes.get_ylim())
+    autoscale = (axes.get_autoscalex_on(), axes.get_autoscaley_on())
+    position = axes.get_position().frozen()
+    if isinstance(axes, Axes3D):
+        z_limits = axes.get_zlim()
+        z_autoscale = axes.get_autoscalez_on()
+        xy_bounds, z_bounds = axes.xy_dataLim.frozen(), axes.zz_dataLim.frozen()
+    try:
+        yield
+    except Exception:
+        for artist in set(axes.get_children()) - children:
+            with suppress(NotImplementedError, ValueError):
+                artist.remove()
+        for added_axes in set(axes.figure.axes) - figure_axes:
+            axes.figure.delaxes(added_axes)
+        axes.dataLim.set(bounds)
+        axes.set_xlim(limits[0], auto=autoscale[0])
+        axes.set_ylim(limits[1], auto=autoscale[1])
+        axes.set_position(position)
+        if isinstance(axes, Axes3D):
+            axes.set_zlim(z_limits, auto=z_autoscale)
+            axes.xy_dataLim.set(xy_bounds)
+            axes.zz_dataLim.set(z_bounds)
+        raise
+
+
 def _geometry(
     node_positions: object,
     connectivity: object,
@@ -44,7 +77,7 @@ def _geometry(
     if positions.shape[1] not in (2, 3):
         raise ValueError("node_positions must have two or three columns")
 
-    raw_indices = np.asarray(connectivity)
+    raw_indices = as_float_array(connectivity, name="connectivity")
     if np.iscomplexobj(raw_indices):
         raise ValueError("connectivity must contain valid zero-based node pairs")
     try:
@@ -86,7 +119,7 @@ def _line_widths(
     an explicit minimum maps the smallest observed area to that width. Equal
     areas always use ``maximum_linewidth``.
     """
-    raw_areas = np.asarray(cross_section_areas)
+    raw_areas = as_float_array(cross_section_areas, name="cross_section_areas")
     if np.iscomplexobj(raw_areas):
         raise ValueError("cross_section_areas must contain finite nonnegative values")
     try:
@@ -365,35 +398,38 @@ def plot_truss_deformation(
         maximum_linewidth=maximum_linewidth,
     )
 
-    shared = _merge_options({"colors": _TOL_BLUE, "marker": "o"}, truss_options)
-    undeformed_plot_options = _merge_options(
-        shared,
-        {"linestyles": "-"},
-        undeformed_options,
-    )
-    undeformed_plot_options.setdefault("linewidths", linewidths)
-    undeformed, marker_options = _make_collection(axes, segments, undeformed_plot_options)
-    _add_markers(axes, segments, marker_options, undeformed_plot_options)
-
-    deformed: TrussLineCollection | None = None
-    all_positions = positions
-    if displacement is not None:
-        displaced = positions + scale * displacement
-        displaced_segments = np.asarray(displaced[indices], dtype=np.float64)
-        deformed_plot_options = _merge_options(
+    with _artist_transaction(axes):
+        shared = _merge_options({"colors": _TOL_BLUE, "marker": "o"}, truss_options)
+        undeformed_plot_options = _merge_options(
             shared,
-            {"linestyles": ":"},
-            deformed_options,
+            {"linestyles": "-"},
+            undeformed_options,
         )
-        deformed_plot_options.setdefault("linewidths", linewidths)
-        deformed, marker_options = _make_collection(axes, displaced_segments, deformed_plot_options)
-        _add_markers(axes, displaced_segments, marker_options, deformed_plot_options)
-        all_positions = np.vstack((positions, displaced))
+        undeformed_plot_options.setdefault("linewidths", linewidths)
+        undeformed, marker_options = _make_collection(axes, segments, undeformed_plot_options)
+        _add_markers(axes, segments, marker_options, undeformed_plot_options)
 
-    if show_bar_numbers:
-        _add_bar_numbers(axes, segments, bar_number_options)
-    _autoscale(axes, all_positions)
-    return undeformed, deformed
+        deformed: TrussLineCollection | None = None
+        all_positions = positions
+        if displacement is not None:
+            displaced = positions + scale * displacement
+            displaced_segments = np.asarray(displaced[indices], dtype=np.float64)
+            deformed_plot_options = _merge_options(
+                shared,
+                {"linestyles": ":"},
+                deformed_options,
+            )
+            deformed_plot_options.setdefault("linewidths", linewidths)
+            deformed, marker_options = _make_collection(
+                axes, displaced_segments, deformed_plot_options
+            )
+            _add_markers(axes, displaced_segments, marker_options, deformed_plot_options)
+            all_positions = np.vstack((positions, displaced))
+
+        if show_bar_numbers:
+            _add_bar_numbers(axes, segments, bar_number_options)
+        _autoscale(axes, all_positions)
+        return undeformed, deformed
 
 
 def plot_truss_element_response(
@@ -445,7 +481,7 @@ def plot_truss_element_response(
 
     positions, _, segments = _geometry(node_positions, connectivity)
     _validate_axes_dimension(axes, positions.shape[1])
-    response_array = np.asarray(element_response)
+    response_array = as_float_array(element_response, name="element_response")
     if np.iscomplexobj(response_array):
         raise ValueError("element_response must be finite with one value per element")
     try:
@@ -461,29 +497,30 @@ def plot_truss_element_response(
         maximum_linewidth=maximum_linewidth,
     )
 
-    options = _merge_options({"marker": "o"}, plot_options, collection_options)
-    options.setdefault("linewidths", linewidths)
-    minimum_response = float(np.min(response))
-    maximum_response = float(np.max(response))
-    if minimum_response == maximum_response:
-        color_scale = max(1.0, abs(minimum_response))
-        color_delta = np.finfo(np.float64).eps * color_scale
-        norm = Normalize(minimum_response - color_delta, maximum_response + color_delta)
-    else:
-        norm = Normalize(minimum_response, maximum_response)
-    options.setdefault("norm", norm)
+    with _artist_transaction(axes):
+        options = _merge_options({"marker": "o"}, plot_options, collection_options)
+        options.setdefault("linewidths", linewidths)
+        minimum_response = float(np.min(response))
+        maximum_response = float(np.max(response))
+        if minimum_response == maximum_response:
+            color_scale = max(1.0, abs(minimum_response))
+            color_delta = np.finfo(np.float64).eps * color_scale
+            norm = Normalize(minimum_response - color_delta, maximum_response + color_delta)
+        else:
+            norm = Normalize(minimum_response, maximum_response)
+        options.setdefault("norm", norm)
 
-    collection, marker_options = _make_collection(axes, segments, options)
-    collection.set_array(response)
-    _add_markers(
-        axes,
-        segments,
-        marker_options,
-        options,
-        scalar_values=response,
-        norm=cast(Normalize, collection.norm),
-    )
-    _autoscale(axes, positions)
-    if show_colorbar:
-        axes.figure.colorbar(collection, ax=axes)
-    return collection
+        collection, marker_options = _make_collection(axes, segments, options)
+        collection.set_array(response)
+        _add_markers(
+            axes,
+            segments,
+            marker_options,
+            options,
+            scalar_values=response,
+            norm=cast(Normalize, collection.norm),
+        )
+        _autoscale(axes, positions)
+        if show_colorbar:
+            axes.figure.colorbar(collection, ax=axes)
+        return collection

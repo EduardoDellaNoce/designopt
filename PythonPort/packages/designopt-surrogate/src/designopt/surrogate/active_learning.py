@@ -10,19 +10,49 @@ import copy
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from enum import StrEnum
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 import numpy as np
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from designopt.core import BottomUpMapping, MappingResult
+from designopt.core import BottomUpMapping
 from designopt.core.arrays import FloatArray, ImmutableArrayRecord
 from designopt.core.geometry import Box
 from designopt.core.resources import ResourceBudgetPolicy
+from designopt.surrogate.acquisition import (
+    AcquisitionOptimizationResult,
+    accepted_optimizer_designs,
+)
+from designopt.surrogate.learning_boundaries import (
+    BottomUpEvaluation,
+    BoxSamplingFunction,
+    _chosen_measure,
+    _evaluate_bottom_up,
+    _evaluation_limit,
+    _existing_rows,
+    _model_training_data,
+    _stable_unique_rows,
+    _use_performance,
+    _validate_box_sample,
+)
+from designopt.surrogate.learning_snapshots import (
+    ActiveLearningSnapshotPolicy,
+    SnapshotMode,
+    _capture_model_snapshot,
+    _resolve_snapshot_policy,
+)
+from designopt.surrogate.learning_work import (
+    CountedPredictionModel,
+    LearningBudgetExceededError,
+    LearningLedger,
+    LearningRunOptions,
+    LearningWorkEvidence,
+    LearningWorkPolicy,
+    effective_work_policy,
+)
 from designopt.surrogate.logging_options import logging_level as _logging_level
-from designopt.surrogate.model_protocols import _real_numeric_array
+from designopt.surrogate.model_protocols import _real_numeric_array, validate_prediction_batch
 from designopt.surrogate.models import (
     GaussianProcessSurrogate,
     Prediction,
@@ -37,167 +67,10 @@ SamplingFunction = Callable[
 ]
 
 
-class BoxSamplingFunction(Protocol):
-    """Generate sample-major points in an axis-aligned design box."""
-
-    def __call__(
-        self,
-        design_space: Box,
-        number_samples: int,
-        rng: np.random.Generator,
-        **options: object,
-    ) -> FloatArray: ...
-
-
 class ModelFactory(Protocol):
     """Construct a surrogate model from native keyword options."""
 
     def __call__(self, **options: object) -> SurrogateModel: ...
-
-
-class ModelParameterSnapshotter(Protocol):
-    """Extract a bounded, replay-relevant parameter snapshot from a model."""
-
-    def __call__(self, model: SurrogateModel) -> object:
-        """Return lightweight parameters describing ``model`` before update.
-
-        Parameters
-        ----------
-        model : SurrogateModel
-            Fitted pre-update model selected by the snapshot policy.
-
-        Returns
-        -------
-        object
-            Parameter or state payload to retain in the iteration record. The
-            active-learning workflow deep-copies the payload before storing it.
-        """
-        ...
-
-
-class SnapshotMode(StrEnum):
-    """Available active-learning history retention modes."""
-
-    METRICS_ONLY = "metrics-only"
-    PARAMETERS = "parameters"
-    CHECKPOINTS = "checkpoints"
-    FULL_MODELS = "full-models"
-
-
-@dataclass(frozen=True, slots=True)
-class ActiveLearningSnapshotPolicy:
-    """Deterministic retention policy for pre-update active-learning state.
-
-    ``METRICS_ONLY`` retains no extra model state and is the memory-safe
-    default. ``PARAMETERS`` calls ``parameter_snapshotter`` only at retained
-    iterations. ``CHECKPOINTS`` deep-copies full models at its cadence, while
-    ``FULL_MODELS`` preserves the legacy every-iteration behavior.
-
-    Parameters
-    ----------
-    mode : SnapshotMode, default=SnapshotMode.METRICS_ONLY
-        Kind of snapshot retained in iteration records.
-    cadence : int, default=1
-        Positive one-based interval for parameter and checkpoint snapshots.
-    retain_final : bool, default=True
-        Also retain the final iteration when it is off cadence. The final
-        post-update model is always present in the result independently.
-    parameter_snapshotter : ModelParameterSnapshotter, optional
-        Required only for ``PARAMETERS`` mode and rejected for other modes.
-    """
-
-    mode: SnapshotMode = SnapshotMode.METRICS_ONLY
-    cadence: int = 1
-    retain_final: bool = True
-    parameter_snapshotter: ModelParameterSnapshotter | None = field(
-        default=None,
-        repr=False,
-    )
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.mode, SnapshotMode):
-            raise TypeError("mode must be SnapshotMode")
-        if isinstance(self.cadence, bool) or not isinstance(self.cadence, int):
-            raise TypeError("cadence must be an integer")
-        if self.cadence <= 0:
-            raise ValueError("cadence must be positive")
-        if not isinstance(self.retain_final, bool):
-            raise TypeError("retain_final must be bool")
-        if self.mode is SnapshotMode.PARAMETERS:
-            if self.parameter_snapshotter is None:
-                raise ValueError("parameter snapshots require parameter_snapshotter")
-        elif self.parameter_snapshotter is not None:
-            raise ValueError("parameter_snapshotter is only valid for parameter snapshots")
-        if self.mode is SnapshotMode.FULL_MODELS and (self.cadence != 1 or not self.retain_final):
-            raise ValueError("full-model snapshots retain every iteration")
-
-    def retains_iteration(self, iteration: int, total_iterations: int) -> bool:
-        """Return whether a one-based iteration retains additional state.
-
-        Parameters
-        ----------
-        iteration : int
-            One-based iteration being recorded.
-        total_iterations : int
-            Nonnegative total number of requested iterations.
-
-        Returns
-        -------
-        bool
-            ``True`` when the configured policy retains this iteration.
-        """
-
-        if (
-            isinstance(iteration, bool)
-            or not isinstance(iteration, int)
-            or isinstance(total_iterations, bool)
-            or not isinstance(total_iterations, int)
-            or total_iterations < 0
-            or iteration < 1
-            or iteration > total_iterations
-        ):
-            raise ValueError("iteration must lie within the requested iteration count")
-        if self.mode is SnapshotMode.METRICS_ONLY:
-            return False
-        if self.mode is SnapshotMode.FULL_MODELS:
-            return True
-        return iteration % self.cadence == 0 or (
-            self.retain_final and iteration == total_iterations
-        )
-
-
-def _resolve_snapshot_policy(
-    save_models: bool,
-    snapshot_policy: ActiveLearningSnapshotPolicy | None,
-) -> ActiveLearningSnapshotPolicy:
-    """Normalize the legacy Boolean and typed policy to one retention contract."""
-
-    if not isinstance(save_models, bool):
-        raise TypeError("save_models must be bool")
-    if snapshot_policy is not None and not isinstance(
-        snapshot_policy, ActiveLearningSnapshotPolicy
-    ):
-        raise TypeError("snapshot_policy must be ActiveLearningSnapshotPolicy or None")
-    if save_models:
-        return ActiveLearningSnapshotPolicy(SnapshotMode.FULL_MODELS)
-    return ActiveLearningSnapshotPolicy() if snapshot_policy is None else snapshot_policy
-
-
-def _capture_model_snapshot(
-    policy: ActiveLearningSnapshotPolicy,
-    model: SurrogateModel,
-    iteration: int,
-    total_iterations: int,
-) -> tuple[object | None, SurrogateModel | None]:
-    """Capture the policy-selected parameter payload or complete model."""
-
-    if not policy.retains_iteration(iteration, total_iterations):
-        return None, None
-    if policy.mode is SnapshotMode.PARAMETERS:
-        snapshotter = policy.parameter_snapshotter
-        assert snapshotter is not None
-        return copy.deepcopy(snapshotter(model)), None
-    return None, copy.deepcopy(model)
 
 
 def _gaussian_process_model_factory(**options: object) -> SurrogateModel:
@@ -216,7 +89,7 @@ class UncertaintyOptimizer(Protocol):
         starts: FloatArray,
         rng: np.random.Generator,
         **options: object,
-    ) -> FloatArray: ...
+    ) -> AcquisitionOptimizationResult | FloatArray: ...
 
 
 def uniform_design_box_sampler(
@@ -264,7 +137,7 @@ def scipy_uncertainty_optimizer(
     starts: FloatArray,
     rng: np.random.Generator,
     **options: object,
-) -> FloatArray:
+) -> AcquisitionOptimizationResult:
     """Maximize an acquisition independently from every supplied start.
 
     Parameters
@@ -284,13 +157,30 @@ def scipy_uncertainty_optimizer(
 
     Returns
     -------
-    numpy.ndarray
-        Optimizer result for each start, preserving the shape and dtype of
-        ``starts``. SciPy convergence status does not suppress a returned point.
+    AcquisitionOptimizationResult
+        Finite bounded optimizer coordinates, objective values, actual work, and
+        independent convergence status. The caller selects nonconvergence policy.
     """
 
     del rng
+    starts = _validate_box_sample(starts, design_space)
+    method = str(options.get("method", "L-BFGS-B"))
+    minimize_options = options.get("options")
+    if minimize_options is not None and not isinstance(minimize_options, Mapping):
+        raise TypeError("optimizer option 'options' must be a mapping")
+    unexpected = set(options) - {"method", "options", "tol"}
+    if unexpected:
+        names = ", ".join(sorted(unexpected))
+        raise TypeError(f"scipy_uncertainty_optimizer got unsupported options: {names}")
+    tolerance = options.get("tol")
+    if tolerance is not None and not isinstance(tolerance, (int, float)):
+        raise TypeError("optimizer option 'tol' must be numeric")
     optimized = np.empty_like(starts)
+    objective_values = np.empty(starts.shape[0])
+    converged = True
+    predictor_rows = 0
+    optimizer_iterations = 0
+    status_codes: list[int] = []
     bounds = list(zip(design_space.lower, design_space.upper, strict=True))
     for index, start in enumerate(starts):
 
@@ -307,22 +197,13 @@ def scipy_uncertainty_optimizer(
             float
                 Negative finite acquisition value for ``point``.
             """
-            value = np.asarray(acquisition(point[None, :]), dtype=float).reshape(-1)
+            nonlocal predictor_rows
+            predictor_rows += 1
+            value = _real_numeric_array(acquisition(point[None, :]), "acquisition").reshape(-1)
             if value.shape != (1,) or not np.isfinite(value[0]):
                 raise ValueError("acquisition must return one finite value per design")
             return -float(value[0])
 
-        method = str(options.get("method", "L-BFGS-B"))
-        minimize_options = options.get("options")
-        if minimize_options is not None and not isinstance(minimize_options, Mapping):
-            raise TypeError("optimizer option 'options' must be a mapping")
-        unexpected = set(options) - {"method", "options", "tol"}
-        if unexpected:
-            names = ", ".join(sorted(unexpected))
-            raise TypeError(f"scipy_uncertainty_optimizer got unsupported options: {names}")
-        tolerance = options.get("tol")
-        if tolerance is not None and not isinstance(tolerance, (int, float)):
-            raise TypeError("optimizer option 'tol' must be numeric")
         result = minimize(
             objective,
             start,
@@ -331,8 +212,22 @@ def scipy_uncertainty_optimizer(
             tol=None if tolerance is None else float(tolerance),
             options=None if minimize_options is None else dict(minimize_options),
         )
-        optimized[index] = np.asarray(result.x, dtype=float)
-    return optimized
+        optimized[index] = _real_numeric_array(result.x, "optimizer designs")
+        objective_values[index] = float(result.fun)
+        converged = converged and bool(result.success)
+        optimizer_iterations += int(result.nit)
+        status_codes.append(int(result.status))
+    result = AcquisitionOptimizationResult(
+        optimized,
+        objective_values,
+        converged,
+        "converged" if converged else "nonconvergence",
+        predictor_rows,
+        optimizer_iterations,
+        tuple(status_codes),
+    )
+    accepted_optimizer_designs(result, design_space)
+    return result
 
 
 def uniform_box_sampler(
@@ -412,8 +307,8 @@ def gaussian_misclassification_acquisition(
         raise ValueError("uncertainty_kind must be response, latent, or None")
     mean = prediction.mean
     deviation = prediction.standard_deviation
-    lower = np.asarray(lower_limits, dtype=np.float64).reshape(-1)
-    upper = np.asarray(upper_limits, dtype=np.float64).reshape(-1)
+    lower = _real_numeric_array(lower_limits, "lower_limits").reshape(-1)
+    upper = _real_numeric_array(upper_limits, "upper_limits").reshape(-1)
     if lower.shape != (mean.shape[1],) or upper.shape != lower.shape:
         raise ValueError("limits must contain one value per predicted measure")
     if np.any(np.isnan(lower)) or np.any(np.isnan(upper)) or np.any(lower > upper):
@@ -478,8 +373,8 @@ def gaussian_misclassification_probability(
 
     mean = prediction.mean
     deviation = prediction.standard_deviation
-    lower = np.asarray(lower_limits, dtype=np.float64).reshape(-1)
-    upper = np.asarray(upper_limits, dtype=np.float64).reshape(-1)
+    lower = _real_numeric_array(lower_limits, "lower_limits").reshape(-1)
+    upper = _real_numeric_array(upper_limits, "upper_limits").reshape(-1)
     if lower.shape != (mean.shape[1],) or upper.shape != lower.shape:
         raise ValueError("limits must contain one value per predicted measure")
     if np.any(np.isnan(lower)) or np.any(np.isnan(upper)) or np.any(lower > upper):
@@ -491,16 +386,25 @@ def gaussian_misclassification_probability(
     safe_deviation = np.maximum(deviation, np.finfo(float).tiny)
     lower_z = (lower[None, :] - mean) / safe_deviation
     upper_z = (upper[None, :] - mean) / safe_deviation
-    probability_inside = ndtr(upper_z) - ndtr(lower_z)
+    probability_inside = np.where(
+        lower_z >= 0, ndtr(-lower_z) - ndtr(-upper_z), ndtr(upper_z) - ndtr(lower_z)
+    )
     probability_inside = np.where(
         deviation == 0.0, (mean >= lower) & (mean <= upper), probability_inside
     )
+    probability_outside = ndtr(lower_z) + ndtr(-upper_z)
+    probability_outside = np.where(
+        deviation == 0.0, (mean < lower) | (mean > upper), probability_outside
+    )
     predicted_inside = np.all((mean >= lower) & (mean <= upper), axis=1)
-    all_inside_probability = np.prod(probability_inside, axis=1)
-    return np.where(predicted_inside, 1 - all_inside_probability, all_inside_probability)
+    with np.errstate(divide="ignore"):
+        log_all_inside = np.sum(np.log(probability_inside), axis=1)
+        log_complement = np.sum(np.log1p(-probability_outside), axis=1)
+    all_inside_probability = np.exp(log_all_inside)
+    return np.where(predicted_inside, -np.expm1(log_complement), all_inside_probability)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ActiveLearningIteration(ImmutableArrayRecord):
     """One selected design and the candidate-pool acquisition values."""
 
@@ -512,7 +416,7 @@ class ActiveLearningIteration(ImmutableArrayRecord):
     repeated_evaluations: int = 0
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ActiveLearningResult(ImmutableArrayRecord):
     """Final model, accumulated training data, and complete selection trace."""
 
@@ -523,6 +427,8 @@ class ActiveLearningResult(ImmutableArrayRecord):
     evaluated_rows: int = 0
     stop_reason: str = "iterations_completed"
     model_fits: int = 0
+    effective_options: LearningRunOptions | None = None
+    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
 
 
 def train_active(
@@ -545,6 +451,8 @@ def train_active(
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    work_policy: LearningWorkPolicy | None = None,
+    trace_sink: Callable[[Any], None] | None = None,
 ) -> ActiveLearningResult:
     """Train by repeatedly sampling the most uncertain requirement boundary.
 
@@ -592,15 +500,32 @@ def train_active(
     resource_policy : ResourceBudgetPolicy, optional
         Bounds known candidate counts/estimated arrays and, when explicitly
         supplied, expensive evaluations. Custom backend workspace is excluded.
+    work_policy : LearningWorkPolicy, optional
+        Operation-wide predictor/round/training/trace limits and no-progress
+        stopping. Omission uses default controls and a resource-derived byte cap.
+    trace_sink : callable, optional
+        Receives every completed ActiveLearningIteration. Set retain_trace=False
+        in work_policy to stream without retaining iteration records.
+
     Returns
     -------
     ActiveLearningResult
         Final refitted model, accumulated designs and measures, and one trace
-        record per iteration. Each round selects the maximum acquisition score.
+        record per completed round when trace retention is enabled. Each round
+        selects the maximum eligible acquisition score. Effective options and
+        work counts remain available independently of retained history.
+
+    Raises
+    ------
+    ValueError
+        If designs, limits, callback batches or initialization controls are invalid.
+    OverflowError
+        If a declared allocation, retained-training or evidence cap is exceeded.
     """
     if iterations < 0 or candidate_count < 1:
         raise ValueError("iterations must be nonnegative and candidate_count positive")
     policy = resource_policy or ResourceBudgetPolicy()
+    ledger = LearningLedger(effective_work_policy(work_policy, policy))
     policy.require_at_most(candidate_count, "maximum_samples", "active-learning candidate pool")
     x = _real_numeric_array(initial_designs, name="initial_designs")
     if x.ndim != 2 or x.shape[0] == 0:
@@ -625,6 +550,9 @@ def train_active(
         x = _stable_unique_rows(x)
     if np.isfinite(limit):
         x = x[: int(limit)]
+    policy.require_at_most(x.shape[0], "maximum_samples", "initial training")
+    policy.estimate_allocation(x.shape[0], x.shape[1], copies=3, operation="initial designs")
+    ledger.require_training(x.shape[0])
     if x.shape[0] == 0 or fit_limit == 0:
         raise ValueError("initialization requires an evaluation and model fit")
     y = _real_numeric_array(measure_function(x), name="measure_function")
@@ -633,14 +561,19 @@ def train_active(
     if y.ndim != 2 or y.shape[0] != x.shape[0] or np.any(~np.isfinite(y)):
         raise ValueError("measure_function returned an invalid number of rows")
     generator = rng if rng is not None else np.random.default_rng()
+    initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     policy.estimate_allocation(
         candidate_count,
         x.shape[1] + y.shape[1] + 2,
         copies=3,
         operation="active-learning candidates",
     )
+    ledger.require_retention(
+        iterations * (candidate_count if save_candidate_acquisition else 0) * 8
+    )
     records: list[ActiveLearningIteration] = []
     model = model_factory().fit(x, y)
+    ledger.fit_completed(model)
     evaluated_rows, fits = x.shape[0], 1
     stop_reason = "iterations_completed"
     for iteration in range(1, iterations + 1):
@@ -649,6 +582,9 @@ def train_active(
             break
         if fits >= fit_limit:
             stop_reason = "fit_budget"
+            break
+        if not ledger.begin_round():
+            stop_reason = "proposal_round_budget"
             break
         candidates = _real_numeric_array(
             sampling_function(lower, upper, candidate_count, generator), name="sampling designs"
@@ -672,12 +608,19 @@ def train_active(
                 copies=3,
                 operation="returned candidates",
             )
-        acquisition = np.asarray(
-            acquisition_function(
-                model.predict(candidates), lower_limits, upper_limits, exploration_factor
-            ),
-            dtype=np.float64,
-        ).reshape(-1)
+        try:
+            acquisition = _real_numeric_array(
+                acquisition_function(
+                    CountedPredictionModel(model, ledger).predict(candidates),
+                    lower_limits,
+                    upper_limits,
+                    exploration_factor,
+                ),
+                "acquisition_function",
+            ).reshape(-1)
+        except LearningBudgetExceededError:
+            stop_reason = "predictor_row_budget"
+            break
         if acquisition.shape != (candidates.shape[0],) or np.any(~np.isfinite(acquisition)):
             raise ValueError("acquisition_function returned invalid scores")
         if not allow_repeated_evaluations:
@@ -688,36 +631,45 @@ def train_active(
             acquisition[existing] = -np.inf
         selected_index = int(np.argmax(acquisition))
         selected = candidates[selected_index : selected_index + 1]
+        ledger.require_training(x.shape[0] + selected.shape[0])
         measured = _real_numeric_array(measure_function(selected), name="measure_function")
         if measured.ndim == 1:
             measured = measured[:, None]
         if measured.shape != (1, y.shape[1]) or np.any(~np.isfinite(measured)):
             raise ValueError("measure_function returned an invalid selected measure")
-        records.append(
-            ActiveLearningIteration(
-                iteration=iteration,
-                selected_design=selected[0],
-                selected_measure=measured[0],
-                acquisition=float(acquisition[selected_index]),
-                candidate_acquisition=acquisition if save_candidate_acquisition else None,
-                repeated_evaluations=int(np.count_nonzero(_existing_rows(selected, x))),
-            )
+        record = ActiveLearningIteration(
+            iteration=iteration,
+            selected_design=selected[0],
+            selected_measure=measured[0],
+            acquisition=float(acquisition[selected_index]),
+            candidate_acquisition=acquisition if save_candidate_acquisition else None,
+            repeated_evaluations=int(np.count_nonzero(_existing_rows(selected, x))),
         )
+        ledger.completed_rounds += 1
+        if ledger.policy.retain_trace:
+            ledger.retain(record)
+            records.append(record)
+        if trace_sink is not None:
+            trace_sink(record)
         x = np.vstack((x, selected))
         y = np.vstack((y, measured))
         model = model_factory().fit(x, y)
+        ledger.fit_completed(model)
         evaluated_rows += selected.shape[0]
         fits += 1
-    return ActiveLearningResult(model, x, y, tuple(records), evaluated_rows, stop_reason, fits)
-
-
-@dataclass(frozen=True, slots=True)
-class BottomUpEvaluation(ImmutableArrayRecord):
-    """Validated outputs from one bottom-up mapping evaluation."""
-
-    performance: FloatArray | None
-    physical_feasibility: FloatArray | None
-    metadata: object | None = None
+    effective = LearningRunOptions(
+        iterations,
+        candidate_count,
+        None if np.isinf(limit) else int(limit),
+        None if np.isinf(fit_limit) else int(fit_limit),
+        allow_repeated_evaluations,
+        policy,
+        ledger.policy,
+        initial_rng_state,
+    )
+    return ActiveLearningResult(
+        model, x, y, tuple(records), evaluated_rows, stop_reason, fits, effective, ledger.evidence()
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -751,7 +703,7 @@ class BayesianUncertaintyOptions:
         _use_performance(self.measure_choice)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BayesianMeasureSelection(ImmutableArrayRecord):
     """Optimization starts and final selection for one output measure."""
 
@@ -760,9 +712,10 @@ class BayesianMeasureSelection(ImmutableArrayRecord):
     optimized_designs: FloatArray
     acquisition: FloatArray
     selected_design: FloatArray
+    optimizer_result: AcquisitionOptimizationResult | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BayesianUncertaintyIteration(ImmutableArrayRecord):
     """One multi-output Bayesian uncertainty-training iteration."""
 
@@ -778,7 +731,7 @@ class BayesianUncertaintyIteration(ImmutableArrayRecord):
     repeated_evaluations: int = 0
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BayesianUncertaintyResult(ImmutableArrayRecord):
     """Final Gaussian-process model and a reproducible training trace."""
 
@@ -795,135 +748,8 @@ class BayesianUncertaintyResult(ImmutableArrayRecord):
     evaluated_rows: int = 0
     stop_reason: str = "iterations_completed"
     model_fits: int = 0
-
-
-def _use_performance(measure_choice: str | int) -> bool:
-    """Resolve a measure selector: True selects performance, False physical feasibility."""
-
-    if isinstance(measure_choice, bool):
-        raise ValueError("measure_choice must select performance or physical feasibility")
-    if isinstance(measure_choice, (int, np.integer)):
-        if int(measure_choice) not in (1, 2):
-            raise ValueError("numeric measure_choice must be one or two")
-        return int(measure_choice) == 1
-    normalized = str(measure_choice).casefold().replace("-", "").replace("_", "")
-    if normalized in {"performance", "solution"}:
-        return True
-    if normalized == "physicalfeasibility":
-        return False
-    raise ValueError("measure_choice must be 'performance' or 'physical-feasibility'")
-
-
-def _as_optional_measure(value: object, rows: int, name: str) -> FloatArray | None:
-    """Normalize an optional measure matrix while retaining ``None`` as unavailable."""
-    if value is None:
-        return None
-    array = _real_numeric_array(value, name=name)
-    if array.ndim == 1:
-        array = array[:, None]
-    if array.ndim != 2 or array.shape[0] != rows or np.any(~np.isfinite(array)):
-        raise ValueError(f"{name} must be a finite sample-major matrix")
-    return array
-
-
-def _evaluate_bottom_up(
-    mapping: BottomUpMapping | Callable[[FloatArray], object],
-    designs: FloatArray,
-) -> BottomUpEvaluation:
-    """Normalize native mapping objects and lightweight callable fixtures."""
-
-    raw = mapping.response(designs) if hasattr(mapping, "response") else mapping(designs)
-    performance_value: object
-    physical_value: object
-    metadata: object
-    if isinstance(raw, MappingResult):
-        performance_value = raw.performance
-        physical_value = raw.physical_feasibility
-        metadata = raw.metadata
-    elif isinstance(raw, tuple):
-        if len(raw) not in (2, 3):
-            raise ValueError("bottom-up mapping tuples must contain two or three values")
-        performance_value, physical_value = raw[:2]
-        metadata = raw[2] if len(raw) == 3 else None
-    else:
-        performance_value, physical_value, metadata = raw, None, None
-    return BottomUpEvaluation(
-        _as_optional_measure(performance_value, designs.shape[0], "performance"),
-        _as_optional_measure(physical_value, designs.shape[0], "physical_feasibility"),
-        metadata,
-    )
-
-
-def _chosen_measure(evaluation: BottomUpEvaluation, use_performance: bool) -> FloatArray:
-    """Select the requested performance or physical response matrix from a bottom-up evaluation."""
-    chosen = evaluation.performance if use_performance else evaluation.physical_feasibility
-    if chosen is None:
-        name = "performance" if use_performance else "physical-feasibility"
-        raise ValueError(f"bottom-up mapping did not return the selected {name} measures")
-    return chosen
-
-
-def _validate_box_sample(
-    sample: object,
-    design_space: Box,
-    *,
-    expected_rows: int | None = None,
-) -> FloatArray:
-    """Validate a finite sample-major batch against a Box and expected row count."""
-    designs = _real_numeric_array(sample, name="sampling designs")
-    if (
-        designs.ndim != 2
-        or designs.shape[1] != design_space.dimension
-        or designs.shape[0] == 0
-        or (expected_rows is not None and designs.shape[0] != expected_rows)
-        or np.any(~np.isfinite(designs))
-        or not np.all(design_space.classify(designs)[0])
-    ):
-        raise ValueError("sampling function returned invalid or out-of-bounds designs")
-    return designs
-
-
-def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
-    """Mark exact repeated designs without allocating an all-pairs comparison."""
-    known = {tuple(row) for row in existing}
-    return np.asarray([tuple(row) in known for row in proposed], dtype=np.bool_)
-
-
-def _stable_unique_rows(values: FloatArray) -> FloatArray:
-    """Keep first occurrences of exactly duplicated sample rows in their original order."""
-    _, indices = np.unique(values, axis=0, return_index=True)
-    return values[np.sort(indices)]
-
-
-def _evaluation_limit(value: int | None, *, name: str = "max_evaluations") -> int | float:
-    """Validate a hard current-run row or fit budget; None is unlimited."""
-    if value is None:
-        return np.inf
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{name} must be a nonnegative integer or None")
-    return value
-
-
-def _model_training_data(model: SurrogateModel) -> tuple[FloatArray, FloatArray]:
-    """Read and validate retained sample-major training arrays from a fitted surrogate."""
-    designs = model.design_samples
-    measures = model.measures
-    if designs is None or measures is None:
-        raise ValueError("initial_model must contain fitted training data")
-    x = np.asarray(designs, dtype=float)
-    y = np.asarray(measures, dtype=float)
-    if y.ndim == 1:
-        y = y[:, None]
-    if (
-        x.ndim != 2
-        or x.shape[0] == 0
-        or y.ndim != 2
-        or y.shape[0] != x.shape[0]
-        or np.any(~np.isfinite(x))
-        or np.any(~np.isfinite(y))
-    ):
-        raise ValueError("initial_model training data must be finite aligned matrices")
-    return x.copy(), y.copy()
+    effective_options: LearningRunOptions | None = None
+    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
 
 
 def train_bayesian_uncertainty(
@@ -954,6 +780,9 @@ def train_bayesian_uncertainty(
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    work_policy: LearningWorkPolicy | None = None,
+    trace_sink: Callable[[Any], None] | None = None,
+    nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
 ) -> BayesianUncertaintyResult:
     """Train one uncertainty-seeking Gaussian-process model for all measures.
 
@@ -1022,6 +851,16 @@ def train_bayesian_uncertainty(
     resource_policy : ResourceBudgetPolicy, optional
         Bounds known candidate counts/estimated arrays and, when explicitly
         supplied, expensive evaluations. Custom backend workspace is excluded.
+    work_policy : LearningWorkPolicy, optional
+        Operation-wide predictor/round/training/trace limits and no-progress
+        stopping. Optimizer calls are charged to the same predictor-row cap.
+    trace_sink : callable, optional
+        Receives every completed BayesianUncertaintyIteration. Set retain_trace=False
+        in work_policy to stream without retaining iteration records.
+    nonconvergence : {"use_candidate", "error"}, default="use_candidate"
+        Accept useful finite bounded coordinates after reported nonconvergence,
+        or raise. Configuration and callback errors propagate in either mode.
+
     Returns
     -------
     BayesianUncertaintyResult
@@ -1029,11 +868,23 @@ def train_bayesian_uncertainty(
         reproducibility state, and per-output optimization traces. Duplicate
         proposals within an iteration are evaluated only once.
 
+    Raises
+    ------
+    ValueError
+        If configuration, designs, predictions or mapping outputs are invalid.
+    OverflowError
+        If allocation, retained-training or evidence caps are exceeded.
+    RuntimeError
+        If nonconvergence="error" rejects a reported optimizer outcome.
+
     One independently optimized design is proposed per model output on every
     iteration. Callbacks and options are native Python callables and keyword
     mappings.
     """
 
+    if nonconvergence not in {"use_candidate", "error"}:
+        raise ValueError("nonconvergence must be use_candidate or error")
+    no_progress = 0
     resolved_snapshot_policy = _resolve_snapshot_policy(save_models, snapshot_policy)
     options = BayesianUncertaintyOptions(
         iterations,
@@ -1051,6 +902,7 @@ def train_bayesian_uncertainty(
     use_performance = _use_performance(measure_choice)
     limit = _evaluation_limit(max_evaluations)
     resource = resource_policy or ResourceBudgetPolicy()
+    ledger = LearningLedger(effective_work_policy(work_policy, resource))
     if resource_policy is not None:
         limit = min(limit, resource.maximum_evaluations)
     resource.require_at_most(batch_size, "maximum_samples", "Bayesian starts")
@@ -1071,6 +923,14 @@ def train_bayesian_uncertainty(
     initial_evaluation = BottomUpEvaluation(None, None)
     if initial_model is None:
         initial_count = min(number_initial_evaluations, limit)
+        resource.require_at_most(int(initial_count), "maximum_samples", "Bayesian initialization")
+        resource.estimate_allocation(
+            int(initial_count),
+            design_space.dimension,
+            copies=3,
+            operation="Bayesian initialization",
+        )
+        ledger.require_training(int(initial_count))
         if initial_count == 0 or fit_limit == 0:
             raise ValueError("initialization requires an evaluation and model fit")
         if level is not None:
@@ -1092,12 +952,21 @@ def train_bayesian_uncertainty(
         model = model_factory(**dict(model_options or {})).fit(initial_designs, measures)
         designs = initial_designs.copy()
         evaluated_rows, fits = initial_designs.shape[0], 1
+        ledger.fit_completed(model)
     else:
         model = initial_model
         designs, measures = _model_training_data(model)
         if designs.shape[1] != design_space.dimension:
             raise ValueError("initial_model design dimension does not match design_space")
 
+    ledger.require_training(designs.shape[0])
+    ledger.preflight_history(
+        model,
+        iterations,
+        measures.shape[1] * batch_size * (2 * design_space.dimension + 1) * 8,
+        measures.shape[1],
+        resolved_snapshot_policy,
+    )
     records: list[BayesianUncertaintyIteration] = []
     for iteration in range(1, iterations + 1):
         if evaluated_rows >= limit:
@@ -1106,82 +975,126 @@ def train_bayesian_uncertainty(
         if fits >= fit_limit:
             stop_reason = "fit_budget"
             break
+        if not ledger.begin_round():
+            stop_reason = "proposal_round_budget"
+            break
         if level is not None:
             output_logger.log(level, "Starting iteration %d...", iteration)
         selections: list[BayesianMeasureSelection] = []
-        proposed = np.empty((measures.shape[1], design_space.dimension), dtype=float)
-        for measure_index in range(measures.shape[1]):
-            starts = _validate_box_sample(
-                sampling_function(
+        proposals: list[FloatArray] = []
+        try:
+            for measure_index in range(measures.shape[1]):
+                starts = _validate_box_sample(
+                    sampling_function(
+                        design_space,
+                        batch_size,
+                        generator,
+                        **dict(sampling_options or {}),
+                    ),
                     design_space,
-                    batch_size,
-                    generator,
-                    **dict(sampling_options or {}),
-                ),
-                design_space,
-                expected_rows=batch_size,
-            )
-
-            def acquisition(
-                candidates: FloatArray,
-                index: int = measure_index,
-                current_model: SurrogateModel = model,
-            ) -> FloatArray:
-                """Select one output column of predictive standard deviation.
-
-                Parameters
-                ----------
-                candidates : numpy.ndarray
-                    Sample-major designs evaluated by the optimizer.
-                index : int, optional
-                    Captured zero-based output column for the current selection.
-                current_model : SurrogateModel, optional
-                    Captured fitted model used for this iteration.
-
-                Returns
-                -------
-                numpy.ndarray
-                    Predictive standard deviation for ``index`` at every
-                    candidate row.
-                """
-                prediction = current_model.predict(candidates)
-                if prediction.standard_deviation is None:
-                    raise ValueError("Bayesian uncertainty training requires model uncertainty")
-                return prediction.standard_deviation[:, index]
-
-            optimized = _validate_box_sample(
-                optimizer(
-                    acquisition,
-                    design_space,
-                    starts,
-                    generator,
-                    **dict(optimizer_options or {}),
-                ),
-                design_space,
-                expected_rows=batch_size,
-            )
-            acquisition_values = np.asarray(acquisition(optimized), dtype=float).reshape(-1)
-            if acquisition_values.shape != (batch_size,) or np.any(
-                ~np.isfinite(acquisition_values)
-            ):
-                raise ValueError("optimizer produced invalid acquisition values")
-            selected_index = int(np.argmax(acquisition_values))
-            proposed[measure_index] = optimized[selected_index]
-            selections.append(
-                BayesianMeasureSelection(
-                    measure_index,
-                    starts.copy(),
-                    optimized.copy(),
-                    acquisition_values.copy(),
-                    optimized[selected_index].copy(),
+                    expected_rows=batch_size,
                 )
-            )
-        proposed = _stable_unique_rows(proposed)
+
+                def acquisition(
+                    candidates: FloatArray,
+                    index: int = measure_index,
+                    current_model: SurrogateModel = model,
+                    output_count: int = measures.shape[1],
+                ) -> FloatArray:
+                    """Select one output column of predictive standard deviation.
+
+                    Parameters
+                    ----------
+                    candidates : numpy.ndarray
+                        Sample-major designs evaluated by the optimizer.
+                    index : int, optional
+                        Captured zero-based output column for the current selection.
+                    current_model : SurrogateModel, optional
+                        Captured fitted model used for this iteration.
+
+                    Returns
+                    -------
+                    numpy.ndarray
+                        Predictive standard deviation for ``index`` at every
+                        candidate row.
+                    """
+                    prediction = validate_prediction_batch(
+                        CountedPredictionModel(current_model, ledger).predict(candidates),
+                        candidates.shape[0],
+                        output_count,
+                    )
+                    if prediction.standard_deviation is None:
+                        raise ValueError("Bayesian uncertainty training requires model uncertainty")
+                    return prediction.standard_deviation[:, index]
+
+                optimizer_result = optimizer(
+                    acquisition, design_space, starts, generator, **dict(optimizer_options or {})
+                )
+                optimized = _validate_box_sample(
+                    accepted_optimizer_designs(
+                        optimizer_result, design_space, nonconvergence=nonconvergence
+                    ),
+                    design_space,
+                    expected_rows=batch_size,
+                )
+                acquisition_values = _real_numeric_array(
+                    acquisition(optimized), "acquisition"
+                ).reshape(-1)
+                if acquisition_values.shape != (batch_size,) or np.any(
+                    ~np.isfinite(acquisition_values)
+                ):
+                    raise ValueError("optimizer produced invalid acquisition values")
+                eligible = (
+                    np.ones(optimized.shape[0], dtype=bool)
+                    if allow_repeated_evaluations
+                    else ~_existing_rows(optimized, designs)
+                )
+                if np.any(eligible):
+                    eligible_indices = np.flatnonzero(eligible)
+                    selected_index = int(eligible_indices[np.argmax(acquisition_values[eligible])])
+                    selected_design = optimized[selected_index].copy()
+                    proposals.append(selected_design)
+                else:
+                    selected_design = np.empty((0, design_space.dimension))
+                selections.append(
+                    BayesianMeasureSelection(
+                        measure_index,
+                        starts.copy(),
+                        optimized.copy(),
+                        acquisition_values.copy(),
+                        selected_design,
+                        optimizer_result
+                        if isinstance(optimizer_result, AcquisitionOptimizationResult)
+                        else None,
+                    )
+                )
+        except LearningBudgetExceededError:
+            stop_reason = "predictor_row_budget"
+            break
+        proposed = (
+            _stable_unique_rows(np.vstack(proposals))
+            if proposals
+            else np.empty((0, design_space.dimension))
+        )
         existing = _existing_rows(proposed, designs)
         repeated = int(np.count_nonzero(existing))
         if not allow_repeated_evaluations:
             proposed = proposed[~existing]
         proposed = proposed[: int(limit - evaluated_rows)] if np.isfinite(limit) else proposed
+        ledger.require_training(designs.shape[0] + proposed.shape[0])
+        no_progress = no_progress + 1 if not proposed.shape[0] else 0
+        actual_final = (
+            evaluated_rows + proposed.shape[0] >= limit
+            or fits + int(bool(proposed.shape[0])) >= fit_limit
+            or no_progress >= ledger.policy.maximum_no_progress_rounds
+            or iteration == iterations
+            or ledger.proposal_rounds == ledger.policy.maximum_proposal_rounds
+            or (
+                ledger.policy.maximum_predictor_rows is not None
+                and ledger.requested_predictor_rows + batch_size * measures.shape[1]
+                > ledger.policy.maximum_predictor_rows
+            )
+        )
         if proposed.shape[0]:
             evaluation = _evaluate_bottom_up(bottom_up_mapping, proposed)
             evaluated_measure = _chosen_measure(evaluation, use_performance)
@@ -1193,34 +1106,40 @@ def train_bayesian_uncertainty(
             model,
             iteration,
             iterations,
+            actual_final=actual_final,
         )
         if proposed.shape[0]:
             model = model.update(proposed, evaluated_measure)
             evaluated_rows += proposed.shape[0]
             fits += 1
+            ledger.fit_completed(model)
         designs, measures = _model_training_data(model)
-        records.append(
-            BayesianUncertaintyIteration(
-                iteration,
-                model_before,
-                tuple(selections),
-                proposed.copy(),
-                evaluation.performance,
-                evaluation.physical_feasibility,
-                evaluation.metadata,
-                model_parameters_before,
-                0 if allow_repeated_evaluations else repeated,
-                repeated if allow_repeated_evaluations else 0,
-            )
+        record = BayesianUncertaintyIteration(
+            iteration,
+            model_before,
+            tuple(selections),
+            proposed.copy(),
+            evaluation.performance,
+            evaluation.physical_feasibility,
+            evaluation.metadata,
+            model_parameters_before,
+            0 if allow_repeated_evaluations else repeated,
+            repeated if allow_repeated_evaluations else 0,
         )
+        ledger.completed_rounds += 1
+        if ledger.policy.retain_trace:
+            ledger.retain(record)
+            records.append(record)
+        if trace_sink is not None:
+            trace_sink(record)
         if level is not None:
             output_logger.log(level, "Done with iteration %d!", iteration)
-        if not proposed.shape[0]:
+        if no_progress >= ledger.policy.maximum_no_progress_rounds:
             stop_reason = "no_novel_designs"
             break
 
     if level is not None:
-        output_logger.log(level, "Done in %d iterations!", iterations)
+        output_logger.log(level, "Completed %d rounds; %s", ledger.completed_rounds, stop_reason)
 
     return BayesianUncertaintyResult(
         model,
@@ -1236,4 +1155,21 @@ def train_bayesian_uncertainty(
         evaluated_rows,
         stop_reason,
         fits,
+        LearningRunOptions(
+            iterations,
+            batch_size,
+            None if np.isinf(limit) else int(limit),
+            None if np.isinf(fit_limit) else int(fit_limit),
+            allow_repeated_evaluations,
+            resource,
+            ledger.policy,
+            initial_rng_state,
+            {
+                "model_options": dict(model_options or {}),
+                "sampling_options": dict(sampling_options or {}),
+                "optimizer_options": dict(optimizer_options or {}),
+                "snapshot_policy": resolved_snapshot_policy,
+            },
+        ),
+        ledger.evidence(),
     )

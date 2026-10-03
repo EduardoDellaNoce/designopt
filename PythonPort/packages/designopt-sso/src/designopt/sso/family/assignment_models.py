@@ -66,7 +66,7 @@ class AssignmentScheme:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class AssignmentVectorization(ImmutableArrayRecord):
     """Packed pattern-row values for one or more assignment schemes.
 
@@ -117,7 +117,7 @@ class ComponentAssignmentSchemes:
         return len(self.schemes_by_component)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ComponentAssignmentVectorization(ImmutableArrayRecord):
     """Packed assignment values for multiple independent component types.
 
@@ -189,7 +189,11 @@ def _pattern_matrix(value: object, name: str = "patterns") -> BoolArray:
     """Validate and normalize one binary pattern matrix."""
 
     patterns = np.asarray(value)
-    if patterns.ndim != 2 or np.any((patterns != 0) & (patterns != 1)):
+    if (
+        patterns.ndim != 2
+        or patterns.dtype.kind not in "biuf"
+        or np.any((patterns != 0) & (patterns != 1))
+    ):
         raise ValueError(f"{name} must be a two-dimensional binary matrix")
     return np.asarray(patterns, dtype=np.bool_)
 

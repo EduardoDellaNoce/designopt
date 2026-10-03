@@ -7,14 +7,14 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import differential_evolution
 
-from designopt.core.arrays import FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.core.evaluation import deficit_to_label_score
 from designopt.sso.family.component_regions import (
     CandidateRegion,
@@ -35,6 +35,85 @@ from designopt.sso.family.search_state import (
 ScoreFunction = Callable[[FloatArray], FloatArray]
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class ConstraintPenaltyPolicy(ImmutableArrayRecord):
+    """Quadratic exterior-penalty weight and positive constraint divisors.
+
+    Parameters
+    ----------
+    weight : float, default=1e6
+        Multiplier of squared positive normalized residuals.
+    normalization : float or array-like, default=1
+        Positive finite scalar or one divisor per normalized constraint channel.
+        Inequalities use ``residual <= 0``; tuple equalities use the shared
+        family absolute tolerance of ``1e-8`` before normalization.
+
+    Raises
+    ------
+    ValueError
+        A weight or divisor is nonpositive, nonfinite or complex.
+    """
+
+    weight: float = 1e6
+    normalization: object = 1.0
+
+    def __post_init__(self) -> None:
+        """Validate numerical controls and snapshot caller-owned divisors."""
+        weight = as_float_array(self.weight, name="penalty weight")
+        if isinstance(self.weight, bool) or weight.ndim or not np.isfinite(weight) or weight <= 0:
+            raise ValueError("penalty weight must be finite and positive")
+        scale = as_float_array(self.normalization, name="constraint normalization")
+        if scale.ndim > 1 or not scale.size or np.any(~np.isfinite(scale)) or np.any(scale <= 0):
+            raise ValueError("constraint normalization must contain finite positive divisors")
+        object.__setattr__(self, "normalization", scale)
+        object.__setattr__(self, "weight", float(weight))
+        ImmutableArrayRecord.__post_init__(self)
+
+    def penalty(self, residual: FloatArray) -> float:
+        """Return the weighted square of positive normalized constraint residuals.
+
+        Parameters
+        ----------
+        residual : FloatArray
+            One-dimensional nonpositive-feasible residual vector.
+
+        Returns
+        -------
+        float
+            Zero for an empty vector or satisfied constraints.
+
+        Raises
+        ------
+        ValueError
+            The configured divisor vector does not match the channel width.
+        """
+        scale = np.asarray(self.normalization)
+        if scale.ndim and scale.size not in (1, residual.size):
+            raise ValueError("constraint normalization width must match constraint channels")
+        return self.weight * float(np.sum(np.maximum(residual / scale, 0.0) ** 2))
+
+
+_DEFAULT_CONSTRAINT_PENALTY = ConstraintPenaltyPolicy()
+
+
+class _CommonDesignLimitError(RuntimeError):
+    """Signal an owned score budget or cooperative cancellation boundary."""
+
+
+def _validate_search_controls(
+    maximum_evaluations: int | None, cancellation: Callable[[], bool] | None
+) -> None:
+    """Validate optional score-row and cooperative cancellation controls."""
+    if maximum_evaluations is not None and (
+        isinstance(maximum_evaluations, bool)
+        or not isinstance(maximum_evaluations, int)
+        or maximum_evaluations < 0
+    ):
+        raise ValueError("maximum_evaluations must be a nonnegative integer or None")
+    if cancellation is not None and not callable(cancellation):
+        raise TypeError("cancellation must be callable or None")
+
+
 class CommonDesignFinder(Protocol):
     """Injected shared-design evaluator used by cached family searches."""
 
@@ -42,7 +121,7 @@ class CommonDesignFinder(Protocol):
         """Find one design shared by all supplied regions."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CommonDesignOptions(ImmutableArrayRecord):
     """Complete native-Python configuration for a shared-design search.
 
@@ -72,6 +151,15 @@ class CommonDesignOptions(ImmutableArrayRecord):
         Random generator used by stochastic operations.
     maximum_iterations : int
         Maximum continuous common-design optimization iterations.
+    constraint_penalty : ConstraintPenaltyPolicy
+        Owned weight and positive divisors for the default exterior penalty.
+    maximum_evaluations : int or None
+        Total score-row cap across known designs, optimization and final checks.
+        None preserves the unrestricted default. Callback-internal work and
+        feasibility classification are excluded from this score-row count.
+    cancellation : callable or None
+        Cooperative predicate checked before each score row. A stopped search
+        retains its best verified feasible witness or returns SEARCH_MISS.
     """
 
     known_designs: FloatArray | None = None
@@ -86,6 +174,16 @@ class CommonDesignOptions(ImmutableArrayRecord):
     constraint_options: Mapping[str, object] | None = None
     rng: np.random.Generator | None = None
     maximum_iterations: int = 100
+    constraint_penalty: ConstraintPenaltyPolicy = field(default_factory=ConstraintPenaltyPolicy)
+    maximum_evaluations: int | None = None
+    cancellation: Callable[[], bool] | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the owned penalty policy and snapshot configured option data."""
+        if not isinstance(self.constraint_penalty, ConstraintPenaltyPolicy):
+            raise TypeError("constraint_penalty must be ConstraintPenaltyPolicy")
+        _validate_search_controls(self.maximum_evaluations, self.cancellation)
+        ImmutableArrayRecord.__post_init__(self)
 
     def bind(self) -> CommonDesignFinder:
         """Bind these options into a finder accepted by every grouping workflow.
@@ -130,6 +228,9 @@ def find_common_design(
     constraint_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
     maximum_iterations: int = 100,
+    constraint_penalty: ConstraintPenaltyPolicy = _DEFAULT_CONSTRAINT_PENALTY,
+    maximum_evaluations: int | None = None,
+    cancellation: Callable[[], bool] | None = None,
 ) -> CommonDesignResult:
     """Find a point contained in all regions.
 
@@ -165,7 +266,16 @@ def find_common_design(
         Random generator whose state is advanced by stochastic operations. A
         fresh unseeded generator is created when omitted.
     maximum_iterations : int
-        Count or limit controlling maximum iterations.
+        Maximum differential-evolution generations when using the default optimizer.
+    constraint_penalty : ConstraintPenaltyPolicy
+        Quadratic exterior weight and positive channel divisors. Only the default
+        optimizer uses this policy; injected optimizers receive native constraints.
+    maximum_evaluations : int or None
+        Optional total score-row cap, including known designs and final scoring.
+        Callback-internal allocations and region feasibility checks are excluded.
+    cancellation : callable or None
+        Cooperative predicate checked before every score row. Budget stops retain
+        a verified feasible incumbent; absence of one is a search miss.
 
     Returns
     -------
@@ -173,6 +283,9 @@ def find_common_design(
         Common-design search result for the selected region indices.
     """
 
+    if not isinstance(constraint_penalty, ConstraintPenaltyPolicy):
+        raise TypeError("constraint_penalty must be ConstraintPenaltyPolicy")
+    _validate_search_controls(maximum_evaluations, cancellation)
     if not regions:
         return CommonDesignResult(
             False,
@@ -229,52 +342,38 @@ def find_common_design(
             )
         )
 
-    if score_function is None:
-
-        def objective(design: FloatArray) -> float:
-            """Return built-in cumulative region score for one design.
-
-            Parameters
-            ----------
-            design : FloatArray
-                One candidate design vector.
-
-            Returns
-            -------
-            float
-                Scalar cumulative component score for ``design``.
-            """
-            nonlocal evaluations
-            evaluations += 1
-            return float(
-                component_cumulative_score(
-                    np.atleast_2d(design),
-                    regions,
-                    use_variant_score=use_variant_score,
-                )[0]
-            )
-    else:
-
-        def objective(design: FloatArray) -> float:
-            """Return the validated custom score for one design.
-
-            Parameters
-            ----------
-            design : FloatArray
-                One candidate design vector.
-
-            Returns
-            -------
-            float
-                Finite scalar produced by the user-supplied score function.
-            """
-            nonlocal evaluations
-            evaluations += 1
-            values = np.asarray(score_function(np.atleast_2d(design)), dtype=np.float64)
-            flattened = values.reshape(-1)
-            if flattened.size != 1 or not np.all(np.isfinite(flattened)):
-                raise ValueError("score_function must return one finite score per design")
-            return float(flattened[0])
+    def objective(design: FloatArray) -> float:
+        """Score one row within the budget and retain a verified incumbent."""
+        nonlocal evaluations, best_design, best_score
+        if cancellation is not None and cancellation():
+            raise _CommonDesignLimitError("cancelled")
+        if maximum_evaluations is not None and evaluations >= maximum_evaluations:
+            raise _CommonDesignLimitError("maximum-evaluations")
+        evaluations += 1
+        matrix = np.atleast_2d(design)
+        values = (
+            component_cumulative_score(matrix, regions, use_variant_score=use_variant_score)
+            if score_function is None
+            else as_float_array(score_function(matrix), name="score_function")
+        )
+        flattened = values.reshape(-1)
+        if flattened.size != 1 or not np.all(np.isfinite(flattened)):
+            raise ValueError("score_function must return one finite score per design")
+        score = float(flattened[0])
+        feasible = bool(score <= 0 and feasibility(design)[0] and np.all(constraint(design) <= 0))
+        incumbent_feasible = bool(
+            best_design is not None
+            and best_score <= 0
+            and feasibility(best_design)[0]
+            and np.all(constraint(best_design) <= 0)
+        )
+        if (
+            best_design is None
+            or (feasible and not incumbent_feasible)
+            or (feasible == incumbent_feasible and score < best_score)
+        ):
+            best_design, best_score = np.asarray(design).copy(), score
+        return score
 
     constraint_kwargs = dict(constraint_options or {})
 
@@ -295,6 +394,26 @@ def find_common_design(
             return np.empty(0, dtype=np.float64)
         return _constraint_values(constraint_function(design, **constraint_kwargs))
 
+    def stopped_result(reason: str) -> CommonDesignResult:
+        """Return the best evaluated candidate without claiming infeasibility."""
+        feasible = bool(
+            best_design is not None
+            and best_score <= 0
+            and feasibility(best_design)[0]
+            and np.all(constraint(best_design) <= 0)
+        )
+        return CommonDesignResult(
+            feasible,
+            best_design,
+            best_score,
+            evaluations,
+            lower,
+            upper,
+            outcome=SearchOutcome.FEASIBLE if feasible else SearchOutcome.SEARCH_MISS,
+            reason=reason,
+            budget=maximum_evaluations,
+        )
+
     candidate_parts: list[FloatArray] = []
     if known_designs is not None:
         candidate_parts.append(_candidate_matrix(known_designs, lower.size, "known_designs"))
@@ -307,7 +426,10 @@ def find_common_design(
     if candidate_parts:
         candidates = np.vstack(candidate_parts)
         if candidates.size:
-            scores = np.asarray([objective(point) for point in candidates])
+            try:
+                scores = np.asarray([objective(point) for point in candidates])
+            except _CommonDesignLimitError as limit:
+                return stopped_result(str(limit))
             valid = feasibility(candidates) & (scores <= 0)
             valid &= np.asarray([np.all(constraint(point) <= 0) for point in candidates])
             ranked = np.flatnonzero(valid) if np.any(valid) else np.arange(candidates.shape[0])
@@ -374,24 +496,30 @@ def find_common_design(
             value = objective(design)
             violations = constraint(design)
             if violations.size:
-                value += 1e6 * float(np.sum(np.maximum(violations, 0.0) ** 2))
+                value += constraint_penalty.penalty(violations)
             return value
 
-        solution = differential_evolution(
-            penalized_objective,
-            list(zip(lower, upper, strict=True)),
-            **optimizer_kwargs,
-        )
+        try:
+            solution = differential_evolution(
+                penalized_objective,
+                list(zip(lower, upper, strict=True)),
+                **optimizer_kwargs,
+            )
+        except _CommonDesignLimitError as limit:
+            return stopped_result(str(limit))
         optimized_design = np.asarray(solution.x, dtype=np.float64)
     else:
-        optimization = score_optimizer(
-            objective,
-            initial_design,
-            lower,
-            upper,
-            constraint if constraint_function is not None else None,
-            **dict(score_optimizer_options or {}),
-        )
+        try:
+            optimization = score_optimizer(
+                objective,
+                initial_design,
+                lower,
+                upper,
+                constraint if constraint_function is not None else None,
+                **dict(score_optimizer_options or {}),
+            )
+        except _CommonDesignLimitError as limit:
+            return stopped_result(str(limit))
         if optimization.design is None:
             optimized_design = initial_design.copy()
         else:
@@ -414,7 +542,10 @@ def find_common_design(
             optimized_design = best_design.copy()
         else:
             raise ValueError("score_optimizer must return a finite design within bounds")
-    optimized_score = objective(optimized_design)
+    try:
+        optimized_score = objective(optimized_design)
+    except _CommonDesignLimitError as limit:
+        return stopped_result(str(limit))
     if (
         incumbent_feasible
         and best_design is not None
@@ -525,4 +656,7 @@ def _find_common_design_with_options(
         constraint_options=options.constraint_options,
         rng=options.rng,
         maximum_iterations=options.maximum_iterations,
+        constraint_penalty=options.constraint_penalty,
+        maximum_evaluations=options.maximum_evaluations,
+        cancellation=options.cancellation,
     )

@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from inspect import signature
 from typing import Any, Literal, Self, cast
@@ -15,7 +15,12 @@ import numpy as np
 
 from designopt.core.arrays import FloatArray
 from designopt.surrogate.cascade_models import CascadeForwardSurrogate
-from designopt.surrogate.model_protocols import Prediction
+from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
+from designopt.surrogate.model_protocols import (
+    Prediction,
+    _real_numeric_array,
+    validate_prediction_batch,
+)
 
 
 def _supports_return_std(model: object) -> bool:
@@ -123,8 +128,8 @@ class _AdaptiveStepwiseRegressor:
         from sklearn.linear_model import LinearRegression
         from sklearn.pipeline import make_pipeline
 
-        x = np.asarray(design_samples, dtype=np.float64)
-        y = np.asarray(measures, dtype=np.float64).reshape(-1)
+        x = _real_numeric_array(design_samples, "design_samples")
+        y = _real_numeric_array(measures, "measures").reshape(-1)
         selects_all = (
             x.shape[1] == 1
             or (isinstance(self.number_features, int) and self.number_features >= x.shape[1])
@@ -172,6 +177,10 @@ class SklearnRegressorSurrogate:
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
     _models: list[Any] = field(default_factory=list, init=False, repr=False)
+    _sample_weight: FloatArray | None = field(default=None, init=False, repr=False)
+    _fit_metadata: FitMetadataPolicy = field(
+        default_factory=FitMetadataPolicy, init=False, repr=False
+    )
     _uncertainty_support: tuple[bool, ...] = field(default=(), init=False, repr=False)
 
     @property
@@ -187,7 +196,14 @@ class SklearnRegressorSurrogate:
 
         return tuple(self._models)
 
-    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+    def fit(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        *,
+        sample_weight: FloatArray | None = None,
+        fit_metadata: FitMetadataPolicy | None = None,
+    ) -> Self:
         """Clone and fit one regressor per output measure.
 
         Parameters
@@ -196,6 +212,10 @@ class SklearnRegressorSurrogate:
             Sample-major training designs; nonfinite rows are removed.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Paired training responses.
+        sample_weight : ndarray of shape (n_samples,), optional
+            Nonnegative observation weights filtered with nonfinite rows.
+        fit_metadata : FitMetadataPolicy, optional
+            Scoped static and row-aligned fit keyword payloads.
 
         Returns
         -------
@@ -206,23 +226,44 @@ class SklearnRegressorSurrogate:
             from sklearn.base import clone
         except ImportError as error:  # pragma: no cover - broken installation
             raise ImportError("install scikit-learn to use sklearn models") from error
-        x = np.asarray(design_samples, dtype=np.float64)
-        y = np.asarray(measures, dtype=np.float64)
+        x = _real_numeric_array(design_samples, "design_samples")
+        y = _real_numeric_array(measures, "measures")
         if y.ndim == 1:
             y = y[:, None]
         if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
             raise ValueError("training data must be sample-major matrices with matching rows")
+        weights = observation_weights(sample_weight, x.shape[0])
+        metadata = (fit_metadata or FitMetadataPolicy()).subset(np.arange(x.shape[0]), x.shape[0])
         valid = np.all(np.isfinite(x), axis=1) & np.all(np.isfinite(y), axis=1)
+        metadata = metadata.subset(valid, x.shape[0])
+        weights = (
+            None
+            if weights is None
+            else observation_weights(weights[valid], int(np.count_nonzero(valid)))
+        )
         x, y = x[valid], y[valid]
         if x.shape[0] == 0:
             raise ValueError("no finite training samples are available")
-        self._models = [clone(self.estimator).fit(x, y[:, index]) for index in range(y.shape[1])]
+        models = []
+        for index in range(y.shape[1]):
+            estimator = clone(self.estimator)
+            models.append(estimator.fit(x, y[:, index], **metadata.keywords(estimator, weights)))
+        self._models = models
+        self._sample_weight = None if weights is None else weights.copy()
+        self._fit_metadata = metadata
         self._uncertainty_support = tuple(_supports_return_std(model) for model in self._models)
         self.design_samples = x.copy()
         self.measures = y.copy()
         return self
 
-    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+    def update(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        *,
+        sample_weight: FloatArray | None = None,
+        fit_metadata: FitMetadataPolicy | None = None,
+    ) -> Self:
         """Append compatible observations and refit all cloned regressors.
 
         Parameters
@@ -231,6 +272,10 @@ class SklearnRegressorSurrogate:
             New training designs.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
             New response rows.
+        sample_weight : ndarray of shape (n_new_samples,), optional
+            New weights. Missing weights use one; prior weights remain retained.
+        fit_metadata : FitMetadataPolicy, optional
+            Metadata matching all previously retained row-associated keys.
 
         Returns
         -------
@@ -238,18 +283,36 @@ class SklearnRegressorSurrogate:
             This refitted adapter.
         """
         if self.design_samples is None or self.measures is None:
-            return self.fit(design_samples, measures)
-        x = np.asarray(design_samples, dtype=np.float64)
-        y = np.asarray(measures, dtype=np.float64)
+            return self.fit(
+                design_samples, measures, sample_weight=sample_weight, fit_metadata=fit_metadata
+            )
+        x = _real_numeric_array(design_samples, "design_samples")
+        y = _real_numeric_array(measures, "measures")
         if y.ndim == 1:
             y = y[:, None]
         if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
             raise ValueError("new data must be sample-major matrices with matching rows")
         if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
             raise ValueError("new data dimensions must match the fitted data")
+        new_weights = observation_weights(sample_weight, x.shape[0])
+        if self._sample_weight is None and new_weights is None:
+            combined_weights = None
+        else:
+            old_weights = (
+                np.ones(self.design_samples.shape[0])
+                if self._sample_weight is None
+                else self._sample_weight
+            )
+            new_weights = np.ones(x.shape[0]) if new_weights is None else new_weights
+            combined_weights = np.concatenate((old_weights, new_weights))
+        new_metadata = (fit_metadata or FitMetadataPolicy()).subset(
+            np.arange(x.shape[0]), x.shape[0]
+        )
         return self.fit(
             np.vstack((self.design_samples, x)),
             np.vstack((self.measures, y)),
+            sample_weight=combined_weights,
+            fit_metadata=self._fit_metadata.appended(new_metadata),
         )
 
     def predict(self, design_samples: FloatArray) -> Prediction:
@@ -268,11 +331,16 @@ class SklearnRegressorSurrogate:
         """
         if not self._models:
             raise RuntimeError("the surrogate has not been fitted")
-        x = np.asarray(design_samples, dtype=np.float64)
+        x = _real_numeric_array(design_samples, "design_samples")
         if x.ndim != 2 or self.design_samples is None:
             raise ValueError("design_samples must be a sample-major matrix")
         if x.shape[1] != self.design_samples.shape[1]:
             raise ValueError("design dimension does not match the fitted data")
+        if np.any(~np.isfinite(x)):
+            raise ValueError("design_samples must be finite")
+        if x.shape[0] == 0:
+            mean = np.empty((0, len(self._models)))
+            return Prediction(mean, mean.copy() if all(self._uncertainty_support) else None)
         if all(self._uncertainty_support):
             predictions = [model.predict(x, return_std=True) for model in self._models]
             mean = np.column_stack([entry[0] for entry in predictions])
@@ -280,7 +348,9 @@ class SklearnRegressorSurrogate:
         else:
             mean = np.column_stack([model.predict(x) for model in self._models])
             standard_deviation = None
-        return Prediction(mean, standard_deviation)
+        return validate_prediction_batch(
+            Prediction(mean, standard_deviation), x.shape[0], len(self._models)
+        )
 
 
 def hyperparameter_search_surrogate(
@@ -629,6 +699,8 @@ def cascade_forward_network_surrogate(
     tolerance: float = 1e-8,
     initial_weight_scale: float = 0.1,
     random_state: int | None = 0,
+    optimizer: Callable[..., object] | None = None,
+    optimizer_options: Mapping[str, object] | None = None,
 ) -> CascadeForwardSurrogate:
     """Create the SciPy-based native cascade-forward regressor.
 
@@ -648,6 +720,10 @@ def cascade_forward_network_surrogate(
         Positive optimizer function and gradient tolerance.
     initial_weight_scale : float, default=0.1
         Positive scale for random initial weights.
+    optimizer : callable, optional
+        SciPy-compatible minimizer injected into the native model.
+    optimizer_options : mapping, optional
+        Scoped minimizer options overriding maxiter, ftol and gtol defaults.
     random_state : int or None, default=0
         Seed controlling deterministic weight initialization.
 
@@ -667,4 +743,6 @@ def cascade_forward_network_surrogate(
         tolerance=tolerance,
         initial_weight_scale=initial_weight_scale,
         random_state=random_state,
+        optimizer=optimizer,
+        optimizer_options=dict(optimizer_options or {}),
     )

@@ -9,6 +9,25 @@ including X-Ray and optional workbook and palette support, use `designopt`.
 
 See the [workspace documentation](../../README.md) for development and release workflows.
 
+Learning results retain effective controls and completed work evidence.
+`LearningWorkPolicy` bounds predictor rows, proposal rounds, retained training
+rows and trace arrays; `retain_trace=False` supports streaming through
+`trace_sink`. Known successful designs are not evaluated again by default.
+Point-model top-down mapping uses 1000 candidates unless explicitly overridden.
+Acquisition optimization keeps usable bounded candidates separately from
+convergence evidence, with an explicit policy for ordinary nonconvergence.
+
+Uncertainty validation reports the maximum absolute predicted score among
+observed classification errors, including its boundary as uncertain. No observed
+error retains an infinite threshold. This is observed coverage, not a certificate
+for unsampled designs. Shared conversion/scoring policies use one frozen observed
+normalization reference for prediction and evaluation.
+
+Estimator fitting accepts aligned observation weights and `FitMetadataPolicy`;
+cross-validation subsets training weights and reporting weights independently.
+`ModelSelectionPolicy` configures native GP partitions and scoring while
+preserving deterministic folds and unweighted raw MSE by default.
+
 `regression_metrics` excludes zero-weight observations before weighted
 arithmetic, numerical scale selection, and logarithmic-domain checks. Its
 maximum error remains the unweighted maximum over all rows. Stable root

@@ -7,16 +7,16 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
 
-from designopt.core.arrays import FloatArray, IntArray
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_integer_array
 
 
-@dataclass(frozen=True, slots=True)
-class AssignmentMetaheuristicResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class AssignmentMetaheuristicResult(ImmutableArrayRecord):
     """Integer assignment variables selected by an injected outer solver.
 
     Attributes
@@ -28,7 +28,7 @@ class AssignmentMetaheuristicResult:
     """
 
     assignment_values: IntArray
-    output: object | None = None
+    output: object | None = field(default=None, metadata={"immutable": "opaque"})
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
@@ -47,6 +47,7 @@ class AssignmentMetaheuristicResult:
         values = np.array(raw, dtype=np.int64, copy=True)
         values.setflags(write=False)
         object.__setattr__(self, "assignment_values", values)
+        ImmutableArrayRecord.__post_init__(self)
 
 
 class AssignmentMetaheuristic(Protocol):
@@ -130,8 +131,8 @@ class AssignmentGeneticOptions:
             raise ValueError("function_tolerance must be finite and nonnegative")
 
 
-@dataclass(frozen=True, slots=True)
-class AssignmentGeneticOutput:
+@dataclass(frozen=True, slots=True, eq=False)
+class AssignmentGeneticOutput(ImmutableArrayRecord):
     """Trace and termination metadata from the native assignment GA.
 
     Attributes
@@ -199,8 +200,8 @@ def genetic_assignment_metaheuristic(
     """
 
     settings = options or AssignmentGeneticOptions()
-    lower = np.asarray(lower_bounds, dtype=np.int64)
-    upper = np.asarray(upper_bounds, dtype=np.int64)
+    lower = as_integer_array(lower_bounds, name="lower_bounds", ndim=1)
+    upper = as_integer_array(upper_bounds, name="upper_bounds", ndim=1)
     if lower.ndim != 1 or upper.shape != lower.shape or np.any(lower > upper):
         raise ValueError("assignment bounds must be equally sized ordered vectors")
     generator = np.random.default_rng() if rng is None else rng
@@ -245,9 +246,10 @@ def genetic_assignment_metaheuristic(
 
     population = generator.integers(
         lower,
-        upper + 1,
+        upper,
         size=(settings.population_size, lower.size),
         dtype=np.int64,
+        endpoint=True,
     )
     population[0] = lower
     if settings.population_size > 1:
@@ -302,8 +304,9 @@ def genetic_assignment_metaheuristic(
                 if np.any(mutation_mask):
                     candidate[mutation_mask] = generator.integers(
                         lower[mutation_mask],
-                        upper[mutation_mask] + 1,
+                        upper[mutation_mask],
                         dtype=np.int64,
+                        endpoint=True,
                     )
                 next_population[row] = candidate
                 row += 1

@@ -1,5 +1,34 @@
 """Product-family design with explicit commonality and assignment models.
 
+Concrete box, hull, planar, corner and analytical regions are accepted through
+``RegionQuery``. A family-only adapter may instead implement the distinctly
+named ``FamilyRegionQuery`` bounds/contains contract. For three variants::
+
+    from designopt.core.geometry import Box
+    from designopt.sso.regions import BoundingBoxRegion
+    from designopt.sso.family import clique_compatible_groups
+
+    regions = [BoundingBoxRegion(Box([0.0], [1.0]), Box([0.0], [0.2])),
+               BoundingBoxRegion(Box([0.0], [1.0]), Box([0.6], [1.0])),
+               BoundingBoxRegion(Box([0.0], [1.0]), Box([0.7], [1.0]))]
+    result = clique_compatible_groups(regions)
+    for variant, group in enumerate(result.assignment.groups):
+        witness = result.designs[group]
+        assert regions[variant].classify(witness[None, :]).is_inside[0]
+
+A witness belongs to every variant in its group. Its ``bounds[group]`` are an
+outer envelope; arbitrary points in that envelope need not lie in a nonconvex
+intersection. A bounded clique result maps covered labels to original variants
+using ``variant_indices`` and reports ``unresolved_variants`` explicitly.
+
+Clique AUTO uses repeat search through eight variants, depth-level through
+thirty, and pure backtracking above thirty. Repeat search explores larger
+subsets exhaustively; depth-level restricts the greedy seed; pure backtracking
+shrinks its greedy clique. Their witness checks are equally authoritative;
+these strategies do not promise a globally minimum cover. Pattern-check and
+common-design budgets count separate operations and cancellation is cooperative.
+
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -39,6 +68,8 @@ from designopt.sso.family.common import (
     vectors_for_assignment_scheme,
     vectors_for_assignment_schemes,
 )
+from designopt.sso.family.component_feasibility import ConstraintPenaltyPolicy
+from designopt.sso.family.component_regions import FamilyRegionQuery, ScoredFamilyRegionQuery
 from designopt.sso.family.components import (
     CandidateRegion,
     CliqueGroupingResult,
@@ -84,6 +115,7 @@ from designopt.sso.family.search import (
     genetic_assignment_metaheuristic,
     scipy_bounded_optimizer,
 )
+from designopt.sso.family.work import GroupingWorkPlan
 
 __all__: list[str] = [
     "DEFAULT_MAXIMUM_PATTERNS",
@@ -109,14 +141,18 @@ __all__: list[str] = [
     "CommonalityValidationResult",
     "ComponentAssignmentSchemes",
     "ComponentAssignmentVectorization",
+    "ConstraintPenaltyPolicy",
     "ExhaustiveFamilyResult",
     "FamilyOptimizationCandidate",
+    "FamilyRegionQuery",
     "GroupingSampler",
+    "GroupingWorkPlan",
     "IntervalGrouping",
     "MetaheuristicFamilyResult",
     "OptimizationResult",
     "RandomGroupingOptions",
     "ScoreGroupingMethod",
+    "ScoredFamilyRegionQuery",
     "SearchCache",
     "SearchDiagnostics",
     "SearchOutcome",

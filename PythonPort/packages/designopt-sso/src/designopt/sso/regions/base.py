@@ -18,10 +18,18 @@ from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.geometry import bounding_boxes
+from designopt.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    as_samples,
+)
+from designopt.core.geometry import Box, bounding_boxes
 
-from ..models import BoolArray, Box, FloatArray
+from .._geometry_policy import GeometryWorkPolicy
+from .._sample_contracts import _binary_labels as _binary_labels
+from .._sample_contracts import _points as _points
+from .._sample_contracts import _trim_inputs as _trim_inputs
 
 if TYPE_CHECKING:
     from .corner import CornerRemovalRegion
@@ -38,41 +46,6 @@ leaves any caller-supplied generator untouched.
 
 class TrimmingGeometryUnavailableError(ValueError):
     """A proposal leaves insufficient evidence to represent its region geometry."""
-
-
-def _points(value: object, dimension: int, name: str = "samples") -> FloatArray:
-    """Coerce finite sample-major points with a required column count."""
-    if np.iscomplexobj(np.asarray(value)):
-        raise ValueError(f"{name} must contain real points")
-    points = np.asarray(value, dtype=float)
-    if points.ndim != 2 or points.shape[1] != dimension or np.any(~np.isfinite(points)):
-        raise ValueError(f"{name} must be finite with shape (n_samples, {dimension})")
-    return points
-
-
-def _trim_inputs(
-    samples: object, mask: object, order: object, dimension: int | None, mask_name: str
-) -> tuple[FloatArray, BoolArray, np.ndarray]:
-    """Validate observable sample, binary-label and zero-based-index contracts."""
-    points = np.asarray(samples)
-    raw_mask, raw_order = np.asarray(mask), np.asarray(order)
-    if (
-        np.iscomplexobj(points)
-        or points.ndim != 2
-        or (dimension is not None and points.shape[1] != dimension)
-    ):
-        raise ValueError("samples must be a finite real matrix with the layout dimension")
-    points = np.asarray(points, dtype=float)
-    if np.any(~np.isfinite(points)):
-        raise ValueError("samples must be finite")
-    if raw_mask.shape != (points.shape[0],) or not np.all(np.isin(raw_mask, [False, True])):
-        raise ValueError(f"{mask_name} must contain one binary entry per sample")
-    if raw_order.ndim not in (1, 2) or (raw_order.size and raw_order.dtype.kind not in "iu"):
-        raise ValueError("order must contain zero-based integer sample indices")
-    removal = np.asarray(raw_order, dtype=int)
-    if np.any((removal < 0) | (removal >= points.shape[0])):
-        raise ValueError("order must contain valid nonnegative sample indices")
-    return points, np.asarray(raw_mask, dtype=bool), removal
 
 
 def _positive_integer(value: object, name: str) -> int:
@@ -142,7 +115,7 @@ def _merge_labeled_evidence(
     labels = (
         np.ones(points.shape[0], dtype=bool)
         if is_inside is None
-        else np.asarray(is_inside, dtype=bool)
+        else _binary_labels(is_inside, points.shape[0])
     )
     if labels.shape != (points.shape[0],):
         raise ValueError("is_inside must have one entry per sample")
@@ -231,7 +204,7 @@ def _bounding_box_shape_definition(
     return shape
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class RegionClassification(ImmutableArrayRecord):
     """Inclusive region-membership mask and signed or ranked score.
 
@@ -330,7 +303,49 @@ class SamplingMethod(Protocol):
 
 
 @runtime_checkable
-class CandidateRegion(Protocol):
+class RegionQuery(Protocol):
+    """Read-only bounded membership contract accepted by region and family APIs.
+
+    Built-in box, planar, corner, hull and analytical regions implement this
+    contract. Classification uses sample-major rows and authoritative inclusive
+    membership labels. Sampling and trimming are independent capabilities.
+    """
+
+    @property
+    def bounds(self) -> Box:
+        """Return the immutable outer design domain."""
+        ...
+
+    def classify(self, samples: object) -> RegionClassification:
+        """Return row-aligned membership and nonpositive-inside geometric scores."""
+        ...
+
+
+@runtime_checkable
+class GeometryComparable(Protocol):
+    """Custom geometry hooks used by bounded component optimization.
+
+    Hooks accept a scoped ``policy`` keyword, honor its maximum cell-work cap,
+    and raise when a proof cannot be completed. Keys represent geometry rather
+    than evidence; change is a finite nonnegative normalized distance; subset
+    returns a proof-backed Boolean.
+    """
+
+    def geometry_key(self, *, policy: GeometryWorkPolicy) -> Sequence[float]:
+        """Return a canonical normalized key, beginning with interleaved bounds."""
+        ...
+
+    def geometry_change(self, current: RegionQuery, *, policy: GeometryWorkPolicy) -> float:
+        """Return normalized geometric change against the matching domain."""
+        ...
+
+    def is_geometry_subset_of(self, container: RegionQuery, *, policy: GeometryWorkPolicy) -> bool:
+        """Prove that every retained point also belongs to the container."""
+        ...
+
+
+@runtime_checkable
+class CandidateRegion(RegionQuery, Protocol):
     """Portable geometry protocol shared by component candidate regions.
 
     ``bounds`` is the immutable outer design domain, while ``sampling_box`` is
@@ -424,6 +439,8 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
     Payloads are opaque to the component coordinator. Proposal masks have one
     row per supplied sample and one column per payload. Each lifecycle method
     returns a separate immutable region while retaining object configuration.
+    Component factories must additionally produce a supported built-in shape or
+    implement GeometryComparable; capability validation precedes evaluator work.
     """
 
     def initialize_from_box(self, initial_box: Box) -> Self:
@@ -443,7 +460,7 @@ class TrimmableCandidateRegion(CandidateRegion, Protocol):
         ...
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class RegionDefinition(ImmutableArrayRecord):
     """Samples and membership/shape labels retained as region evidence.
 
@@ -463,21 +480,17 @@ class RegionDefinition(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
-        if np.iscomplexobj(self.samples):
-            raise ValueError("definition samples must be real")
-        samples = np.asarray(self.samples, dtype=float)
+        samples = as_samples(self.samples, name="definition samples")
         if not np.all(np.isfinite(samples)):
             raise ValueError("definition samples must be finite")
-        if not np.all(np.isin(np.asarray(self.is_inside), [False, True])):
-            raise ValueError("is_inside must contain Boolean or binary labels")
-        if self.is_shape is not None and not np.all(
-            np.isin(np.asarray(self.is_shape), [False, True])
-        ):
-            raise ValueError("is_shape must contain Boolean or binary labels")
-        inside = np.asarray(self.is_inside, dtype=bool)
+        inside = _binary_labels(self.is_inside, samples.shape[0])
         if samples.ndim != 2 or inside.shape != (samples.shape[0],):
             raise ValueError("definition samples and labels have incompatible shapes")
-        shape = inside.copy() if self.is_shape is None else np.asarray(self.is_shape, dtype=bool)
+        shape = (
+            inside.copy()
+            if self.is_shape is None
+            else _binary_labels(self.is_shape, samples.shape[0], "is_shape")
+        )
         if shape.shape != inside.shape:
             raise ValueError("is_shape must have one value per sample")
         object.__setattr__(self, "samples", samples.copy())

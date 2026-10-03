@@ -77,6 +77,10 @@ def test_exact_editor_accepts_disjoint_bounds_atomically_and_restores_rejection(
         np.testing.assert_allclose(
             controller.domain.get_design_box(0).ravel(), [12.00000001, 18], atol=1e-12
         )
+        handle = controller.active_job
+        assert handle is not None
+        assert controller.job_service.wait(handle, 5)
+        controller.poll_jobs()
         controller.editors["Design:0:box_upper"].set_val("nan")
         controller._apply_editor_row(0)
         assert float(controller.editors["Design:0:box_upper"].text) == 18
@@ -121,16 +125,16 @@ def test_render_failure_preserves_valid_drag_controls_and_recovers() -> None:
         controller.domain.configure({"plot_options_good": {"invalid_artist_option": 1}})
         controller.refresh(evaluate=False)
         assert controller.last_error is not None
-        assert {0, 1} <= controller.runtime.draggable_vertical_lines.keys()
+        assert {0, 1} <= controller.view.draggable_vertical_lines.keys()
         for index in (0, 1):
-            lines = controller.runtime.draggable_vertical_lines[index]
+            lines = controller.view.draggable_vertical_lines[index]
             assert lines
             assert all(line.axes in controller.axes.values() for line in lines)
-        assert controller.runtime.draggable_horizontal_lines[2]
+        assert controller.view.draggable_horizontal_lines[2]
         controller.domain.configure({"plot_options_good": {}})
         controller.refresh()
         assert controller.ready
-        assert {0, 1} <= controller.runtime.draggable_vertical_lines.keys()
+        assert {0, 1} <= controller.view.draggable_vertical_lines.keys()
         axes = controller.axes[(0, 1)]
         controller._on_mouse_press(SimpleNamespace(inaxes=axes, xdata=-0.5, ydata=150))
         controller._on_mouse_motion(SimpleNamespace(inaxes=axes, xdata=-0.4, ydata=150))

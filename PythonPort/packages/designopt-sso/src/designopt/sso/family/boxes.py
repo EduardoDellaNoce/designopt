@@ -19,7 +19,7 @@ from typing import cast
 
 import numpy as np
 
-from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designopt.sso.family.assignment_enumeration import (
     DEFAULT_MAXIMUM_PATTERNS,
     DEFAULT_MAXIMUM_SCHEMES,
@@ -30,7 +30,8 @@ from designopt.sso.family.assignment_enumeration import (
     canonicalize_assignment,
     iter_assignment_schemes,
 )
-from designopt.sso.family.assignment_models import AssignmentScheme
+from designopt.sso.family.assignment_models import AssignmentScheme, _pattern_matrix
+from designopt.sso.family.component_regions import _constraint_values
 from designopt.sso.family.search_adapters import (
     BoundedOptimizer,
     _validate_optimizer_candidate,
@@ -47,7 +48,7 @@ from designopt.sso.family.search_state import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class IntervalGrouping(ImmutableArrayRecord):
     """Assignment and shared scalar interval bounds.
 
@@ -63,7 +64,7 @@ class IntervalGrouping(ImmutableArrayRecord):
     bounds: FloatArray
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BoxCommonality(ImmutableArrayRecord):
     """Feasible sharing patterns and their multidimensional intersections.
 
@@ -82,7 +83,7 @@ class BoxCommonality(ImmutableArrayRecord):
     upper_bounds: FloatArray
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BoxGrouping(ImmutableArrayRecord):
     """Assignment and shared box bounds for one component.
 
@@ -121,8 +122,13 @@ def interval_commonality(
         Pattern-feasibility mask and intersection bounds. Intersections have
         shape ``(n_patterns, 2)`` and use ``NaN`` rows for infeasible patterns.
     """
-    values = np.asarray(intervals, dtype=np.float64)
-    if values.ndim != 2 or values.shape[0] != 2 or np.any(values[0] > values[1]):
+    values = as_float_array(intervals, name="intervals")
+    if (
+        values.ndim != 2
+        or values.shape[0] != 2
+        or not np.all(np.isfinite(values))
+        or np.any(values[0] > values[1])
+    ):
         raise ValueError("intervals must have shape (2, n_variants) and ordered bounds")
     maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
     if patterns is not None:
@@ -130,7 +136,7 @@ def interval_commonality(
     query = (
         all_commonality_patterns(values.shape[1], maximum_patterns=maximum_patterns)
         if patterns is None
-        else np.asarray(patterns, bool)
+        else _pattern_matrix(patterns)
     )
     _enforce_work_limit(query.shape[0], maximum_patterns, "interval commonality")
     if query.ndim != 2 or query.shape[1] != values.shape[1] or np.any(np.sum(query, axis=1) == 0):
@@ -166,8 +172,13 @@ def group_intervals(intervals: FloatArray) -> IntervalGrouping:
     IntervalGrouping
         Canonical variant assignment and shared bounds for every group.
     """
-    values = np.asarray(intervals, dtype=np.float64)
-    if values.ndim != 2 or values.shape[0] != 2 or np.any(values[0] > values[1]):
+    values = as_float_array(intervals, name="intervals")
+    if (
+        values.ndim != 2
+        or values.shape[0] != 2
+        or not np.all(np.isfinite(values))
+        or np.any(values[0] > values[1])
+    ):
         raise ValueError("intervals must have shape (2, n_variants) and ordered bounds")
     remaining = np.arange(values.shape[1])
     groups = np.full(values.shape[1], -1, dtype=np.int64)
@@ -208,8 +219,13 @@ def group_boxes(
         One canonical grouping per component, in ``component_indices`` order.
     """
 
-    values = np.asarray(boxes, dtype=np.float64)
-    if values.ndim != 3 or values.shape[0] != 2 or np.any(values[0] > values[1]):
+    values = as_float_array(boxes, name="boxes")
+    if (
+        values.ndim != 3
+        or values.shape[0] != 2
+        or not np.all(np.isfinite(values))
+        or np.any(values[0] > values[1])
+    ):
         raise ValueError("boxes must have shape (2, n_dimensions, n_variants)")
     components = component_indices or tuple((index,) for index in range(values.shape[1]))
     _validate_components(components, values.shape[1])
@@ -265,8 +281,13 @@ def box_commonality(
     tuple[BoxCommonality, ...]
         Feasible-pattern masks and intersection bounds for each component.
     """
-    values = np.asarray(boxes, dtype=np.float64)
-    if values.ndim != 3 or values.shape[0] != 2 or np.any(values[0] > values[1]):
+    values = as_float_array(boxes, name="boxes")
+    if (
+        values.ndim != 3
+        or values.shape[0] != 2
+        or not np.all(np.isfinite(values))
+        or np.any(values[0] > values[1])
+    ):
         raise ValueError("boxes must have shape (2, n_dimensions, n_variants)")
     components = component_indices or tuple((index,) for index in range(values.shape[1]))
     maximum_patterns = _validate_work_limit(maximum_patterns, "maximum_patterns")
@@ -275,7 +296,7 @@ def box_commonality(
     query = (
         all_commonality_patterns(values.shape[2], maximum_patterns=maximum_patterns)
         if patterns is None
-        else np.asarray(patterns, bool)
+        else _pattern_matrix(patterns)
     )
     _enforce_work_limit(query.shape[0], maximum_patterns, "box commonality")
     output: list[BoxCommonality] = []
@@ -355,7 +376,7 @@ def optimize_box_product_family_exhaustive(
         Optimization result including the best design and retained diagnostics.
     """
 
-    values = np.asarray(boxes, dtype=np.float64)
+    values = as_float_array(boxes, name="boxes")
     if (
         values.ndim != 3
         or values.shape[0] != 2
@@ -596,13 +617,12 @@ def _box_constraint(
         if values.size != expected:
             raise ValueError("design width does not match assignment component variants")
         parts = [
-            np.asarray(
+            _constraint_values(
                 constraint_function(
                     values[group * dimension : (group + 1) * dimension],
                     **constraint_kwargs,
-                ),
-                dtype=np.float64,
-            ).reshape(-1)
+                )
+            )
             for group in range(assignment.number_of_groups)
         ]
         return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)

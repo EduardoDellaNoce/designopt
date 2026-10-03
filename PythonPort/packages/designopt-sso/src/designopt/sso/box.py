@@ -26,6 +26,24 @@ from designopt.core.geometry import bounding_boxes
 from designopt.core.geometry import grow_box as grow_box
 
 from ._iteration import _change_ratio, _common_metric_fields, _retained_fields
+from ._sample_contracts import _points, _trim_inputs
+from ._work import ModelWorkLimitError, _ModelWorkBudget
+from ._workflow_policy import (
+    _adapt_growth,
+    _reconcile_termination,
+    _require_trimmer_budget,
+    _trimming_pass_limit,
+    _validate_trimming_work,
+)
+from ._workflow_policy import (
+    growth_rate_adaptation_linear as growth_rate_adaptation_linear,
+)
+from ._workflow_policy import (
+    growth_rate_adaptation_volume as growth_rate_adaptation_volume,
+)
+from ._workflow_policy import (
+    growth_rate_adaptation_volume_conservative as growth_rate_adaptation_volume_conservative,
+)
 from .evaluation import DesignEvaluator, evaluate, label_evaluation
 from .models import (
     BoolArray,
@@ -34,7 +52,6 @@ from .models import (
     BoxOptimizationResult,
     BoxRunMetrics,
     BoxSsoOptions,
-    CommonSsoOptions,
     DesignEvaluation,
     DesignLabels,
     FloatArray,
@@ -46,7 +63,6 @@ from .models import (
     TrimmingPasses,
     coerce_box,
 )
-from .regions.base import _points, _trim_inputs
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -518,142 +534,6 @@ def make_box_lean(
     return lean
 
 
-def growth_rate_adaptation_linear(purity: float, target_purity: float) -> float:
-    """Return the direct purity-to-target growth multiplier.
-
-    Parameters
-    ----------
-    purity : float
-        Observed acceptable fraction.
-    target_purity : float
-        Desired acceptable fraction.
-
-    Returns
-    -------
-    float
-        Ratio ``purity / target_purity``.  Validation and clipping belong to
-        the optimization orchestrator.
-    """
-
-    return float(np.divide(purity, target_purity))
-
-
-def _growth_rate_adaptation_fallback(purity: float, target_purity: float) -> float:
-    """Return the dimension-independent adaptation used for infinite ratios."""
-    return float(
-        np.divide(1 - target_purity, 1 - purity)
-        if purity <= target_purity
-        else np.divide(purity, target_purity)
-    )
-
-
-def growth_rate_adaptation_volume(
-    purity: float,
-    target_purity: float,
-    dimension: int,
-    acceptable_fraction_of_increase: float,
-    *,
-    minimum_growth_exponent: float = 1.0,
-) -> float:
-    """Compute a volume-model growth multiplier.
-
-    Parameters
-    ----------
-    purity, target_purity : float
-        Observed and desired acceptable fractions.
-    dimension : int
-        Number of design variables.
-    acceptable_fraction_of_increase : float
-        Estimated acceptable fraction of the volume added by the last growth.
-    minimum_growth_exponent : float, default=1.0
-        Lower endpoint used to interpolate the effective dimensional exponent.
-
-    Returns
-    -------
-    float
-        Multiplicative growth-rate adjustment.  A nonfinite added-volume
-        fraction selects the dimension-independent fallback.
-    """
-
-    if not np.isfinite(acceptable_fraction_of_increase):
-        return _growth_rate_adaptation_fallback(purity, target_purity)
-    exponent = dimension - (dimension - minimum_growth_exponent) * acceptable_fraction_of_increase
-    return float(
-        (((1 - target_purity) * purity) / ((1 - purity) * target_purity)) ** (1 / exponent)
-    )
-
-
-def growth_rate_adaptation_volume_conservative(
-    purity: float,
-    target_purity: float,
-    dimension: int,
-    acceptable_fraction_of_increase: float,
-    *,
-    minimum_growth_exponent: float = 1.0,
-) -> float:
-    """Compute the conservative rejected-volume growth multiplier.
-
-    The conservative expression depends only on rejected volume and
-    therefore does not include the observed-to-target purity ratio in its
-    numerator, unlike :func:`growth_rate_adaptation_volume`.
-
-    Parameters
-    ----------
-    purity, target_purity : float
-        Observed and desired acceptable fractions.
-    dimension : int
-        Number of design variables.
-    acceptable_fraction_of_increase : float
-        Estimated acceptable fraction of the volume added by the last growth.
-    minimum_growth_exponent : float, default=1.0
-        Lower endpoint used to interpolate the effective dimensional exponent.
-
-    Returns
-    -------
-    float
-        Multiplicative growth-rate adjustment.  A nonfinite added-volume
-        fraction selects the dimension-independent fallback.
-    """
-
-    if not np.isfinite(acceptable_fraction_of_increase):
-        return _growth_rate_adaptation_fallback(purity, target_purity)
-    exponent = dimension - (dimension - minimum_growth_exponent) * acceptable_fraction_of_increase
-    return float(((1 - target_purity) / (1 - purity)) ** (1 / exponent))
-
-
-def _adapt_growth(
-    rate: float,
-    purity: float,
-    measure_grown: float,
-    measure_previous: float,
-    dimension: int,
-    options: CommonSsoOptions,
-) -> float:
-    """Adapt and clip a growth rate according to the configured policy."""
-    if purity >= 1 and options.do_not_adapt_on_full_purity:
-        return rate
-    clipped = float(
-        np.clip(
-            purity, options.minimum_purity_for_adaptation, options.maximum_purity_for_adaptation
-        )
-    )
-    increase = measure_grown - measure_previous
-    acceptable_increase = max(measure_grown * clipped - measure_previous, 0.0)
-    fraction = acceptable_increase / increase if increase != 0 else np.nan
-    if options.growth_adaptation is None:
-        factor = growth_rate_adaptation_volume(
-            clipped, options.target_accepted_fraction, dimension, fraction
-        )
-    else:
-        factor = options.growth_adaptation(
-            clipped, options.target_accepted_fraction, dimension, fraction
-        )
-    if not np.isfinite(factor) or factor < 0:
-        raise ValueError("growth_adaptation must return a finite nonnegative factor")
-    factor = float(np.clip(factor, options.minimum_growth_factor, options.maximum_growth_factor))
-    return float(np.clip(rate * factor, options.minimum_growth_rate, options.maximum_growth_rate))
-
-
 def _record(
     phase: OptimizationPhase,
     rate: float | None,
@@ -733,8 +613,13 @@ def _trim_box_candidate(
         measure=measure,
         slack=options.trimming_slack,
         passes=options.trimming_passes,
-        **({"maximum_passes": options.maximum_trimming_passes} if options.trimmer is None else {}),
+        **(
+            {"maximum_passes": _trimming_pass_limit(trimmer, options.maximum_trimming_passes)}
+            if options.maximum_trimming_passes is not None
+            else {}
+        ),
     )
+    _validate_trimming_work(raw_result, options.maximum_trimming_passes)
     if isinstance(raw_result, BoxTrimResult):
         after, measure_after = raw_result.candidate_box, raw_result.measure
     else:
@@ -893,6 +778,7 @@ def optimize_box(
     """
 
     config = BoxSsoOptions() if options is None else options
+    _require_trimmer_budget(config.trimmer or trim_box, config.maximum_trimming_passes)
     generator = config.random_generator(rng)
     initial = coerce_box(initial_box)
     if initial.dimension != design_space.dimension:
@@ -913,6 +799,8 @@ def optimize_box(
     records: list[BoxIterationRecord] = []
     termination_reason = SsoTerminationReason.NOT_RUN
     total_evaluations = 0
+    model_budget = _ModelWorkBudget(config.model_work)
+    model_work_exhausted = False
     last_leanness_data: tuple[FloatArray, DesignLabels] | None = None
     invalid_consolidation_sample = False
     exploration_iterations, consolidation_iterations = config.phase_iterations()
@@ -931,6 +819,8 @@ def optimize_box(
         (OptimizationPhase.EXPLORATION, exploration_iterations),
         (OptimizationPhase.CONSOLIDATION, consolidation_iterations),
     ):
+        if model_work_exhausted:
+            break
         phase_evaluations = 0
         phase_cap = (
             config.maximum_exploration_evaluations
@@ -959,6 +849,8 @@ def optimize_box(
             else:
                 before = current
             requested = config.sample_count(phase, iteration)
+            config.resources.require_rows(requested, "maximum_sample_rows")
+            config.resources.require_allocation(requested, design_space.dimension)
             if phase_cap is not None and phase_evaluations + requested > phase_cap:
                 termination_reason = SsoTerminationReason.EVALUATION_LIMIT
                 break
@@ -977,13 +869,23 @@ def optimize_box(
             if np.any(samples < before.lower) or np.any(samples > before.upper):
                 raise ValueError("sampler samples must lie within candidate bounds")
             start = perf_counter()
-            evaluation_data = evaluate(evaluator, samples)
+            try:
+                evaluation_data = evaluate(evaluator, samples, _work_budget=model_budget)
+            except ModelWorkLimitError:
+                termination_reason = SsoTerminationReason.WORK_LIMIT
+                model_work_exhausted = True
+                break
             evaluate_time = perf_counter() - start
             total_evaluations += requested
             phase_evaluations += samples.shape[0]
             termination_reason = SsoTerminationReason.ITERATION_LIMIT
             start = perf_counter()
-            labels = label_evaluation(evaluation_data, config.requirement_space)
+            labels = label_evaluation(
+                evaluation_data,
+                config.requirement_space,
+                performance_scoring=config.performance_scoring,
+                physical_scoring=config.physical_scoring,
+            )
             label_time = perf_counter() - start
             start = perf_counter()
             acceptable_count = int(np.count_nonzero(labels.is_acceptable))
@@ -1116,16 +1018,13 @@ def optimize_box(
             if invalid_consolidation_sample:
                 termination_reason = SsoTerminationReason.INVALID_SAMPLE
                 break
-    if (
-        termination_reason is SsoTerminationReason.ITERATION_LIMIT
-        and config.maximum_function_evaluations is not None
-    ):
-        remaining = config.maximum_function_evaluations - total_evaluations
-        if remaining < min(
-            config.sample_count(OptimizationPhase.EXPLORATION, exploration_iterations),
-            config.sample_count(OptimizationPhase.CONSOLIDATION, consolidation_iterations),
-        ):
-            termination_reason = SsoTerminationReason.EVALUATION_LIMIT
+    termination_reason = _reconcile_termination(
+        termination_reason,
+        config,
+        total_evaluations,
+        exploration_iterations,
+        consolidation_iterations,
+    )
     current = _end_box_leanness(
         current,
         last_leanness_data,
@@ -1139,6 +1038,7 @@ def optimize_box(
         design_space=design_space,
         options=config,
         initial_rng_state=initial_state,
+        model_work=model_budget.summary(),
         iterations=tuple(records),
         candidate_box=current,
         termination_reason=termination_reason,

@@ -131,7 +131,7 @@ def _scale_tolerance(scale: FloatArray) -> FloatArray:
     return np.where(np.isfinite(tolerance), tolerance, scale - np.nextafter(scale, 0.0))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class RegressionMetrics(ImmutableArrayRecord):
     """One value per output measure for common regression diagnostics."""
 

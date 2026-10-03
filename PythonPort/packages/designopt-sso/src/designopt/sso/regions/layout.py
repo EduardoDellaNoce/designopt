@@ -11,14 +11,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import ImmutableArrayRecord, IntArray
 from designopt.core.validation import is_valid_component_index
 
-from ..models import IntArray
 from .base import _strict_logical
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ComponentLayout(ImmutableArrayRecord):
     """Validated disjoint zero-based indices for componentwise sampling.
 

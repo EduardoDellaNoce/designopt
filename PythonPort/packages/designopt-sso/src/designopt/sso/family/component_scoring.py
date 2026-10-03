@@ -18,7 +18,6 @@ from designopt.sso.family.assignment_enumeration import (
     DEFAULT_MAXIMUM_PATTERNS,
     _commonality_pattern_count_with_limit,
     _validate_work_limit,
-    canonicalize_assignment,
     increase_binary_cardinality,
 )
 from designopt.sso.family.assignment_models import AssignmentScheme
@@ -37,6 +36,7 @@ from designopt.sso.family.component_regions import (
 from designopt.sso.family.component_results import (
     CliqueGroupingResult,
     CommonalityValidationResult,
+    _canonical_group_evidence,
 )
 from designopt.sso.family.component_search import (
     _bind_common_cache,
@@ -222,9 +222,7 @@ def exhaustive_score_compatible_groups(
         bounds.append(_result_bounds(common, [regions[index] for index in selected]))
         remaining.difference_update(selected)
     return CliqueGroupingResult(
-        canonicalize_assignment(groups),
-        tuple(designs),
-        tuple(bounds),
+        *_canonical_group_evidence(groups, designs, bounds),
         working_cache,
         working_cache.diagnostics.snapshot(),
     )
@@ -337,9 +335,7 @@ def worst_incompatible_score_groups(
         bounds.append(_result_bounds(common, [regions[index] for index in selected]))
         remaining.difference_update(selected)
     return CliqueGroupingResult(
-        canonicalize_assignment(groups),
-        tuple(designs),
-        tuple(bounds),
+        *_canonical_group_evidence(groups, designs, bounds),
         working_cache,
         working_cache.diagnostics.snapshot(),
     )

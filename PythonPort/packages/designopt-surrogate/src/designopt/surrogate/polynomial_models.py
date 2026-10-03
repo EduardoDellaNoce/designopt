@@ -23,6 +23,7 @@ from designopt.surrogate.model_protocols import (
     _appended_training_matrices,
     _matrix,
     _positive_integer,
+    _real_numeric_array,
     _training_matrices,
 )
 
@@ -128,7 +129,7 @@ def polynomial_features(
         Monomial feature matrix.
     """
     x = _matrix(samples, "samples")
-    raw_powers = np.asarray(exponents)
+    raw_powers = _real_numeric_array(exponents, "exponents")
     try:
         numeric_powers = np.asarray(raw_powers, dtype=np.float64)
     except (TypeError, ValueError) as error:

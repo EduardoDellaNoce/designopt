@@ -15,15 +15,16 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designopt.core.resources import ResourceBudgetPolicy
-from designopt.surrogate.classifier_plotting import _marching_tetrahedra
+from designopt.surrogate.model_protocols import _real_numeric_array
 from designopt.surrogate.models import SurrogateModel
+from designopt.surrogate.plotting_geometry import _marching_tetrahedra
 from designopt.surrogate.top_down import TopDownActiveLearningResult
 from designopt.surrogate.validation import CrossValidationResult
 
 
 def _matrix(value: object, name: str) -> np.ndarray:
     """Normalize a finite vector or matrix to a sample-major two-dimensional array."""
-    array = np.asarray(value, dtype=np.float64)
+    array = _real_numeric_array(value, name)
     if array.ndim == 1:
         array = array[:, None]
     if array.ndim != 2:

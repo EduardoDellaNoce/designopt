@@ -20,9 +20,11 @@ from .analytical import AnalyticalRegion
 from .base import (
     MEASURE_ESTIMATION_SEED,
     CandidateRegion,
+    GeometryComparable,
     MeasureEstimate,
     RegionClassification,
     RegionDefinition,
+    RegionQuery,
     SamplingMethod,
     TrimmableCandidateRegion,
 )
@@ -34,6 +36,13 @@ from .corner import (
     all_corner_directions,
     prune_corner_cuts,
 )
+from .geometry import (
+    GeometryWorkPolicy,
+    geometry_change,
+    geometry_is_subset,
+    geometry_key,
+    validate_geometry_comparable,
+)
 from .layout import ComponentLayout
 from .planar import (
     PlanarCut,
@@ -42,11 +51,12 @@ from .planar import (
 )
 from .sampling import (
     SamplingResult,
+    SamplingWorkPlan,
     sample_all_feasible,
     sample_individual_feasible,
     sample_set_hit_and_run,
 )
-from .trimming import CornerTrimmingOptions, PlanarTrimmingOptions
+from .trimming import CornerTrimmingOptions, PlanarTrimmingOptions, TrimmingWorkPlan
 
 __all__ = [
     "MEASURE_ESTIMATION_SEED",
@@ -58,19 +68,28 @@ __all__ = [
     "CornerCut",
     "CornerRemovalRegion",
     "CornerTrimmingOptions",
+    "GeometryComparable",
+    "GeometryWorkPolicy",
     "MeasureEstimate",
     "PlanarCut",
     "PlanarRegion",
     "PlanarTrimmingOptions",
     "RegionClassification",
     "RegionDefinition",
+    "RegionQuery",
     "SamplingMethod",
     "SamplingResult",
+    "SamplingWorkPlan",
     "TrimmableCandidateRegion",
+    "TrimmingWorkPlan",
     "all_corner_directions",
+    "geometry_change",
+    "geometry_is_subset",
+    "geometry_key",
     "prune_corner_cuts",
     "prune_planar_cuts",
     "sample_all_feasible",
     "sample_individual_feasible",
     "sample_set_hit_and_run",
+    "validate_geometry_comparable",
 ]

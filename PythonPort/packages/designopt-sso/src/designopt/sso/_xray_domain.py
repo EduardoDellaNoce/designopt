@@ -17,7 +17,7 @@ from typing import Any, Literal, cast
 import numpy as np
 
 from designopt.core import CallableMapping
-from designopt.core.arrays import _immutable_array_value
+from designopt.core.arrays import as_float_array, snapshot_value
 
 from ._xray_types import (
     DesignParameter,
@@ -30,7 +30,7 @@ from ._xray_types import (
     XRayWorkPlan,
     _validated_evaluator,
 )
-from .evaluation import MappingEvaluator
+from .evaluation import MappingEvaluator, MeasureDeficitOptions
 from .models import Box, BoxSsoOptions, FloatArray
 
 _OPTION_ALIASES = {
@@ -54,11 +54,17 @@ _OPTION_ALIASES = {
     "patchrelativewidth": "patch_relative_width",
     "patchalpha": "patch_alpha",
     "patchoptions": "patch_options",
+    "performancedeficitoptions": "performance_deficit_options",
+    "physicaldeficitoptions": "physical_deficit_options",
+    "physicallower": "physical_lower",
+    "physicalupper": "physical_upper",
 }
 
 
 def _option_name(name: str) -> str:
     """Normalize a public option name to the internal snake-case spelling."""
+    if name in _OPTION_ALIASES.values():
+        return name
     normalized = re.sub(r"[^a-z0-9]", "", name.casefold())
     try:
         return _OPTION_ALIASES[normalized]
@@ -130,6 +136,15 @@ class XRayDomain:
     resource_limits : XRayResourceLimits
         Mandatory input and projection-work limits. Supply an explicit
         alternative policy only for a reviewed trusted workload.
+    performance_deficit_options, physical_deficit_options : MeasureDeficitOptions
+        Independent conversion controls for raw mapping measures. Their
+        defaults preserve automatic normalization and unit weights. Evaluators
+        that already return deficits own their conversion and ignore these
+        domain raw-measure controls.
+    physical_lower, physical_upper : scalar or vector
+        Inclusive physical measure limits for raw mappings; defaults are
+        ``(-inf, 0]``. Configure both limits together for atomic interval edits.
+        QOI performance limits remain editable domain-owned requirements.
     """
 
     evaluator: Evaluator | None = None
@@ -157,6 +172,12 @@ class XRayDomain:
     patch_alpha: float = 0.01
     patch_options: PlotOptions = field(default_factory=dict)
     resource_limits: XRayResourceLimits = field(default_factory=XRayResourceLimits)
+    performance_deficit_options: MeasureDeficitOptions = field(
+        default_factory=MeasureDeficitOptions
+    )
+    physical_deficit_options: MeasureDeficitOptions = field(default_factory=MeasureDeficitOptions)
+    physical_lower: object = -np.inf
+    physical_upper: object = 0.0
 
     _revision: int = field(default=0, init=False, repr=False)
     _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
@@ -184,18 +205,48 @@ class XRayDomain:
 
     def __setattr__(self, name: str, value: object) -> None:
         """Track replacements while retaining callback objects as shared state."""
+        semantic_change = True
+        if name == "quantities_of_interest" and hasattr(self, name):
+            previous = self.quantities_of_interest
+            semantic_change = tuple(
+                (item.name, item.lower, item.upper, item.active) for item in previous
+            ) != tuple(
+                (item.name, item.lower, item.upper, item.active)
+                for item in cast(tuple[QuantityOfInterest, ...], value)
+            )
+        if name in {"sampling_options", "optimization_options"}:
+            if name != "optimization_options" or (
+                value is not None and not isinstance(value, BoxSsoOptions)
+            ):
+                value = self._validated_option(name, value)
+        elif name in {
+            "physical_lower",
+            "physical_upper",
+            "performance_deficit_options",
+            "physical_deficit_options",
+        }:
+            value = self._validated_option(name, value)
         object.__setattr__(self, name, value)
-        if name in {
-            "evaluator",
-            "variables",
-            "quantities_of_interest",
-            "parameters",
-            "desired_pairs",
-            "sampling_method",
-            "sampling_options",
-            "number_samples_per_plot",
-            "optimization_options",
-        } and hasattr(self, "_revision"):
+        if (
+            name
+            in {
+                "evaluator",
+                "variables",
+                "quantities_of_interest",
+                "parameters",
+                "desired_pairs",
+                "sampling_method",
+                "sampling_options",
+                "number_samples_per_plot",
+                "optimization_options",
+                "performance_deficit_options",
+                "physical_deficit_options",
+                "physical_lower",
+                "physical_upper",
+            }
+            and hasattr(self, "_revision")
+            and semantic_change
+        ):
             object.__setattr__(self, "_revision", self._revision + 1)
 
     def __post_init__(self) -> None:
@@ -227,9 +278,14 @@ class XRayDomain:
             "patch_relative_width",
             "patch_alpha",
             "patch_options",
+            "performance_deficit_options",
+            "physical_deficit_options",
+            "physical_lower",
+            "physical_upper",
         ):
             setattr(self, option, self._validated_option(option, getattr(self, option)))
         self._validate_resource_plan()
+        self._validate_physical_limits(self.physical_lower, self.physical_upper)
 
     @property
     def system_evaluation(self) -> Evaluator | None:
@@ -332,6 +388,10 @@ class XRayDomain:
             self._validate_resource_plan(
                 number_samples=3_000 if configured_count is None else cast(int, configured_count)
             )
+        self._validate_physical_limits(
+            proposed.get("physical_lower", self.physical_lower),
+            proposed.get("physical_upper", self.physical_upper),
+        )
         for name, value in proposed.items():
             setattr(self, name, value)
 
@@ -996,12 +1056,41 @@ class XRayDomain:
                 parameters=parameters,
                 parameter_mode="single" if parameters.size else "omit",
             )
-        return MappingEvaluator(cast(Any, mapping), lower, upper)
+        return MappingEvaluator(
+            cast(Any, mapping),
+            lower,
+            upper,
+            physical_lower=cast(Any, self.physical_lower),
+            physical_upper=cast(Any, self.physical_upper),
+            performance_deficit_options=self.performance_deficit_options,
+            physical_deficit_options=self.physical_deficit_options,
+        )
+
+    @staticmethod
+    def _validate_physical_limits(lower: object, upper: object) -> None:
+        """Require broadcast-compatible, inclusive physical measure intervals."""
+        try:
+            lower_array, upper_array = np.broadcast_arrays(
+                np.asarray(lower, dtype=float), np.asarray(upper, dtype=float)
+            )
+        except ValueError as error:
+            raise ValueError("physical limits must have compatible shapes") from error
+        if np.any(lower_array > upper_array):
+            raise ValueError("physical_lower must not exceed physical_upper")
 
     def _validated_option(self, name: str, value: object) -> object:
         """Validate and normalize one mutable Box X-Ray option."""
         if name == "evaluator":
             return _validated_evaluator(value)
+        if name in {"performance_deficit_options", "physical_deficit_options"}:
+            if not isinstance(value, MeasureDeficitOptions):
+                raise TypeError(f"{name} must be MeasureDeficitOptions")
+            return value
+        if name in {"physical_lower", "physical_upper"}:
+            array = as_float_array(value, name=name)
+            if array.ndim > 1 or np.any(np.isnan(array)):
+                raise ValueError(f"{name} must be a real scalar or vector without NaN")
+            return float(array) if array.ndim == 0 else snapshot_value(array)
         if name == "monitor":
             return _positive_integer(value, name)
         if name == "maximum_number_of_plots_per_row":
@@ -1044,7 +1133,7 @@ class XRayDomain:
             "patch_options",
         }:
             options = _name_value_mapping(value, name)
-            return (
+            return snapshot_value(
                 _matplotlib_options(options)
                 if name != "sampling_options"
                 else {_python_keyword(key): item for key, item in options.items()}
@@ -1458,10 +1547,12 @@ def _optional_text(value: object) -> str | None:
     return text if text else None
 
 
-def _name_value_mapping(value: object, name: str) -> dict[str, object]:
+def _name_value_mapping(value: object, name: str) -> Mapping[str, object]:
     """Normalize a workbook option payload to a string-keyed mapping."""
     if isinstance(value, Mapping):
-        return {str(key): _immutable_array_value(item) for key, item in value.items()}
+        return cast(
+            Mapping[str, object], snapshot_value({str(key): item for key, item in value.items()})
+        )
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         sequence = tuple(value)
         if all(
@@ -1471,9 +1562,22 @@ def _name_value_mapping(value: object, name: str) -> dict[str, object]:
             and isinstance(row[0], str)
             for row in sequence
         ):
-            return {str(row[0]): row[1] for row in cast(tuple[Sequence[object], ...], sequence)}
+            return cast(
+                Mapping[str, object],
+                snapshot_value(
+                    {str(row[0]): row[1] for row in cast(tuple[Sequence[object], ...], sequence)}
+                ),
+            )
         if len(sequence) % 2 == 0 and all(isinstance(key, str) for key in sequence[::2]):
-            return {str(key): item for key, item in zip(sequence[::2], sequence[1::2], strict=True)}
+            return cast(
+                Mapping[str, object],
+                snapshot_value(
+                    {
+                        str(key): item
+                        for key, item in zip(sequence[::2], sequence[1::2], strict=True)
+                    }
+                ),
+            )
     raise TypeError(f"{name} must be a mapping or a sequence of name/value pairs")
 
 

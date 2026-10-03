@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -21,13 +21,22 @@ from designopt.core import measure_normalization_factor, measure_to_deficit
 from designopt.core.arrays import FloatArray, IntArray
 from designopt.core.geometry import Box, region_limit_line_search, select_max_distance
 from designopt.core.resources import ResourceBudgetPolicy
+from designopt.surrogate.acquisition import (
+    AcquisitionOptimizationResult,
+    accepted_optimizer_designs,
+)
 from designopt.surrogate.active_learning import (
-    BoxSamplingFunction,
-    _validate_box_sample,
     gaussian_misclassification_acquisition,
     uniform_design_box_sampler,
 )
-from designopt.surrogate.model_protocols import Prediction, SurrogateModel, _real_numeric_array
+from designopt.surrogate.learning_boundaries import BoxSamplingFunction, _validate_box_sample
+from designopt.surrogate.model_protocols import (
+    Prediction,
+    RetainedPredictionModel,
+    _acquisition_prediction,
+    _real_numeric_array,
+    validate_prediction_batch,
+)
 
 type ScalarAcquisition = Callable[[FloatArray], FloatArray]
 type ConstraintFunction = Callable[[FloatArray], FloatArray]
@@ -81,7 +90,7 @@ class InternalAcquisitionOptimizer(Protocol):
         constraint: ConstraintFunction | None,
         rng: np.random.Generator,
         **options: object,
-    ) -> tuple[FloatArray, float]: ...
+    ) -> AcquisitionOptimizationResult | tuple[FloatArray, float]: ...
 
 
 def random_initial_point_selector(
@@ -174,7 +183,7 @@ def scipy_internal_acquisition_optimizer(
     constraint: ConstraintFunction | None,
     rng: np.random.Generator,
     **options: object,
-) -> tuple[FloatArray, float]:
+) -> AcquisitionOptimizationResult:
     """Optimize a scalar acquisition within box and optional constraints.
 
     Parameters
@@ -194,11 +203,18 @@ def scipy_internal_acquisition_optimizer(
 
     Returns
     -------
-    ndarray of shape (n_dimensions,), float
-        Optimized design and the minimized negative acquisition value.
+    AcquisitionOptimizationResult
+        Useful bounded coordinates and negative acquisition with independent
+        convergence/status and actual query/iteration work.
     """
 
     del rng
+    initial_design = _real_numeric_array(initial_design, "initial_design")
+    if initial_design.shape != (design_space.dimension,) or not np.all(
+        design_space.classify(initial_design[None, :])[0]
+    ):
+        raise ValueError("initial_design must be a finite in-bounds design vector")
+    predictor_rows = 0
 
     def objective(point: FloatArray) -> float:
         """Negate the acquisition for SciPy minimization.
@@ -213,7 +229,9 @@ def scipy_internal_acquisition_optimizer(
         float
             Negative scalar acquisition at the candidate.
         """
-        value = np.asarray(acquisition(point[None, :]), dtype=float)
+        nonlocal predictor_rows
+        predictor_rows += 1
+        value = _real_numeric_array(acquisition(point[None, :]), "acquisition")
         if value.size != 1 or not np.all(np.isfinite(value)):
             raise ValueError("acquisition must return one finite value per candidate")
         return -float(value.reshape(-1)[0])
@@ -224,8 +242,8 @@ def scipy_internal_acquisition_optimizer(
             {
                 "type": "ineq",
                 "fun": lambda point: (
-                    -np.asarray(
-                        constraint(np.asarray(point, dtype=float)[None, :]), dtype=float
+                    -_real_numeric_array(
+                        constraint(np.asarray(point, dtype=float)[None, :]), "constraint"
                     ).reshape(-1)
                 ),
             },
@@ -249,14 +267,20 @@ def scipy_internal_acquisition_optimizer(
         tol=None if tolerance is None else float(tolerance),
         options=None if minimize_options is None else dict(minimize_options),
     )
-    if not result.success:
-        raise RuntimeError(f"acquisition optimizer did not converge: {result.message}")
-    point = np.asarray(result.x, dtype=float)
+    point = _real_numeric_array(result.x, "x")
     if point.shape != initial_design.shape or not np.all(np.isfinite(point)):
         raise ValueError("optimizer returned invalid design coordinates")
     if not bool(design_space.classify(point[None, :])[0][0]) or not np.isfinite(result.fun):
         raise ValueError("optimizer returned an out-of-domain design or nonfinite objective")
-    return point, float(result.fun)
+    return AcquisitionOptimizationResult(
+        point[None, :],
+        np.array([result.fun]),
+        bool(result.success),
+        "converged" if result.success else "nonconvergence",
+        predictor_rows,
+        int(result.nit),
+        (int(result.status),),
+    )
 
 
 def _positive_integer(value: object, name: str) -> int:
@@ -266,7 +290,9 @@ def _positive_integer(value: object, name: str) -> int:
     return int(value)
 
 
-def _candidate_count(parameters: object) -> int:
+def _candidate_count(
+    parameters: object, resource_policy: ResourceBudgetPolicy | None = None
+) -> int:
     """Resolve the requested positive number of candidate designs from acquisition options."""
     value = parameters
     if isinstance(parameters, Mapping):
@@ -277,7 +303,9 @@ def _candidate_count(parameters: object) -> int:
         else:
             raise ValueError("acquisition_parameters must contain NumberOfCandidates")
     count = _positive_integer(value, "NumberOfCandidates")
-    ResourceBudgetPolicy().require_at_most(count, "maximum_samples", "regional candidate pool")
+    (resource_policy or ResourceBudgetPolicy()).require_at_most(
+        count, "maximum_samples", "regional candidate pool"
+    )
     return count
 
 
@@ -316,7 +344,7 @@ def _limit(value: object, measure_index: int, default: float) -> float:
 
 
 def _training(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
 ) -> tuple[FloatArray, FloatArray]:
@@ -351,9 +379,10 @@ def _sample(
     count: int,
     rng: np.random.Generator,
     options: Mapping[str, object] | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Bound known storage, then draw and validate a finite candidate batch."""
-    policy = ResourceBudgetPolicy()
+    policy = resource_policy or ResourceBudgetPolicy()
     policy.require_at_most(count, "maximum_samples", "regional candidate/start pool")
     policy.estimate_allocation(
         count, 4 * box.dimension + 8, operation="regional candidate/start arrays"
@@ -365,9 +394,9 @@ def _sample(
     )
 
 
-def _predict_measure(model: SurrogateModel, designs: FloatArray, index: int) -> FloatArray:
+def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index: int) -> FloatArray:
     """Return one selected column of predicted mean responses."""
-    prediction = model.predict(designs).mean
+    prediction = validate_prediction_batch(model.predict(designs), designs.shape[0]).mean
     if prediction.shape[0] != designs.shape[0] or index >= prediction.shape[1]:
         raise ValueError("model prediction does not contain the requested measure")
     return prediction[:, index]
@@ -428,7 +457,7 @@ def _cutoff(margin: FloatArray, minimum: float, maximum: float) -> NDArray[np.bo
 
 
 def sample_limit_random(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
     lower_limit: object,
@@ -443,12 +472,13 @@ def sample_limit_random(
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Sample a maximin design near either requested measure limit.
 
     Parameters
     ----------
-    model : SurrogateModel
+    model : RetainedPredictionModel
         Fitted model containing compatible training data.
     design_space : Box
         Bounds for candidate designs.
@@ -479,7 +509,7 @@ def sample_limit_random(
         Boundary-near candidate farthest from retained training points.
     """
 
-    count = _candidate_count(acquisition_parameters)
+    count = _candidate_count(acquisition_parameters, resource_policy)
     lower = _limit(lower_limit, measure_index, -np.inf)
     upper = _limit(upper_limit, measure_index, np.inf)
     if lower > upper:
@@ -489,7 +519,9 @@ def sample_limit_random(
     region_points = training[good] if np.any(good) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _sample(sampling_function, region, count, generator, sampling_options)
+    candidates = _sample(
+        sampling_function, region, count, generator, sampling_options, resource_policy
+    )
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
     selected = candidates[_cutoff(margin, minimum_tolerance_cutoff, maximum_tolerance_cutoff)]
     index = select_max_distance(
@@ -503,7 +535,7 @@ def sample_limit_random(
 
 
 def sample_exploration_random(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
     lower_limit: object,
@@ -516,12 +548,13 @@ def sample_exploration_random(
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Sample a maximin design in the requested predicted-measure region.
 
     Parameters
     ----------
-    model : SurrogateModel
+    model : RetainedPredictionModel
         Fitted surrogate retaining training designs and measures.
     design_space : Box
         Bounded design region containing the retained training designs.
@@ -550,7 +583,7 @@ def sample_exploration_random(
         Maximin in-region candidate, or the candidate closest to the region.
     """
 
-    count = _candidate_count(acquisition_parameters)
+    count = _candidate_count(acquisition_parameters, resource_policy)
     lower = None if lower_limit is None else _limit(lower_limit, measure_index, -np.inf)
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     training, training_measure = _training(model, design_space, measure_index)
@@ -558,7 +591,9 @@ def sample_exploration_random(
     region_points = training[in_region] if np.any(in_region) else training
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng() if rng is None else rng
-    candidates = _sample(sampling_function, region, count, generator, sampling_options)
+    candidates = _sample(
+        sampling_function, region, count, generator, sampling_options, resource_policy
+    )
     candidate_measure = _predict_measure(model, candidates, measure_index)
     valid, margin = _region_membership_and_margin(candidate_measure, lower, upper)
     if np.any(valid):
@@ -576,7 +611,7 @@ def sample_exploration_random(
 
 
 def _line_inputs(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
     lower_limit: object,
@@ -590,10 +625,11 @@ def _line_inputs(
     rng: np.random.Generator,
     *,
     exploration: bool,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None]:
     """Build validated ray-search inputs from a model, selected measure, and options."""
-    count = _candidate_count(acquisition_parameters)
-    ResourceBudgetPolicy().estimate_allocation(
+    count = _candidate_count(acquisition_parameters, resource_policy)
+    (resource_policy or ResourceBudgetPolicy()).estimate_allocation(
         count, 12 * design_space.dimension + 8, operation="regional line-search arrays"
     )
     if np.isnan(vector_norm) or vector_norm < 1:
@@ -649,7 +685,7 @@ def _line_inputs(
 
 
 def sample_limit_line_search(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
     lower_limit: object,
@@ -667,12 +703,13 @@ def sample_limit_line_search(
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Search both ray directions for predicted limit-boundary points.
 
     Parameters
     ----------
-    model : SurrogateModel
+    model : RetainedPredictionModel
         Fitted surrogate retaining training designs and measures.
     design_space : Box
         Bounded design region containing the retained training designs.
@@ -724,6 +761,7 @@ def sample_limit_line_search(
         direction_sampling_options,
         generator,
         exploration=False,
+        resource_policy=resource_policy,
     )
     assert lower is not None and upper is not None
 
@@ -775,7 +813,7 @@ def sample_limit_line_search(
 
 
 def sample_exploration_line_search(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
     lower_limit: object,
@@ -791,12 +829,13 @@ def sample_exploration_line_search(
     distance_metric: str = "euclidean",
     distance_options: Mapping[str, object] | None = None,
     rng: np.random.Generator | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Interpolate across predicted regional chords and select maximin.
 
     Parameters
     ----------
-    model : SurrogateModel
+    model : RetainedPredictionModel
         Fitted surrogate retaining training designs and measures.
     design_space : Box
         Bounded design region containing the retained training designs.
@@ -846,6 +885,7 @@ def sample_exploration_line_search(
         direction_sampling_options,
         generator,
         exploration=True,
+        resource_policy=resource_policy,
     )
 
     def criterion(designs: FloatArray) -> NDArray[np.bool_]:
@@ -903,12 +943,12 @@ def sample_exploration_line_search(
 
 
 def _single_measure_prediction(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     designs: FloatArray,
     measure_index: int,
 ) -> Prediction:
     """Extract one output column from a surrogate prediction with aligned uncertainty."""
-    prediction = model.predict(designs)
+    prediction = _acquisition_prediction(model, designs)
     deviation = prediction.standard_deviation
     if prediction.mean.shape[0] != designs.shape[0] or measure_index >= prediction.mean.shape[1]:
         raise ValueError("model prediction does not contain an aligned requested measure")
@@ -920,7 +960,7 @@ def _single_measure_prediction(
 
 
 def sample_limit_optimal_acquisition(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
     lower_limit: object,
@@ -934,13 +974,15 @@ def sample_limit_optimal_acquisition(
     acquisition_options: Mapping[str, object] | None = None,
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
+    nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
     rng: np.random.Generator | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Optimize Gaussian limit acquisition from a batch of trial starts.
 
     Parameters
     ----------
-    model : SurrogateModel
+    model : RetainedPredictionModel
         Fitted probabilistic surrogate retaining training data.
     design_space : Box
         Bounded domain for trial starts and local optimization.
@@ -981,7 +1023,9 @@ def sample_limit_optimal_acquisition(
         raise ValueError("lower_limit must not exceed upper_limit")
     count = _positive_integer(batch_trial_size, "batch_trial_size")
     generator = np.random.default_rng() if rng is None else rng
-    starts = _sample(sampling_function, design_space, count, generator, sampling_options)
+    starts = _sample(
+        sampling_function, design_space, count, generator, sampling_options, resource_policy
+    )
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate limit acquisition for the selected predicted measure.
@@ -996,7 +1040,7 @@ def sample_limit_optimal_acquisition(
         ndarray of shape (n_samples,)
             Acquisition score for each candidate.
         """
-        return np.asarray(
+        return _real_numeric_array(
             acquisition_function(
                 _single_measure_prediction(model, designs, measure_index),
                 np.array([lower]),
@@ -1004,13 +1048,13 @@ def sample_limit_optimal_acquisition(
                 factor,
                 **dict(acquisition_options or {}),
             ),
-            dtype=float,
+            "acquisition_function",
         ).reshape(-1)
 
     optimized = np.empty_like(starts)
     objective = np.empty(count, dtype=float)
     for index, start in enumerate(starts):
-        candidate, candidate_objective = optimizer(
+        optimizer_result = optimizer(
             acquisition,
             design_space,
             start,
@@ -1018,6 +1062,15 @@ def sample_limit_optimal_acquisition(
             generator,
             **dict(optimizer_options or {}),
         )
+        if isinstance(optimizer_result, AcquisitionOptimizationResult):
+            accepted = accepted_optimizer_designs(
+                optimizer_result, design_space, nonconvergence=nonconvergence
+            )
+            if accepted.shape != (1, design_space.dimension) or optimizer_result.objective is None:
+                raise ValueError("optimizer result must contain one candidate and objective")
+            candidate, candidate_objective = accepted[0], optimizer_result.objective[0]
+        else:
+            candidate, candidate_objective = optimizer_result
         point = np.asarray(candidate)
         value = np.asarray(candidate_objective)
         if (
@@ -1036,7 +1089,7 @@ def sample_limit_optimal_acquisition(
 
 
 def sample_exploration_optimal_acquisition(
-    model: SurrogateModel,
+    model: RetainedPredictionModel,
     design_space: Box,
     measure_index: int,
     lower_limit: object,
@@ -1050,13 +1103,15 @@ def sample_exploration_optimal_acquisition(
     acquisition_options: Mapping[str, object] | None = None,
     optimizer: InternalAcquisitionOptimizer = scipy_internal_acquisition_optimizer,
     optimizer_options: Mapping[str, object] | None = None,
+    nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
     rng: np.random.Generator | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
     """Optimize pure uncertainty subject to a predicted response region.
 
     Parameters
     ----------
-    model : SurrogateModel
+    model : RetainedPredictionModel
         Fitted probabilistic surrogate retaining training data.
     design_space : Box
         Bounded domain for trial starts and constrained local optimization.
@@ -1097,7 +1152,9 @@ def sample_exploration_optimal_acquisition(
     upper = None if upper_limit is None else _limit(upper_limit, measure_index, np.inf)
     count = _positive_integer(batch_trial_size, "batch_trial_size")
     generator = np.random.default_rng() if rng is None else rng
-    starts = _sample(sampling_function, design_space, count, generator, sampling_options)
+    starts = _sample(
+        sampling_function, design_space, count, generator, sampling_options, resource_policy
+    )
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate pure predictive-uncertainty acquisition.
@@ -1112,7 +1169,7 @@ def sample_exploration_optimal_acquisition(
         ndarray of shape (n_samples,)
             Uncertainty acquisition score for each candidate.
         """
-        return np.asarray(
+        return _real_numeric_array(
             acquisition_function(
                 _single_measure_prediction(model, designs, measure_index),
                 np.array([-np.inf]),
@@ -1120,7 +1177,7 @@ def sample_exploration_optimal_acquisition(
                 np.inf,
                 **dict(acquisition_options or {}),
             ),
-            dtype=float,
+            "acquisition_function",
         ).reshape(-1)
 
     def constraint(designs: FloatArray) -> FloatArray:
@@ -1147,7 +1204,7 @@ def sample_exploration_optimal_acquisition(
     optimized = np.empty_like(starts)
     objective = np.empty(count, dtype=float)
     for index, start in enumerate(starts):
-        candidate, candidate_objective = optimizer(
+        optimizer_result = optimizer(
             acquisition,
             design_space,
             start,
@@ -1155,6 +1212,15 @@ def sample_exploration_optimal_acquisition(
             generator,
             **dict(optimizer_options or {}),
         )
+        if isinstance(optimizer_result, AcquisitionOptimizationResult):
+            accepted = accepted_optimizer_designs(
+                optimizer_result, design_space, nonconvergence=nonconvergence
+            )
+            if accepted.shape != (1, design_space.dimension) or optimizer_result.objective is None:
+                raise ValueError("optimizer result must contain one candidate and objective")
+            candidate, candidate_objective = accepted[0], optimizer_result.objective[0]
+        else:
+            candidate, candidate_objective = optimizer_result
         point = np.asarray(candidate)
         value = np.asarray(candidate_objective)
         if (

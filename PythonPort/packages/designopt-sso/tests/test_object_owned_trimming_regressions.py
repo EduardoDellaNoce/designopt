@@ -18,9 +18,11 @@ from designopt.sso import (
     ConvexHullRegion,
     CornerRemovalRegion,
     CornerTrimmingOptions,
+    GeometryWorkPolicy,
     PlanarRegion,
     PlanarTrimmingOptions,
     RegionClassification,
+    RegionQuery,
 )
 from designopt.sso.component import component_trimming_leanness, trim_components
 from designopt.sso.models import Box, TrimmingPasses
@@ -207,9 +209,26 @@ class _IntervalRegion:
         limits = [cut.upper for cut in information if isinstance(cut, _UpperLimit)]
         return replace(self, upper=min([self.upper, *limits]))
 
-    def geometry_key(self) -> tuple[float, ...]:
-        """Expose canonical interval endpoints to the shared ranking policy."""
-        return (float(self.bounds.lower[0]), self.upper)
+    def geometry_key(self, *, policy: GeometryWorkPolicy) -> tuple[float, ...]:
+        """Normalize the interval endpoints with a one-cell analytic proof."""
+        del policy
+        return (0.0, float((self.upper - self.bounds.lower[0]) / self.bounds.lengths[0]))
+
+    def geometry_change(self, current: RegionQuery, *, policy: GeometryWorkPolicy) -> float:
+        """Return the analytic normalized displacement of the upper endpoint."""
+        if not isinstance(current, _IntervalRegion) or not np.array_equal(
+            self.bounds.as_array(), current.bounds.as_array()
+        ):
+            raise ValueError("interval geometry domains must match")
+        return abs(self.geometry_key(policy=policy)[1] - current.geometry_key(policy=policy)[1])
+
+    def is_geometry_subset_of(self, container: RegionQuery, *, policy: GeometryWorkPolicy) -> bool:
+        """Prove interval containment from its analytic endpoint ordering."""
+        if not isinstance(container, _IntervalRegion) or not np.array_equal(
+            self.bounds.as_array(), container.bounds.as_array()
+        ):
+            return False
+        return self.geometry_key(policy=policy)[1] <= container.geometry_key(policy=policy)[1]
 
 
 def test_custom_payload_trials_remain_independent_and_rank_by_observed_retention() -> None:

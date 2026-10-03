@@ -32,7 +32,8 @@ def _retain_figure(
     file per figure. It defaults
     to ``("png",)`` and is not forwarded to :meth:`Figure.savefig`.
     """
-    figures.append(figure)
+    if not any(item is figure for item in figures):
+        figures.append(figure)
     if save_folder is None:
         return
     remaining = dict(save_options)

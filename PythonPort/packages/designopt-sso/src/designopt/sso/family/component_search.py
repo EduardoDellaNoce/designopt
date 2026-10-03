@@ -34,6 +34,7 @@ from designopt.sso.family.search_state import (
     VariantConstraint,
     _configuration_key,
 )
+from designopt.sso.family.work import GroupingWorkState
 
 
 def _common_problem_key(
@@ -128,8 +129,11 @@ def _evaluate_common_pattern(
     common_design_finder: CommonDesignFinder | None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
     rng: np.random.Generator,
+    work: GroupingWorkState | None = None,
 ) -> CommonDesignResult:
     """Evaluate one internal candidate while preserving sample-major shape."""
+    if work is not None:
+        work.before_pattern()
     cached = cache.get_common_design(members)
     if cached is not None and not cached.feasible:
         return cached
@@ -149,6 +153,8 @@ def _evaluate_common_pattern(
     if cached is not None:
         result = cached
     else:
+        if work is not None:
+            work.before_search()
         if common_design_finder is None:
             score = score_function_factory(members) if score_function_factory is not None else None
             result = find_common_design(selected, score_function=score, rng=rng)

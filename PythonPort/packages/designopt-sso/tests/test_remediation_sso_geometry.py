@@ -44,7 +44,7 @@ from designopt.sso.component import (
     ComponentTrimResult,
     sample_component_shapes,
 )
-from designopt.sso.regions.geometry import _geometry_is_subset, geometry_change, geometry_key
+from designopt.sso.regions.geometry import geometry_change, geometry_is_subset, geometry_key
 
 
 def _good(points: np.ndarray) -> DesignEvaluation:
@@ -946,12 +946,12 @@ def test_geometry_subset_guard_checks_convex_and_corner_sets() -> None:
     domain = Box([0, 0], [1, 1])
     whole = BoundingBoxRegion(domain)
     inner = BoundingBoxRegion(domain, Box([0.2, 0.2], [0.8, 0.8]))
-    assert _geometry_is_subset(inner, whole)
-    assert not _geometry_is_subset(whole, inner)
+    assert geometry_is_subset(inner, whole)
+    assert not geometry_is_subset(whole, inner)
     corner = CornerRemovalRegion(domain, cuts=(CornerCut([0.5, 0.5], [True, True]),))
     smaller = CornerRemovalRegion(domain, cuts=(CornerCut([0.3, 0.3], [True, True]),))
-    assert _geometry_is_subset(smaller, corner)
-    assert not _geometry_is_subset(corner, smaller)
+    assert geometry_is_subset(smaller, corner)
+    assert not geometry_is_subset(corner, smaller)
 
 
 @pytest.mark.parametrize("component", [False, True])

@@ -557,7 +557,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             np.array([[-0.8]]),
             np.random.default_rng(2),
         )
-        np.testing.assert_allclose(result, [[0.3]], atol=1e-5)
+        np.testing.assert_allclose(result.designs, [[0.3]], atol=1e-5)
 
 
 if __name__ == "__main__":

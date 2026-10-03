@@ -52,7 +52,7 @@ class SearchOutcome(Enum):
     SEARCH_MISS = "search-miss"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class CommonDesignResult(ImmutableArrayRecord):
     """Result of seeking one design shared by a product-variant subset.
 
@@ -158,7 +158,7 @@ class CommonDesignResult(ImmutableArrayRecord):
         return self.outcome is SearchOutcome.SEARCH_MISS
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class OptimizationResult(ImmutableArrayRecord):
     """One continuous bounded-optimization result.
 

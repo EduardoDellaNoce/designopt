@@ -9,7 +9,7 @@ from __future__ import annotations
 import csv
 import json
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from io import StringIO
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -17,9 +17,8 @@ from typing import Any, Protocol, cast
 import numpy as np
 
 from ._xray_domain import XRayDomain
-from ._xray_types import _spreadsheet_safe_text
-from .models import BoxOptimizationResult, BoxSsoOptions, DesignEvaluation
-from .plotting import ProjectionEvaluation
+from ._xray_types import XRayOptimizationWorkPlan, XRayWorkPlan, _spreadsheet_safe_text
+from .models import BoxOptimizationResult, BoxSsoOptions, DesignEvaluation, ProjectionEvaluation
 
 
 class _ExportSession(Protocol):
@@ -33,6 +32,10 @@ class _ExportSession(Protocol):
     optimization_revision: int | None
     projection_domain_identity: str | None
     optimization_domain_identity: str | None
+    last_work_plan: XRayWorkPlan | None
+    last_optimization_work_plan: XRayOptimizationWorkPlan | None
+    projection_rng_state: Mapping[str, object] | None
+    projection_evaluation_options: Mapping[str, object] | None
 
     def session_record(self) -> dict[str, object]:
         """Return portable JSON-compatible evidence metadata."""
@@ -68,6 +71,21 @@ def _session_record(session: _ExportSession) -> dict[str, object]:
             if isinstance(domain.optimization_options, BoxSsoOptions)
             else domain.optimization_options
         ),
+        "optimization_effective_options": _portable_value(
+            None if session.optimization is None else session.optimization.options
+        ),
+        "optimization_completion": _optimization_completion(session),
+        "optimization_initial_rng_state": _portable_value(
+            None if session.optimization is None else session.optimization.initial_rng_state
+        ),
+        "projection_initial_rng_state": _portable_value(session.projection_rng_state),
+        "projection_effective_options": _portable_value(session.projection_evaluation_options),
+        "projection_work_plan": _portable_value(session.last_work_plan),
+        "optimization_work_plan": _portable_value(session.last_optimization_work_plan),
+        "performance_deficit_options": _portable_value(domain.performance_deficit_options),
+        "physical_deficit_options": _portable_value(domain.physical_deficit_options),
+        "physical_limits": _portable_value((domain.physical_lower, domain.physical_upper)),
+        "requirement_limits_owner": "caller" if hasattr(domain.evaluator, "evaluate") else "domain",
         "model_reference": _callback_record(domain.evaluator),
         "mapping_auxiliary_output": _portable_value(
             [
@@ -109,6 +127,7 @@ def _portable_value(
 ) -> object:
     """Tag unavailable and nonfinite numbers independently in portable records."""
     from collections.abc import Mapping
+    from dataclasses import fields, is_dataclass
 
     budget = {"remaining": 4096} if _budget is None else _budget
     budget["remaining"] -= 1
@@ -116,6 +135,12 @@ def _portable_value(
         return {"state": "omitted_resource_limit"}
     if value is None:
         return {"state": "unavailable"}
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            item.name: _portable_value(getattr(value, item.name), budget, _depth + 1)
+            for item in fields(value)
+            if not item.name.startswith("_")
+        }
     if isinstance(value, Mapping):
         if len(value) > 1024:
             return {"state": "omitted_resource_limit", "element_count": len(value)}
@@ -221,6 +246,18 @@ def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
     arrays: dict[str, object] = {
         "optimization_candidate_box": optimization.candidate_box.as_array(),
         "optimization_number_iterations": len(iterations),
+        "optimization_effective_options_json": json.dumps(
+            _portable_value(optimization.options), allow_nan=False
+        ),
+        "optimization_completion_json": json.dumps(
+            _optimization_completion(session), allow_nan=False
+        ),
+        "optimization_work_plan_json": json.dumps(
+            _portable_value(session.last_optimization_work_plan), allow_nan=False
+        ),
+        "optimization_initial_rng_state_json": json.dumps(
+            _portable_value(optimization.initial_rng_state), allow_nan=False
+        ),
     }
     if not iterations:
         return arrays
@@ -265,13 +302,37 @@ def _optimization_arrays(session: _ExportSession) -> dict[str, object]:
     return arrays
 
 
+def _optimization_completion(session: _ExportSession) -> object:
+    """Retain native termination/outcome fields separately from inputs and trace."""
+    from dataclasses import fields
+
+    result = session.optimization
+    if result is None:
+        return {"state": "unavailable"}
+    inputs = {
+        "options",
+        "iterations",
+        "initial_design",
+        "design_space",
+        "candidate_box",
+        "initial_rng_state",
+    }
+    return _portable_value(
+        {
+            item.name: getattr(result, item.name)
+            for item in fields(result)
+            if item.name not in inputs
+        }
+    )
+
+
 def _export_results_table(session: _ExportSession, filename: str | Path) -> Path:
     """Write all evaluated samples and classifications to a safe CSV file."""
     if not session.projections:
         raise RuntimeError(
             "export_results_table requires evaluated projections; call evaluate_projections first"
         )
-    _validate_export_rows(session, "CSV export")
+    _validate_export_rows(session, "CSV export", include_optimization=False)
     header = _csv_header(session)
     estimated_bytes = _csv_export_size(header, _iter_csv_rows(session))
     _require_output_bytes(session, estimated_bytes, "CSV export")
@@ -293,16 +354,22 @@ def _projection_row_count(session: _ExportSession) -> int:
     return sum(int(projection.samples.shape[0]) for projection in session.projections)
 
 
-def _validate_export_rows(session: _ExportSession, operation: str) -> int:
+def _validate_export_rows(
+    session: _ExportSession, operation: str, *, include_optimization: bool = True
+) -> int:
     """Reject oversized exports before opening a destination file."""
     if session.projections and (
         session.projection_revision != session.domain.revision
         or session.projection_domain_identity != session.domain.identity
     ):
         raise ValueError("stale projection results: refresh before export")
-    if session.optimization is not None and (
-        session.optimization_revision != session.domain.revision
-        or session.optimization_domain_identity != session.domain.identity
+    if (
+        include_optimization
+        and session.optimization is not None
+        and (
+            session.optimization_revision != session.domain.revision
+            or session.optimization_domain_identity != session.domain.identity
+        )
     ):
         raise ValueError("stale optimization results: optimize again before export")
     rows = _projection_row_count(session)

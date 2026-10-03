@@ -17,18 +17,25 @@ import csv
 import inspect
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, fields
-from itertools import islice
+from dataclasses import dataclass, fields, replace
+from functools import wraps
+from numbers import Real
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 import numpy as np
 
 from designopt.core.arrays import ImmutableArrayRecord
-from designopt.core.io import WorkbookReadLimits, parse_spreadsheet_value
-from designopt.core.io.workbooks import _validate_workbook_archive
+from designopt.core.io import (
+    WorkbookReadLimits,
+    iter_bounded_worksheet_rows,
+    parse_spreadsheet_value,
+    preflight_workbook_worksheets,
+)
 from designopt.core.resources import ResourceBudgetPolicy
 
+from ._geometry_policy import GeometryWorkPolicy
+from ._work import SsoResourcePolicy
 from .box import (
     box_measure_volume,
     growth_rate_adaptation_volume,
@@ -63,7 +70,7 @@ from .models import (
 from .regions import ComponentLayout, sample_individual_feasible
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BatchCase(ImmutableArrayRecord):
     """One named batch-analysis row and its case-specific options.
 
@@ -87,7 +94,7 @@ class BatchCase(ImmutableArrayRecord):
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
-        if not isinstance(self.id, str) or not self.id:
+        if not isinstance(self.id, str) or not self.id.strip():
             raise ValueError("batch case ID must not be empty")
         if not isinstance(self.reference_id, str):
             raise TypeError("batch case reference_id must be a string")
@@ -115,8 +122,8 @@ class CaseEvaluatorFactory(Protocol):
 type BatchEvaluatorFactory = ZeroArgumentEvaluatorFactory | CaseEvaluatorFactory
 
 
-@dataclass(frozen=True, slots=True)
-class BatchRun:
+@dataclass(frozen=True, slots=True, eq=False)
+class BatchRun(ImmutableArrayRecord):
     """A generic runner result paired with its source case.
 
     Attributes
@@ -131,8 +138,8 @@ class BatchRun:
     result: object
 
 
-@dataclass(frozen=True, slots=True)
-class BatchResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class BatchResult(ImmutableArrayRecord):
     """Results returned by :func:`run_batch`.
 
     Attributes
@@ -148,8 +155,8 @@ SsoResult = BoxOptimizationResult | ComponentOptimizationResult
 SsoMetrics = BoxRunMetrics | ComponentRunMetrics
 
 
-@dataclass(frozen=True, slots=True)
-class BatchSsoResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class BatchSsoResult(ImmutableArrayRecord):
     """Full batch output: cases, solution spaces, metrics, and optimization results.
 
     All tuple fields are aligned by case order.  ``solution_spaces`` contains
@@ -173,13 +180,13 @@ class BatchSsoResult:
     optimization_results: tuple[SsoResult, ...]
 
 
-def _parse_value(value: object) -> object:
+def _parse_value(value: object, *, resource_policy: ResourceBudgetPolicy | None) -> object:
     """Parse one spreadsheet value, mapping blank cells/strings to ``None``."""
     if value is None:
         return None
     if isinstance(value, str) and not value.strip():
         return None
-    return parse_spreadsheet_value(value)
+    return parse_spreadsheet_value(value, resource_policy=resource_policy)
 
 
 def _csv_rows(
@@ -200,16 +207,18 @@ def _csv_rows(
                 "batch CSV header exceeds the configured "
                 f"{limits.maximum_cell_text_length:,}-character cell limit"
             )
+        if len(headers) > limits.maximum_cells:
+            raise ValueError("batch CSV header exceeds maximum_cells")
         rows: list[dict[str, object]] = []
-        for index, row in enumerate(reader, start=1):
+        for index, row in enumerate(reader, start=2):
             if index > limits.maximum_rows:
                 raise ValueError(
                     f"batch CSV exceeds the configured {limits.maximum_rows:,}-row limit"
                 )
+            if index * len(headers) > limits.maximum_cells:
+                raise ValueError("batch CSV exceeds maximum_cells")
             if None in row or any(value is None for value in row.values()):
-                raise ValueError(
-                    f"batch CSV row {index + 1} has a different width from its headers"
-                )
+                raise ValueError(f"batch CSV row {index} has a different width from its headers")
             values = cast(dict[str, object], row)
             for value in values.values():
                 if isinstance(value, str) and len(value) > limits.maximum_cell_text_length:
@@ -218,11 +227,6 @@ def _csv_rows(
                         f"limit is {limits.maximum_cell_text_length:,}"
                     )
             rows.append(values)
-        if len(rows) * len(headers) > limits.maximum_cells:
-            raise ValueError(
-                f"batch CSV contains {len(rows) * len(headers):,} cells; the configured "
-                f"limit is {limits.maximum_cells:,}"
-            )
         return headers, rows
 
 
@@ -237,31 +241,12 @@ def _workbook_rows(
         raise ImportError(
             "Excel batch input requires the optional dependency: pip install 'designopt-core[io]'"
         ) from error
+    worksheet_info = preflight_workbook_worksheets(path, limits)
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         worksheet = workbook.active
-        declared_rows = getattr(worksheet, "max_row", None)
-        declared_columns = getattr(worksheet, "max_column", None)
-        if isinstance(declared_rows, int) and declared_rows > limits.maximum_rows:
-            raise ValueError(
-                f"batch worksheet declares {declared_rows:,} rows; the configured limit is "
-                f"{limits.maximum_rows:,}"
-            )
-        if isinstance(declared_columns, int) and declared_columns > limits.maximum_columns:
-            raise ValueError(
-                f"batch worksheet declares {declared_columns:,} columns; the configured limit "
-                f"is {limits.maximum_columns:,}"
-            )
-        if (
-            isinstance(declared_rows, int)
-            and isinstance(declared_columns, int)
-            and declared_rows * declared_columns > limits.maximum_cells
-        ):
-            raise ValueError(
-                f"batch worksheet declares {declared_rows * declared_columns:,} cells; the "
-                f"configured limit is {limits.maximum_cells:,}"
-            )
-        values = worksheet.iter_rows(values_only=True)
+        info = next((item for item in worksheet_info if item.title == worksheet.title), None)
+        values = iter(iter_bounded_worksheet_rows(worksheet, limits=limits, info=info))
         try:
             first = next(values)
         except StopIteration:
@@ -277,18 +262,8 @@ def _workbook_rows(
                 "batch worksheet header exceeds the configured "
                 f"{limits.maximum_cell_text_length:,}-character cell limit"
             )
-        materialized = list(islice(values, limits.maximum_rows + 1))
-        if len(materialized) > limits.maximum_rows:
-            raise ValueError(
-                f"batch worksheet exceeds the configured {limits.maximum_rows:,}-row limit"
-            )
-        if len(materialized) * len(headers) > limits.maximum_cells:
-            raise ValueError(
-                f"batch worksheet contains {len(materialized) * len(headers):,} cells; the "
-                f"configured limit is {limits.maximum_cells:,}"
-            )
         rows: list[dict[str, object]] = []
-        for row in materialized:
+        for row in values:
             if len(row) != len(headers):
                 raise ValueError("batch worksheet rows must match the header column count")
             for value in row:
@@ -321,7 +296,10 @@ def read_batch_cases(
     Returns
     -------
     tuple of BatchCase
-        Cases in source-row order.  Empty option cells become ``None``.
+        Cases in source-row order. Empty option cells become ``None`` and inherit
+        fixed run policies. IDs are stripped of surrounding whitespace; blank IDs reject.
+        Row/cell limits include the header in both CSV and Excel. Shared resource
+        policies also bound parsed literal depth and produced elements.
 
     Raises
     ------
@@ -350,8 +328,6 @@ def read_batch_cases(
     if path.suffix.casefold() == ".csv":
         headers, rows = _csv_rows(path, resource_limits)
     elif path.suffix.casefold() in {".xlsx", ".xlsm"}:
-        if path.is_file():
-            _validate_workbook_archive(path, resource_limits)
         headers, rows = _workbook_rows(path, resource_limits)
     else:
         raise ValueError("batch tables must be CSV, XLSX, or XLSM files")
@@ -361,14 +337,23 @@ def read_batch_cases(
     if not required.issubset(headers):
         raise ValueError("batch table must contain exact ID and ReferenceID columns")
     option_names = [name for name in headers if name not in required]
-    return tuple(
-        BatchCase(
-            str(row["ID"]),
-            "" if row["ReferenceID"] is None else str(row["ReferenceID"]),
-            {name: _parse_value(row.get(name)) for name in option_names},
+    cases: list[BatchCase] = []
+    literal_policy = limits if isinstance(limits, ResourceBudgetPolicy) else None
+    for row_number, row in enumerate(rows, start=2):
+        raw_id = row["ID"]
+        if raw_id is None or not str(raw_id).strip():
+            raise ValueError(f"batch table row {row_number} has an empty ID")
+        cases.append(
+            BatchCase(
+                str(raw_id).strip(),
+                "" if row["ReferenceID"] is None else str(row["ReferenceID"]).strip(),
+                {
+                    name: _parse_value(row.get(name), resource_policy=literal_policy)
+                    for name in option_names
+                },
+            )
         )
-        for row in rows
-    )
+    return tuple(cases)
 
 
 def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
@@ -453,7 +438,10 @@ def run_batch(
     baseline = np.random.default_rng(seed)
     runs: list[BatchRun] = []
     for case in processed:
-        options = {**fixed, **case.options}
+        options = {
+            **fixed,
+            **{name: value for name, value in case.options.items() if value is not None},
+        }
         evaluator = (
             None if evaluator_factory is None else _create_evaluator(evaluator_factory, case)
         )
@@ -598,6 +586,18 @@ def _snake_case(name: str) -> str:
 
 def _enum_value(name: str, value: object) -> object:
     """Coerce known string-valued public options to their enum contracts."""
+    if (
+        name
+        in {
+            "maximum_function_evaluations",
+            "maximum_exploration_evaluations",
+            "maximum_consolidation_evaluations",
+            "maximum_trimming_passes",
+        }
+        and isinstance(value, Real)
+        and value == np.inf
+    ):
+        return None
     if name == "requirement_space" and isinstance(value, str):
         return RequirementSpace.parse(value)
     if name == "apply_leanness" and isinstance(value, str):
@@ -624,7 +624,15 @@ def _build_options[OptionsT: (BoxSsoOptions, ComponentSsoOptions)](
 ) -> OptionsT:
     """Merge, normalize, bind callbacks, and validate one typed option object."""
     accepted = {field.name for field in fields(option_type) if field.init}
-    combined = {**fixed, **specific}
+    inherited_names = {_snake_case(name) for name in fixed}
+    combined = {
+        **fixed,
+        **{
+            name: value
+            for name, value in specific.items()
+            if value is not None or _snake_case(name) not in inherited_names
+        },
+    }
     values: dict[str, object] = {}
     unknown: list[str] = []
     callback_options: dict[str, object] = {}
@@ -860,8 +868,9 @@ def _configure_callback(
         args : tuple[object, ...]
             Positional arguments forwarded to the configured callback.
         kwargs : dict[str, object]
-            Call-site keyword arguments. Configured callback options are
-            applied afterward and override duplicate names.
+            Call-site keyword arguments. Configured options override duplicate
+            ordinary names; hard pass/resource limits use the tighter bound and
+            diagnostic retention requires both caller and configured opt-in.
         configured : Mapping[str, object]
             Normalized bound callback options; entries matching supplied
             positional parameters replace those positional values.
@@ -872,6 +881,34 @@ def _configure_callback(
             Value returned by the callback after merging configured and call-site arguments.
         """
         merged = {**kwargs, **configured}
+        caller = dict(kwargs)
+        for parameter, argument in zip(parameters, args, strict=False):
+            caller[parameter.name] = argument
+        caller_cap = caller.get("maximum_passes")
+        if caller_cap is not None and configured.get("maximum_passes") is not None:
+            merged["maximum_passes"] = min(
+                cast(int, caller_cap), cast(int, configured["maximum_passes"])
+            )
+        for policy_name, policy_type in (
+            ("resources", SsoResourcePolicy),
+            ("geometry_work", GeometryWorkPolicy),
+        ):
+            outer_policy = caller.get(policy_name)
+            bound_policy = configured.get(policy_name)
+            if isinstance(outer_policy, policy_type) and isinstance(bound_policy, policy_type):
+                merged[policy_name] = replace(
+                    bound_policy,
+                    **{
+                        item.name: min(
+                            getattr(outer_policy, item.name), getattr(bound_policy, item.name)
+                        )
+                        for item in fields(bound_policy)
+                    },
+                )
+        if "retain_diagnostics" in caller and "retain_diagnostics" in configured:
+            merged["retain_diagnostics"] = bool(caller["retain_diagnostics"]) and bool(
+                configured["retain_diagnostics"]
+            )
         positional = list(args)
         for index, parameter in enumerate(parameters[: len(positional)]):
             if parameter.name in merged and parameter.kind in {
@@ -913,6 +950,7 @@ def _configure_callback(
     if keywords is not None:
         keywords = bind_nested(keywords)
 
+        @wraps(configured_callback)
         def configured_keywords(*args: object, **kwargs: object) -> object:
             """Invoke the callback with normalized bound keyword options."""
             return invoke(args, kwargs, keywords)
@@ -921,6 +959,7 @@ def _configure_callback(
     if isinstance(raw_options, Sequence) and not isinstance(raw_options, (str, bytes)):
         options = tuple(raw_options)
 
+        @wraps(configured_callback)
         def configured_positional(*args: object, **kwargs: object) -> object:
             """Append an explicitly positional callback option sequence.
 

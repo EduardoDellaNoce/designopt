@@ -29,7 +29,7 @@ designopt-xray XRayInputCarCrash.xlsx --evaluator my_models:car_crash_evaluator
 unseeded generator, matching the library convention.
 
 `XRayController.save` writes a timestamped folder with the combined
-`projections.png`, one 300 dpi PNG per projection axes, a `results.csv`
+`projections.png`, one PNG per projection axes (300 dpi by default), a `results.csv`
 per-sample table with a Good/Bad classification column, and a `data.npz`
 archive (bounds, per-projection samples/labels/deficits, and any retained
 box-optimization result) -- see `designopt.sso.xray.XRaySession.export_npz`
@@ -68,6 +68,18 @@ Alt+D/Q/P/O to choose an editor and Escape to close. Exact fields retain
 reevaluation; complete designs and raw/effective quantity arrays are exposed
 through `runtime.selected_values` and `runtime.selected_quantities`.
 
+Numeric editor changes redraw cached geometry and submit model work to the
+worker; destination-only changes require no evaluation. After optimizing,
+editing and refreshing, use **Discard opt.** to remove obsolete optimizer
+evidence while preserving the edited box and current projections. Projection
+CSV exports require current projections; combined archives also require any
+retained optimization to be current.
+
+The controller owns figures, widgets and editor navigation in `XRayViewState`.
+`XRayRenderPolicy`, accepted by `create_xray_gui`, admits panel count, physical
+size, DPI and raster buffers before drawing or saving. It applies alongside
+the domain's numerical resource policy.
+
 The engine facade provides `compute_projections`, `compute_optimization`,
 `commit_result` and serializable `session_record` without the application.
 Results bind domain identity plus revision; changing the bound domain clears
@@ -76,6 +88,8 @@ aggregation; per-call limits remain independent from total work/evidence caps.
 General projection rendering can retain only projected coordinates, labels and
 scores with raw arrays explicitly unavailable. Session NPZ exports preserve raw
 measures, deficits, normalization/range metadata and a versioned JSON record.
+That record includes resolved operation inputs, completion details, effective
+work plans and initial RNG states separately from domain defaults.
 This is partial native evidence; callback hidden state is unverifiable.
 
 `controller.job_service.worker_diagnostics()` reports surviving and timed-out

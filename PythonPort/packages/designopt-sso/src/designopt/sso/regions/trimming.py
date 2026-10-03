@@ -15,11 +15,106 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ..models import BoolArray, FloatArray
+from designopt.core.arrays import BoolArray, FloatArray, as_float_array
+
+from .base import _binary_labels
 
 if TYPE_CHECKING:
     from .corner import CornerCut
     from .planar import PlanarCut
+
+
+@dataclass(frozen=True, slots=True)
+class TrimmingWorkPlan:
+    """Preflight proposal dimensions and owned peak array allocation estimate.
+
+    Attributes
+    ----------
+    sample_rows, dimension, proposal_columns : int
+        Controlled input rows, variables and proposal count.
+    peak_work_bytes : int
+        Conservative owned peak bytes for directions, masks, distances and
+        intermediate arrays. Input storage and caller callback allocations are
+        excluded. Scalar and vectorized corner engines have different peaks.
+    """
+
+    sample_rows: int
+    dimension: int
+    proposal_columns: int
+    peak_work_bytes: int
+
+    def __post_init__(self) -> None:
+        """Require nonnegative integer dimensions and owned allocation estimates."""
+        for name in ("sample_rows", "dimension", "proposal_columns", "peak_work_bytes"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+
+    @classmethod
+    def for_corner(
+        cls, rows: int, dimension: int, columns: int, vectorized: bool
+    ) -> TrimmingWorkPlan:
+        """Estimate corner arrays before constructing any orthant directions.
+
+        Parameters
+        ----------
+        rows, dimension, columns : int
+            Nonnegative sample, variable and direction counts resolved by the executor.
+        vectorized : bool
+            Whether the owned distance tensor spans every proposal simultaneously.
+
+        Returns
+        -------
+        TrimmingWorkPlan
+            Conservative peak estimate using overflow-safe Python arithmetic.
+        """
+        for name, value in (("rows", rows), ("dimension", dimension), ("columns", columns)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        if not isinstance(vectorized, bool):
+            raise TypeError("vectorized must be bool")
+        retained = rows * columns * 32 + columns * dimension * 65
+        transient = rows * (columns if vectorized else 1) * dimension * 24
+        return cls(rows, dimension, columns, retained + transient)
+
+    @classmethod
+    def for_planar(cls, rows: int, dimension: int, columns: int) -> TrimmingWorkPlan:
+        """Estimate planar references, dense score columns and owned temporaries.
+
+        Parameters
+        ----------
+        rows, dimension, columns : int
+            Nonnegative validated sample, variable and reference counts.
+
+        Returns
+        -------
+        TrimmingWorkPlan
+            Conservative owned peak-array estimate; external allocations excluded.
+        """
+        for name, value in (("rows", rows), ("dimension", dimension), ("columns", columns)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        return cls(
+            rows, dimension, columns, rows * columns * 40 + (rows + 4 * columns) * dimension * 8
+        )
+
+    def enforce(self, maximum_candidates: int | None, maximum_work_bytes: int | None) -> None:
+        """Enforce the configured proposal-count and owned-byte caps.
+
+        Parameters
+        ----------
+        maximum_candidates, maximum_work_bytes : int or None
+            Optional positive caps in proposals and bytes, respectively.
+
+        Raises
+        ------
+        ValueError
+            Planned proposals or owned peak bytes exceed a configured cap.
+        """
+        if maximum_candidates is not None and self.proposal_columns > maximum_candidates:
+            raise ValueError("trimming proposals exceed maximum_candidates")
+        if maximum_work_bytes is not None and self.peak_work_bytes > maximum_work_bytes:
+            raise ValueError("trimming proposals exceed maximum_work_bytes")
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +134,9 @@ class PlanarTrimmingOptions:
         Scale distances by retained-row variable spans.
     tolerance : float | None
         Nonnegative distance offset; None selects a scale-aware offset.
+    maximum_candidates, maximum_work_bytes : int | None
+        Proposal-count and conservative owned-array byte caps. None retains
+        unrestricted planar proposal generation.
     """
 
     reference_designs: str = "keep"
@@ -46,6 +144,8 @@ class PlanarTrimmingOptions:
     consider_only_keep_in_slack: bool = True
     normalize_variables: bool = True
     tolerance: float | None = None
+    maximum_candidates: int | None = None
+    maximum_work_bytes: int | None = None
 
     def __post_init__(self) -> None:
         """Normalize the reference selector and reject invalid proposal settings."""
@@ -56,6 +156,12 @@ class PlanarTrimmingOptions:
             raise ValueError("reference_designs has an unsupported value")
         object.__setattr__(self, "reference_designs", mode)
         _validate_slack(self.trimming_slack)
+        for name in ("maximum_candidates", "maximum_work_bytes"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 1
+            ):
+                raise ValueError(f"{name} must be a positive integer or None")
         for name in ("consider_only_keep_in_slack", "normalize_variables"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
@@ -153,8 +259,8 @@ def planar_cut_candidates(
 
     from .planar import PlanarCut
 
-    rejected = np.asarray(remove, dtype=float)
-    retained = np.asarray(keep, dtype=float)
+    rejected = as_float_array(remove, name="remove")
+    retained = as_float_array(keep, name="keep")
     if rejected.ndim != 1 or retained.ndim != 2 or retained.shape[1] != rejected.size:
         raise ValueError("remove/keep dimensions differ")
     if not 0 <= slack <= 1:
@@ -205,8 +311,8 @@ def corner_cut_candidates(
 
     from .corner import CornerCut
 
-    rejected = np.asarray(remove, dtype=float)
-    retained = np.asarray(keep, dtype=float)
+    rejected = as_float_array(remove, name="remove")
+    retained = as_float_array(keep, name="keep")
     if rejected.ndim != 1 or retained.ndim != 2 or retained.shape[1] != rejected.size:
         raise ValueError("remove/keep dimensions differ")
     if retained.shape[0] == 0:
@@ -233,6 +339,8 @@ def planar_trimming_candidates(
     consider_only_keep_in_slack: bool = True,
     normalize_variables: bool = True,
     tolerance: float | None = None,
+    maximum_candidates: int | None = None,
+    maximum_work_bytes: int | None = None,
 ) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
     """Return planar removal masks and definitions with every trimming option.
 
@@ -257,6 +365,10 @@ def planar_trimming_candidates(
     tolerance : float | None
         Nonnegative numerical tolerance; ``None`` selects a scale-aware default.
 
+    maximum_candidates, maximum_work_bytes : int | None
+        Optional proposal-count and owned peak-array byte caps, checked before
+        generating reference arrays. None retains the current unrestricted default.
+
     Returns
     -------
     tuple[BoolArray, tuple[PlanarCut, ...]]
@@ -265,8 +377,8 @@ def planar_trimming_candidates(
 
     from .planar import PlanarCut
 
-    points = np.asarray(samples, dtype=float)
-    keep = np.asarray(is_keep, dtype=bool).reshape(-1)
+    points = as_float_array(samples, name="samples", ndim=2)
+    keep = _binary_labels(is_keep, points.shape[0], "is_keep")
     if points.ndim != 2 or points.shape[0] == 0 or np.any(~np.isfinite(points)):
         raise ValueError("samples must be a nonempty finite matrix")
     if keep.shape != (points.shape[0],) or not np.any(keep):
@@ -285,6 +397,27 @@ def planar_trimming_candidates(
     ):
         raise TypeError("slack and normalization switches must be bool")
 
+    settings = PlanarTrimmingOptions(
+        reference_designs,
+        trimming_slack,
+        consider_only_keep_in_slack,
+        normalize_variables,
+        tolerance,
+        maximum_candidates,
+        maximum_work_bytes,
+    )
+    mode = settings.reference_designs
+    reference_count = (
+        points.shape[0] - 1
+        if mode == "all"
+        else int(np.count_nonzero(keep))
+        if mode == "keep"
+        else min(2 * points.shape[1], int(np.count_nonzero(keep)))
+        if mode in {"boundary", "boundary-center"}
+        else 0
+    ) + 1
+    plan = TrimmingWorkPlan.for_planar(points.shape[0], points.shape[1], reference_count)
+    plan.enforce(maximum_candidates, maximum_work_bytes)
     retained = points[keep]
     scale = np.ptp(retained, axis=0) if normalize_variables else np.ones(points.shape[1])
     scale = np.where(scale != 0, scale, 1.0)
@@ -392,8 +525,8 @@ def corner_removal_candidates(
 
     from .corner import CornerCut
 
-    points = np.asarray(samples, dtype=float)
-    keep = np.asarray(is_keep, dtype=bool).reshape(-1)
+    points = as_float_array(samples, name="samples", ndim=2)
+    keep = _binary_labels(is_keep, points.shape[0], "is_keep")
     if points.ndim != 2 or points.shape[0] == 0 or np.any(~np.isfinite(points)):
         raise ValueError("samples must be a nonempty finite matrix")
     if keep.shape != (points.shape[0],) or not np.any(keep):
@@ -427,20 +560,19 @@ def corner_removal_candidates(
             raise ValueError(f"{name} must be a positive integer or None")
     remove = points[remove_index]
     mode = corners_to_test.casefold().replace("_", "-")
+    if mode not in {"all", "away"}:
+        raise ValueError("corners_to_test must be all or away")
+    candidate_count = 2 ** points.shape[1] if mode == "all" else 1
+    plan = TrimmingWorkPlan.for_corner(
+        points.shape[0], points.shape[1], candidate_count, use_vectorized_operations
+    )
+    plan.enforce(maximum_candidates, maximum_work_bytes)
     if mode == "all":
         from .corner import all_corner_directions
 
-        candidate_count = 2 ** points.shape[1]
-        if maximum_candidates is not None and candidate_count > maximum_candidates:
-            raise ValueError("corner proposals exceed maximum_candidates")
-        work_bytes = candidate_count * points.shape[0] * max(points.shape[1], 2) * 8
-        if maximum_work_bytes is not None and work_bytes > maximum_work_bytes:
-            raise ValueError("corner proposals exceed maximum_work_bytes")
         directions = np.asarray(all_corner_directions(points.shape[1]), dtype=bool)
-    elif mode == "away":
-        directions = (remove >= np.mean(points[keep], axis=0))[None, :]
     else:
-        raise ValueError("corners_to_test must be all or away")
+        directions = (remove >= np.mean(points[keep], axis=0))[None, :]
     sign = np.where(directions, -1.0, 1.0)
     lower = np.min(points, axis=0)
     upper = np.max(points, axis=0)

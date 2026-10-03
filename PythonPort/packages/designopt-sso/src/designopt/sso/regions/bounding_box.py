@@ -11,13 +11,14 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from designopt.core.geometry import grow_box
+from designopt.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designopt.core.geometry import Box, grow_box
 
-from ..models import BoolArray, Box, FloatArray
 from .base import (
     RegionClassification,
     RegionDefinition,
     TrimmingGeometryUnavailableError,
+    _binary_labels,
     _bounding_box_shape_definition,
     _definition_boxes,
     _merge_labeled_evidence,
@@ -28,8 +29,8 @@ from .base import (
 from .trimming import PlanarTrimmingOptions
 
 
-@dataclass(frozen=True, slots=True)
-class BoundingBoxRegion:
+@dataclass(frozen=True, slots=True, eq=False)
+class BoundingBoxRegion(ImmutableArrayRecord):
     """Axis-aligned candidate region bounded by a containing design space.
 
     ``box=None`` denotes an uninitialized region and classifies every in-shape
@@ -75,6 +76,8 @@ class BoundingBoxRegion:
             and self.definition.samples.shape[1] != self.bounds.dimension
         ):
             raise ValueError("definition and bounds dimensions differ")
+
+        ImmutableArrayRecord.__post_init__(self)
 
     @property
     def sampling_box(self) -> Box:
@@ -163,9 +166,11 @@ class BoundingBoxRegion:
             Region fitted to the supplied sample classifications.
         """
         points = _points(samples, bounds.dimension)
-        labels = np.asarray(is_inside, dtype=bool)
+        labels = _binary_labels(is_inside, points.shape[0])
         if labels.shape != (points.shape[0],):
             raise ValueError("is_inside must have one entry per sample")
+        if np.any(labels & ~bounds.classify(points)[0]):
+            raise ValueError("inside definition samples must lie inside candidate-region bounds")
         selected = points[labels]
         if selected.size == 0:
             raise ValueError("at least one definition sample must be inside")
@@ -207,7 +212,7 @@ class BoundingBoxRegion:
         labels = (
             np.ones(points.shape[0], dtype=bool)
             if is_inside is None
-            else np.asarray(is_inside, dtype=bool)
+            else _binary_labels(is_inside, points.shape[0])
         )
         return type(self).fit(
             self.bounds,
@@ -337,6 +342,8 @@ class BoundingBoxRegion:
             consider_only_keep_in_slack=self.trimming_options.consider_only_keep_in_slack,
             normalize_variables=self.trimming_options.normalize_variables,
             tolerance=self.trimming_options.tolerance,
+            maximum_candidates=self.trimming_options.maximum_candidates,
+            maximum_work_bytes=self.trimming_options.maximum_work_bytes,
         )
 
     def apply_trimming(

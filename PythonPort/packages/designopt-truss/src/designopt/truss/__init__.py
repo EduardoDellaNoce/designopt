@@ -8,12 +8,14 @@ from designopt.truss.analysis import (
     TrussGeometry,
     TrussModel,
     TrussResult,
+    TrussWorkPolicy,
     analyze_truss,
     prepare_truss_geometry,
     truss_strain,
     truss_stress,
 )
 from designopt.truss.models import (
+    PreparedTrussApplication,
     TrussApplicationDefinition,
     TrussBarEvaluation,
     evaluate_movable_node_truss,
@@ -27,11 +29,13 @@ from designopt.truss.models import (
 )
 
 __all__: list[str] = [
+    "PreparedTrussApplication",
     "TrussApplicationDefinition",
     "TrussBarEvaluation",
     "TrussGeometry",
     "TrussModel",
     "TrussResult",
+    "TrussWorkPolicy",
     "analyze_truss",
     "evaluate_movable_node_truss",
     "evaluate_truss_bar_properties",

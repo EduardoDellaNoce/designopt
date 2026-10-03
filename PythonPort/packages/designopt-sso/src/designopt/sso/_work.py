@@ -1,0 +1,236 @@
+"""Scoped actual model-work and allocation limits for SSO operations.
+
+Copyright 2026 Eduardo Rodrigues Della Noce
+SPDX-License-Identifier: MIT OR Apache-2.0
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field, fields
+
+from designopt.core import ResourceBudgetPolicy
+
+
+@dataclass(frozen=True, slots=True)
+class ModelWorkPolicy:
+    """Limit actual evaluator rows across one complete operation.
+
+    Parameters
+    ----------
+    maximum_rows : int or None, default=None
+        Total leaf-model rows permitted, including low/high fidelity, initial
+        compensation trials, solver trials, and result verification. ``None``
+        preserves the unrestricted default. Logical SSO rows are separate.
+    """
+
+    maximum_rows: int | None = None
+
+    def __post_init__(self) -> None:
+        """Reject negative and noninteger row limits."""
+        if self.maximum_rows is not None and (
+            isinstance(self.maximum_rows, bool)
+            or not isinstance(self.maximum_rows, int)
+            or self.maximum_rows < 0
+        ):
+            raise ValueError("maximum_rows must be a nonnegative integer or None")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelWorkSummary:
+    """Compact actual leaf-model row counts independent of retained metadata.
+
+    Attributes
+    ----------
+    total_rows : int
+        All attempted leaf-model rows. Rejected work never increments counts.
+    low_rows, high_rows, base_rows : int
+        Rows assigned to multifidelity low/high or ordinary/base channels.
+        These disjoint channels sum to ``total_rows``.
+    """
+
+    total_rows: int = 0
+    low_rows: int = 0
+    high_rows: int = 0
+    base_rows: int = 0
+
+    def __post_init__(self) -> None:
+        """Require consistent nonnegative integer counts in actual-row units."""
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{item.name} must be a nonnegative integer")
+        if self.total_rows != self.low_rows + self.high_rows + self.base_rows:
+            raise ValueError("total_rows must equal low_rows + high_rows + base_rows")
+
+
+class ModelWorkLimitError(RuntimeError):
+    """Signal a rejected model call with the actual completed-work summary."""
+
+    def __init__(self, summary: ModelWorkSummary) -> None:
+        """Retain immutable completed-work evidence for the rejected call.
+
+        Parameters
+        ----------
+        summary : ModelWorkSummary
+            Actual attempted rows before the inadmissible call.
+        """
+        super().__init__("model_work maximum_rows would be exceeded")
+        self.summary = summary
+
+
+@dataclass(slots=True)
+class _ModelWorkBudget:
+    """Mutable counters owned by one operation; never shared globally."""
+
+    policy: ModelWorkPolicy
+    counts: dict[str, int] = field(default_factory=lambda: {"low": 0, "high": 0, "base": 0})
+
+    def summary(self) -> ModelWorkSummary:
+        """Return an immutable snapshot of actual model row counts."""
+        return ModelWorkSummary(
+            sum(self.counts.values()), self.counts["low"], self.counts["high"], self.counts["base"]
+        )
+
+    def charge(self, rows: int, channel: str) -> None:
+        """Preflight a model batch, then record its attempted rows."""
+        total = sum(self.counts.values())
+        if self.policy.maximum_rows is not None and total + rows > self.policy.maximum_rows:
+            raise ModelWorkLimitError(self.summary())
+        self.counts[channel] += rows
+
+
+_CURRENT_WORK: ContextVar[_ModelWorkBudget | None] = ContextVar("sso_model_work", default=None)
+
+
+@contextmanager
+def _model_work_operation(
+    policy: ModelWorkPolicy, budget: _ModelWorkBudget | None = None
+) -> Iterator[_ModelWorkBudget]:
+    """Share an explicit operation counter through nested evaluator adapters."""
+    current = _CURRENT_WORK.get()
+    if current is not None:
+        if policy.maximum_rows is not None and (
+            current.policy.maximum_rows is None or policy.maximum_rows < current.policy.maximum_rows
+        ):
+            current.policy = policy
+        yield current
+        return
+    owned = budget or _ModelWorkBudget(policy)
+    token = _CURRENT_WORK.set(owned)
+    try:
+        yield owned
+    finally:
+        _CURRENT_WORK.reset(token)
+
+
+@dataclass(frozen=True, slots=True)
+class SsoResourcePolicy:
+    """Bound proposal, trimming, reuse, and retained component evidence.
+
+    Parameters
+    ----------
+    maximum_sample_rows, maximum_proposal_rows, maximum_trim_rows, maximum_reused_rows : int
+        Positive limits on evaluated batches, operation-total sampler proposals,
+        assembled trimming rows, and reused rows. Proposal rows retain the
+        sampler's reported units (local component proposals for independent sampling).
+    maximum_trimming_candidates : int
+        Operation limit on candidate cuts considered by one trimming search.
+    maximum_diagnostics : int
+        Maximum retained cut diagnostics per iteration; excess history is
+        omitted while small work counters remain available.
+    maximum_memory_bytes : int
+        Conservative dense sample/label allocation estimate enforced before
+        owned concatenation. Custom collaborators own their internal allocation.
+    """
+
+    maximum_sample_rows: int = 2_000_000
+    maximum_proposal_rows: int = 2_000_000
+    maximum_trim_rows: int = 2_000_000
+    maximum_reused_rows: int = 2_000_000
+    maximum_trimming_candidates: int = 2_000_000
+    maximum_diagnostics: int = 100_000
+    maximum_memory_bytes: int = 512 * 1024 * 1024
+
+    def __post_init__(self) -> None:
+        """Require positive finite integer limits."""
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{item.name} must be a positive integer")
+
+    @classmethod
+    def from_resource_policy(cls, policy: ResourceBudgetPolicy) -> SsoResourcePolicy:
+        """Adapt only computational limits from the shared resource policy.
+
+        Parameters
+        ----------
+        policy : ResourceBudgetPolicy
+            Workspace-wide vocabulary of allocation and output limits.
+
+        Returns
+        -------
+        SsoResourcePolicy
+            Scoped SSO policy with proposal/candidate limits from evaluations,
+            row limits from samples, and history limits from output rows.
+        """
+        if not isinstance(policy, ResourceBudgetPolicy):
+            raise TypeError("policy must be ResourceBudgetPolicy")
+        return cls(
+            policy.maximum_samples,
+            policy.maximum_evaluations,
+            policy.maximum_samples,
+            policy.maximum_samples,
+            policy.maximum_evaluations,
+            policy.maximum_output_rows,
+            policy.maximum_memory_estimate_bytes,
+        )
+
+    def require_rows(self, rows: int, limit: str) -> None:
+        """Reject an owned allocation or work estimate above a scoped limit.
+
+        Parameters
+        ----------
+        rows : int
+            Nonnegative exact row/candidate/diagnostic count.
+        limit : str
+            Name of the corresponding row/candidate/diagnostic maximum.
+
+        Raises
+        ------
+        ValueError
+            If count or limit name is invalid.
+        OverflowError
+            If the declared work exceeds its scoped maximum.
+        """
+        if isinstance(rows, bool) or not isinstance(rows, int) or rows < 0:
+            raise ValueError("rows must be a nonnegative integer")
+        if limit not in {item.name for item in fields(self)} - {"maximum_memory_bytes"}:
+            raise ValueError("limit must name an SSO row, candidate, or diagnostic maximum")
+        if rows > getattr(self, limit):
+            raise OverflowError(f"SSO {limit} exceeded")
+
+    def require_allocation(self, rows: int, dimension: int) -> None:
+        """Preflight simultaneous sample and label arrays with Python integers.
+
+        Parameters
+        ----------
+        rows, dimension : int
+            Nonnegative sample count and design-coordinate width. Three
+            simultaneous arrays include float samples, float scores, and five
+            Boolean label channels.
+
+        Raises
+        ------
+        ValueError
+            If a dimension is not a nonnegative integer.
+        OverflowError
+            If the dense allocation estimate exceeds ``maximum_memory_bytes``.
+        """
+        for name, value in (("rows", rows), ("dimension", dimension)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+        if rows * (dimension * 8 + 8 + 5) * 3 > self.maximum_memory_bytes:
+            raise OverflowError("SSO maximum_memory_bytes exceeded")

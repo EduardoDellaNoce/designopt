@@ -13,8 +13,10 @@ from typing import cast
 
 import numpy as np
 
+from designopt.core.arrays import ImmutableArrayRecord, snapshot_value
+
 from ._xray_domain import XRayDomain, _positive_integer
-from ._xray_evaluator import evaluate_projection_batches
+from ._xray_evaluator import KNOWN_NUMERIC_CHANNELS, evaluate_projection_batches
 from ._xray_types import (
     XRayEvaluationCancelledError,
     XRayOptimizationWorkPlan,
@@ -28,13 +30,13 @@ from .models import (
     BoxSsoOptions,
     FloatArray,
     OptimizationPhase,
+    ProjectionEvaluation,
     RequirementSpace,
 )
-from .plotting import ProjectionEvaluation
 
 
-@dataclass(frozen=True, slots=True)
-class XRayProjectionResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class XRayProjectionResult(ImmutableArrayRecord):
     """Projection data produced against an isolated session snapshot.
 
     Attributes
@@ -44,7 +46,15 @@ class XRayProjectionResult:
     evaluation_data : tuple[object, ...]
         Evaluation records aligned with ``projections``.
     work_plan : XRayWorkPlan
-        Validated estimate that preceded every allocation in this result.
+        Base estimate admitted before sampling, refined to account for known
+        response schemas before retaining or aggregating evaluator channels.
+    domain_identity, domain_revision : str, int
+        Originating configuration binding required by atomic commitment.
+    initial_rng_state : Mapping[str, object]
+        Owning generator state before projection sampling began.
+    evaluation_options : Mapping[str, object]
+        Resolved sample count, chunk size and requirement space used by this
+        operation, independently of configured defaults.
     """
 
     projections: tuple[ProjectionEvaluation, ...]
@@ -52,10 +62,12 @@ class XRayProjectionResult:
     work_plan: XRayWorkPlan
     domain_identity: str
     domain_revision: int
+    initial_rng_state: Mapping[str, object]
+    evaluation_options: Mapping[str, object]
 
 
-@dataclass(frozen=True, slots=True)
-class XRayOptimizationResult:
+@dataclass(frozen=True, slots=True, eq=False)
+class XRayOptimizationResult(ImmutableArrayRecord):
     """Optimization result and proposed solution box from a snapshot session.
 
     Attributes
@@ -66,6 +78,8 @@ class XRayOptimizationResult:
         Candidate box proposed by the completed optimization.
     work_plan : XRayOptimizationWorkPlan
         Validated estimate that preceded optimizer submission.
+    domain_identity, domain_revision : str, int
+        Originating configuration binding required by atomic commitment.
     """
 
     optimization: BoxOptimizationResult
@@ -77,7 +91,7 @@ class XRayOptimizationResult:
 
 @dataclass(slots=True)
 class XRaySession:
-    """Mutable results, selection state, save state, and GUI handles.
+    """Domain-bound computational evidence, model selection and save destination.
 
     Attributes
     ----------
@@ -93,21 +107,16 @@ class XRaySession:
         Directory used for saved session artifacts, or ``None`` when unsaved.
     selected_values : FloatArray | None
         Current design vector selected by the interactive controls.
-    figure : object | None
-        Matplotlib figure being formatted, saved, or retained.
-    plot_axes : tuple[object, ...]
-        Projection axes in selected variable-pair order; empty before plot
-        construction or after a session reset.
-    controls : dict[str, object]
-        Structured controls consumed by ``XRaySession``.
-    draggable_vertical_lines : dict[int, tuple[object, ...]]
-        Vertical guide artists keyed by variable index.
-    draggable_horizontal_lines : dict[int, tuple[object, ...]]
-        Horizontal guide artists keyed by variable index.
+    selected_quantities : dict[str, object]
+        Available raw measures and deficits for the selected model row.
     last_work_plan : XRayWorkPlan | None
         Validated estimate for the most recently committed projection result.
     last_optimization_work_plan : XRayOptimizationWorkPlan | None
         Validated estimate for the most recently committed optimization.
+    projection_rng_state : Mapping[str, object] | None
+        Generator state captured before the committed projection operation.
+    projection_evaluation_options : Mapping[str, object] | None
+        Resolved inputs of the committed projection operation.
     """
 
     domain: XRayDomain
@@ -117,13 +126,10 @@ class XRaySession:
     save_directory: Path | None = None
     selected_values: FloatArray | None = None
     selected_quantities: dict[str, object] = field(default_factory=dict)
-    figure: object | None = None
-    plot_axes: tuple[object, ...] = ()
-    controls: dict[str, object] = field(default_factory=dict)
-    draggable_vertical_lines: dict[int, tuple[object, ...]] = field(default_factory=dict)
-    draggable_horizontal_lines: dict[int, tuple[object, ...]] = field(default_factory=dict)
     last_work_plan: XRayWorkPlan | None = None
     last_optimization_work_plan: XRayOptimizationWorkPlan | None = None
+    projection_rng_state: Mapping[str, object] | None = None
+    projection_evaluation_options: Mapping[str, object] | None = None
 
     projection_revision: int | None = None
     optimization_revision: int | None = None
@@ -159,13 +165,22 @@ class XRaySession:
         self.optimization_domain_identity = None
         self.last_work_plan = None
         self.last_optimization_work_plan = None
+        self.projection_rng_state = None
+        self.projection_evaluation_options = None
         self.selected_values = None
         self.selected_quantities.clear()
-        self.figure = None
-        self.plot_axes = ()
-        self.controls.clear()
-        self.draggable_vertical_lines.clear()
-        self.draggable_horizontal_lines.clear()
+
+    def discard_optimization(self) -> None:
+        """Discard retained optimizer evidence while preserving manual geometry and projections.
+
+        This operation changes no domain configuration or projection revision.
+        A combined archive can then contain the current projection evidence
+        without representing an obsolete optimization as current.
+        """
+        self.optimization = None
+        self.optimization_revision = None
+        self.optimization_domain_identity = None
+        self.last_optimization_work_plan = None
 
     def evaluate_projections(
         self,
@@ -242,15 +257,55 @@ class XRaySession:
         batch_size = _positive_integer(
             maximum_evaluation_batch_size, "maximum_evaluation_batch_size"
         )
+        requirement_space = RequirementSpace.parse(requirement_space)
         work_plan = domain.plan_workload(count)
         generator = np.random.default_rng() if rng is None else rng
+        initial_rng_state = cast(
+            Mapping[str, object], snapshot_value(generator.bit_generator.state)
+        )
         evaluator = domain.effective_evaluator()
         output: list[ProjectionEvaluation] = []
         evaluations: list[object] = []
         solution_box = domain.solution_box
         design_space = domain.design_space
         total_pairs = len(domain.desired_pairs)
-        deficit_widths: tuple[int, int] | None = None
+        base_plan = work_plan
+        previous_numeric_bytes = _retained_projection_numeric_bytes(
+            self.projections, self.evaluation_data
+        )
+        channel_schema: dict[str, tuple[int, int]] | None = None
+
+        def admit_channels(schema: Mapping[str, tuple[int, int]]) -> None:
+            """Admit supported numeric retention before storing or aggregating chunks."""
+            nonlocal work_plan, channel_schema
+            if channel_schema is not None:
+                if schema != channel_schema:
+                    raise ValueError("evaluator numeric channel schema must remain consistent")
+                return
+            channel_schema = dict(schema)
+            numeric_per_row = sum(width * itemsize for width, itemsize in schema.values())
+            # Chunk results, aggregation buffers and immutable deficit copies
+            # may coexist. Four full numeric sets plus two returned chunks
+            # conservatively bound those owned copies across all pairs.
+            numeric_bytes = numeric_per_row * work_plan.sample_count
+            chunk_bytes = numeric_per_row * min(count, batch_size)
+            work_plan = replace(
+                base_plan,
+                memory_estimate_bytes=base_plan.memory_estimate_bytes
+                + 4 * numeric_bytes
+                + 2 * chunk_bytes
+                + previous_numeric_bytes,
+                export_byte_estimate=base_plan.export_byte_estimate + 5 * numeric_bytes,
+                numeric_channel_layout=tuple(
+                    (name, width, itemsize) for name, (width, itemsize) in schema.items()
+                ),
+                retained_numeric_bytes=numeric_bytes,
+                temporary_numeric_bytes=3 * numeric_bytes
+                + 2 * chunk_bytes
+                + previous_numeric_bytes,
+            )
+            work_plan.validate(domain.resource_limits)
+
         for pair_index, pair in enumerate(domain.desired_pairs):
             if cancel_requested is not None and cancel_requested():
                 raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
@@ -261,24 +316,13 @@ class XRaySession:
             upper[dimensions] = design_space.upper[dimensions]
             sampling_box = Box(lower, upper)
             samples = self._sample(sampling_box, count, generator, domain=domain)
-            evaluation = evaluate_projection_batches(evaluator, samples, batch_size=batch_size)
-            widths = (
-                evaluation.performance_deficit.shape[1],
-                evaluation.physical_feasibility_deficit.shape[1],
+            evaluation = evaluate_projection_batches(
+                evaluator,
+                samples,
+                batch_size=batch_size,
+                admit_channels=admit_channels,
+                cancel_requested=cancel_requested,
             )
-            if deficit_widths is None:
-                deficit_widths = widths
-                extra_columns = max(0, sum(widths) - len(domain.quantities_of_interest))
-                work_plan = replace(
-                    work_plan,
-                    memory_estimate_bytes=work_plan.memory_estimate_bytes
-                    + extra_columns * (16 * work_plan.sample_count + 64 * total_pairs),
-                    export_byte_estimate=work_plan.export_byte_estimate
-                    + extra_columns * 40 * work_plan.sample_count,
-                )
-                work_plan.validate(domain.resource_limits)
-            elif widths != deficit_widths:
-                raise ValueError("evaluator deficit columns must be consistent across projections")
             if cancel_requested is not None and cancel_requested():
                 raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
             labels = label_evaluation(evaluation, requirement_space)
@@ -304,7 +348,22 @@ class XRaySession:
             if progress_callback is not None:
                 progress_callback(pair_index + 1, total_pairs)
         return XRayProjectionResult(
-            tuple(output), tuple(evaluations), work_plan, domain.identity, domain.revision
+            tuple(output),
+            tuple(evaluations),
+            work_plan,
+            domain.identity,
+            domain.revision,
+            initial_rng_state,
+            cast(
+                Mapping[str, object],
+                snapshot_value(
+                    {
+                        "number_samples": count,
+                        "maximum_evaluation_batch_size": batch_size,
+                        "requirement_space": str(requirement_space),
+                    }
+                ),
+            ),
         )
 
     def plan_projection_evaluation(
@@ -387,12 +446,15 @@ class XRaySession:
             self.domain.revision,
         ):
             raise ValueError("stale XRay result: domain identity or revision changed")
+        result.work_plan.validate(self.domain.resource_limits)
         if isinstance(result, XRayProjectionResult):
             self.projections = result.projections
             self.evaluation_data = result.evaluation_data
             self.last_work_plan = result.work_plan
             self.projection_revision = self.domain.revision
             self.projection_domain_identity = self.domain.identity
+            self.projection_rng_state = result.initial_rng_state
+            self.projection_evaluation_options = result.evaluation_options
         else:
             self.domain.set_solution_box(result.solution_box)
             self.optimization = result.optimization
@@ -531,6 +593,23 @@ class XRaySession:
 
         return _export_npz(self, filename)
 
+    def validate_export(self, *, include_optimization: bool = True) -> None:
+        """Require current evidence for each channel a prospective export consumes.
+
+        Parameters
+        ----------
+        include_optimization : bool
+            True for combined session archives; false for projection-only tables.
+
+        Raises
+        ------
+        ValueError
+            If a consumed channel is stale or retained projection rows exceed policy.
+        """
+        from ._xray_export import _validate_export_rows
+
+        _validate_export_rows(self, "export", include_optimization=include_optimization)
+
     def session_record(self) -> dict[str, object]:
         """Return a serializable configuration and completion record.
 
@@ -588,3 +667,44 @@ class XRaySession:
         if np.any(samples < box.lower) or np.any(samples > box.upper):
             raise ValueError("sampling_method returned samples outside the projection box")
         return samples
+
+
+def _retained_projection_numeric_bytes(
+    projections: tuple[ProjectionEvaluation, ...], evaluations: tuple[object, ...]
+) -> int:
+    """Count existing numeric buffers that coexist with an atomic replacement.
+
+    Parameters
+    ----------
+    projections : tuple of ProjectionEvaluation
+        Already retained sample, score, label and requirement-index arrays.
+    evaluations : tuple of object
+        Associated deficit records and supported named numeric metadata.
+
+    Returns
+    -------
+    int
+        Array bytes, counting duplicate array objects once. Opaque callback
+        metadata and nonnumeric frontend state remain outside this estimate.
+    """
+    arrays: list[np.ndarray] = []
+    for projection in projections:
+        arrays.extend(
+            np.asarray(getattr(projection, name))
+            for name in ("samples", "score", "is_good", "is_feasible", "requirement_violated")
+        )
+    for evaluation in evaluations:
+        for name in ("performance_deficit", "physical_feasibility_deficit"):
+            value = getattr(evaluation, name, None)
+            if value is not None:
+                arrays.append(np.asarray(value))
+        metadata = getattr(evaluation, "metadata", None)
+        for name in KNOWN_NUMERIC_CHANNELS:
+            value = (
+                metadata.get(name)
+                if isinstance(metadata, Mapping)
+                else getattr(metadata, name, None)
+            )
+            if value is not None:
+                arrays.append(np.asarray(value))
+    return sum(array.nbytes for array in {id(array): array for array in arrays}.values())

@@ -7,17 +7,28 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import ImmutableArrayRecord, read_only_array
 
 from .evaluation import DesignEvaluator, evaluate
 from .models import DesignEvaluation
 
+KNOWN_NUMERIC_CHANNELS = (
+    "performance_measure",
+    "physical_feasibility_measure",
+    "raw_performance_deficit",
+    "raw_physical_feasibility_deficit",
+    "performance_prediction_range_valid",
+    "physical_prediction_range_valid",
+    "performance_normalization_factor",
+    "physical_feasibility_normalization_factor",
+)
 
-@dataclass(frozen=True, slots=True)
+
+@dataclass(frozen=True, slots=True, eq=False)
 class QoiMaskEvaluator(ImmutableArrayRecord):
     """Apply positional QOI activation without inferring new measure limits.
 
@@ -25,7 +36,7 @@ class QoiMaskEvaluator(ImmutableArrayRecord):
     match the evaluator width. The underlying evaluator remains caller-owned.
     """
 
-    evaluator: DesignEvaluator
+    evaluator: DesignEvaluator = field(metadata={"immutable": "opaque"})
     active: np.ndarray
 
     def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
@@ -54,6 +65,8 @@ def evaluate_projection_batches(
     samples: np.ndarray,
     *,
     batch_size: int,
+    admit_channels: Callable[[Mapping[str, tuple[int, int]]], None] | None = None,
+    cancel_requested: Callable[[], bool] | None = None,
 ) -> DesignEvaluation:
     """Evaluate row-wise projection channels in bounded, validated chunks.
 
@@ -63,21 +76,13 @@ def evaluate_projection_batches(
     outside the row-wise projection contract.
     """
     pieces: list[DesignEvaluation] = []
-    raw: dict[str, list[np.ndarray | None]] = {
-        name: []
-        for name in (
-            "performance_measure",
-            "physical_feasibility_measure",
-            "raw_performance_deficit",
-            "raw_physical_feasibility_deficit",
-            "performance_prediction_range_valid",
-            "physical_prediction_range_valid",
-            "performance_normalization_factor",
-            "physical_feasibility_normalization_factor",
-        )
-    }
+    raw: dict[str, list[np.ndarray | None]] = {name: [] for name in KNOWN_NUMERIC_CHANNELS}
     expected_widths: tuple[int, int] | None = None
     for start in range(0, len(samples), batch_size):
+        if cancel_requested is not None and cancel_requested():
+            from ._xray_types import XRayEvaluationCancelledError
+
+            raise XRayEvaluationCancelledError("Box X-Ray projection evaluation was cancelled")
         chunk = samples[start : start + batch_size]
         result = evaluate(evaluator, chunk)
         widths = (result.performance_deficit.shape[1], result.physical_feasibility_deficit.shape[1])
@@ -85,14 +90,22 @@ def evaluate_projection_batches(
             raise ValueError("projection batch deficit schema must remain consistent")
         expected_widths = widths
         metadata = result.metadata
-        for name, values in raw.items():
+        schema = {
+            "performance_deficit": (widths[0], result.performance_deficit.dtype.itemsize),
+            "physical_feasibility_deficit": (
+                widths[1],
+                result.physical_feasibility_deficit.dtype.itemsize,
+            ),
+        }
+        chunk_raw: dict[str, np.ndarray | None] = {}
+        for name in raw:
             value = (
                 metadata.get(name)
                 if isinstance(metadata, Mapping)
                 else getattr(metadata, name, None)
             )
             if value is None:
-                values.append(None)
+                chunk_raw[name] = None
                 continue
             array = np.asarray(value)
             if array.dtype.kind not in "biuf":
@@ -108,8 +121,40 @@ def evaluate_projection_batches(
                 array = array[:, None]
             if array.ndim != 2 or array.shape[0] != len(chunk):
                 raise ValueError(f"projection batch {name} must align with sample rows")
-            values.append(array)
-        pieces.append(result)
+            chunk_raw[name] = array
+            schema[name] = (array.shape[1], array.dtype.itemsize)
+        if admit_channels is not None:
+            admit_channels(schema)
+        owned_raw = {
+            name: None if value is None else read_only_array(value)
+            for name, value in chunk_raw.items()
+        }
+        for name, value in owned_raw.items():
+            raw[name].append(value)
+        if isinstance(metadata, Mapping):
+            normalized_metadata: object = {
+                **metadata,
+                **{name: value for name, value in owned_raw.items() if value is not None},
+            }
+        elif is_dataclass(metadata) and not isinstance(metadata, type):
+            declared = {item.name for item in fields(metadata)}
+            normalized_metadata = replace(
+                metadata,
+                **{
+                    name: value
+                    for name, value in owned_raw.items()
+                    if name in declared and value is not None
+                },
+            )
+        else:
+            normalized_metadata = metadata
+        pieces.append(
+            DesignEvaluation(
+                result.performance_deficit,
+                result.physical_feasibility_deficit,
+                normalized_metadata,
+            )
+        )
     if len(pieces) == 1:
         return pieces[0]
     metadata_result: dict[str, object] = {}

@@ -1,4 +1,4 @@
-"""Optional support-vector classification for active-learning workflows.
+"""Support-vector classification for active-learning workflows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
 import numpy as np
@@ -20,19 +20,33 @@ from designopt.core.geometry import Box
 from designopt.core.resources import ResourceBudgetPolicy
 from designopt.core.validation import is_binary_label_array
 from designopt.surrogate.active_learning import (
-    ActiveLearningSnapshotPolicy,
+    uniform_design_box_sampler,
+)
+from designopt.surrogate.fitting import FitMetadataPolicy, observation_weights
+from designopt.surrogate.learning_boundaries import (
     BottomUpEvaluation,
     BoxSamplingFunction,
-    SnapshotMode,
     _chosen_measure,
     _evaluate_bottom_up,
     _evaluation_limit,
     _stable_unique_rows,
     _use_performance,
     _validate_box_sample,
-    uniform_design_box_sampler,
+)
+from designopt.surrogate.learning_snapshots import (
+    ActiveLearningSnapshotPolicy,
+    SnapshotMode,
+)
+from designopt.surrogate.learning_work import (
+    LearningBudgetExceededError,
+    LearningLedger,
+    LearningRunOptions,
+    LearningWorkEvidence,
+    LearningWorkPolicy,
+    effective_work_policy,
 )
 from designopt.surrogate.logging_options import logging_level as _logging_level
+from designopt.surrogate.model_protocols import _real_numeric_array
 
 
 def _binary_labels(value: object) -> BoolArray:
@@ -42,7 +56,7 @@ def _binary_labels(value: object) -> BoolArray:
     return np.asarray(value, dtype=np.bool_).reshape(-1)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ClassificationPrediction(ImmutableArrayRecord):
     """Predicted Boolean labels and signed decision-boundary distances.
 
@@ -62,12 +76,41 @@ class ClassificationPrediction(ImmutableArrayRecord):
     def __post_init__(self) -> None:
         """Normalize aligned label/score vectors and reject nonfinite scores."""
         labels = _binary_labels(self.labels)
-        distance = np.asarray(self.boundary_distance, dtype=float).reshape(-1)
+        distance = _real_numeric_array(self.boundary_distance, "boundary_distance").reshape(-1)
         if distance.shape != labels.shape or np.any(~np.isfinite(distance)):
             raise ValueError("classification labels and distances must be finite and aligned")
         object.__setattr__(self, "labels", labels.copy())
         object.__setattr__(self, "boundary_distance", distance.copy())
         ImmutableArrayRecord.__post_init__(self)
+
+
+def validate_classification_batch(
+    prediction: ClassificationPrediction, expected_rows: int
+) -> ClassificationPrediction:
+    """Validate one classifier label and distance for each requested design.
+
+    Parameters
+    ----------
+    prediction : ClassificationPrediction
+        Immutable classifier response.
+    expected_rows : int
+        Number of requested query rows, including zero.
+
+    Returns
+    -------
+    ClassificationPrediction
+        Accepted batch.
+
+    Raises
+    ------
+    ValueError
+        If the classifier did not return the requested batch size.
+    """
+    if not isinstance(prediction, ClassificationPrediction) or prediction.labels.shape != (
+        expected_rows,
+    ):
+        raise ValueError("classification_batch must match query rows")
+    return prediction
 
 
 class ClassificationModel(Protocol):
@@ -152,7 +195,7 @@ class SklearnSvmClassifier:
 
     def __post_init__(self) -> None:
         """Validate/copy aligned training data and one-class label consistency."""
-        samples = np.asarray(self.design_samples, dtype=np.float64)
+        samples = _real_numeric_array(self.design_samples, "design_samples")
         labels = _binary_labels(self.labels)
         if (
             samples.ndim != 2
@@ -213,16 +256,22 @@ class SklearnSvmClassifier:
         For one-class fits, a nonnegative score maps to ``one_class_label``;
         otherwise sklearn's two-class prediction is converted to Boolean.
         """
-        samples = np.asarray(designs, dtype=float)
+        samples = _real_numeric_array(designs, "designs")
         if samples.ndim != 2 or samples.shape[1] != self.design_samples.shape[1]:
             raise ValueError("designs must match the classifier training dimension")
+        if np.any(~np.isfinite(samples)):
+            raise ValueError("designs must be finite")
+        if samples.shape[0] == 0:
+            return ClassificationPrediction(np.empty(0, dtype=bool), np.empty(0))
         decision_function = cast(Any, self.estimator).decision_function
-        distance = np.asarray(decision_function(samples), dtype=float).reshape(-1)
+        distance = _real_numeric_array(decision_function(samples), "boundary_distance").reshape(-1)
         if self.one_class_label is not None:
             predicted = np.where(distance >= 0, self.one_class_label, not self.one_class_label)
         else:
-            predicted = np.asarray(cast(Any, self.estimator).predict(samples), dtype=bool)
-        return ClassificationPrediction(predicted, distance)
+            predicted = _binary_labels(cast(Any, self.estimator).predict(samples))
+        return validate_classification_batch(
+            ClassificationPrediction(predicted, distance), samples.shape[0]
+        )
 
 
 def train_svm_classifier(
@@ -231,6 +280,8 @@ def train_svm_classifier(
     *,
     two_class_options: Mapping[str, object] | None = None,
     one_class_options: Mapping[str, object] | None = None,
+    sample_weight: FloatArray | None = None,
+    fit_metadata: FitMetadataPolicy | None = None,
 ) -> SklearnSvmClassifier:
     """Train a scikit-learn SVM, including a one-class bootstrap case.
 
@@ -242,6 +293,10 @@ def train_svm_classifier(
         Desired inclusive-limit classification labels.
     two_class_options, one_class_options : mapping, optional
         Estimator keyword overrides for ``SVC`` and ``OneClassSVM``.
+    sample_weight : ndarray of shape (n_sample,), optional
+        Nonnegative aligned observation weights.
+    fit_metadata : FitMetadataPolicy, optional
+        Scoped estimator fit keywords, separate from constructor controls.
 
     Returns
     -------
@@ -262,7 +317,7 @@ def train_svm_classifier(
         from sklearn.svm import SVC, OneClassSVM
     except ImportError as error:  # pragma: no cover - broken installation
         raise ImportError("install scikit-learn to train SVM classifiers") from error
-    samples = np.asarray(design_samples, dtype=float)
+    samples = _real_numeric_array(design_samples, "design_samples")
     target = _binary_labels(labels)
     if (
         samples.ndim != 2
@@ -271,17 +326,23 @@ def train_svm_classifier(
         or np.any(~np.isfinite(samples))
     ):
         raise ValueError("classification training data must be finite and sample-major")
+    weights = observation_weights(sample_weight, samples.shape[0])
+    metadata = (fit_metadata or FitMetadataPolicy()).subset(
+        np.arange(samples.shape[0]), samples.shape[0]
+    )
     unique = np.unique(target)
     if unique.size == 1:
         options: dict[str, Any] = {"kernel": "rbf", "gamma": "scale", "nu": 0.05}
         if one_class_options is not None:
             options.update(cast(dict[str, Any], dict(one_class_options)))
-        estimator = OneClassSVM(**options).fit(samples)
+        estimator = OneClassSVM(**options)
+        estimator.fit(samples, **metadata.keywords(estimator, weights))
         return SklearnSvmClassifier(estimator, samples.copy(), target.copy(), bool(unique[0]))
     options = {"kernel": "rbf", "gamma": "scale", "class_weight": "balanced"}
     if two_class_options is not None:
         options.update(cast(dict[str, Any], dict(two_class_options)))
-    estimator = SVC(**options).fit(samples, target)
+    estimator = SVC(**options)
+    estimator.fit(samples, target, **metadata.keywords(estimator, weights))
     return SklearnSvmClassifier(estimator, samples.copy(), target.copy())
 
 
@@ -338,7 +399,7 @@ class SvmActiveLearningOptions:
         _use_performance(self.measure_choice)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SvmActiveLearningIteration(ImmutableArrayRecord):
     """One uncertainty-ranked candidate batch and its optional model update.
 
@@ -360,7 +421,7 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
     model_parameters_before_update: object | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SvmActiveLearningResult(ImmutableArrayRecord):
     """Final SVM classifier, accumulated data, reproducibility state, and trace."""
 
@@ -379,6 +440,8 @@ class SvmActiveLearningResult(ImmutableArrayRecord):
     evaluated_rows: int = 0
     stop_reason: str = "iterations_completed"
     model_fits: int = 0
+    effective_options: LearningRunOptions | None = None
+    work: LearningWorkEvidence = field(default_factory=LearningWorkEvidence)
 
 
 def classify_designs(
@@ -402,13 +465,17 @@ def classify_designs(
         ``True`` only when all measure values satisfy both limits.
     """
 
-    values = np.asarray(measures, dtype=float)
+    values = _real_numeric_array(measures, "measures")
     if values.ndim == 1:
         values = values[:, None]
     if values.ndim != 2 or np.any(~np.isfinite(values)):
         raise ValueError("measures must be a finite sample-major matrix")
-    lower = np.broadcast_to(np.asarray(lower_limits, dtype=float), (values.shape[1],)).copy()
-    upper = np.broadcast_to(np.asarray(upper_limits, dtype=float), (values.shape[1],)).copy()
+    lower = np.broadcast_to(
+        _real_numeric_array(lower_limits, "lower_limits"), (values.shape[1],)
+    ).copy()
+    upper = np.broadcast_to(
+        _real_numeric_array(upper_limits, "upper_limits"), (values.shape[1],)
+    ).copy()
     lower[np.isnan(lower)] = -np.inf
     upper[np.isnan(upper)] = np.inf
     if np.any(lower > upper):
@@ -466,6 +533,7 @@ def train_svm_active(
     max_evaluations: int | None = None,
     maximum_model_fits: int | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
+    work_policy: LearningWorkPolicy | None = None,
 ) -> SvmActiveLearningResult:
     """Train a classifier by repeatedly sampling nearest its decision boundary.
 
@@ -530,19 +598,32 @@ def train_svm_active(
     resource_policy : ResourceBudgetPolicy, optional
         Bounds known candidate counts/estimated arrays and, when explicitly
         supplied, expensive evaluations. Custom backend workspace is excluded.
+    work_policy : LearningWorkPolicy, optional
+        Operation-wide predictor/round/training/trace limits and no-progress
+        stopping. Both standard and retry predictions charge the same row cap.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
         Controls full, checkpoint, parameter-only, or absent model snapshots.
     retain_candidates : bool, default=True
         Retain candidate designs and scores in each iteration record.
     trace_sink : callable, optional
-        Receive each completed trace record for external streaming.
+        Receive each completed trace record for external streaming. Set
+        retain_trace=False in work_policy to omit retained iteration records.
+
     Returns
     -------
     SvmActiveLearningResult
         Final classifier, all designs/labels/measures, and one trace record per
         round.  The selection policy prefers smallest absolute decision score.
+
+    Raises
+    ------
+    ValueError
+        If configuration, sampling/classifier batches or mapping outputs are invalid.
+    OverflowError
+        If allocation, retained-training or trace-array caps are exceeded.
     """
 
+    no_progress = 0
     options = SvmActiveLearningOptions(
         iterations,
         number_initial_evaluations,
@@ -554,6 +635,7 @@ def train_svm_active(
     )
     policy = snapshot_policy or ActiveLearningSnapshotPolicy()
     resource = resource_policy or ResourceBudgetPolicy()
+    ledger = LearningLedger(effective_work_policy(work_policy, resource))
     limit = _evaluation_limit(max_evaluations)
     if resource_policy is not None:
         limit = min(limit, resource.maximum_evaluations)
@@ -578,6 +660,11 @@ def train_svm_active(
 
     if initial_model is None:
         initial_count = int(min(number_initial_evaluations, limit))
+        resource.require_at_most(initial_count, "maximum_samples", "SVM initialization")
+        resource.estimate_allocation(
+            initial_count, design_space.dimension, copies=3, operation="SVM initialization"
+        )
+        ledger.require_training(initial_count)
         if initial_count == 0 or fit_limit == 0:
             raise ValueError("initialization requires an evaluation and model fit")
         if level is not None:
@@ -602,10 +689,10 @@ def train_svm_active(
         initial_evaluation = _evaluate_bottom_up(bottom_up_mapping, initial_designs)
         selected_measures = _chosen_measure(initial_evaluation, use_performance)
         lower = np.broadcast_to(
-            np.asarray(lower_limit_value, dtype=float), selected_measures.shape[1]
+            _real_numeric_array(lower_limit_value, "lower_limit_value"), selected_measures.shape[1]
         )
         upper = np.broadcast_to(
-            np.asarray(upper_limit_value, dtype=float), selected_measures.shape[1]
+            _real_numeric_array(upper_limit_value, "upper_limit_value"), selected_measures.shape[1]
         )
         lower = np.where(np.isnan(lower), -np.inf, lower).astype(float, copy=True)
         upper = np.where(np.isnan(upper), np.inf, upper).astype(float, copy=True)
@@ -620,9 +707,10 @@ def train_svm_active(
         all_performance = initial_evaluation.performance
         all_physical = initial_evaluation.physical_feasibility
         evaluated_rows, fits = initial_designs.shape[0], 1
+        ledger.fit_completed(model)
     else:
         model = initial_model
-        designs = np.asarray(model.design_samples, dtype=float)
+        designs = _real_numeric_array(model.design_samples, "design_samples")
         labels = _binary_labels(model.labels)
         if (
             designs.ndim != 2
@@ -637,13 +725,27 @@ def train_svm_active(
             np.asarray(upper_limit_value).size,
             1,
         )
-        lower = np.broadcast_to(np.asarray(lower_limit_value, dtype=float), requested_columns)
-        upper = np.broadcast_to(np.asarray(upper_limit_value, dtype=float), requested_columns)
+        lower = np.broadcast_to(
+            _real_numeric_array(lower_limit_value, "lower_limit_value"), requested_columns
+        )
+        upper = np.broadcast_to(
+            _real_numeric_array(upper_limit_value, "upper_limit_value"), requested_columns
+        )
         lower = np.where(np.isnan(lower), -np.inf, lower).astype(float, copy=True)
         upper = np.where(np.isnan(upper), np.inf, upper).astype(float, copy=True)
     if np.any(lower > upper):
         raise ValueError("lower_limits must not exceed upper_limits")
 
+    ledger.require_training(designs.shape[0])
+    ledger.preflight_history(
+        model,
+        iterations,
+        candidate_count * duplicate_retry_multiplier * (design_space.dimension + 1) * 8
+        if retain_candidates
+        else 0,
+        number_new_samples_per_iteration,
+        policy,
+    )
     records: list[SvmActiveLearningIteration] = []
     for iteration in range(1, iterations + 1):
         if evaluated_rows >= limit:
@@ -652,59 +754,94 @@ def train_svm_active(
         if fits >= fit_limit:
             stop_reason = "fit_budget"
             break
+        if not ledger.begin_round():
+            stop_reason = "proposal_round_budget"
+            break
         if level is not None:
             output_logger.log(level, "Starting iteration %d...", iteration)
-        candidates = _validate_box_sample(
-            sampling_function(
-                design_space,
-                candidate_count,
-                generator,
-                **dict(sampling_options or {}),
-            ),
-            design_space,
-            expected_rows=candidate_count,
-        )
-        prediction = model.predict(candidates)
-        uncertainty = np.abs(prediction.boundary_distance)
-        order = np.argsort(uncertainty, kind="stable")
-        ranked = _stable_unique_rows(candidates[order])
-        eligible = ranked if allow_repeated_evaluations else ranked[~_is_existing(ranked, designs)]
-        selected = eligible[:number_new_samples_per_iteration]
-        used_retry = False
-        if selected.shape[0] == 0:
-            used_retry = True
-            if level is not None:
-                output_logger.log(
-                    level,
-                    "  No new unique samples to evaluate. Trying with larger candidate pool...",
-                )
-            retry_count = candidate_count * duplicate_retry_multiplier
-            resource.require_at_most(retry_count, "maximum_samples", "SVM retry candidates")
-            resource.estimate_allocation(
-                retry_count, design_space.dimension + 2, copies=3, operation="SVM retry candidates"
-            )
+        try:
             candidates = _validate_box_sample(
                 sampling_function(
                     design_space,
-                    retry_count,
+                    candidate_count,
                     generator,
                     **dict(sampling_options or {}),
                 ),
                 design_space,
-                expected_rows=retry_count,
+                expected_rows=candidate_count,
             )
-            prediction = model.predict(candidates)
+            ledger.request_prediction(candidates.shape[0])
+            prediction = validate_classification_batch(
+                model.predict(candidates), candidates.shape[0]
+            )
+            ledger.completed_predictor_rows += candidates.shape[0]
             uncertainty = np.abs(prediction.boundary_distance)
-            ranked = _stable_unique_rows(candidates[np.argsort(uncertainty, kind="stable")])
-            selected = ranked[~_is_existing(ranked, designs)][:number_new_samples_per_iteration]
-            if selected.shape[0] == 0 and level is not None:
-                output_logger.warning(
-                    "No distinct replacement candidate in iteration %d", iteration
+            order = np.argsort(uncertainty, kind="stable")
+            ranked = _stable_unique_rows(candidates[order])
+            eligible = (
+                ranked if allow_repeated_evaluations else ranked[~_is_existing(ranked, designs)]
+            )
+            selected = eligible[:number_new_samples_per_iteration]
+            used_retry = False
+            if selected.shape[0] == 0:
+                used_retry = True
+                if level is not None:
+                    output_logger.log(
+                        level,
+                        "  No new unique samples to evaluate. Trying with larger candidate pool...",
+                    )
+                retry_count = candidate_count * duplicate_retry_multiplier
+                resource.require_at_most(retry_count, "maximum_samples", "SVM retry candidates")
+                resource.estimate_allocation(
+                    retry_count,
+                    design_space.dimension + 2,
+                    copies=3,
+                    operation="SVM retry candidates",
                 )
-
+                candidates = _validate_box_sample(
+                    sampling_function(
+                        design_space,
+                        retry_count,
+                        generator,
+                        **dict(sampling_options or {}),
+                    ),
+                    design_space,
+                    expected_rows=retry_count,
+                )
+                ledger.request_prediction(candidates.shape[0])
+                prediction = validate_classification_batch(
+                    model.predict(candidates), candidates.shape[0]
+                )
+                ledger.completed_predictor_rows += candidates.shape[0]
+                uncertainty = np.abs(prediction.boundary_distance)
+                ranked = _stable_unique_rows(candidates[np.argsort(uncertainty, kind="stable")])
+                selected = ranked[~_is_existing(ranked, designs)][:number_new_samples_per_iteration]
+                if selected.shape[0] == 0 and level is not None:
+                    output_logger.warning(
+                        "No distinct replacement candidate in iteration %d", iteration
+                    )
+        except LearningBudgetExceededError:
+            stop_reason = "predictor_row_budget"
+            break
         model_before = None
         model_parameters = None
-        if policy.retains_iteration(iteration, iterations):
+        if np.isfinite(limit):
+            selected = selected[: int(limit - evaluated_rows)]
+        ledger.require_training(designs.shape[0] + selected.shape[0])
+        no_progress = no_progress + 1 if selected.shape[0] == 0 else 0
+        actual_final = (
+            evaluated_rows + selected.shape[0] >= limit
+            or fits + int(bool(selected.shape[0])) >= fit_limit
+            or no_progress >= ledger.policy.maximum_no_progress_rounds
+            or iteration == iterations
+            or ledger.proposal_rounds == ledger.policy.maximum_proposal_rounds
+            or (
+                ledger.policy.maximum_predictor_rows is not None
+                and ledger.requested_predictor_rows + candidate_count
+                > ledger.policy.maximum_predictor_rows
+            )
+        )
+        if policy.retains_iteration(iteration, iterations, actual_final=actual_final):
             if policy.mode is SnapshotMode.PARAMETERS:
                 model_parameters = copy.deepcopy(cast(Any, policy.parameter_snapshotter)(model))
             else:
@@ -736,28 +873,34 @@ def train_svm_active(
             )
             evaluated_rows += selected.shape[0]
             fits += 1
-        records.append(
-            SvmActiveLearningIteration(
-                iteration,
-                model_before,
-                candidates.copy() if retain_candidates else np.empty((0, design_space.dimension)),
-                uncertainty.copy() if retain_candidates else np.empty(0),
-                selected.copy(),
-                evaluation.performance,
-                evaluation.physical_feasibility,
-                new_labels.copy(),
-                evaluation.metadata,
-                used_retry,
-                model_parameters,
-            )
+            ledger.fit_completed(model)
+        record = SvmActiveLearningIteration(
+            iteration,
+            model_before,
+            candidates.copy() if retain_candidates else np.empty((0, design_space.dimension)),
+            uncertainty.copy() if retain_candidates else np.empty(0),
+            selected.copy(),
+            evaluation.performance,
+            evaluation.physical_feasibility,
+            new_labels.copy(),
+            evaluation.metadata,
+            used_retry,
+            model_parameters,
         )
+        ledger.completed_rounds += 1
+        if ledger.policy.retain_trace:
+            ledger.retain(record)
+            records.append(record)
         if trace_sink is not None:
-            trace_sink(records[-1])
+            trace_sink(record)
         if level is not None:
             output_logger.log(level, "Done with iteration %d!", iteration)
+        if no_progress >= ledger.policy.maximum_no_progress_rounds:
+            stop_reason = "no_novel_designs"
+            break
 
     if level is not None:
-        output_logger.log(level, "Done in %d iterations!", iterations)
+        output_logger.log(level, "Completed %d rounds; %s", ledger.completed_rounds, stop_reason)
 
     return SvmActiveLearningResult(
         model,
@@ -775,4 +918,22 @@ def train_svm_active(
         evaluated_rows,
         stop_reason,
         fits,
+        LearningRunOptions(
+            iterations,
+            candidate_count,
+            None if np.isinf(limit) else int(limit),
+            None if np.isinf(fit_limit) else int(fit_limit),
+            allow_repeated_evaluations,
+            resource,
+            ledger.policy,
+            initial_rng_state,
+            {
+                "two_class_options": dict(two_class_options or {}),
+                "one_class_options": dict(one_class_options or {}),
+                "snapshot_policy": policy,
+                "retain_candidates": retain_candidates,
+                "duplicate_retry_multiplier": duplicate_retry_multiplier,
+            },
+        ),
+        ledger.evidence(),
     )

@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Self
 
@@ -23,6 +23,7 @@ from designopt.surrogate.model_protocols import (
     _column_mean_scale,
     _matrix,
     _OptimizerConvergenceError,
+    _real_numeric_array,
     _training_matrices,
 )
 
@@ -62,8 +63,11 @@ class CascadeForwardSurrogate:
     _fitted_activation: str | None = field(default=None, init=False, repr=False)
 
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
+    optimizer_options: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.optimizer_options, Mapping):
+            raise TypeError("optimizer_options must be a mapping")
         if not self.hidden_layer_sizes or any(
             isinstance(size, bool) or not isinstance(size, int) or size <= 0
             for size in self.hidden_layer_sizes
@@ -319,16 +323,23 @@ class CascadeForwardSurrogate:
                 "maxiter": self.maximum_iterations,
                 "ftol": self.tolerance,
                 "gtol": self.tolerance,
+                **dict(self.optimizer_options),
             },
         )
         if not solution.success:
             raise _OptimizerConvergenceError(
                 f"cascade-forward optimizer did not converge: {solution.message}"
             )
-        if np.any(~np.isfinite(solution.x)) or not np.isfinite(solution.fun):
+        solution_parameters = _real_numeric_array(solution.x, "optimizer parameters")
+        if solution_parameters.shape != initial.shape:
+            raise ValueError("optimizer parameters must match the requested parameter vector")
+        solution_objective = _real_numeric_array(solution.fun, "optimizer objective")
+        if solution_objective.ndim != 0:
+            raise ValueError("optimizer objective must be a scalar")
+        if np.any(~np.isfinite(solution_parameters)) or not np.isfinite(solution_objective):
             raise _OptimizerConvergenceError("cascade-forward optimizer returned nonfinite results")
         hidden_weights, hidden_biases, output_weights, output_bias = self._unpack(
-            np.asarray(solution.x, dtype=np.float64), x.shape[1], y.shape[1]
+            solution_parameters, x.shape[1], y.shape[1]
         )
         self._fitted_activation = self.activation
         self.hidden_weights = tuple(weights.copy() for weights in hidden_weights)

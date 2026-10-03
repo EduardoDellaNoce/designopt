@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 
+from designopt.core import DeficitScoringPolicy
 from designopt.core import DesignEvaluation as DesignEvaluation
 from designopt.core import RequirementSpace as RequirementSpace
 from designopt.core.arrays import BoolArray as BoolArray
@@ -27,6 +28,9 @@ from designopt.core.arrays import FloatArray as FloatArray
 from designopt.core.arrays import ImmutableArrayRecord
 from designopt.core.arrays import IntArray as IntArray
 from designopt.core.geometry import Box as Box
+
+from ._geometry_policy import GeometryWorkPolicy
+from ._work import ModelWorkPolicy, ModelWorkSummary, SsoResourcePolicy
 
 if TYPE_CHECKING:
     from .box import BoxTrimResult
@@ -116,6 +120,7 @@ class BoxTrimmingStrategy(Protocol):
         measure: Callable[[Box, float], float],
         slack: float,
         passes: TrimmingPasses,
+        maximum_passes: int | None = None,
     ) -> tuple[Box, float] | BoxTrimResult:
         """Return a contained box and finite nonnegative measure, with optional search evidence."""
         ...
@@ -145,6 +150,8 @@ class ComponentTrimmingStrategy(Protocol):
         order: object,
         regions: Sequence[CandidateRegion],
         layout: ComponentLayout,
+        *,
+        maximum_passes: int | None = None,
         **kwargs: object,
     ) -> ComponentTrimResult:
         """Trim component regions using aligned sample labels and removal orders."""
@@ -204,6 +211,52 @@ def coerce_box(value: object) -> Box:
     return Box(array[0], array[1])
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class ProjectionEvaluation(ImmutableArrayRecord):
+    """Evaluated samples, deficits, and labels for one two-variable projection.
+
+    ``samples`` is sample major; deficit matrices share its row count and label
+    arrays have shape ``(n_samples,)``.
+
+    Attributes
+    ----------
+    dimensions : tuple[int, int]
+        Ordered unique zero-based coordinates shown on the axes.
+    samples : FloatArray
+        Sample-major values; rows index designs or observations.
+    score : FloatArray
+        Scalar or row-aligned ranking score.
+    is_good : np.ndarray
+        Boolean state or row-aligned classification mask.
+    is_feasible : np.ndarray
+        Boolean state or row-aligned classification mask.
+    requirement_violated : np.ndarray
+        One-based performance-requirement index assigned to each unacceptable
+        sample; zero marks rows with no selected performance violation.
+    design_space : Box
+        Axis-aligned lower/upper design bounds.
+    solution_box : Box
+        Axis-aligned lower and upper limits in design-variable order.
+    """
+
+    dimensions: tuple[int, int]
+    samples: FloatArray
+    score: FloatArray
+    is_good: np.ndarray
+    is_feasible: np.ndarray
+    requirement_violated: np.ndarray
+    design_space: Box
+    solution_box: Box
+    performance_measure: FloatArray | None = None
+    physical_feasibility_measure: FloatArray | None = None
+    performance_deficit: FloatArray | None = None
+    physical_feasibility_deficit: FloatArray | None = None
+    evaluator_output: object | None = None
+    performance_active: np.ndarray | None = None
+    physical_feasibility_active: np.ndarray | None = None
+    samples_are_projected: bool = False
+
+
 class OptimizationPhase(StrEnum):
     """Exploration or consolidation phase of stochastic SSO."""
 
@@ -247,7 +300,7 @@ class TrimmingOrderMode(StrEnum):
     RANDOM = "random"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class DesignLabels(ImmutableArrayRecord):
     """Aligned labels derived from a design evaluation.
 
@@ -335,7 +388,7 @@ class IterationTimings:
     total: float = 0.0
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SsoIterationRecord(ImmutableArrayRecord):
     """Common retained state and metrics for one stochastic SSO iteration.
 
@@ -424,7 +477,7 @@ class SsoIterationRecord(ImmutableArrayRecord):
     residual_exclusions: int | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BoxIterationRecord(SsoIterationRecord):
     """One box-SSO iteration with candidate geometry before and after trimming.
 
@@ -448,7 +501,7 @@ class BoxIterationRecord(SsoIterationRecord):
     interval_size_after_trim: FloatArray = field(default_factory=lambda: np.empty(0, dtype=float))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ComponentIterationRecord(SsoIterationRecord):
     """One component-SSO iteration with per-component and padding diagnostics.
 
@@ -471,11 +524,20 @@ class ComponentIterationRecord(SsoIterationRecord):
     trimming_diagnostics : tuple[CutDiagnostics, ...]
         Structured trimming diagnostics consumed by ``ComponentIterationRecord``.
     number_padding_samples_generated : int
-        Number of padding samples generated during this iteration.
+        Padding rows available after maximum/minimum adjustment in this iteration.
+        Sampler proposal counters separately report discarded sampling work.
     number_padding_samples_used : int
         Number of generated padding samples retained for trimming.
     number_shape_samples_used : int
         Number of boundary-shape samples used during trimming.
+    sampler_proposals, sampler_batches : int
+        Actual sampler work in its declared proposal-row and batch units.
+    number_reused_samples : int
+        Prior evaluated rows used again as evidence without new model work.
+    trimming_candidates_proposed, trimming_candidates_completed : int
+        Proposed opaque cut payloads and completed candidate-cut work.
+    trimming_diagnostics_generated : int
+        Main trimming diagnostic count before optional history truncation.
     """
 
     component_measure_before_trim: FloatArray = field(
@@ -493,9 +555,15 @@ class ComponentIterationRecord(SsoIterationRecord):
     number_padding_samples_generated: int = 0
     number_padding_samples_used: int = 0
     number_shape_samples_used: int = 0
+    sampler_proposals: int = 0
+    sampler_batches: int = 0
+    number_reused_samples: int = 0
+    trimming_candidates_proposed: int = 0
+    trimming_candidates_completed: int = 0
+    trimming_diagnostics_generated: int = 0
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class SsoOptimizationResult(ImmutableArrayRecord):
     """Common reproducible inputs, random state, options, and iteration trace.
 
@@ -514,6 +582,9 @@ class SsoOptimizationResult(ImmutableArrayRecord):
         Random-state input used to make stochastic operations reproducible.
     iterations : tuple[SsoIterationRecord, ...]
         Chronological immutable optimization iteration records.
+    model_work : ModelWorkSummary
+        Actual leaf-model row totals for the operation, separately from logical
+        evaluated-design counts and optional retained evaluator output.
     """
 
     initial_design: object
@@ -521,6 +592,7 @@ class SsoOptimizationResult(ImmutableArrayRecord):
     options: CommonSsoOptions
     initial_rng_state: Mapping[str, Any]
     iterations: tuple[SsoIterationRecord, ...]
+    model_work: ModelWorkSummary = field(default_factory=ModelWorkSummary, kw_only=True)
 
 
 class SsoTerminationReason(StrEnum):
@@ -534,7 +606,7 @@ class SsoTerminationReason(StrEnum):
     INVALID_SAMPLE = "invalid-consolidation-sample"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BoxOptimizationResult(SsoOptimizationResult):
     """Final box candidate and its complete typed optimization trace.
 
@@ -557,7 +629,7 @@ class BoxOptimizationResult(SsoOptimizationResult):
     final_measure: float | None = None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ComponentOptimizationResult(SsoOptimizationResult):
     """Final component regions, layout, and complete typed optimization trace.
 
@@ -623,6 +695,16 @@ class CommonSsoOptions:
     maximum_trimming_passes : int, optional
         Hard cap on completed order/anchor passes. Direct trimming results
         expose incomplete search independently of residual rejected samples.
+        Configured built-ins may tighten this cap. Custom callbacks must
+        declare ``maximum_passes`` and return completed-work evidence.
+    performance_scoring, physical_scoring : DeficitScoringPolicy
+        Immutable channel ranking policies. Satisfaction labels are derived
+        directly from deficits, independently of callback score signs.
+    model_work : ModelWorkPolicy
+        Hard operation-total actual leaf-model row policy. Logical design
+        budgets remain separate; the unrestricted default is preserved.
+    resources : SsoResourcePolicy
+        Scoped dense allocation, proposal, trimming, reuse, and history bounds.
     trimming_order : TrimmingOrderMode
         Ordering used to propose exclusions.  The default evaluates both the
         ascending score order and its reversal and keeps the better outcome.
@@ -665,6 +747,10 @@ class CommonSsoOptions:
     maximum_exploration_evaluations: int | None = None
     maximum_consolidation_evaluations: int | None = None
     maximum_trimming_passes: int | None = None
+    performance_scoring: DeficitScoringPolicy = field(default_factory=DeficitScoringPolicy)
+    physical_scoring: DeficitScoringPolicy = field(default_factory=DeficitScoringPolicy)
+    model_work: ModelWorkPolicy = field(default_factory=ModelWorkPolicy)
+    resources: SsoResourcePolicy = field(default_factory=SsoResourcePolicy)
     maximum_exploration_iterations: int | None = None
     maximum_consolidation_iterations: int | None = None
     fixed_exploration_iterations: bool = True
@@ -691,6 +777,13 @@ class CommonSsoOptions:
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
+        for name in ("performance_scoring", "physical_scoring"):
+            if not isinstance(getattr(self, name), DeficitScoringPolicy):
+                raise TypeError(f"{name} must be DeficitScoringPolicy")
+        if not isinstance(self.model_work, ModelWorkPolicy):
+            raise TypeError("model_work must be ModelWorkPolicy")
+        if not isinstance(self.resources, SsoResourcePolicy):
+            raise TypeError("resources must be SsoResourcePolicy")
         object.__setattr__(
             self,
             "requirement_space",
@@ -1028,9 +1121,10 @@ class ComponentSsoOptions(CommonSsoOptions):
     Attributes
     ----------
     minimum_padding : Schedule | None
-        Optional schedule for the minimum number of padding samples.
+        Total full-design padding row minimum, supplemented after truncation.
     maximum_padding : Schedule | None
-        Optional schedule for the maximum number of padding samples.
+        Hard total full-design padding row maximum. All resolved minimum and
+        maximum entries must be ordered, including repeat-last tails.
     maximum_shape_samples : int | None, default=100000
         Maximum generated shape rows, preflighted by the built-in shape sampler.
     use_padding : bool
@@ -1085,6 +1179,12 @@ class ComponentSsoOptions(CommonSsoOptions):
     component_choice : ComponentChoiceStrategy | None
         Optional callable that ranks the best cut proposed for each component;
         ``None`` selects balanced component choice.
+    geometry_work : GeometryWorkPolicy
+        Scoped geometric comparison cell limit used for convergence,
+        deterministic trimming ties, and custom-result containment.
+    save_trimming_diagnostics : bool, default=False
+        Retain cut history up to ``resources.maximum_diagnostics``. Small
+        work/completion counters remain available when history is omitted.
     """
 
     minimum_padding: Schedule | None = None
@@ -1113,10 +1213,14 @@ class ComponentSsoOptions(CommonSsoOptions):
     optimal_choice: OptimalComponentChoiceStrategy | None = None
     cut_cost: CutCostStrategy | None = None
     component_choice: ComponentChoiceStrategy | None = None
+    geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
+    save_trimming_diagnostics: bool = False
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
         super(ComponentSsoOptions, self).__post_init__()
+        if not isinstance(self.geometry_work, GeometryWorkPolicy):
+            raise TypeError("geometry_work must be GeometryWorkPolicy")
         object.__setattr__(
             self,
             "trimming_passes",
@@ -1130,6 +1234,22 @@ class ComponentSsoOptions(CommonSsoOptions):
             _validate_schedule(self.minimum_padding, "minimum_padding")
         if self.maximum_padding is not None:
             _validate_schedule(self.maximum_padding, "maximum_padding")
+            minimum_values = (
+                (self.minimum_padding,)
+                if isinstance(self.minimum_padding, int)
+                else self.minimum_padding or (0,)
+            )
+            maximum_values = (
+                (self.maximum_padding,)
+                if isinstance(self.maximum_padding, int)
+                else self.maximum_padding
+            )
+            for index in range(max(len(minimum_values), len(maximum_values))):
+                if (
+                    minimum_values[min(index, len(minimum_values) - 1)]
+                    > maximum_values[min(index, len(maximum_values) - 1)]
+                ):
+                    raise ValueError("minimum_padding must not exceed maximum_padding")
         if self.maximum_shape_samples is not None and (
             isinstance(self.maximum_shape_samples, bool)
             or not isinstance(self.maximum_shape_samples, int)
@@ -1144,6 +1264,7 @@ class ComponentSsoOptions(CommonSsoOptions):
             "shape_samples_useful_consolidation",
             "reuse_previous_samples",
             "save_padding_samples",
+            "save_trimming_diagnostics",
             "save_sampling_box_before_trim",
             "save_sampling_box_after_trim",
             "save_candidate_regions_before_trim",
@@ -1185,7 +1306,7 @@ class ComponentSsoOptions(CommonSsoOptions):
         Returns
         -------
         tuple[int, int | None]
-            Per-dimension lower and upper padding limits.
+            Total-row lower and hard upper padding limits.
         """
         minimum = (
             0 if self.minimum_padding is None else _schedule_value(self.minimum_padding, iteration)
@@ -1231,11 +1352,12 @@ def _iterations_within_budget(schedule: Schedule, budget: int) -> int:
     """Return the largest whole-iteration count fitting an evaluation budget."""
     if isinstance(schedule, int):
         return budget // schedule
-    cumulative = np.cumsum(schedule, dtype=np.int64)
-    specified = int(np.count_nonzero(cumulative <= budget))
-    if specified < len(schedule):
-        return specified
-    return specified + (budget - int(cumulative[-1])) // schedule[-1]
+    used = 0
+    for specified, count in enumerate(schedule):
+        if used + count > budget:
+            return specified
+        used += count
+    return len(schedule) + (budget - used) // schedule[-1]
 
 
 def _empty_int_series() -> IntArray:
@@ -1253,7 +1375,7 @@ def _empty_float_matrix() -> FloatArray:
     return np.empty((0, 0), dtype=float)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class BoxRunMetrics(ImmutableArrayRecord):
     """Aligned one-dimensional time series derived from a box result.
 
@@ -1410,18 +1532,18 @@ class BoxRunMetrics(ImmutableArrayRecord):
         return self.normalized_measure
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ComponentRunMetrics(BoxRunMetrics):
     """Box-style metrics augmented with component and padding time series.
 
     Attributes
     ----------
     generated_padding : IntArray
-        Number of padding points generated at each iteration.
+        Padding rows available after maximum/minimum adjustment at each iteration.
     used_padding : IntArray
         Number of generated padding points retained at each iteration.
     padding_ratio : FloatArray
-        Fraction of generated padding samples retained at each iteration.
+        Padding share of evaluated-plus-used rows at each iteration.
     shape_samples : IntArray
         Number of boundary-shape samples used at each iteration.
     component_measure_before_trim : FloatArray

@@ -11,10 +11,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designopt.core.arrays import ImmutableArrayRecord
+from designopt.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_float_array
+from designopt.core.geometry import Box
 from designopt.core.regions import select_max_distance
+from designopt.core.resources import ResourceBudgetPolicy
 
-from ..models import Box, FloatArray, IntArray
 from .base import CandidateRegion, SamplingMethod, _strict_logical
 from .layout import ComponentLayout
 
@@ -22,6 +23,103 @@ _MAXIMUM_UNBOUNDED_PADDING_BYTES = 256 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
+class SamplingWorkPlan:
+    """Sampling row-work and retained owned-output allocation estimates.
+
+    Attributes
+    ----------
+    requested_rows, dimension, components : int
+        Requested complete rows, full variables and region count.
+    maximum_generated_rows : int
+        Configured upper bound on proposals across the execution.
+    retained_bytes : int
+        Estimated complete sample and padding output bytes. Callback allocations
+        and caller-owned region evidence are excluded.
+    maximum_classification_cells : int
+        Upper estimate of generated-row membership checks. Default hit-and-run
+        includes chord refinement; injected locator internals are excluded.
+    peak_work_bytes : int
+        Conservative owned retained-output, batch, copy and chain array estimate.
+    """
+
+    requested_rows: int
+    dimension: int
+    components: int
+    maximum_generated_rows: int
+    retained_bytes: int
+    maximum_classification_cells: int = 0
+    peak_work_bytes: int = 0
+
+    def __post_init__(self) -> None:
+        """Require nonnegative integer row, component and allocation estimates."""
+        for name in (
+            "requested_rows",
+            "dimension",
+            "components",
+            "maximum_generated_rows",
+            "retained_bytes",
+            "maximum_classification_cells",
+            "peak_work_bytes",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a nonnegative integer")
+
+
+def _sampling_plan(
+    regions: Sequence[CandidateRegion],
+    layout: ComponentLayout,
+    number_samples: int,
+    maximum_generated_rows: int,
+    maximum_padding: int | None,
+    resource_policy: ResourceBudgetPolicy | None,
+    *,
+    maximum_batch_rows: int | None = None,
+    maximum_classification_checks: int = 1,
+    additional_owned_bytes: int = 0,
+) -> SamplingWorkPlan:
+    """Validate every component width and plan the configured sampling work."""
+    if len(regions) != len(layout.indices):
+        raise ValueError("region and component counts differ")
+    for region, indices in zip(regions, layout.indices, strict=True):
+        if region.bounds.dimension != indices.size or region.sampling_box.dimension != indices.size:
+            raise ValueError("region dimension must match component layout")
+    padding = maximum_generated_rows if maximum_padding is None else maximum_padding
+    retained = (number_samples + padding) * layout.dimension * 8
+    batch_rows = number_samples if maximum_batch_rows is None else maximum_batch_rows
+    cells = maximum_generated_rows * len(regions) * maximum_classification_checks
+    peak = (
+        retained * 2
+        + batch_rows * (layout.dimension * 24 + (len(regions) + 1) * 8)
+        + additional_owned_bytes
+    )
+    plan = SamplingWorkPlan(
+        number_samples,
+        layout.dimension,
+        len(regions),
+        maximum_generated_rows,
+        retained,
+        cells,
+        peak,
+    )
+    if resource_policy is not None:
+        if not isinstance(resource_policy, ResourceBudgetPolicy):
+            raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
+        resource_policy.require_at_most(layout.dimension, "maximum_variables", "region sampling")
+        resource_policy.require_at_most(number_samples, "maximum_samples", "region sampling")
+        resource_policy.require_at_most(
+            peak, "maximum_memory_estimate_bytes", "region sampling arrays"
+        )
+    return plan
+
+
+def _check_sampling_cancelled(cancellation: Callable[[], bool] | None) -> None:
+    """Stop cooperatively before an owned proposal batch or direction step."""
+    if cancellation is not None and cancellation():
+        raise RuntimeError("region sampling cancelled")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class SamplingResult(ImmutableArrayRecord):
     """Generated feasible samples and padding-generation diagnostics.
 
@@ -45,6 +143,7 @@ class SamplingResult(ImmutableArrayRecord):
     padding_samples: FloatArray
     attempted_count: int
     batches: int
+    work_plan: SamplingWorkPlan | None = None
 
 
 def _sampling_options(
@@ -69,7 +168,7 @@ def _sample_from_method(
 ) -> FloatArray:
     """Invoke and normalize one injected sampling method."""
 
-    points = np.asarray(sampler(box, number_samples, rng, **options), dtype=float)
+    points = as_float_array(sampler(box, number_samples, rng, **options), name="sampler samples")
     if points.shape != (number_samples, box.dimension) or not np.all(np.isfinite(points)):
         raise ValueError("sampler must return finite samples with the requested shape")
     if np.any(points < box.lower) or np.any(points > box.upper):
@@ -89,6 +188,8 @@ def sample_all_feasible(
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
+    cancellation: Callable[[], bool] | None = None,
 ) -> SamplingResult:
     """Rejection-sample complete designs feasible in every component region.
 
@@ -117,6 +218,13 @@ def sample_all_feasible(
     sampling_method_options : mapping, optional
         Scoped keyword arguments forwarded only to ``sampler``.
 
+    resource_policy : ResourceBudgetPolicy or None
+        Optional variable, output-byte and generated-proposal-row controls.
+        maximum_evaluations caps actual generated proposals across components;
+        caller-owned callback allocations are excluded from the estimate.
+    cancellation : callable or None
+        Cooperative zero-argument predicate checked before owned sampling work.
+
     Returns
     -------
     SamplingResult
@@ -134,8 +242,35 @@ def sample_all_feasible(
         raise ValueError("all-feasible sampling requires a complete component partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
     _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
+    if cancellation is not None and not callable(cancellation):
+        raise TypeError("cancellation must be callable or None")
+    if resource_policy is not None:
+        if not isinstance(resource_policy, ResourceBudgetPolicy):
+            raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
+        maximum_evaluations = (
+            min(maximum_evaluations, resource_policy.maximum_evaluations)
+            if maximum_evaluations is not None
+            else resource_policy.maximum_evaluations
+        )
+    _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
     base_sampler = _sample_uniform if sampler is None else sampler
+    if not callable(base_sampler):
+        raise TypeError("sampler must be callable or None")
     sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
+    plan = _sampling_plan(
+        regions,
+        layout,
+        number_samples,
+        maximum_evaluations
+        if maximum_evaluations is not None
+        else number_samples * maximum_batches * 1,
+        maximum_padding,
+        resource_policy,
+    )
+    if number_samples == 0:
+        empty = np.empty((0, layout.dimension), dtype=float)
+        return SamplingResult(empty, empty.copy(), 0, 0, plan)
+
     accepted: list[FloatArray] = []
     rejected: list[FloatArray] = []
     rejected_count = 0
@@ -156,6 +291,7 @@ def sample_all_feasible(
             batch_size = min(batch_size, maximum_evaluations - attempted)
         if batch_size <= 0:
             break
+        _check_sampling_cancelled(cancellation)
         points = _sample_from_method(
             base_sampler,
             proposal_box,
@@ -196,7 +332,7 @@ def sample_all_feasible(
     padding = np.vstack(rejected) if rejected else np.empty((0, layout.dimension), dtype=float)
     if need:
         raise RuntimeError("candidate-region sampling limit reached before filling the sample")
-    return SamplingResult(samples, padding, attempted, batches)
+    return SamplingResult(samples, padding, attempted, batches, plan)
 
 
 def sample_individual_feasible(
@@ -212,6 +348,8 @@ def sample_individual_feasible(
     sample_design_space: bool = False,
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
+    resource_policy: ResourceBudgetPolicy | None = None,
+    cancellation: Callable[[], bool] | None = None,
     require_complete_component_partition: bool = True,
 ) -> SamplingResult:
     """Sample every component independently, then assemble complete designs.
@@ -223,6 +361,13 @@ def sample_individual_feasible(
     Parameters are equivalent to :func:`sample_all_feasible`, except
     ``require_complete_component_partition`` may permit uncovered output
     columns (which consequently remain ``NaN``).
+
+    resource_policy : ResourceBudgetPolicy or None
+        Optional variable, output-byte and generated-proposal-row controls.
+        maximum_evaluations caps actual generated proposals across components;
+        caller-owned callback allocations are excluded from the estimate.
+    cancellation : callable or None
+        Cooperative zero-argument predicate checked before owned sampling work.
 
     Returns
     -------
@@ -276,14 +421,38 @@ def sample_individual_feasible(
         raise ValueError("components must form a complete zero-based partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
     _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
+    if cancellation is not None and not callable(cancellation):
+        raise TypeError("cancellation must be callable or None")
+    if resource_policy is not None:
+        if not isinstance(resource_policy, ResourceBudgetPolicy):
+            raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
+        maximum_evaluations = (
+            min(maximum_evaluations, resource_policy.maximum_evaluations)
+            if maximum_evaluations is not None
+            else resource_policy.maximum_evaluations
+        )
+    _validate_sampling_limits(number_samples, maximum_padding, maximum_batches, maximum_evaluations)
     _validate_sampling_limits(
         number_samples, None, maximum_batches, maximum_evaluations_per_component
     )
+    base_sampler = _sample_uniform if sampler is None else sampler
+    if not callable(base_sampler):
+        raise TypeError("sampler must be callable or None")
+    sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
+    plan = _sampling_plan(
+        regions,
+        layout,
+        number_samples,
+        maximum_evaluations
+        if maximum_evaluations is not None
+        else number_samples * maximum_batches * len(regions),
+        maximum_padding,
+        resource_policy,
+    )
     if number_samples == 0:
         empty = np.empty((0, layout.dimension), dtype=float)
-        return SamplingResult(empty, empty.copy(), 0, 0)
-    base_sampler = _sample_uniform if sampler is None else sampler
-    sampler_options = _sampling_options(sampling_method_options, "sampling_method_options")
+        return SamplingResult(empty, empty.copy(), 0, 0, plan)
+
     samples = np.full((number_samples, layout.dimension), np.nan, dtype=float)
     padding_components: list[FloatArray] = []
     retained_padding_bytes = 0
@@ -306,6 +475,7 @@ def sample_individual_feasible(
             if batch_size <= 0:
                 break
             box = region.bounds if sample_design_space else region.sampling_box
+            _check_sampling_cancelled(cancellation)
             points = _sample_from_method(
                 base_sampler,
                 box,
@@ -400,7 +570,7 @@ def sample_individual_feasible(
                 rng,
                 sampler_options,
             )
-    return SamplingResult(samples, padding, attempted_total, batches_total)
+    return SamplingResult(samples, padding, attempted_total, batches_total, plan)
 
 
 def _sample_uniform(
@@ -453,6 +623,8 @@ def sample_set_hit_and_run(
     number_candidate_samples: int | None = None,
     steps_per_sample: int = 3,
     maximum_direction_attempts: int = 100,
+    resource_policy: ResourceBudgetPolicy | None = None,
+    cancellation: Callable[[], bool] | None = None,
     boundary_refinement_steps: int = 8,
     sample_design_space: bool = False,
     direction_sampler: SamplingMethod | None = None,
@@ -522,6 +694,13 @@ def sample_set_hit_and_run(
         Name-value controls for maximum-distance selection, including
         normalization, SciPy metric name, and metric keyword arguments.
 
+    resource_policy : ResourceBudgetPolicy or None
+        Optional variable, output-byte and generated-proposal-row controls.
+        maximum_evaluations caps actual generated proposals across components;
+        caller-owned callback allocations are excluded from the estimate.
+    cancellation : callable or None
+        Cooperative zero-argument predicate checked before owned sampling work.
+
     Returns
     -------
     SamplingResult
@@ -584,9 +763,6 @@ def sample_set_hit_and_run(
     if not layout.require_complete:
         raise ValueError("hit-and-run sampling requires a complete component partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
-    if number_samples == 0:
-        empty = np.empty((0, layout.dimension), dtype=float)
-        return SamplingResult(empty, empty.copy(), 0, 0)
     requested_candidates = (
         number_candidate_samples if number_candidate_samples is not None else number_chains
     )
@@ -616,9 +792,47 @@ def sample_set_hit_and_run(
         "direction_sampler_options",
     )
     locate_boundary = _region_chord if boundary_locator is None else boundary_locator
+    if not callable(sample_direction) or not callable(locate_boundary):
+        raise TypeError("direction sampler and boundary_locator must be callable")
+    if selection_strategy is not None and not callable(selection_strategy):
+        raise TypeError("selection_strategy must be callable or None")
     normalize_selection, selection_metric, distance_options = _selection_distance_config(
         selection_distance_options
     )
+    if cancellation is not None and not callable(cancellation):
+        raise TypeError("cancellation must be callable or None")
+    generated_limit = (
+        (
+            len(regions)
+            * (max(chain_count * 2, 16) + chain_count * steps_per_sample)
+            * maximum_direction_attempts
+        )
+        if number_samples
+        else 0
+    )
+    if resource_policy is not None and not isinstance(resource_policy, ResourceBudgetPolicy):
+        raise TypeError("resource_policy must be ResourceBudgetPolicy or None")
+    effective_generated_limit = (
+        min(generated_limit, resource_policy.maximum_evaluations)
+        if resource_policy is not None
+        else generated_limit
+    )
+    plan = _sampling_plan(
+        regions,
+        layout,
+        number_samples,
+        effective_generated_limit,
+        0,
+        resource_policy,
+        maximum_batch_rows=max(chain_count * 2, 16) if number_samples else 0,
+        maximum_classification_checks=(2 * boundary_refinement_steps + 3)
+        if boundary_locator is None
+        else 1,
+        additional_owned_bytes=chain_count * layout.dimension * 16 if number_samples else 0,
+    )
+    if number_samples == 0:
+        empty = np.empty((0, layout.dimension), dtype=float)
+        return SamplingResult(empty, empty.copy(), 0, 0, plan)
     samples = np.empty((number_samples, layout.dimension), dtype=float)
     attempted = 0
     batches = 0
@@ -637,11 +851,13 @@ def sample_set_hit_and_run(
         )
         if seeds.shape[0] == 0:
             for _ in range(maximum_direction_attempts):
-                candidates = rng.uniform(
-                    box.lower,
-                    box.upper,
-                    (max(chain_count * 2, 16), indices.size),
-                )
+                _check_sampling_cancelled(cancellation)
+                count = max(chain_count * 2, 16)
+                if resource_policy is not None:
+                    count = min(count, resource_policy.maximum_evaluations - attempted)
+                if count <= 0:
+                    raise RuntimeError("hit-and-run evaluation budget exhausted")
+                candidates = rng.uniform(box.lower, box.upper, (count, indices.size))
                 attempted += candidates.shape[0]
                 inside = candidates[region.classify(candidates).is_inside]
                 if inside.shape[0]:
@@ -656,6 +872,12 @@ def sample_set_hit_and_run(
             for _ in range(steps_per_sample):
                 moved = False
                 for _ in range(maximum_direction_attempts):
+                    _check_sampling_cancelled(cancellation)
+                    if (
+                        resource_policy is not None
+                        and attempted >= resource_policy.maximum_evaluations
+                    ):
+                        raise RuntimeError("hit-and-run evaluation budget exhausted")
                     direction_sample = _sample_from_method(
                         sample_direction,
                         Box(-np.ones(indices.size), np.ones(indices.size)),
@@ -667,6 +889,7 @@ def sample_set_hit_and_run(
                         ~np.isfinite(direction_sample)
                     ):
                         raise ValueError("direction_sampler returned invalid directions")
+                    attempted += 1
                     direction = direction_sample[0]
                     norm = np.linalg.norm(direction)
                     if norm <= np.finfo(float).eps:
@@ -686,7 +909,6 @@ def sample_set_hit_and_run(
                     ):
                         continue
                     proposal = current + rng.uniform(chord_lower, chord_upper) * direction
-                    attempted += 1
                     if region.classify(proposal[None, :]).is_inside[0]:
                         current = proposal
                         moved = True
@@ -718,7 +940,7 @@ def sample_set_hit_and_run(
         ):
             raise ValueError("selection_strategy returned invalid candidate indices")
         samples[:, indices] = chains[selected]
-    return SamplingResult(samples, np.empty((0, layout.dimension)), attempted, batches)
+    return SamplingResult(samples, np.empty((0, layout.dimension)), attempted, batches, plan)
 
 
 def _region_chord(

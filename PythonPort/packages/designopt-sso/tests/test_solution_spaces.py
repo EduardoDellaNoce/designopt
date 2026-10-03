@@ -643,15 +643,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result.metadata.samples[0].optimizer_outputs, (31,))
 
     def test_compensation_retention_controls_absent_and_empty_metadata(self) -> None:
-        """Disabled data is ``None`` and enabled empty-batch data keeps its shape."""
+        """Declared empty schemas retain axes while disabled metadata remains ``None``."""
 
         evaluator = CompensationEvaluator(
             CircleEvaluator(),
             np.array([True, False]),
             np.array([-1.0, -1.0]),
             np.array([1.0, 1.0]),
+            requirement_widths=(1, 0),
         )
         result = evaluator.evaluate(np.zeros((0, 1)))
+        self.assertEqual(result.performance_deficit.shape, (0, 1))
+        self.assertEqual(result.physical_feasibility_deficit.shape, (0, 0))
         assert isinstance(result.metadata, CompensationEvaluationOutput)
         self.assertIsNone(result.metadata.a_space_path_order)
         self.assertIsNone(result.metadata.b_space_optimal)
@@ -667,7 +670,10 @@ class WorkflowTests(unittest.TestCase):
             save_b_space_optimal=True,
             save_optimization_method_output=True,
             save_number_initial_evaluations=True,
+            requirement_widths=(1, 0),
         ).evaluate(np.zeros((0, 1)))
+        self.assertEqual(retained.performance_deficit.shape, (0, 1))
+        self.assertEqual(retained.physical_feasibility_deficit.shape, (0, 0))
         assert isinstance(retained.metadata, CompensationEvaluationOutput)
         self.assertEqual(retained.metadata.a_space_path_order.shape, (0,))
         self.assertEqual(retained.metadata.b_space_optimal.shape, (0, 1))
@@ -927,7 +933,7 @@ class UtilityTests(unittest.TestCase):
             XRaySession(domain).evaluate_projections(number_samples=5)
 
     def test_xray_work_plan_covers_evaluations_figures_memory_and_exports(self) -> None:
-        """One immutable plan exposes and validates every bounded work dimension."""
+        """Preflight and effective plans preserve work units and bound retained output."""
 
         domain = XRayDomain(
             CircleEvaluator(),
@@ -954,7 +960,33 @@ class UtilityTests(unittest.TestCase):
         self.assertEqual(dict(plan.as_mapping())["sample_count"], 8)
         session = XRaySession(domain)
         session.evaluate_projections(rng=np.random.default_rng(44))
-        self.assertEqual(session.last_work_plan, plan)
+        effective_plan = session.last_work_plan
+        self.assertIsInstance(effective_plan, XRayWorkPlan)
+        self.assertEqual(effective_plan.samples, 8)
+        self.assertEqual(
+            effective_plan.evaluations,
+            sum(evaluation.performance_deficit.shape[0] for evaluation in session.evaluation_data),
+        )
+        self.assertEqual(effective_plan.figures, len(session.projections))
+        self.assertEqual(effective_plan.export_rows, 8)
+        retained_numeric_bytes = sum(
+            evaluation.performance_deficit.nbytes + evaluation.physical_feasibility_deficit.nbytes
+            for evaluation in session.evaluation_data
+        )
+        retained_projection_bytes = sum(
+            projection.samples.nbytes
+            + projection.score.nbytes
+            + projection.is_good.nbytes
+            + projection.is_feasible.nbytes
+            + projection.requirement_violated.nbytes
+            for projection in session.projections
+        )
+        self.assertEqual(effective_plan.retained_numeric_bytes, retained_numeric_bytes)
+        self.assertGreaterEqual(
+            effective_plan.memory_bytes, retained_numeric_bytes + retained_projection_bytes
+        )
+        self.assertGreaterEqual(effective_plan.memory_bytes, plan.memory_bytes)
+        self.assertGreaterEqual(effective_plan.export_bytes, plan.export_bytes)
         domain.resource_limits = XRayResourceLimits(
             maximum_memory_estimate_bytes=minimum_numeric_bytes - 1
         )

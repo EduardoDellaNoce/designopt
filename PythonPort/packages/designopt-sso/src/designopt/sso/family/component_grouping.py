@@ -16,7 +16,6 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designopt.core.arrays import FloatArray
-from designopt.sso.family.assignment_enumeration import canonicalize_assignment
 from designopt.sso.family.assignment_models import AssignmentScheme
 from designopt.sso.family.component_feasibility import (
     CommonDesignFinder,
@@ -30,13 +29,15 @@ from designopt.sso.family.component_regions import (
     all_inclusive_bounds,
     common_bounds,
 )
-from designopt.sso.family.component_results import CliqueGroupingResult
+from designopt.sso.family.component_results import CliqueGroupingResult, _canonical_group_evidence
 from designopt.sso.family.component_search import (
     _bind_common_cache,
     _evaluate_common_pattern,
     _result_bounds,
 )
 from designopt.sso.family.search_state import CommonDesignResult, SearchCache
+from designopt.sso.family.work import GroupingLimitReachedError, GroupingWorkPlan, GroupingWorkState
+from designopt.sso.regions.base import RegionQuery
 
 GroupingSampler = Callable[..., FloatArray]
 
@@ -94,15 +95,40 @@ class CliqueSearchOptions:
     auto_repeat_search_maximum_variants : int
         Nonnegative count controlling auto repeat search maximum variants.
     auto_depth_level_maximum_variants : int
-        Nonnegative count controlling auto depth level maximum variants.
+        Largest variant count assigned to depth-level search by AUTO.
+    maximum_pattern_checks : int | None
+        Hard cap including cached pattern queries; None is unrestricted.
+    maximum_common_design_evaluations : int | None
+        Hard cap on actual finder invocations, excluding cached results.
+    cancellation : callable or None
+        Cooperative zero-argument predicate checked before owned work.
+    maximum_work_bytes : int | None
+        Optional cap on the retained Boolean compatibility matrix.
     """
 
     method: CliqueSelectionMethod = CliqueSelectionMethod.AUTO
     auto_repeat_search_maximum_variants: int = 8
     auto_depth_level_maximum_variants: int = 30
+    maximum_pattern_checks: int | None = None
+    maximum_common_design_evaluations: int | None = None
+    cancellation: Callable[[], bool] | None = None
+    maximum_work_bytes: int | None = None
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
+        for name in (
+            "maximum_pattern_checks",
+            "maximum_common_design_evaluations",
+            "maximum_work_bytes",
+        ):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer or None")
+        if self.cancellation is not None and not callable(self.cancellation):
+            raise TypeError("cancellation must be callable or None")
+        object.__setattr__(self, "method", CliqueSelectionMethod(self.method))
         for name, value in (
             (
                 "auto_repeat_search_maximum_variants",
@@ -148,13 +174,30 @@ class RandomGroupingOptions:
         Number of random designs sampled per grouping attempt.
     maximum_sampling_attempts : int
         Maximum resampling attempts before grouping terminates.
+    maximum_classification_cells : int | None
+        Hard cap on sampled row-region membership evaluations.
+    maximum_work_bytes : int | None
+        Conservative peak estimate cap for owned samples and score arrays.
+    cancellation : callable or None
+        Cooperative zero-argument predicate; cancelled work returns a partial cover.
     """
 
     number_samples: int = 10_000
     maximum_sampling_attempts: int = 5
+    maximum_classification_cells: int | None = None
+    maximum_work_bytes: int | None = None
+    cancellation: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         """Validate, normalize, and defensively copy constructor fields."""
+        for name in ("maximum_classification_cells", "maximum_work_bytes"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer or None")
+        if self.cancellation is not None and not callable(self.cancellation):
+            raise TypeError("cancellation must be callable or None")
         for name, value in (
             ("number_samples", self.number_samples),
             ("maximum_sampling_attempts", self.maximum_sampling_attempts),
@@ -266,50 +309,71 @@ def clique_compatible_groups(
     _bind_common_cache(working_cache, regions, configured_finder, score_function_factory)
     generator = np.random.default_rng() if rng is None else rng
     method = settings.resolve(len(regions))
+    plan = GroupingWorkPlan.for_variants(len(regions))
+    if (
+        settings.maximum_work_bytes is not None
+        and plan.retained_geometry_bytes > settings.maximum_work_bytes
+    ):
+        raise ValueError("grouping exceeds maximum_work_bytes")
+    work = GroupingWorkState(
+        settings.maximum_pattern_checks,
+        settings.maximum_common_design_evaluations,
+        settings.cancellation,
+    )
+    groups = np.full(len(regions), -1, dtype=np.int64)
+    designs: list[FloatArray] = []
+    bounds: list[tuple[FloatArray, FloatArray]] = []
+    termination = "complete"
     compatibility = np.eye(len(regions), dtype=np.bool_)
-    for first in range(len(regions)):
-        for second in range(first + 1, len(regions)):
-            result = _evaluate_common_pattern(
+    try:
+        for first in range(len(regions)):
+            for second in range(first + 1, len(regions)):
+                result = _evaluate_common_pattern(
+                    regions,
+                    (first, second),
+                    working_cache,
+                    configured_finder,
+                    score_function_factory,
+                    generator,
+                    work,
+                )
+                potentially_compatible = not result.certified_infeasible
+                compatibility[first, second] = potentially_compatible
+                compatibility[second, first] = potentially_compatible
+
+        remaining = set(range(len(regions)))
+        while remaining:
+            members, common = _select_feasible_clique(
                 regions,
-                (first, second),
+                tuple(sorted(remaining)),
+                compatibility,
                 working_cache,
                 configured_finder,
                 score_function_factory,
                 generator,
+                method,
+                work,
             )
-            potentially_compatible = not result.certified_infeasible
-            compatibility[first, second] = potentially_compatible
-            compatibility[second, first] = potentially_compatible
-
-    remaining = set(range(len(regions)))
-    groups = np.full(len(regions), -1, dtype=np.int64)
-    designs: list[FloatArray] = []
-    bounds: list[tuple[FloatArray, FloatArray]] = []
-    while remaining:
-        members, common = _select_feasible_clique(
-            regions,
-            tuple(sorted(remaining)),
-            compatibility,
-            working_cache,
-            configured_finder,
-            score_function_factory,
-            generator,
-            method,
-        )
-        if common.feasible and common.design is not None:
-            design = common.design
-            common_lower, common_upper = _result_bounds(
-                common,
-                [regions[index] for index in members],
-            )
-        else:
-            raise ValueError("common_design search could not establish a feasible singleton")
-        group_index = len(designs)
-        groups[list(members)] = group_index
-        designs.append(design)
-        bounds.append((common_lower, common_upper))
-        remaining.difference_update(members)
-    assignment = canonicalize_assignment(groups)
+            if common.feasible and common.design is not None:
+                design = common.design
+                common_lower, common_upper = _result_bounds(
+                    common,
+                    [regions[index] for index in members],
+                )
+            else:
+                raise ValueError("common_design search could not establish a feasible singleton")
+            group_index = len(designs)
+            groups[list(members)] = group_index
+            designs.append(design)
+            bounds.append((common_lower, common_upper))
+            remaining.difference_update(members)
+    except GroupingLimitReachedError as error:
+        termination = str(error)
+    covered = tuple(np.flatnonzero(groups >= 0).tolist())
+    unresolved = tuple(np.flatnonzero(groups < 0).tolist())
+    assignment, canonical_designs, canonical_bounds = _canonical_group_evidence(
+        groups[list(covered)], designs, bounds
+    )
     working_cache.diagnostics.requested_method = settings.method.value
     working_cache.diagnostics.selected_method = method.value
     working_cache.diagnostics.number_product_variants = len(regions)
@@ -317,10 +381,16 @@ def clique_compatible_groups(
     working_cache.diagnostics.elapsed_seconds = perf_counter() - started
     return CliqueGroupingResult(
         assignment,
-        tuple(designs),
-        tuple(bounds),
+        canonical_designs,
+        canonical_bounds,
         working_cache,
         working_cache.diagnostics.snapshot(),
+        variant_indices=covered,
+        unresolved_variants=unresolved,
+        termination_reason=termination,
+        work_plan=plan,
+        pattern_checks=work.pattern_checks,
+        common_design_searches=work.common_design_evaluations,
     )
 
 
@@ -371,12 +441,37 @@ def random_compatible_groups(
     designs: list[FloatArray] = []
     bounds: list[tuple[FloatArray, FloatArray]] = []
     cache = SearchCache()
+    plan = GroupingWorkPlan.for_random(
+        len(regions),
+        regions[0].bounds.dimension
+        if isinstance(regions[0], RegionQuery)
+        else regions[0].lower_bounds.size,
+        settings.number_samples,
+        settings.maximum_sampling_attempts,
+    )
+    if (
+        settings.maximum_work_bytes is not None
+        and plan.peak_work_bytes > settings.maximum_work_bytes
+    ):
+        raise ValueError("random grouping exceeds maximum_work_bytes")
+    termination = "complete"
     while remaining:
         selected_members: tuple[int, ...] | None = None
         selected_design: FloatArray | None = None
         subset = [regions[index] for index in remaining]
         lower, upper = all_inclusive_bounds(subset)
         for _ in range(settings.maximum_sampling_attempts):
+            if settings.cancellation is not None and settings.cancellation():
+                termination = "cancelled"
+                break
+            required = settings.number_samples * len(subset)
+            if (
+                settings.maximum_classification_cells is not None
+                and cache.diagnostics.design_point_evaluations + required
+                > settings.maximum_classification_cells
+            ):
+                termination = "classification-budget-exhausted"
+                break
             samples = np.asarray(
                 sampler(
                     lower,
@@ -428,6 +523,8 @@ def random_compatible_groups(
             selected_design = samples[selected_row].copy()
             break
         if selected_members is None or selected_design is None:
+            if termination != "complete":
+                break
             raise RuntimeError("random grouping did not find a sample in any remaining region")
         selected_bounds = common_bounds([regions[index] for index in selected_members])
         if selected_bounds is None:
@@ -437,12 +534,15 @@ def random_compatible_groups(
         designs.append(selected_design)
         bounds.append(selected_bounds)
         remaining = [index for index in remaining if index not in selected_members]
+    covered = tuple(np.flatnonzero(groups >= 0).tolist())
     return CliqueGroupingResult(
-        canonicalize_assignment(groups),
-        tuple(designs),
-        tuple(bounds),
+        *_canonical_group_evidence(groups[list(covered)], designs, bounds),
         cache,
         cache.diagnostics.snapshot(),
+        variant_indices=covered,
+        unresolved_variants=tuple(np.flatnonzero(groups < 0).tolist()),
+        termination_reason=termination,
+        work_plan=plan,
     )
 
 
@@ -455,6 +555,7 @@ def _select_feasible_clique(
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
     rng: np.random.Generator,
     method: CliqueSelectionMethod,
+    work: GroupingWorkState,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
     """Select feasible clique using validated indices or policy options."""
     if method is CliqueSelectionMethod.REPEAT_SEARCH:
@@ -471,6 +572,7 @@ def _select_feasible_clique(
                     common_design_finder,
                     score_function_factory,
                     rng,
+                    work,
                 )
                 if result.feasible:
                     return members, result
@@ -484,6 +586,7 @@ def _select_feasible_clique(
             common_design_finder,
             score_function_factory,
             rng,
+            work,
         )
     else:
         return _depth_level_clique(
@@ -494,6 +597,7 @@ def _select_feasible_clique(
             common_design_finder,
             score_function_factory,
             rng,
+            work,
         )
     singleton = (remaining[0],)
     fallback = cache.get_common_design(singleton)
@@ -528,6 +632,7 @@ def _pure_backtracking_clique(
     common_design_finder: CommonDesignFinder | None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
     rng: np.random.Generator,
+    work: GroupingWorkState,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
     """Run the pure backtracking clique clique-search strategy."""
     clique = _greedy_clique(remaining, compatibility)
@@ -539,6 +644,7 @@ def _pure_backtracking_clique(
             common_design_finder,
             score_function_factory,
             rng,
+            work,
         )
         if result.feasible:
             return tuple(sorted(clique)), result
@@ -559,6 +665,7 @@ def _depth_level_clique(
     common_design_finder: CommonDesignFinder | None,
     score_function_factory: Callable[[tuple[int, ...]], ScoreFunction] | None,
     rng: np.random.Generator,
+    work: GroupingWorkState,
 ) -> tuple[tuple[int, ...], CommonDesignResult]:
     """Run the depth level clique clique-search strategy."""
     clique = _greedy_clique(remaining, compatibility)
@@ -574,6 +681,7 @@ def _depth_level_clique(
                 common_design_finder,
                 score_function_factory,
                 rng,
+                work,
             )
             if result.feasible:
                 return members, result

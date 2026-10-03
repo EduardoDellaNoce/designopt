@@ -33,6 +33,7 @@ from designopt.surrogate.model_protocols import (
     _real_numeric_array,
     _training_matrices,
 )
+from designopt.surrogate.model_selection import ModelSelectionPolicy
 
 GaussianKernelFunction = Callable[[FloatArray, FloatArray, FloatArray], FloatArray]
 GaussianBasisFunction = Callable[[FloatArray], FloatArray]
@@ -95,6 +96,10 @@ class GaussianProcessSurrogate:
     omits modeled observation noise. ``maximum_model_selection_fits`` (256)
     caps the product of kernel families, basis families, and scoring folds plus
     the final fit. Invalid pending configuration is rejected before refitting.
+    ``model_selection_policy`` exposes grouped partitions, custom splitters,
+    observation/output weights, and a scoped minimized scorer. Defaults retain
+    deterministic modulo folds and raw unweighted MSE. Its row metadata matches
+    accepted finite observations; configure a new policy when appending rows.
     """
 
     kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
@@ -113,6 +118,8 @@ class GaussianProcessSurrogate:
     kernel_candidates: Sequence[GaussianKernelName] | None = None
     basis_candidates: Sequence[GaussianBasisName] | None = None
     model_selection_folds: int = 5
+    model_selection_policy: ModelSelectionPolicy = field(default_factory=ModelSelectionPolicy)
+    model_selection_fit_count: int = field(default=0, init=False)
     maximum_model_selection_fits: int = 256
     maximum_covariance_matrix_bytes: int = _DEFAULT_MAXIMUM_GP_COVARIANCE_BYTES
     prediction_working_memory_bytes: int = _DEFAULT_GP_PREDICTION_WORKING_BYTES
@@ -284,6 +291,7 @@ class GaussianProcessSurrogate:
     def _select_discrete_configuration(self, x: FloatArray, y: FloatArray) -> None:
         """Choose kernel/basis families by deterministic out-of-fold mean-square error."""
 
+        self.model_selection_fit_count = 0
         if self.kernel_candidates is None and self.basis_candidates is None:
             self.selected_kernel = self.kernel
             self.selected_basis = self.basis
@@ -296,6 +304,11 @@ class GaussianProcessSurrogate:
             (self.basis,) if self.basis_candidates is None else self.basis_candidates
         )
         folds = min(self.model_selection_folds, x.shape[0])
+        partitions = () if folds < 2 else self.model_selection_policy.splits(x, y, folds)
+        if partitions:
+            folds = len(partitions)
+            # Validate scoring configuration before fitting any candidate.
+            self.model_selection_policy.score(y, y)
         if len(kernel_choices) * len(basis_choices) * folds + 1 > self.maximum_model_selection_fits:
             raise ValueError("Gaussian-process search exceeds maximum_model_selection_fits")
         for kernel_name, basis_name in product(kernel_choices, basis_choices):
@@ -313,27 +326,24 @@ class GaussianProcessSurrogate:
             self.selected_basis = self.basis
             self.model_selection_scores = ((self.kernel, self.basis, np.nan),)
             return
-        fold_index = np.arange(x.shape[0]) % folds
         scores: list[tuple[object, object, float]] = []
         for kernel_name, basis_name in product(kernel_choices, basis_choices):
-            squared_error = 0.0
-            value_count = 0
+            predicted = np.empty_like(y)
             try:
-                for fold in range(folds):
-                    validation = fold_index == fold
+                for training, validation in partitions:
                     candidate = replace(
                         self,
                         kernel=kernel_name,
                         basis=basis_name,
                         kernel_candidates=None,
                         basis_candidates=None,
-                    ).fit(x[~validation], y[~validation])
-                    difference = candidate.predict(x[validation]).mean - y[validation]
-                    squared_error += float(np.sum(difference**2))
-                    value_count += difference.size
-                score = squared_error / value_count
+                    ).fit(x[training], y[training])
+                    self.model_selection_fit_count += 1
+                    predicted[validation] = candidate.predict(x[validation]).mean
             except (ArithmeticError, RuntimeError):
                 score = np.inf
+            else:
+                score = self.model_selection_policy.score(y, predicted)
             scores.append((kernel_name, basis_name, score))
         finite = [entry for entry in scores if np.isfinite(entry[2])]
         if not finite:
@@ -373,7 +383,7 @@ class GaussianProcessSurrogate:
         """Broadcast and validate initial scalar or ARD GP length scales."""
         if self.length_scale is None:
             return np.full(dimension, max(np.sqrt(dimension), 1.0), dtype=np.float64)
-        values = np.asarray(self.length_scale, dtype=np.float64).reshape(-1)
+        values = _real_numeric_array(self.length_scale, "length_scale").reshape(-1)
         if values.size == 1:
             values = np.full(dimension, float(values[0]), dtype=np.float64)
         if values.shape != (dimension,) or np.any(~np.isfinite(values)) or np.any(values <= 0):
@@ -576,7 +586,7 @@ class GaussianProcessSurrogate:
             else:
                 length = initial_length
             noise = float(np.exp(log_parameters[cursor])) if optimize_noise else initial_noise
-            return np.asarray(length, dtype=np.float64), noise
+            return _real_numeric_array(length, "length"), noise
 
         def likelihood(log_parameters: FloatArray) -> float:
             """Evaluate negative log marginal likelihood for GP hyperparameters.
@@ -625,7 +635,7 @@ class GaussianProcessSurrogate:
                 raise _OptimizerConvergenceError(
                     "Gaussian-process optimizer returned nonfinite results"
                 )
-            fitted_length, fitted_noise = unpack(np.asarray(solution.x, dtype=np.float64))
+            fitted_length, fitted_noise = unpack(_real_numeric_array(solution.x, "x"))
         else:
             fitted_length, fitted_noise = initial_length, initial_noise
         covariance = self._kernel_matrix(xs, xs, fitted_length)
@@ -716,7 +726,7 @@ class GaussianProcessSurrogate:
             fallback = (True,) * y.shape[1]
         self._factor = factor
         self._alpha = alpha
-        self._fitted_length_scale = np.asarray(fitted_length, dtype=np.float64)
+        self._fitted_length_scale = _real_numeric_array(fitted_length, "fitted_length")
         self._fitted_noise = float(fitted_noise)
         self._fitted_kernel = fitted_kernel
         self._fitted_basis = self.basis

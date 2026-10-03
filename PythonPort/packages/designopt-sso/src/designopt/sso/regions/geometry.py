@@ -13,8 +13,47 @@ import numpy as np
 from scipy.optimize import linprog
 from scipy.spatial import ConvexHull
 
-from ..models import FloatArray
-from .base import CandidateRegion, _positive_integer
+from designopt.core.arrays import FloatArray, as_float_array
+
+from .._geometry_policy import GeometryWorkPolicy as GeometryWorkPolicy
+from .base import CandidateRegion, GeometryComparable, _positive_integer
+
+_DEFAULT_GEOMETRY_WORK = GeometryWorkPolicy()
+
+
+def validate_geometry_comparable(region: CandidateRegion) -> None:
+    """Require built-in geometry or the complete bounded comparison capability.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Candidate produced by a component factory.
+
+    Raises
+    ------
+    TypeError
+        A custom region lacks a canonical key, change or containment hook.
+    """
+    from .bounding_box import BoundingBoxRegion
+    from .convex_hull import ConvexHullRegion
+    from .corner import CornerRemovalRegion
+    from .planar import PlanarRegion
+
+    if not isinstance(
+        region, (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, PlanarRegion)
+    ) and not isinstance(region, GeometryComparable):
+        raise TypeError("candidate region requires GeometryComparable capability")
+
+
+def _work_policy(policy: GeometryWorkPolicy, maximum_cells: int | None) -> GeometryWorkPolicy:
+    """Resolve the shared geometry policy or an explicit single-operation cap."""
+    if not isinstance(policy, GeometryWorkPolicy):
+        raise TypeError("policy must be GeometryWorkPolicy")
+    return (
+        policy
+        if maximum_cells is None
+        else GeometryWorkPolicy(_positive_integer(maximum_cells, "maximum_cells"))
+    )
 
 
 def _sorted_rows(values: FloatArray) -> FloatArray:
@@ -50,7 +89,12 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     )
     shape = tuple(max(1, axis.size - 1) for axis in axes)
     count = int(np.prod(shape, dtype=object))
-    if count > maximum_cells:
+    strata_axes = tuple(
+        np.sort(np.r_[axis, axis[:-1] + (axis[1:] - axis[:-1]) / 2]) for axis in axes
+    )
+    strata_shape = tuple(axis.size for axis in strata_axes)
+    strata_count = int(np.prod(strata_shape, dtype=object))
+    if count + strata_count > maximum_cells:
         raise ValueError("geometry exceeds maximum_cells")
     indices = list(product(*(range(size) for size in shape)))
     centers = np.asarray(
@@ -81,6 +125,44 @@ def _corner_faces(region: CandidateRegion, maximum_cells: int) -> FloatArray:
                         [axes[d][min(index[d] + 1, axes[d].size - 1)] for d in other],
                     ]
                 )
+    # Cell interiors do not represent isolated boundary sets. Include maximal
+    # retained lower-dimensional strata; immediate containing strata identify
+    # pieces already represented by full-dimensional exposed faces.
+    strata_indices = list(product(*(range(size) for size in strata_shape)))
+    strata_points = np.asarray(
+        [[strata_axes[d][i] for d, i in enumerate(index)] for index in strata_indices]
+    )
+    strata_inside = region.classify(
+        domain.lower + strata_points * domain.lengths
+    ).is_inside.reshape(strata_shape)
+    for index in strata_indices:
+        fixed = [d for d, i in enumerate(index) if i % 2 == 0]
+        if not fixed or not strata_inside[index]:
+            continue
+        covered = False
+        for axis in fixed:
+            for step in (-1, 1):
+                neighbor = list(index)
+                neighbor[axis] += step
+                if 0 <= neighbor[axis] < strata_shape[axis] and strata_inside[tuple(neighbor)]:
+                    covered = True
+                    break
+            if covered:
+                break
+        if covered:
+            continue
+        axis = fixed[0]
+        other = [d for d in range(domain.dimension) if d != axis]
+        lows = [strata_axes[d][i - 1] if i % 2 else strata_axes[d][i] for d, i in enumerate(index)]
+        highs = [strata_axes[d][i + 1] if i % 2 else strata_axes[d][i] for d, i in enumerate(index)]
+        faces.append(
+            np.r_[
+                axis,
+                strata_axes[axis][index[axis]],
+                [lows[d] for d in other],
+                [highs[d] for d in other],
+            ]
+        )
     width = 2 * domain.dimension
     rows = _sorted_rows(np.asarray(faces).reshape(-1, width))
     changed = True
@@ -147,7 +229,12 @@ def _convex_vertices(region: CandidateRegion, maximum_cells: int) -> FloatArray:
     return _sorted_rows(normalized)
 
 
-def geometry_key(region: CandidateRegion, *, maximum_cells: int = 100_000) -> tuple[float, ...]:
+def geometry_key(
+    region: CandidateRegion,
+    *,
+    policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
+    maximum_cells: int | None = None,
+) -> tuple[float, ...]:
     """Return the geometry tie key in normalized declared-variable order.
 
     Each lower endpoint immediately precedes its upper endpoint in declared
@@ -157,10 +244,11 @@ def geometry_key(region: CandidateRegion, *, maximum_cells: int = 100_000) -> tu
     """
     from .corner import CornerRemovalRegion
 
-    maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
+    policy = _work_policy(policy, maximum_cells)
+    maximum_cells = policy.maximum_cells
     custom_key = getattr(region, "geometry_key", None)
     if callable(custom_key):
-        values = np.asarray(custom_key(), dtype=float)
+        values = as_float_array(custom_key(policy=policy), name="geometry_key")
         if (
             values.ndim != 1
             or values.size < 2 * region.bounds.dimension
@@ -176,9 +264,20 @@ def geometry_key(region: CandidateRegion, *, maximum_cells: int = 100_000) -> tu
         else _convex_vertices(region, maximum_cells)
     )
     if isinstance(region, CornerRemovalRegion) and geometry.size:
+        boxes = []
+        for face in geometry:
+            axis = int(face[0])
+            other = [d for d in range(region.bounds.dimension) if d != axis]
+            lo = np.empty(region.bounds.dimension)
+            hi = np.empty(region.bounds.dimension)
+            lo[axis] = hi[axis] = face[1]
+            lo[other], hi[other] = (
+                face[2 : region.bounds.dimension + 1],
+                face[region.bounds.dimension + 1 :],
+            )
+            boxes.append(np.vstack((lo, hi)))
         endpoints = np.r_[
-            [np.min(geometry[geometry[:, 0] == d, 1]) for d in range(region.bounds.dimension)],
-            [np.max(geometry[geometry[:, 0] == d, 1]) for d in range(region.bounds.dimension)],
+            np.min([box[0] for box in boxes], axis=0), np.max([box[1] for box in boxes], axis=0)
         ]
     else:
         endpoints = (
@@ -220,7 +319,11 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
 
 
 def geometry_change(
-    prior: CandidateRegion, current: CandidateRegion, *, maximum_cells: int = 100_000
+    prior: CandidateRegion,
+    current: CandidateRegion,
+    *,
+    policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
+    maximum_cells: int | None = None,
 ) -> float:
     """Compare bounded sets in normalized domain coordinates.
 
@@ -232,12 +335,13 @@ def geometry_change(
     from .bounding_box import BoundingBoxRegion
     from .corner import CornerRemovalRegion
 
-    maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
+    policy = _work_policy(policy, maximum_cells)
+    maximum_cells = policy.maximum_cells
     if not np.array_equal(prior.bounds.as_array(), current.bounds.as_array()):
         raise ValueError("geometry domains must match")
     custom_change = getattr(prior, "geometry_change", None)
     if callable(custom_change):
-        value = np.asarray(custom_change(current))
+        value = np.asarray(custom_change(current, policy=policy))
         if value.ndim != 0 or np.iscomplexobj(value) or not np.isfinite(value) or value < 0:
             raise ValueError("geometry_change must return a finite nonnegative real scalar")
         return float(value)
@@ -264,8 +368,12 @@ def geometry_change(
     return max(_directed_convex_distance(first, second), _directed_convex_distance(second, first))
 
 
-def _geometry_is_subset(
-    proposed: CandidateRegion, container: CandidateRegion, *, maximum_cells: int = 100_000
+def geometry_is_subset(
+    proposed: CandidateRegion,
+    container: CandidateRegion,
+    *,
+    policy: GeometryWorkPolicy = _DEFAULT_GEOMETRY_WORK,
+    maximum_cells: int | None = None,
 ) -> bool:
     """Prove callback containment for convex or same-kind corner candidates.
 
@@ -276,12 +384,13 @@ def _geometry_is_subset(
     """
     from .corner import CornerRemovalRegion
 
-    maximum_cells = _positive_integer(maximum_cells, "maximum_cells")
+    policy = _work_policy(policy, maximum_cells)
+    maximum_cells = policy.maximum_cells
     if not np.array_equal(proposed.bounds.as_array(), container.bounds.as_array()):
         return False
     custom_subset = getattr(proposed, "is_geometry_subset_of", None)
     if callable(custom_subset):
-        value = custom_subset(container)
+        value = custom_subset(container, policy=policy)
         if not isinstance(value, (bool, np.bool_)):
             raise TypeError("is_geometry_subset_of must return bool")
         return bool(value)

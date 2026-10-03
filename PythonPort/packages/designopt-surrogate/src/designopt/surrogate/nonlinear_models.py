@@ -46,13 +46,12 @@ def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> Fl
     """
 
     x = _matrix(design_samples, "design_samples")
-    beta = np.asarray(parameters, dtype=np.float64).reshape(-1)
+    beta = _real_numeric_array(parameters, "parameters").reshape(-1)
     expected = 1 + 2 * x.shape[1]
     if beta.size != expected:
         raise ValueError(f"quadratic response requires {expected} parameters")
-    return np.asarray(
-        beta[0] + x @ beta[1 : 1 + x.shape[1]] + x**2 @ beta[1 + x.shape[1] :],
-        dtype=np.float64,
+    return _real_numeric_array(
+        beta[0] + x @ beta[1 : 1 + x.shape[1]] + x**2 @ beta[1 + x.shape[1] :], "numeric values"
     )
 
 
@@ -137,10 +136,10 @@ class NonlinearSurrogate:
             scale = float(np.std(y)) / (float(np.max(np.std(x, axis=0))) ** 2 + np.finfo(float).eps)
             return np.concatenate((linear, np.full(x.shape[1], 0.01 * scale)))
         if isinstance(self.initial_parameters, np.ndarray):
-            return np.asarray(self.initial_parameters, dtype=np.float64).reshape(-1)
+            return _real_numeric_array(self.initial_parameters, "initial_parameters").reshape(-1)
         if len(self.initial_parameters) != measure_count:
             raise ValueError("initial parameter sequence must have one entry per measure")
-        return np.asarray(self.initial_parameters[index], dtype=np.float64).reshape(-1)
+        return _real_numeric_array(self.initial_parameters[index], "initial_parameters").reshape(-1)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit one nonlinear least-squares model per output measure.
@@ -224,7 +223,7 @@ class NonlinearSurrogate:
                     raise _OptimizerConvergenceError(
                         f"nonlinear optimizer did not converge: {result.message}"
                     )
-                fitted = np.asarray(result.x, dtype=np.float64)
+                fitted = _real_numeric_array(result.x, "x")
                 used_fallback = False
                 failure = None
                 failure_kind = None
@@ -267,8 +266,8 @@ class NonlinearSurrogate:
         """
         if self.design_samples is None or self.measures is None:
             return self.fit(design_samples, measures)
-        x = np.asarray(design_samples, dtype=np.float64)
-        y = np.asarray(measures, dtype=np.float64)
+        x = _real_numeric_array(design_samples, "design_samples")
+        y = _real_numeric_array(measures, "measures")
         if y.ndim == 1:
             y = y[:, None]
         if x.ndim != 2 or y.ndim != 2 or x.shape[0] != y.shape[0]:
@@ -306,9 +305,9 @@ class NonlinearSurrogate:
             predicted = (
                 linear_design @ parameters
                 if fallback
-                else np.asarray(
+                else _real_numeric_array(
                     (self._fitted_model_function or self.model_function)(parameters, x),
-                    dtype=np.float64,
+                    "model_function",
                 ).reshape(-1)
             )
             if predicted.shape != (x.shape[0],) or np.any(~np.isfinite(predicted)):
