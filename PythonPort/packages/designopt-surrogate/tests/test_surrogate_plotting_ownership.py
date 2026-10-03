@@ -1,4 +1,7 @@
-"""Headless plotting contract tests.
+"""Test surrogate boundary plotting with figures hidden from display.
+
+Compare interpolated roots with an analytic quadratic boundary.
+Restore figures created by the test without closing caller figures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,7 +18,7 @@ from designopt.surrogate import PolynomialSurrogate, plot_surrogate_boundary
 
 
 class PlottingTests(unittest.TestCase):
-    """Behavior owned by this package."""
+    """Test surrogate plotting behavior through public geometry."""
 
     def setUp(self) -> None:
         """Retain figures owned by the caller or another fixture."""
@@ -35,5 +38,5 @@ class PlottingTests(unittest.TestCase):
         self.assertGreaterEqual(len(artists), 1)
         self.assertTrue(all(artist.axes is axes for artist in artists))
         crossings = np.concatenate([artist.get_xdata() for artist in artists])
-        # Linear interpolation on a 100-node grid has O(h^2) root error.
+        # Linear interpolation on a 100-node grid gives O(h^2) root error.
         np.testing.assert_allclose(np.sort(crossings), [-0.5, 0.5], atol=2e-4, rtol=0)

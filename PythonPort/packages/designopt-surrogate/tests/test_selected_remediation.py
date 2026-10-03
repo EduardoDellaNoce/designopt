@@ -1,4 +1,7 @@
-"""Behavioral qualification of selected surrogate audit remediations.
+"""Test surrogate input handling, fitting metadata, uncertainty, and learning work limits.
+
+Controlled models and callbacks give analytic predictions and selected designs.
+Separate observed evidence, retained state, and optimizer convergence to check each public result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -226,7 +229,9 @@ def test_nonlinear_update_and_custom_response_reject_complex() -> None:
 
 
 def test_wrapped_models_return_known_width_empty_predictions() -> None:
-    """Fitted regression/SVM wrappers bypass backends for valid empty queries."""
+    """Fitted regression/support-vector machine (SVM) wrappers bypass backends for valid empty
+    queries.
+    """
     regression = SklearnRegressorSurrogate(LinearRegression()).fit(
         [[0.0], [1.0]], [[1.0, 2.0], [3.0, 4.0]]
     )
@@ -240,7 +245,7 @@ def test_wrapped_models_return_known_width_empty_predictions() -> None:
 
 
 def test_weighted_estimator_filter_and_append_preserve_observation_weights() -> None:
-    """Filtered rows and appended observations share a hand-computed weighted mean."""
+    """Filtered rows and appended observations share a manually calculated weighted mean."""
     model = SklearnRegressorSurrogate(LinearRegression()).fit(
         [[0.0], [0.0], [np.nan]], [0.0, 4.0, 100.0], sample_weight=np.array([1.0, 3.0, 8.0])
     )
@@ -482,7 +487,7 @@ def test_top_down_initializer_requires_requested_rows(count: int) -> None:
 def test_bayesian_ranks_eligible_candidates_before_selecting(
     allow_repeats: bool, expected: float
 ) -> None:
-    """A known maximum does not hide an available novel optimized design."""
+    """Verify a known maximum does not exclude the next eligible new optimized design."""
     model = CoordinateSurrogate().fit(np.array([[0.25]]), np.array([[0.25]]))
     result = train_bayesian_uncertainty(
         lambda x: x,
@@ -712,7 +717,7 @@ def test_top_down_selected_output_preserves_named_latent_uncertainty() -> None:
 
 
 def test_tail_interval_probability_preserves_representable_mass() -> None:
-    """Positive and negative Gaussian tail intervals retain the same tiny mass."""
+    """Positive and negative Gaussian tail intervals retain the same tiny weight."""
     prediction = Prediction([[0.0]], [[1.0]])
     positive = gaussian_misclassification_probability(prediction, np.array([9.0]), np.array([10.0]))
     negative = gaussian_misclassification_probability(
@@ -733,7 +738,10 @@ def test_nonconvergence_policy_separates_useful_candidates_and_status() -> None:
 
 
 def test_model_selection_groups_and_weighted_loss_have_independent_expectations() -> None:
-    """Groups stay together and weighted multi-output MSE has a literal answer."""
+    """Keep groups together. Check weighted multi-output mean squared error (MSE).
+
+    Check the error against a literal expected value.
+    """
     policy = ModelSelectionPolicy(
         partition=[4, 4, 9, 9],
         sample_weights=np.array([1.0, 0.0, 3.0, 0.0]),
@@ -977,7 +985,9 @@ def test_gaussian_inside_complement_retains_multioutput_far_tail_mass() -> None:
 
 @pytest.mark.parametrize("route", ["limit", "exploration"])
 def test_standalone_gp_acquisition_uses_named_latent_uncertainty(route: str) -> None:
-    """Direct samplers consume latent GP deviations despite the public response default."""
+    """Direct samplers consume latent Gaussian process (GP) deviations despite the public response
+    default.
+    """
     model = GaussianProcessSurrogate(
         noise=0.25, optimize_hyperparameters=False, standardize=False
     ).fit([[0.0], [1.0]], [0.0, 2.0])
@@ -1029,7 +1039,7 @@ def test_standalone_gp_acquisition_uses_named_latent_uncertainty(route: str) -> 
 
 
 def test_direct_candidate_strategies_request_latent_gp_acquisition_quantity() -> None:
-    """Direct strategy requests match explicit latent GP uncertainty mathematics."""
+    """Match direct strategy requests to latent Gaussian process (GP) uncertainty formulas."""
     model = GaussianProcessSurrogate(
         noise=0.25, optimize_hyperparameters=False, standardize=False
     ).fit([[0.0], [1.0]], [0.0, 2.0])

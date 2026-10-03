@@ -1,4 +1,8 @@
-"""Dependency-light active learning for regression surrogates.
+"""Train regression surrogates by selecting and evaluating new designs.
+
+Use predicted boundary risk or predictive deviation to rank candidates.
+Evaluate eligible designs, append observations, and refit the model after each accepted batch.
+Sampling, optimization, fitting, and history retention use explicit callback and work controls.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -117,6 +121,11 @@ def uniform_design_box_sampler(
     numpy.ndarray
         Uniform sample matrix with shape
         ``(number_samples, design_space.dimension)``.
+
+    Notes
+    -----
+    Broadcast bound vectors to the requested sample shape and use the supplied generator
+    for uniform draws.
     """
 
     if options:
@@ -160,6 +169,12 @@ def scipy_uncertainty_optimizer(
     AcquisitionOptimizationResult
         Finite bounded optimizer coordinates, objective values, actual work, and
         independent convergence status. The caller selects nonconvergence policy.
+
+    Notes
+    -----
+    Negate acquisition so SciPy minimization maximizes it. Run bounded local
+    optimization independently from each start and keep convergence information separate
+    from usable coordinates.
     """
 
     del rng
@@ -252,6 +267,11 @@ def uniform_box_sampler(
     -------
     numpy.ndarray
         Matrix with shape ``(number_samples, lower_bounds.size)``.
+
+    Notes
+    -----
+    NumPy broadcasts the lower and upper vectors over sample rows. Each coordinate is
+    drawn independently from its corresponding interval.
     """
 
     if isinstance(number_samples, bool) or number_samples <= 0:
@@ -297,6 +317,12 @@ def gaussian_misclassification_acquisition(
     In this acquisition definition, values nearest zero are on
     the predicted boundary, and an increasing exploration factor expands the
     uncertainty band. Positive infinity requests pure uncertainty.
+
+    Notes
+    -----
+    Combine signed distance to the active response limits with the exploration-scaled
+    standard deviation. Select the largest margin across outputs to target the most
+    uncertain limit crossing.
     """
     if options:
         names = ", ".join(sorted(options))
@@ -366,9 +392,17 @@ def gaussian_misclassification_probability(
     Returns
     -------
     numpy.ndarray
-        Probability that at least one output is on the opposite side of its
-        limits from the mean-based classification, assuming independent Gaussian
-        outputs. Unavailable prediction uncertainty raises ValueError.
+        Probability that Gaussian responses reverse the design's mean-based
+        inside-or-outside classification. Assume independent output responses.
+        If uncertainty is unavailable, raise ValueError.
+
+    Notes
+    -----
+    Classify the design as inside only when every output mean satisfies its limits.
+    For an inside mean prediction, return the probability of any output violation.
+    For an outside mean prediction, return the probability that every output is inside.
+    Combine output probabilities under the independent-Gaussian assumption.
+    Stable tail and complement formulas preserve small representable probabilities.
     """
 
     mean = prediction.mean
@@ -461,7 +495,7 @@ def train_active(
     model_factory : ModelFactory
         Zero-option factory creating a fresh unfitted surrogate for every fit.
     measure_function : callable
-        Vectorized evaluator returning one finite-compatible measure row per
+        Vectorized evaluator returning one finite measure row per
         supplied design; vectors are promoted to one output column.
     initial_designs : array_like
         Nonempty sample-major starting design matrix.
@@ -490,16 +524,16 @@ def train_active(
         Value forwarded unchanged to ``acquisition_function``.
 
     allow_repeated_evaluations : bool, default=False
-        Suppress existing designs, including duplicate initialization rows.
-        Set True to evaluate noisy repeat observations deliberately.
+        Exclude already observed designs, including duplicate initial rows.
+        Set True to collect repeated observations of noisy functions.
     max_evaluations : int, optional
-        Hard cap on new expensive rows including initialization; resumed rows
-        are uncharged. The final batch is truncated to the remaining budget.
+        Limit new expensive evaluations, including initialization rows. Do not count
+        resumed observations. Truncate the final batch to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds known candidate counts/estimated arrays and, when explicitly
-        supplied, expensive evaluations. Custom backend workspace is excluded.
+        Limit known candidate counts and estimated arrays. If explicitly supplied,
+        also limit expensive evaluations. Exclude custom backend workspace.
     work_policy : LearningWorkPolicy, optional
         Operation-wide predictor/round/training/trace limits and no-progress
         stopping. Omission uses default controls and a resource-derived byte cap.
@@ -518,9 +552,16 @@ def train_active(
     Raises
     ------
     ValueError
-        If designs, limits, callback batches or initialization controls are invalid.
+        If designs, limits, callback output batches or initialization controls are invalid.
     OverflowError
         If a declared allocation, retained-training or evidence cap is exceeded.
+
+    Notes
+    -----
+    Predict candidates with the current model and select the largest eligible
+    acquisition score. Evaluate that design, append the observed response, and create a
+    fresh fitted model. Work limits can stop proposals, fits, predictions, or evaluation
+    rows independently.
     """
     if iterations < 0 or candidate_count < 1:
         raise ValueError("iterations must be nonnegative and candidate_count positive")
@@ -826,12 +867,11 @@ def train_bayesian_uncertainty(
     optimizer_options : mapping, optional
         Keyword arguments forwarded to ``optimizer``.
     save_models : bool, default=False
-        Legacy alias for full-model snapshots on every iteration. When true,
+        Request full-model snapshots on every iteration. If true,
         it takes precedence over ``snapshot_policy``.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
-        Typed metrics-only, parameter, cadence-checkpoint, or full-model
-        retention contract. The default metrics-only policy stores neither
-        model parameters nor full pre-update models.
+        Policy for metrics only, parameters, periodic checkpoints, or full models. The default
+        stores metrics without model parameters or full pre-update models.
     logging_level : int, str, or None, default="info"
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
@@ -841,16 +881,16 @@ def train_bayesian_uncertainty(
         its pre-training state is retained in the result.
 
     allow_repeated_evaluations : bool, default=False
-        Suppress existing designs, including duplicate initialization rows.
-        Set True to evaluate noisy repeat observations deliberately.
+        Exclude already observed designs, including duplicate initial rows.
+        Set True to collect repeated observations of noisy functions.
     max_evaluations : int, optional
-        Hard cap on new expensive rows including initialization; resumed rows
-        are uncharged. The final batch is truncated to the remaining budget.
+        Limit new expensive evaluations, including initialization rows. Do not count
+        resumed observations. Truncate the final batch to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds known candidate counts/estimated arrays and, when explicitly
-        supplied, expensive evaluations. Custom backend workspace is excluded.
+        Limit known candidate counts and estimated arrays. If explicitly supplied,
+        also limit expensive evaluations. Exclude custom backend workspace.
     work_policy : LearningWorkPolicy, optional
         Operation-wide predictor/round/training/trace limits and no-progress
         stopping. Optimizer calls are charged to the same predictor-row cap.
@@ -880,6 +920,13 @@ def train_bayesian_uncertainty(
     One independently optimized design is proposed per model output on every
     iteration. Callbacks and options are native Python callables and keyword
     mappings.
+
+    Notes
+    -----
+    Optimize predictive standard deviation separately for each output, then choose
+    eligible bounded proposals. Evaluate the selected bottom-up response group and
+    update the model with actual observations. Retain work information even when model
+    snapshots or iteration records are omitted.
     """
 
     if nonconvergence not in {"use_candidate", "error"}:

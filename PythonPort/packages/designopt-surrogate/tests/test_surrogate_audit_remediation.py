@@ -1,4 +1,7 @@
-"""Behavioral regressions for surrogate and plotting audit corrections.
+"""Test surrogate validation and plotting failure handling.
+
+Controlled callbacks expose malformed results, classification risk, and repeated candidates.
+Observe returned predictions, evaluated rows, and figure cleanup after failures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -166,7 +169,9 @@ def test_resumed_multioutput_svm_broadcasts_scalar_limits_without_copying_model(
 
 
 def test_real_classifier_training_composes_with_boundary_plotting() -> None:
-    """The public SVM adapter exposes its decision boundary and raw support vectors."""
+    """The public support-vector machine (SVM) adapter exposes its decision boundary and raw support
+    vectors.
+    """
     samples = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
     classifier = train_svm_classifier(
         samples, samples[:, 0] > 0.5, two_class_options={"kernel": "linear"}
@@ -265,7 +270,9 @@ def test_prediction_selection_rejects_noninteger_indices(index: object) -> None:
 
 
 def test_fitted_configuration_survives_pending_changes_and_failed_refit() -> None:
-    """A pending intercept or GP basis/kernel change cannot corrupt prior predictions."""
+    """A pending intercept or Gaussian process (GP) basis/kernel change cannot corrupt prior
+    predictions.
+    """
     x = np.array([[0.0], [0.5], [1.0]])
     linear = LinearSurrogate().fit(x, x + 1)
     baseline = linear.predict(x).mean.copy()
@@ -328,7 +335,9 @@ def test_top_down_can_skip_repeated_evaluations_and_report_them() -> None:
 
 
 def test_plotting_budget_and_failed_predictions_do_not_leak_figures() -> None:
-    """Grid budgets reject before prediction, and failed owned plots close their figures."""
+    """Grid budgets reject before prediction, and failed plots created by the component close their
+    figures.
+    """
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
     with pytest.raises(OverflowError, match="maximum_samples"):
         plot_surrogate_boundary(

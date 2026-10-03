@@ -1,4 +1,7 @@
-"""Regression performance metrics used by surrogate validation.
+"""Compute regression errors and quality measures for each response output.
+
+Use normalized positive observation weights for weighted statistics.
+Calculate root moments separately so they can remain finite when squared metrics overflow.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -197,10 +200,18 @@ def regression_metrics(
         R-squared are also NaN.
 
     All weighted averages use normalized positive weights. Root metrics are
-    computed independently of squared metrics, so RMSE and residual standard
+    computed independently of squared metrics, so root mean squared error (RMSE) and residual
+    standard
     deviation remain finite when their squared counterparts exceed float64.
     Opposite-sign differences use finite representations before weighting;
     unweighted maximum error may be infinite.
+
+    Notes
+    -----
+    Form residuals only after selecting effective positive-weight observations.
+    Normalize their weights and use scaled binary representations for extreme
+    magnitudes. Adjusted R-squared additionally requires a known predictor count and
+    enough effective observations.
     """
     truth = as_float_array(true_measures, name="true_measures")
     prediction = as_float_array(predicted_measures, name="predicted_measures")
@@ -230,7 +241,7 @@ def regression_metrics(
             or not np.any(weights > 0)
         ):
             raise ValueError("sample_weights must be finite and nonnegative with a positive entry")
-    # Maximum error deliberately retains all rows, including zero-mass rows.
+    # Maximum error includes every row, including rows with zero observation weight.
     with np.errstate(over="ignore"):
         maximum = np.max(np.abs(truth - prediction), axis=0)
     positive = weights > 0.0

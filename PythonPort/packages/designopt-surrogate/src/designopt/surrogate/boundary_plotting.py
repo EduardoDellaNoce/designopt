@@ -1,4 +1,7 @@
-"""Surrogate requirement-boundary visualization.
+"""Plot predicted requirement boundaries with up to three free design coordinates.
+
+Predict on a bounded grid and locate the requested response level.
+Use interpolation for line crossings, contours for planes, and tetrahedral subdivision for surfaces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

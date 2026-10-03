@@ -1,7 +1,8 @@
-"""Native cascade-forward neural-network surrogate model.
+"""Fit and predict with a cascade-forward neural-network surrogate.
 
-This capability module owns cascade topology, optimization, and prediction. It
-depends only on core arrays and shared surrogate model contracts.
+Each hidden layer receives the original standardized inputs and earlier hidden activations.
+The output layer uses those direct and cascading inputs to predict response measures.
+This module depends on core arrays and shared model interfaces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,7 +31,7 @@ from designopt.surrogate.model_protocols import (
 
 @dataclass(slots=True)
 class CascadeForwardSurrogate:
-    """Native cascade-forward neural-network regressor.
+    """Fit a cascade-forward neural network to multiple response outputs.
 
     Each hidden layer receives the standardized original inputs and every
     preceding hidden activation.  The linear output layer likewise receives
@@ -193,7 +194,8 @@ class CascadeForwardSurrogate:
         return prediction, tuple(layer_inputs), tuple(preactivations), tuple(activations)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit cascade-forward network weights with L-BFGS-B.
+        """Fit cascade-forward network weights with limited-memory Broyden-Fletcher-Goldfarb-Shanno
+        optimization with bounds (L-BFGS-B).
 
         Parameters
         ----------
@@ -211,6 +213,12 @@ class CascadeForwardSurrogate:
         ------
         RuntimeError
             If L-BFGS-B does not converge or returns nonfinite parameters.
+
+        Notes
+        -----
+        Standardize configured inputs and outputs, initialize network weights from the
+        configured random source, and minimize regularized squared error with an
+        analytic gradient. Commit fitted state only after successful optimization.
         """
         self.__post_init__()
         x, y = _training_matrices(design_samples, measures)
@@ -392,6 +400,11 @@ class CascadeForwardSurrogate:
         ------
         RuntimeError
             If network parameters have not been fitted.
+
+        Notes
+        -----
+        Pass standardized query inputs through every direct and cascading connection.
+        Convert the linear output back to response units.
         """
         if any(
             value is None

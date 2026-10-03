@@ -1,4 +1,8 @@
-"""Deterministic cross-validation for fast-forward models.
+"""Validate surrogate predictions with held-out folds or evaluated classification errors.
+
+Cross-validation predicts each observation from a model fitted without its validation fold.
+Uncertainty checks retain the largest absolute predicted score among observed classification errors.
+This observed error envelope does not establish reliability for unsampled designs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -224,6 +228,12 @@ def cross_validate(
     one-dimensional integer specification assigns each sample to a fold;
     arbitrary positive labels are normalized in first-appearance order.  The
     ``data_validation_partition`` keyword takes precedence over the legacy ``n_folds`` name.
+
+    Notes
+    -----
+    Assign or validate folds, fit each training subset, and write held-out predictions
+    back to their original rows. Subset training weights and diagnostic weights
+    independently. Fit a final model to all observations after validation.
     """
     x = _real_numeric_array(design_samples, "design_samples")
     y = _real_numeric_array(measures, "measures")
@@ -457,8 +467,8 @@ def validate_uncertainty_threshold(
         retains its unavailable-limit sentinel semantics.
 
     conversion_policy : DeficitConversionPolicy, optional
-        Scoped normalization and directional limit weights. Overrides limit
-        arguments when supplied. Observed normalization is frozen to reference.
+        Normalization and directional limit weights. If supplied, override the limit
+        arguments. Freeze normalization to the observed reference.
     scoring_policy : DeficitScoringPolicy, optional
         Requirement weights and aggregation applied to every data source.
     normalization_reference : ndarray, optional
@@ -477,6 +487,12 @@ def validate_uncertainty_threshold(
     classification errors, explicitly signaling that no finite uncertainty
     boundary was observed. Treat abs(score) <= threshold as uncertain; this
     observed-data envelope is not a certificate for unsampled designs.
+
+    Notes
+    -----
+    Convert observed and predicted measures using one frozen normalization reference,
+    then compare inclusive classifications. Take the largest absolute predicted score
+    among errors. No observed error leaves the threshold infinite.
     """
 
     designs = _real_numeric_array(validation_designs, "validation_designs")
@@ -580,8 +596,8 @@ def find_uncertainty_score(
     resource_policy : ResourceBudgetPolicy, optional
         Bounds candidate arrays/counts and the expensive-row cap.
     conversion_policy : DeficitConversionPolicy, optional
-        Scoped normalization and directional limit weights. Overrides limit
-        arguments when supplied. Observed normalization is frozen to reference.
+        Normalization and directional limit weights. If supplied, override the limit
+        arguments. Freeze normalization to the observed reference.
     scoring_policy : DeficitScoringPolicy, optional
         Requirement weights and aggregation applied to every data source.
     normalization_reference : ndarray, optional
@@ -603,6 +619,12 @@ def find_uncertainty_score(
     score, or infinity if none is observed, consistent with the standalone
     validator. Unchecked NaN rows report coverage explicitly; this finite-sample
     diagnostic is not a reliability certificate for unsampled designs.
+
+    Notes
+    -----
+    Sort candidates by absolute predicted score and evaluate bounded, evenly spaced
+    ranks. Compare observed and predicted labels on the shared score scale without
+    assuming errors vary monotonically.
     """
 
     for name, value, allow_zero in (
@@ -721,7 +743,7 @@ def find_uncertainty_score(
             physical = evaluation.physical_feasibility
             metadata = evaluation.metadata
         else:
-            # No callback is made when every neighboring design is cached.
+            # If every neighboring design is cached, reuse values without a callback.
             performance = None
             physical = None
             metadata = None

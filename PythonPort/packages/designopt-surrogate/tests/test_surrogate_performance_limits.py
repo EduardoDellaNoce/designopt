@@ -1,4 +1,7 @@
-"""Regression tests for bounded polynomial and Gaussian-process calculations.
+"""Test bounded polynomial and Gaussian process calculations.
+
+Small analytic bases and paired prediction runs check mathematical equivalence under memory limits.
+Oversized requests must fail before allocating the corresponding arrays.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +25,7 @@ class PolynomialPerformanceLimitTests(TestCase):
     """Verify output-proportional basis generation and bounded feature tiles."""
 
     def test_direct_compositions_preserve_public_basis_order(self) -> None:
-        """A small hand-computed basis retains its documented graded ordering."""
+        """A small manually calculated basis retains its documented graded ordering."""
 
         np.testing.assert_array_equal(
             polynomial_exponents(2, 2),
@@ -30,7 +33,7 @@ class PolynomialPerformanceLimitTests(TestCase):
         )
 
     def test_high_dimension_basis_does_not_visit_cartesian_grid(self) -> None:
-        """A 20-D cubic basis produces only its 1771 retained terms."""
+        """Verify a 20-dimensional cubic basis returns its 1771 retained terms."""
 
         exponents = polynomial_exponents(20, 3)
 
@@ -77,7 +80,7 @@ class GaussianProcessPerformanceLimitTests(TestCase):
 
     @staticmethod
     def _training_data() -> tuple[np.ndarray, np.ndarray]:
-        """Return deterministic multi-dimensional, multi-output GP data."""
+        """Return deterministic multi-dimensional, multi-output Gaussian process (GP) data."""
 
         samples = np.linspace(-1.0, 1.0, 36).reshape(12, 3)
         measures = np.column_stack(

@@ -1,4 +1,7 @@
-"""Shared model-history retention contracts for learning consumers.
+"""Retain selected model state during active learning.
+
+Policies choose metrics only, parameters, periodic model checkpoints, or every model.
+Capture pre-update state at retained iterations and keep the final fitted model in the result.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -48,8 +51,8 @@ class ActiveLearningSnapshotPolicy:
 
     ``METRICS_ONLY`` retains no extra model state and is the memory-safe
     default. ``PARAMETERS`` calls ``parameter_snapshotter`` only at retained
-    iterations. ``CHECKPOINTS`` deep-copies full models at its cadence, while
-    ``FULL_MODELS`` preserves the legacy every-iteration behavior.
+    iterations. ``CHECKPOINTS`` deep-copies full models at its interval, while
+    ``FULL_MODELS`` copies the full model at every iteration.
 
     Parameters
     ----------
@@ -58,7 +61,7 @@ class ActiveLearningSnapshotPolicy:
     cadence : int, default=1
         Positive one-based interval for parameter and checkpoint snapshots.
     retain_final : bool, default=True
-        Also retain the final iteration when it is off cadence. The final
+        Also retain the final iteration when it is off interval. The final
         post-update model is always present in the result independently.
     parameter_snapshotter : ModelParameterSnapshotter, optional
         Required only for ``PARAMETERS`` mode and rejected for other modes.
@@ -132,7 +135,7 @@ def _resolve_snapshot_policy(
     save_models: bool,
     snapshot_policy: ActiveLearningSnapshotPolicy | None,
 ) -> ActiveLearningSnapshotPolicy:
-    """Normalize the legacy Boolean and typed policy to one retention contract."""
+    """Resolve save_models and the snapshot policy to one effective retention policy."""
 
     if not isinstance(save_models, bool):
         raise TypeError("save_models must be bool")
@@ -158,7 +161,7 @@ def _capture_model_snapshot[T](
     Parameters
     ----------
     policy : ActiveLearningSnapshotPolicy
-        Mode, cadence and final-round retention controls.
+        Mode, interval and final-round retention controls.
     model : T
         Fitted pre-update model, without requiring a common fitting protocol.
     iteration, total_iterations : int
@@ -176,6 +179,12 @@ def _capture_model_snapshot[T](
     ------
     ValueError
         If the current iteration lies outside the requested range.
+
+    Notes
+    -----
+    Apply the selected mode and iteration interval before copying state. Actual-final
+    handling retains the final pre-update state when configured, even after an early
+    stop.
     """
 
     if not policy.retains_iteration(iteration, total_iterations, actual_final=actual_final):

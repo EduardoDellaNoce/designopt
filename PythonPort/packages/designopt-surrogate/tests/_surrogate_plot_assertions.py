@@ -1,4 +1,8 @@
-"""Independent public-artist geometry checks for surrogate plotting tests.
+"""Check surrogate plot geometry through public Matplotlib objects.
+
+Compare projected surfaces with independently defined analytic polygons.
+Two camera views distinguish spatial coordinates without depending on private storage or triangle
+ordering.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,8 +40,8 @@ def assert_surface_projects_to_polygon(
         projected = np.column_stack(proj3d.proj_transform(*corners.T, axes.get_proj())[:2])
         assert np.isfinite(actual).all()
         hull = ConvexHull(projected)
-        # Linear level interpolation and projection introduce only roundoff;
-        # 1e-8 in projected coordinates is well below one displayed pixel.
+        # Linear level interpolation and projection introduce floating-point roundoff.
+        # A projected-coordinate tolerance of 1e-8 is smaller than one displayed pixel.
         assert np.all(actual @ hull.equations[:, :2].T + hull.equations[:, 2] <= 1e-8)
         for corner in projected:
             assert np.min(np.linalg.norm(actual - corner, axis=1)) < 1e-8

@@ -1,4 +1,7 @@
-"""Visualization helpers for surrogate data and validation results.
+"""Plot surrogate training data, validation predictions, sections, and learning progress.
+
+Use observed coordinates and public model predictions to construct each figure.
+Requirement contours or surfaces locate predicted response levels on a bounded grid.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -73,6 +76,11 @@ def plot_data_scatter_full(
     matplotlib.figure.Figure
         Newly created square subplot grid. Unused axes are hidden rather than
         removed.
+
+    Notes
+    -----
+    Combine design and measure columns in one scatter grid. Hide self-comparisons and
+    the configured redundant triangle to reduce repeated views.
     """
 
     designs = _matrix(design_samples, "design_samples")
@@ -146,6 +154,11 @@ def plot_cross_validation_predictions(
     matplotlib.figure.Figure
         Newly created figure containing one observed-versus-predicted axes per
         output measure.
+
+    Notes
+    -----
+    Pair each observation with its held-out prediction for the same output. The identity
+    line marks exact prediction and makes residual deviations visible.
     """
 
     truth = _matrix(result.true_measures, "true_measures")
@@ -208,6 +221,12 @@ def plot_surrogate_sections(
     ------
     RuntimeError
         If the model has not retained fitted design and measure data.
+
+    Notes
+    -----
+    Hold all other design coordinates at the training centroid while varying one
+    coordinate across its observed range. Overlay training points projected onto that
+    coordinate and output.
     """
 
     if isinstance(interpolation_points, bool) or interpolation_points < 2:
@@ -303,8 +322,14 @@ def plot_top_down_iteration_progress(
 
     Both dimensional routes use the same selected plot domain. Retain full
     models or model checkpoints during training to draw progress boundaries.
-    Owned figures are closed when rendering fails; returned figures belong to
-    the caller.
+    If rendering fails, close figures created here. The caller owns returned figures.
+
+    Notes
+    -----
+    Use each retained pre-update model to predict finite response limits over the
+    selected plotting domain. Show its training designs and that iteration's new
+    evaluations. Sparse or missing snapshots cannot reconstruct every requested
+    boundary.
     """
 
     for name, value in (

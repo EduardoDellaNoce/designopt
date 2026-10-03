@@ -1,4 +1,7 @@
-"""Aligned fitting metadata for estimator adapters and cross-validation.
+"""Keep estimator fitting options aligned with their observations.
+
+Subset or append row metadata with the corresponding training rows.
+Separate static options from row data and route weights to the selected estimator fit keyword.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -160,6 +163,11 @@ def observation_weights(value: object | None, rows: int) -> FloatArray | None:
     ------
     ValueError
         If weights are not aligned, finite, nonnegative, or all zero.
+
+    Notes
+    -----
+    Weights stay associated with source rows before filtering. Nonnegative finite
+    weights with positive total weight define a valid weighted fit.
     """
     if value is None:
         return None

@@ -1,4 +1,7 @@
-"""Classifier decision-boundary visualizations without a training dependency.
+"""Plot classifier boundaries and labeled training data without requiring a training backend.
+
+Query the public decision-score interface on two-dimensional or three-dimensional grids.
+Extract contours or surfaces where scores equal the selected boundary level.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -76,6 +79,11 @@ def plot_classifier_decision_boundary_2d(
     tuple of matplotlib.artist.Artist
         One-element tuple containing the contour set, or an empty tuple when
         the sampled scores do not cross ``level``.
+
+    Notes
+    -----
+    Query signed scores on a uniform rectangular grid. Draw a contour only when the
+    sampled score range reaches the selected level.
     """
 
     samples, intervals = _grid_intervals(training_samples, 2, resolution)
@@ -130,6 +138,11 @@ def plot_classifier_decision_boundary_3d(
 
     A compact marching-tetrahedra implementation keeps this visualization
     within NumPy and Matplotlib; scikit-image is not required.
+
+    Notes
+    -----
+    Query signed scores on a cuboid grid. Subdivide cells into tetrahedra and
+    interpolate edges that cross the selected score level.
     """
 
     samples, intervals = _grid_intervals(training_samples, 3, resolution)

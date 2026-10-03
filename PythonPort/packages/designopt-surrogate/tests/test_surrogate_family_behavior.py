@@ -1,4 +1,7 @@
-"""Tests for first-class fast-forward surrogate families and plots.
+"""Test surrogate model families, acquisition functions, metrics, and plots.
+
+Analytic linear and quadratic responses provide expected predictions.
+Native and estimator-backed models use the same row and output conventions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -162,7 +165,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         weights = np.array([1.0, 1.0, 2.0])
         vector_model = LinearSurrogate().fit(x, y, sample_weights=weights)
         matrix_model = LinearSurrogate().fit(x, y, sample_weights=np.diag(weights))
-        # Weighted affine coefficients are (-4/11, 23/11), not the unweighted fit.
+        # The weighted affine fit gives coefficients (-4/11, 23/11).
         np.testing.assert_allclose(
             vector_model.predict([[0.5], [1.5]]).mean, [[15.0 / 22.0], [61.0 / 22.0]], atol=1e-12
         )
@@ -323,7 +326,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
         ]
         self.assertTrue(data_artists)
         for artist in data_artists:
-            # The upper scatter matrix plots response horizontally, design vertically.
+            # In the upper scatter matrix, plot response horizontally and design vertically.
             np.testing.assert_allclose(
                 artist.get_offsets(), np.column_stack((y[:, 0], x[:, 0])), atol=1e-12
             )
@@ -389,7 +392,9 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             cross_validate(LinearSurrogate, x, y, n_folds=[1, 2])
 
     def test_gaussian_process_exposes_native_kernel_basis_options_and_selection(self) -> None:
-        """Native GP choices, ARD metadata, and selected output prediction are public."""
+        """Verify native Gaussian process choices, automatic relevance determination metadata, and
+        selected-output predictions.
+        """
 
         x = np.linspace(-1.0, 1.0, 7)[:, None]
         y = np.column_stack((2.0 * x[:, 0] + 1.0, x[:, 0] ** 2))
@@ -425,7 +430,7 @@ class SurrogateFamilyBehaviorTests(unittest.TestCase):
             )
 
     def test_native_gaussian_process_searches_discrete_families(self) -> None:
-        """Native GP search reports cross-validated kernel and basis selection."""
+        """Verify Gaussian process search reports its cross-validated kernel and basis selection."""
 
         x = np.linspace(-1.0, 1.0, 12)[:, None]
         y = np.sin(2.0 * x)

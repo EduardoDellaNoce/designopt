@@ -1,4 +1,9 @@
-"""Typed top-down active-learning orchestration and candidate strategies.
+"""Train surrogates by selecting designs near response limits and in exploration regions.
+
+Candidate strategies receive the current model, domain, limits, and acquisition state.
+Configured iteration intervals select combined limits, individual limits, and supplemental
+exploration.
+Accepted designs receive bottom-up evaluations before model updates.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -776,8 +781,8 @@ def _measure(
 
 
 def _limits(value: object, columns: int, *, lower: bool) -> FloatArray:
-    # An omitted upper bound is the conventional zero constraint.
-    # An omitted lower bound leaves that side open.
+    # An omitted upper bound is zero, the conventional constraint limit.
+    # An omitted lower bound leaves that side unrestricted.
     """Broadcast and validate lower/upper limits for the model output width."""
     omitted_default = -np.inf if lower else 0.0
     nan_default = -np.inf if lower else np.inf
@@ -843,20 +848,20 @@ def train_top_down(
     initial_model : SurrogateModel, optional
         Fitted model whose retained samples replace ``initial_designs``.
     save_models : bool, default=False
-        Legacy alias for full-model snapshots on every iteration. When true,
+        Request full-model snapshots on every iteration. If true,
         it takes precedence over ``snapshot_policy``.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
-        Typed metrics-only, parameter, cadence-checkpoint, or full-model
-        retention contract. Metrics-only is the memory-safe default.
+        Policy for metrics only, parameters, periodic checkpoints, or full models. Metrics-only is
+        the memory-safe default.
     rng : numpy.random.Generator, optional
         Generator controlling stochastic candidate selection.
 
     allow_repeated_evaluations : bool, default=False
-        Suppress existing designs, including duplicate initialization rows.
-        Set True to evaluate noisy repeat observations deliberately.
+        Exclude already observed designs, including duplicate initial rows.
+        Set True to collect repeated observations of noisy functions.
     max_evaluations : int, optional
-        Hard cap on new expensive rows including initialization; resumed rows
-        are uncharged. The final batch is truncated to the remaining budget.
+        Limit new expensive evaluations, including initialization rows. Do not count
+        resumed observations. Truncate the final batch to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
@@ -871,7 +876,8 @@ def train_top_down(
     Returns
     -------
     TopDownActiveLearningResult
-        Final model, complete training matrices, normalized limits, initial RNG
+        Final model, complete training matrices, normalized limits, initial random number generator
+        (RNG)
         state, effective controls, completed work and optionally retained records.
 
     Raises
@@ -880,6 +886,13 @@ def train_top_down(
         If controls, sampling/prediction batches or evaluated measures are invalid.
     OverflowError
         If declared allocation, retained-training or evidence caps are exceeded.
+
+    Notes
+    -----
+    Use configured intervals to select combined response limits, individual limits, and
+    supplemental exploration. Combine eligible proposals, evaluate actual responses, and
+    update the current model. Share prediction and proposal budgets across limit and
+    exploration routes.
     """
 
     if iterations < 0:
@@ -986,7 +999,7 @@ def train_top_down(
         mode = CandidateMode.EXPLORATION if do_exploration else CandidateMode.LIMIT
         try:
             if individual_limit_cadence is not None and iteration % individual_limit_cadence == 0:
-                # Sample every finite upper limit before every finite lower limit.
+                # Sample finite upper limits before finite lower limits.
                 for measure_index in range(measures.shape[1]):
                     if np.isfinite(upper[measure_index]):
                         request_lower = np.full_like(lower, -np.inf)
@@ -1337,7 +1350,7 @@ def train_top_down_mapping(
 ) -> TopDownActiveLearningResult:
     """Train top-down directly from a bottom-up mapping and design bounds.
 
-    This is the high-level top-down active-learning workflow. The lower-level
+    This function provides the high-level top-down active-learning workflow. The lower-level
     :func:`train_top_down` remains available for callers that already have a
     scalar measure callback, initial designs, and candidate strategies.
 
@@ -1408,11 +1421,11 @@ def train_top_down_mapping(
         Fully configured exploration candidate strategy overriding the regional
         sampling adapter.
     save_models : bool, default=False
-        Legacy alias retaining every pre-update model. When true, it takes
+        Retain every pre-update model. If true, it takes
         precedence over ``snapshot_policy``.
     snapshot_policy : ActiveLearningSnapshotPolicy, optional
-        Typed metrics-only, parameter, cadence-checkpoint, or full-model
-        retention contract. Metrics-only is the memory-safe default.
+        Policy for metrics only, parameters, periodic checkpoints, or full models. Metrics-only is
+        the memory-safe default.
     logging_level : int, str, or None
         Standard logging level, ``"off"``, or ``None``.
     logger : logging.Logger, optional
@@ -1421,11 +1434,11 @@ def train_top_down_mapping(
         Generator controlling every stochastic stage.
 
     allow_repeated_evaluations : bool, default=False
-        Suppress existing designs, including duplicate initialization rows.
-        Set True to evaluate noisy repeat observations deliberately.
+        Exclude already observed designs, including duplicate initial rows.
+        Set True to collect repeated observations of noisy functions.
     max_evaluations : int, optional
-        Hard cap on new expensive rows including initialization; resumed rows
-        are uncharged. The final batch is truncated to the remaining budget.
+        Limit new expensive evaluations, including initialization rows. Do not count
+        resumed observations. Truncate the final batch to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
@@ -1441,7 +1454,7 @@ def train_top_down_mapping(
     -------
     TopDownActiveLearningResult
         Model, full training data, enriched bottom-up traces, normalized options,
-        and the initial RNG state.
+        and the initial random number generator (RNG) state.
 
     Raises
     ------
@@ -1449,6 +1462,12 @@ def train_top_down_mapping(
         If initialization, controls or collaborator outputs violate the contract.
     OverflowError
         If declared sample, allocation, training or evidence caps are exceeded.
+
+    Notes
+    -----
+    Select the requested bottom-up response group and configure its regional candidate
+    routes. Merge common sampling options before route-specific overrides. Resume from
+    retained observations when an initial model is supplied.
     """
 
     if (

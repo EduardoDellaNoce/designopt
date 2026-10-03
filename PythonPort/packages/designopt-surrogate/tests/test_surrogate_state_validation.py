@@ -1,4 +1,7 @@
-"""Regression and failure-injection tests for surrogate fitted-state contracts.
+"""Test fitted-state preservation after failed surrogate updates.
+
+Inject invalid callbacks, optimizer failures, and estimator uncertainty errors.
+Earlier public predictions must remain usable when a replacement fit cannot complete.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -75,7 +78,9 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
             right: np.ndarray,
             length_scale: np.ndarray,
         ) -> np.ndarray:
-            """Return a positive-semidefinite RBF with a nonconstant diagonal."""
+            """Return a positive-semidefinite radial basis function (RBF) with a nonconstant
+            diagonal.
+            """
 
             distance = (left[:, None, :] - right[None, :, :]) / length_scale
             correlation = np.exp(-0.5 * np.sum(distance**2, axis=2))
@@ -180,7 +185,7 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(model.predict([[2.5]]).mean)))
 
     def test_gp_refit_failure_preserves_prior_predictions(self) -> None:
-        """A failed replacement GP fit cannot corrupt a usable fitted model."""
+        """A failed replacement Gaussian process (GP) fit cannot corrupt a usable fitted model."""
 
         x = np.linspace(-1.0, 1.0, 7)[:, None]
         y = np.sin(x)
@@ -227,7 +232,7 @@ class SurrogateStateValidationRemediationTests(unittest.TestCase):
         np.testing.assert_allclose(model.predict(x).mean, previous_prediction)
 
     def test_sklearn_uncertainty_detection_does_not_mask_type_errors(self) -> None:
-        """Only missing capability suppresses uncertainty; estimator bugs propagate."""
+        """If uncertainty support is absent, return no deviation. Propagate estimator errors."""
 
         x = np.array([[0.0], [1.0]])
         y = np.array([0.0, 1.0])

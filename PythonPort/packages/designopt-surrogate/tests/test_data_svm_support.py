@@ -1,4 +1,7 @@
-"""Tests for optional workbook ingestion and classifier boundary plots.
+"""Test classifier decision boundaries and labeled training-data plots.
+
+Use public score and support-vector interfaces without requiring a fitted backend for every test.
+Controlled planes, labels, and support vectors define the expected plot geometry.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -106,7 +109,9 @@ class ClassifierPlotTests(unittest.TestCase):
     def test_training_points_and_support_vectors_plot_in_two_and_three_dimensions(
         self,
     ) -> None:
-        """The SVM training-data routes keep labels and support points distinct."""
+        """The support-vector machine (SVM) training-data routes keep labels and support points
+        distinct.
+        """
 
         samples_2d = np.array([[0.0, 0.0], [1.0, 1.0], [0.4, 0.6]])
         labels = np.array([False, True, True])

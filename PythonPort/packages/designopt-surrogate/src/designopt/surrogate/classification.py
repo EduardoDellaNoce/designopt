@@ -1,4 +1,8 @@
-"""Support-vector classification for active-learning workflows.
+"""Train and query support-vector classifiers for active learning.
+
+Classify designs by inclusive response limits and return labels with signed decision scores.
+Candidates near zero decision score lie near the fitted classification boundary.
+A one-class model supports initialization when all observed labels are the same.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -283,7 +287,7 @@ def train_svm_classifier(
     sample_weight: FloatArray | None = None,
     fit_metadata: FitMetadataPolicy | None = None,
 ) -> SklearnSvmClassifier:
-    """Train a scikit-learn SVM, including a one-class bootstrap case.
+    """Train a scikit-learn support-vector machine (SVM), including a one-class bootstrap case.
 
     Parameters
     ----------
@@ -311,11 +315,16 @@ def train_svm_classifier(
         installation.
     ValueError
         If designs/labels are not finite aligned sample-major data.
+
+    Notes
+    -----
+    If both labels occur, fit a support-vector classification estimator. If only one
+    label occurs, fit a one-class estimator and retain the represented Boolean label.
     """
 
     try:
         from sklearn.svm import SVC, OneClassSVM
-    except ImportError as error:  # pragma: no cover - broken installation
+    except ImportError as error:  # pragma: no cover - incomplete dependency installation
         raise ImportError("install scikit-learn to train SVM classifiers") from error
     samples = _real_numeric_array(design_samples, "design_samples")
     target = _binary_labels(labels)
@@ -363,7 +372,7 @@ def _default_classifier_trainer(
 
 @dataclass(frozen=True, slots=True)
 class SvmActiveLearningOptions:
-    """Validated immutable SVM active-learning configuration.
+    """Validated immutable support-vector machine (SVM) active-learning configuration.
 
     Integer controls set initial/batch sampling and duplicate retry budgets;
     ``measure_choice`` selects performance or physical output columns, while
@@ -423,7 +432,9 @@ class SvmActiveLearningIteration(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class SvmActiveLearningResult(ImmutableArrayRecord):
-    """Final SVM classifier, accumulated data, reproducibility state, and trace."""
+    """Final support-vector machine (SVM) classifier, accumulated data, reproducibility state, and
+    trace.
+    """
 
     model: ClassificationModel
     design_samples: FloatArray
@@ -463,6 +474,11 @@ def classify_designs(
     -------
     ndarray of bool, shape (n_sample,)
         ``True`` only when all measure values satisfy both limits.
+
+    Notes
+    -----
+    Broadcast lower and upper limits across response rows. Require every output to
+    satisfy both inclusive bounds; absent bounds impose no restriction.
     """
 
     values = _real_numeric_array(measures, "measures")
@@ -588,16 +604,16 @@ def train_svm_active(
         Random source whose initial state is saved in the result.
 
     allow_repeated_evaluations : bool, default=False
-        Suppress existing designs, including duplicate initialization rows.
-        Set True to evaluate noisy repeat observations deliberately.
+        Exclude already observed designs, including duplicate initial rows.
+        Set True to collect repeated observations of noisy functions.
     max_evaluations : int, optional
-        Hard cap on new expensive rows including initialization; resumed rows
-        are uncharged. The final batch is truncated to the remaining budget.
+        Limit new expensive evaluations, including initialization rows. Do not count
+        resumed observations. Truncate the final batch to the remaining budget.
     maximum_model_fits : int, optional
         Cap initial and update fits. None permits all configured iterations.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds known candidate counts/estimated arrays and, when explicitly
-        supplied, expensive evaluations. Custom backend workspace is excluded.
+        Limit known candidate counts and estimated arrays. If explicitly supplied,
+        also limit expensive evaluations. Exclude custom backend workspace.
     work_policy : LearningWorkPolicy, optional
         Operation-wide predictor/round/training/trace limits and no-progress
         stopping. Both standard and retry predictions charge the same row cap.
@@ -621,6 +637,13 @@ def train_svm_active(
         If configuration, sampling/classifier batches or mapping outputs are invalid.
     OverflowError
         If allocation, retained-training or trace-array caps are exceeded.
+
+    Notes
+    -----
+    Rank candidate designs by the absolute decision score and select eligible rows
+    nearest zero. Evaluate actual measures, classify them against inclusive limits, and
+    refit. If every proposal is known, use the configured retry budget before no-
+    progress stopping.
     """
 
     no_progress = 0

@@ -1,7 +1,8 @@
-"""Shared prediction values, model protocols, and boundary validation.
+"""Define shared prediction values and model interfaces for surrogate consumers.
 
-This leaf module imports only core array contracts. Concrete surrogate model
-families depend on it and do not depend on one another.
+Validate real observations, row alignment, and selected output columns.
+Concrete model families use these shared interfaces without depending on one another.
+This module imports only core array interfaces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -107,7 +108,14 @@ def _appended_training_matrices(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Prediction(ImmutableArrayRecord):
-    """Mean predictions and optional marginal standard deviations."""
+    """Mean predictions and optional marginal standard deviations.
+
+    Notes
+    -----
+    Mean and deviation matrices pair each design row with each output column. None means
+    uncertainty is unavailable; a numeric zero deviation means a deterministic
+    prediction.
+    """
 
     mean: FloatArray
     standard_deviation: FloatArray | None = None
@@ -153,6 +161,11 @@ def select_prediction(
     ------
     IndexError
         If any requested output index is outside the available range.
+
+    Notes
+    -----
+    Apply the same output-column selection to means and available deviations. Preserve
+    the uncertainty metadata so acquisition can identify the supplied quantity.
     """
 
     if measure_index is None:
@@ -276,10 +289,14 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
 
     Notes
     -----
-    Native GP public predictions default to response uncertainty. Existing
+    Native Gaussian process (GP) public predictions default to response uncertainty. Existing
     acquisitions use latent function uncertainty explicitly, including when
     invoked directly outside a learning workflow. Generic collaborators own
     the uncertainty supplied through their ordinary prediction contract.
+
+    Inspect the public prediction signature for explicit uncertainty support. Request
+    latent uncertainty only when supported, and otherwise retain the predictor's
+    ordinary interface.
     """
     prediction = (
         cast(Any, model).predict(designs, uncertainty_kind="latent")

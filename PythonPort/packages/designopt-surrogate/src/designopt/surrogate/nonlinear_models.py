@@ -1,7 +1,9 @@
-"""Nonlinear independent-output least-squares surrogate models.
+"""Fit independent nonlinear least-squares models for each response output.
 
-This capability module owns nonlinear parameter fitting and its documented
-linear fallback. It depends only on core arrays and shared model contracts.
+Predict with fitted parameters or an explicitly reported linear fallback.
+Numerical failures or optimizer nonconvergence can permit fallback.
+Malformed callbacks and configuration errors propagate instead.
+This module depends on core arrays and shared model interfaces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -43,6 +45,11 @@ def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> Fl
     -------
     ndarray of shape (n_samples,)
         Scalar quadratic response for each design.
+
+    Notes
+    -----
+    Evaluate the intercept, independent first powers, and independent squares. This
+    response form contains no cross-variable products.
     """
 
     x = _matrix(design_samples, "design_samples")
@@ -57,7 +64,7 @@ def quadratic_response(parameters: FloatArray, design_samples: FloatArray) -> Fl
 
 @dataclass(slots=True)
 class NonlinearSurrogate:
-    """Independent-output nonlinear least-squares surrogate.
+    """Fit a separate nonlinear least-squares model to each output.
 
     The default model is the intercept-plus-linear-plus-quadratic
     response.  A failed nonlinear fit can either raise or use a transparent
@@ -160,6 +167,12 @@ class NonlinearSurrogate:
         ------
         ValueError
             If training shapes or initial parameters are invalid.
+
+        Notes
+        -----
+        Fit a parameter vector separately for each output. Numerical arithmetic failures
+        or completed optimizer nonconvergence can use the configured linear fallback.
+        Validate callback outputs before committing any replacement fitted state.
         """
         self.__post_init__()
         raw_x = _real_numeric_array(design_samples, name="design_samples")

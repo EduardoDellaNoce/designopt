@@ -1,4 +1,7 @@
-"""Tests for the surrogate boundary and top-down progress plot surface.
+"""Test surrogate boundary plots and top-down learning progress.
+
+Coordinate-sum models give analytic line crossings and planar surfaces.
+Compare public plot coordinates with those boundaries in one, two, and three free dimensions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -413,7 +416,7 @@ class TopDownProgressPlotTest(unittest.TestCase):
 
 
 def _sum_plane_corners(level: float) -> np.ndarray:
-    """Return hand-built cube intersections for the controlled sum planes."""
+    """Return manually specified cube intersections for the controlled sum planes."""
     corners = {
         0.4: [[0.4, 0, 0], [0, 0.4, 0], [0, 0, 0.4]],
         0.5: [[0.5, 0, 0], [0, 0.5, 0], [0, 0, 0.5]],

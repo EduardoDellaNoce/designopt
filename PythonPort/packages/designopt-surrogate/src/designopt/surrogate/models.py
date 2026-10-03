@@ -1,9 +1,8 @@
-"""Compatibility façade for surrogate model families.
+"""Export concrete surrogate model families through a shared import module.
 
-Concrete implementations live in cohesive sibling modules. Dependency flow is
-one-way: every family may depend on :mod:`designopt.surrogate.model_protocols`,
-while the protocol module and concrete families never depend on this façade or
-on another concrete family. Existing imports from this module remain stable.
+Each family uses designopt.surrogate.model_protocols for shared interfaces.
+Families do not import this export module or another concrete family.
+Existing public imports remain available through these exports.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

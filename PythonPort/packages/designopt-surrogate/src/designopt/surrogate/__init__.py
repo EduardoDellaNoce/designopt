@@ -1,4 +1,7 @@
-"""Surrogate models, metrics, cross-validation, and active learning.
+"""Export surrogate models, validation metrics, and active-learning entry points.
+
+Surrogate models predict expensive response measures from evaluated designs.
+Active learning selects new designs from model uncertainty or requirement boundaries.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

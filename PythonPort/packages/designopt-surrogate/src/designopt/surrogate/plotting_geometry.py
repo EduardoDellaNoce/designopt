@@ -1,4 +1,7 @@
-"""Shared marching-tetrahedra level-set geometry for surrogate plots.
+"""Extract surrogate level-set polygons with marching tetrahedra.
+
+Subdivide each grid cube, interpolate crossed edges, and order the resulting planar polygons.
+These shared geometric steps support three-dimensional boundary and progress plots.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

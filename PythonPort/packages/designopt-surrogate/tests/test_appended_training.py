@@ -1,4 +1,7 @@
-"""Observation preparation and prediction after appending surrogate data.
+"""Test model predictions after appending paired observations.
+
+Retain valid previous rows and filter invalid new pairs without changing column widths.
+Analytic linear responses and weights reveal whether updates keep observations aligned.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,7 @@
-"""Analytic surrogate fitting, budget, uncertainty, and boundary contracts.
+"""Test surrogate fitting, learning budgets, uncertainty, and boundary interpolation.
+
+Analytic fields and injected callbacks isolate numeric behavior from optimizer variation.
+Validate inputs before expensive work and preserve earlier fitted state after rejected refits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,7 +52,7 @@ from designopt.surrogate.validation import cross_validate
 
 
 def fixed_gp(**options: object) -> GaussianProcessSurrogate:
-    """Create a deterministic fixed-covariance independent GP fixture."""
+    """Create a deterministic fixed-covariance independent Gaussian process (GP) fixture."""
     return GaussianProcessSurrogate(optimize_hyperparameters=False, **options)
 
 
@@ -127,7 +130,7 @@ def test_weighted_update_keeps_raw_observations_and_weights_associated(matrix: b
         np.array([[9.0], [4.0]]),
         sample_weights=np.diag(weights) if matrix else weights,
     )
-    # The retained rows have weighted affine coefficients (-4/11, 23/11).
+    # Retained rows give weighted affine coefficients (-4/11, 23/11).
     assert_allclose(
         model.predict(np.array([[0.5], [1.5]])).mean,
         [[15.0 / 22.0], [61.0 / 22.0]],
@@ -371,7 +374,7 @@ def classifier_fixture(
 
 
 def test_svm_resume_selects_novel_ranked_rows_before_batch_truncation() -> None:
-    """A known best-scoring design cannot hide the next valid candidate."""
+    """Verify known best-scoring designs are removed before truncating the new-candidate batch."""
     initial = ClassifierFixture(np.array([[0.5]]), np.array([True]))
     evaluated: list[np.ndarray] = []
 
@@ -468,7 +471,7 @@ def test_boundary_fixed_slice_accepts_vector_orientations(shape: tuple[int, ...]
     """Fixed coordinate vector orientations all identify the same slice root."""
 
     class SumField:
-        """Sum-of-coordinates field used for a hand-computed sliced root."""
+        """Sum-of-coordinates field used for a manually calculated sliced root."""
 
         design_samples = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
 
@@ -648,7 +651,7 @@ def test_custom_nonlinear_callback_exceptions_preserve_prior_fit_and_propagate()
 
 
 def test_selected_output_acquisition_retains_named_latent_uncertainty() -> None:
-    """Selecting one GP output preserves the quantity required by acquisition."""
+    """Selecting one Gaussian process (GP) output preserves the quantity required by acquisition."""
     model = fixed_gp(
         basis="zero",
         standardize=False,

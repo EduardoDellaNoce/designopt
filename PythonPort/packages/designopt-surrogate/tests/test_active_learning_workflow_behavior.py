@@ -1,4 +1,8 @@
-"""Check active-learning workflows and their options through observed behavior.
+"""Test the behavior of the active-learning workflows.
+
+Controlled regression models, classifiers, samplers, and mappings expose selected designs and
+callback options.
+Check limit and exploration routes, model updates, work counts, and retained histories.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -118,7 +122,7 @@ class RecordingMapping:
 
 
 class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
-    """Check active-learning workflow outcomes, options, and traces."""
+    """Test active-learning workflow behavior through the public interfaces."""
 
     def setUp(self) -> None:
         """Create the common one-dimensional domain and fitted model."""
@@ -278,7 +282,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         np.testing.assert_array_equal(limit_first, limit_second)
 
     def test_line_search_routes_find_boundaries_and_all_exploration_regions(self) -> None:
-        """Line routes expose selection, direction, norm, iteration, and RNG options."""
+        """Line routes expose selection, direction, norm, iteration, and random number generator
+        (RNG) options.
+        """
 
         def selector(
             available: int,
@@ -772,7 +778,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
             find_uncertainty_score(mapping, model, 0.0, 1.0, number_candidate_samples=0)
 
     def test_low_level_sampling_callbacks_receive_all_option_mappings(self) -> None:
-        """Random, ray, acquisition, and optimizer callbacks receive their option payloads."""
+        """Verify random, ray, acquisition, and optimizer callbacks receive their configured option
+        mappings.
+        """
 
         calls: list[tuple[str, int]] = []
 
@@ -882,7 +890,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertTrue(np.all(selected <= self.box.upper))
 
     def test_training_and_validation_callbacks_receive_option_mappings(self) -> None:
-        """GP, SVM, and uncertainty validation forward their low-level options."""
+        """Gaussian process and support-vector machine workflows forward options to their callbacks.
+        Uncertainty validation does the same.
+        """
 
         calls: list[tuple[str, int]] = []
         mapping = RecordingMapping()
@@ -1036,7 +1046,7 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         self.assertEqual([record.acquisition_parameters for record in result.iterations], [2, 22])
 
     def test_snapshot_policy_retention_is_exact_bounded_and_bool_compatible(self) -> None:
-        """Parameter, checkpoint, final, and legacy full-model retention are exact."""
+        """Verify parameter, periodic checkpoint, final, and full-model retention policies."""
 
         with self.assertRaisesRegex(ValueError, "parameter_snapshotter"):
             ActiveLearningSnapshotPolicy(SnapshotMode.PARAMETERS)
@@ -1141,7 +1151,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
     def test_top_down_mapping_facade_initializes_forwards_options_and_traces_mapping(
         self,
     ) -> None:
-        """The high-level facade initializes the model and forwards its options."""
+        """Verify the high-level mapping workflow initializes observations and forwards callback
+        options.
+        """
 
         mapping = RecordingMapping()
         model_options_seen: list[Mapping[str, object]] = []
@@ -1219,7 +1231,9 @@ class ActiveLearningWorkflowBehaviorTests(unittest.TestCase):
         np.testing.assert_array_equal(result.iterations[0].performance, [[0.5]])
 
     def test_top_down_mapping_resume_update_options_and_empty_sampling(self) -> None:
-        """Resume, acquisition-update kwargs, and no-candidate iterations are explicit."""
+        """Verify resumed training, acquisition-update keyword options, and iterations with no
+        candidates.
+        """
 
         resumed_mapping = RecordingMapping()
         initial = StubSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))

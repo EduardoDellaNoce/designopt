@@ -1,8 +1,10 @@
-"""Active-learning candidate sampling workflows.
+"""Select active-learning candidates near response limits or within predicted regions.
 
-Known candidate/start arrays use the default ResourceBudgetPolicy: at most
-2,000,000 rows and 512 MiB estimated simultaneous storage. These preflights
-exclude arbitrary optimizer and pairwise-distance backend workspaces.
+Use random pools, bounded line searches, or acquisition optimization.
+Maximin selection prefers the candidate farthest from its nearest observed design.
+The default ResourceBudgetPolicy limits known candidate arrays to 2,000,000 rows
+and 512 mebibytes (MiB) of estimated simultaneous storage.
+These checks exclude arbitrary optimizer and pairwise-distance backend workspace.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -507,6 +509,12 @@ def sample_limit_random(
     -------
     ndarray of shape (1, n_dimensions)
         Boundary-near candidate farthest from retained training points.
+
+    Notes
+    -----
+    Grow and clip the training box, predict a candidate pool, and retain designs near
+    either requested limit. Adapt the closeness threshold within its configured bounds,
+    then maximize distance to the nearest training design.
     """
 
     count = _candidate_count(acquisition_parameters, resource_policy)
@@ -581,6 +589,12 @@ def sample_exploration_random(
     -------
     ndarray of shape (1, n_dimensions)
         Maximin in-region candidate, or the candidate closest to the region.
+
+    Notes
+    -----
+    Classify candidate predictions against the requested region. Prefer the eligible
+    candidate with the largest nearest-training distance; when no candidate is inside,
+    use the closest predicted-region candidate.
     """
 
     count = _candidate_count(acquisition_parameters, resource_policy)
@@ -744,6 +758,12 @@ def sample_limit_line_search(
     -------
     ndarray of shape (1, n_dimensions)
         Boundary candidate maximizing distance from training designs.
+
+    Notes
+    -----
+    Choose starts and normalized directions, search both rays for response-limit
+    crossings, and select the boundary candidate farthest from its nearest training
+    design.
     """
 
     generator = np.random.default_rng() if rng is None else rng
@@ -868,6 +888,12 @@ def sample_exploration_line_search(
     -------
     ndarray of shape (1, n_dimensions)
         Maximin in-region chord point, or the point closest to the region.
+
+    Notes
+    -----
+    Find predicted-region chord endpoints along sampled directions. Interpolate
+    candidate points across the chords and choose the largest nearest-training distance
+    within the region.
     """
 
     generator = np.random.default_rng() if rng is None else rng
@@ -1013,6 +1039,13 @@ def sample_limit_optimal_acquisition(
     -------
     ndarray of shape (1, n_dimensions)
         Optimized candidate with the smallest optimizer objective.
+
+    Notes
+    -----
+    Optimize the limit-acquisition callback from each supplied start.
+    Choose the candidate with the lowest negative acquisition objective.
+    Apply the configured policy to reported nonconvergence.
+    This sampler does not exclude already observed designs.
     """
 
     _training(model, design_space, measure_index)
@@ -1144,6 +1177,12 @@ def sample_exploration_optimal_acquisition(
     ndarray of shape (1, n_dimensions)
         Best nonviolating optimized candidate; if all violate, the optimizer's
         lowest-objective candidate is retained.
+
+    Notes
+    -----
+    Optimize acquisition with the requested predicted-region constraint. Select eligible
+    bounded candidates by gain, retaining optimizer status separately from their
+    usefulness.
     """
 
     del acquisition_parameters

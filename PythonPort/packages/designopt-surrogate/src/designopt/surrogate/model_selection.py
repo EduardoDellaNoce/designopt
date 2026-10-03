@@ -1,4 +1,8 @@
-"""Scoped partitioning and scoring for native Gaussian-process selection.
+"""Select Gaussian process families with explicit validation partitions and scoring.
+
+Fit on training partitions and predict held-out rows in their original order.
+Minimize the configured loss in original response units.
+Default partitions and scores remain deterministic and unweighted.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,7 +24,7 @@ type SelectionSplitter = Callable[[FloatArray, FloatArray], Sequence[tuple[np.nd
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ModelSelectionPolicy(ImmutableArrayRecord):
-    """Choose native GP validation partitions and an original-unit loss.
+    """Choose native Gaussian process (GP) validation partitions and an original-unit loss.
 
     Parameters
     ----------
@@ -37,14 +41,17 @@ class ModelSelectionPolicy(ImmutableArrayRecord):
     scoring_options : mapping, optional
         Keyword options for the scorer.
     sample_weights, output_weights : ndarray, optional
-        Nonnegative weights for default MSE across observations and outputs.
+        Nonnegative weights for default mean squared error (MSE) across observations and outputs.
         Explicit scorer owns its own weighting through scoring_options.
 
     Notes
     -----
     Omission preserves deterministic modulo folds and uniformly weighted raw
     MSE. Partition/splitter and custom scoring are validated before candidate
-    fitting; callback errors propagate as configuration/data errors.
+    fitting; callback errors propagate as configuration or data errors.
+
+    Keep grouped observations in the same held-out fold. Reconstruct predictions in
+    original row order before scoring, so observation and output weights remain aligned.
     """
 
     partition: object | None = None

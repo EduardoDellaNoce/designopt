@@ -1,4 +1,7 @@
-"""Analytic regression controls for zero mass, root moments and predictor counts.
+"""Test regression metrics with extreme values, observation weights, and predictor counts.
+
+Analytic errors establish expected means, root moments, percentages, and weighted medians.
+Zero-weight observations must not affect weighted statistics or logarithmic-domain checks.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,7 +35,7 @@ def test_zero_mass_outlier_cannot_change_weighted_metrics(outlier: float) -> Non
 
 
 def test_zero_mass_overflow_residual_is_excluded_before_arithmetic() -> None:
-    """A zero-mass row with an unrepresentable residual leaves a perfect fit."""
+    """A zero-weight row with an unrepresentable residual leaves a perfect fit."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = regression_metrics(
@@ -95,7 +98,9 @@ def test_zero_mass_rows_do_not_supply_adjusted_sample_count() -> None:
 
 
 def test_logarithmic_domain_is_defined_by_effective_observations() -> None:
-    """An ignored negative row cannot invalidate MSLE for positive effective data."""
+    """Verify a zero-weight negative row cannot invalidate mean squared logarithmic error for
+    positive effective data.
+    """
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         result = regression_metrics([1, 2, -10], [1, 2, -20], sample_weights=[1, 1, 0])
@@ -143,7 +148,7 @@ def test_opposite_extreme_observations_are_weighted_before_restoring_error(
 
 
 def test_percentage_weighting_precedes_unrepresentable_ratio() -> None:
-    """A tiny target and tiny mass leave a finite analytic percentage error."""
+    """A tiny target and tiny weight leave a finite analytic percentage error."""
     result = regression_metrics([1e-308, 0.0], [1e308, 0.0], sample_weights=[1e-310, 1.0])
     np.testing.assert_allclose(result.mape, [1e308], rtol=5e-14, atol=0.0)
     np.testing.assert_allclose(result.smape, [2e-308], rtol=5e-14, atol=0.0)
@@ -174,7 +179,7 @@ def test_quality_metrics_preserve_independent_target_variation(
 
 
 def test_split_median_halves_oversized_error_before_restoration() -> None:
-    """The ordinary median of zero and twice 1e308 is the finite literal 1e308."""
+    """Verify the median of zero and twice 1e308 is the finite value 1e308."""
     with pytest.warns(RuntimeWarning, match="MSLE"):
         result = regression_metrics([1e308, 0.0], [-1e308, 0.0])
     np.testing.assert_allclose(result.median_absolute_error, [1e308], rtol=3e-14, atol=0.0)
@@ -189,7 +194,7 @@ def test_median_orders_oversized_and_finite_errors_by_mathematical_magnitude() -
 
 @pytest.mark.parametrize("weight_scale", [1e-200, 1.0, 1e200])
 def test_weighted_median_preserves_ordinary_exact_split(weight_scale: float) -> None:
-    """Errors zero, two and four with masses one, one and two have median three."""
+    """Errors zero, two and four with weights one, one, and two have median three."""
     result = regression_metrics(
         [0.0, 2.0, 4.0], [0.0, 0.0, 0.0], sample_weights=weight_scale * np.array([1, 1, 2])
     )
@@ -197,7 +202,7 @@ def test_weighted_median_preserves_ordinary_exact_split(weight_scale: float) -> 
 
 
 def test_weighted_median_resolves_repeated_mass_half_boundary() -> None:
-    """Equal repeated mass groups put the median midway between two and three."""
+    """Equal repeated weight groups put the median midway between two and three."""
     result = regression_metrics(
         [0, 1, 2, 3, 4, 5], np.zeros(6), sample_weights=[1, 1, 0.9, 1, 1, 0.9]
     )

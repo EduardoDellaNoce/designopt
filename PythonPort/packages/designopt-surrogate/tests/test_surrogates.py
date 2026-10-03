@@ -1,4 +1,7 @@
-"""Tests for typed surrogate models and active learning.
+"""Test surrogate fitting, uncertainty, metrics, and active learning.
+
+Analytic responses define expected model behavior.
+Controlled random generators and candidate strategies make selected designs repeatable.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -176,8 +179,8 @@ class SurrogateTests(unittest.TestCase):
             [record.mode for record in result.iterations],
             [CandidateMode.LIMIT, CandidateMode.EXPLORATION],
         )
-        # Limits are sampled on every iteration; exploration is supplemental
-        # and covers both the feasible and above-upper regions on cadence.
+        # Sample response limits at every iteration. Add exploration at its interval.
+        # Explore both the feasible region and the region above the upper limit.
         for record in result.iterations:
             self.assertTrue(set(record.selected_designs[:, 0]) <= {-0.75, -0.5, 0.5, 0.75})
             self.assertIn(0.5, np.abs(record.selected_designs[:, 0]))

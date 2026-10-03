@@ -1,4 +1,7 @@
-"""Functional compatibility of public surrogate import routes.
+"""Test public import routes through observable model behavior.
+
+Fit a linear model through each supported import route and select output columns.
+This checks usable predictions without asserting implementation structure.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,7 +19,7 @@ from designopt.surrogate import models
 
 @pytest.mark.parametrize("api", [surrogate, models])
 def test_public_linear_model_fits_and_selects_outputs(api: ModuleType) -> None:
-    """Both supported facades expose usable multi-output prediction behavior."""
+    """Verify both public import routes provide fitted multi-output predictions."""
     model = api.LinearSurrogate().fit(
         np.array([[0.0], [1.0], [2.0]]), np.array([[1.0, 3.0], [3.0, 2.0], [5.0, 1.0]])
     )

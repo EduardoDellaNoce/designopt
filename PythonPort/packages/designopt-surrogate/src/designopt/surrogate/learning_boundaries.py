@@ -1,4 +1,8 @@
-"""Silent learning data boundaries shared by training and validation workflows.
+"""Validate learning inputs and normalize mapping outputs without console output.
+
+Preserve absent channels as None and pair available response rows with design rows.
+Shared checks apply the same dimensions, finiteness, and box-membership rules across learning
+workflows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -195,19 +199,30 @@ def _validate_box_sample(
 
 
 def _existing_rows(proposed: FloatArray, existing: FloatArray) -> np.ndarray:
-    """Mark exact repeated designs without allocating an all-pairs comparison."""
+    """Mark exact repeated designs without allocating an all-pairs comparison.
+
+    Notes
+    -----
+    Represent each finite row as a row key and test membership in the retained design
+    set. Exact matching avoids allocating a candidate-by-training comparison tensor.
+    """
     known = {tuple(row) for row in existing}
     return np.asarray([tuple(row) in known for row in proposed], dtype=np.bool_)
 
 
 def _stable_unique_rows(values: FloatArray) -> FloatArray:
-    """Keep first occurrences of exactly duplicated sample rows in their original order."""
+    """Keep first occurrences of exactly duplicated sample rows in their original order.
+
+    Notes
+    -----
+    Select the first index for each exact row value and restore original index order.
+    """
     _, indices = np.unique(values, axis=0, return_index=True)
     return values[np.sort(indices)]
 
 
 def _evaluation_limit(value: int | None, *, name: str = "max_evaluations") -> int | float:
-    """Validate a hard current-run row or fit budget; None is unlimited."""
+    """Validate a hard current run row or fit budget; None is unlimited."""
     if value is None:
         return np.inf
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -233,6 +248,11 @@ def _model_training_data(model: RetainedPredictionModel) -> tuple[FloatArray, Fl
     ------
     ValueError
         If observations are unavailable, nonnumeric, empty, nonfinite or unpaired.
+
+    Notes
+    -----
+    Read the public retained arrays, validate their dimensions and finite row pairing,
+    and copy them so validation does not mutate the model.
     """
     designs = model.design_samples
     measures = model.measures

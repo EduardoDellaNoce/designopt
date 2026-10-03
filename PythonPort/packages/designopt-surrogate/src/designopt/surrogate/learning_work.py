@@ -1,4 +1,8 @@
-"""Operation-wide learning work limits and retained evidence accounting.
+"""Limit learning work and count completed operations across a full run.
+
+Reserve prediction rows and proposal rounds before calling collaborators.
+Check training and history limits before retaining arrays.
+Keep work counts available when iteration records are streamed instead of stored.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +27,7 @@ from designopt.surrogate.model_protocols import (
 
 @dataclass(frozen=True, slots=True)
 class LearningWorkPolicy:
-    """Bound owned work over a complete learning operation.
+    """Bound component work over the complete learning operation.
 
     Parameters
     ----------
@@ -34,7 +38,7 @@ class LearningWorkPolicy:
         Retained training-row limit; includes resumed rows, which remain
         uncharged to the separate expensive-evaluation budget.
     maximum_retained_bytes : int or None
-        Cap on owned array evidence across retained traces and model snapshots.
+        Cap on array data retained by this component across retained traces and model snapshots.
         Backend-private workspaces and opaque collaborator payloads are excluded.
         None uses the effective resource policy's allocation estimate ceiling.
     maximum_no_progress_rounds : int, default=1
@@ -103,9 +107,10 @@ class LearningWorkEvidence:
     """Actual completed work; unreported backend work is explicitly unavailable.
 
     Predictor rows count every invocation, including acquisition optimizer
-    queries. Nested fit counts are provided for built-in GP model search;
+    queries. Nested fit counts are provided for built-in Gaussian process (GP) model search;
     None means at least one fitted backend does not report its nested work.
-    Retained bytes count owned ndarray payloads with shared identity deduplicated
+    Retained bytes count NumPy array data retained by this component with shared identity
+    deduplicated
     within each record. Opaque metadata and custom backend private storage are
     outside the declared estimate.
 
@@ -137,7 +142,7 @@ class LearningBudgetExceededError(RuntimeError):
 
 
 class LearningLedger:
-    """Count operation-local work and expose immutable completed evidence.
+    """Count work within this operation and return immutable completion information.
 
     Parameters
     ----------
@@ -204,7 +209,8 @@ class LearningLedger:
             self.nested_fits += int(nested)
 
     def require_training(self, rows: int) -> None:
-        """Preflight retained training rows, including resumed observations.
+        """Check the planned training-row count before retaining observations, including resumed
+        rows.
 
         Parameters
         ----------
@@ -221,12 +227,12 @@ class LearningLedger:
             raise OverflowError("maximum_training_rows exceeded")
 
     def require_retention(self, estimated_bytes: int) -> None:
-        """Reject configured owned retention before candidate generation.
+        """Reject configured retained component data before candidate generation.
 
         Parameters
         ----------
         estimated_bytes : int
-            Planned total owned trace/snapshot array payload in bytes.
+            Planned total arrays retained in component traces and snapshots in bytes.
 
         Raises
         ------
@@ -238,12 +244,12 @@ class LearningLedger:
             raise OverflowError("maximum_retained_bytes exceeded")
 
     def retain(self, record: object) -> None:
-        """Enforce actual owned array evidence before appending a record.
+        """Enforce actual array data retained by this component before appending a record.
 
         Parameters
         ----------
         record : object
-            Completed record with observable owned arrays. Shared identities
+            Completed record with observable arrays created by this component. Shared identities
             within the record are counted once.
 
         Raises
@@ -302,7 +308,7 @@ class LearningLedger:
                 maximum_rows = rows + iterations * rows_per_round
                 current_bytes = _owned_array_bytes(model)
                 ratio = 1.0 if rows == 0 else max(1.0, maximum_rows / rows)
-                # Covariance-backed native GP state grows quadratically.
+                # Gaussian process covariance storage grows with the square of training rows.
                 if getattr(model, "_factor", None) is not None:
                     ratio *= ratio
                 snapshots = (
@@ -319,7 +325,7 @@ class LearningLedger:
         Returns
         -------
         LearningWorkEvidence
-            Completed/reserved work and declared owned-array retention estimate.
+            Completed/reserved work and declared estimate of retained component arrays.
         """
         return LearningWorkEvidence(
             self.requested_predictor_rows,
@@ -401,7 +407,7 @@ class CountedPredictionModel:
 
 
 def _owned_array_bytes(value: object) -> int:
-    """Count owned evidence arrays without traversing opaque collaborators."""
+    """Count retained data arrays without traversing opaque collaborators."""
     visited: set[int] = set()
 
     def count(item: object) -> int:
@@ -417,7 +423,7 @@ def _owned_array_bytes(value: object) -> int:
             return sum(count(part) for part in item)
         if isinstance(item, Mapping):
             return sum(count(part) for part in item.values())
-        # Only declared public training arrays are estimated for model snapshots.
+        # Estimate model snapshots from declared public training arrays only.
         return sum(
             count(getattr(item, name, None)) for name in ("design_samples", "measures", "labels")
         )
@@ -429,7 +435,7 @@ def effective_work_policy(
     policy: LearningWorkPolicy | None,
     resource: ResourceBudgetPolicy,
 ) -> LearningWorkPolicy:
-    """Use the resource estimate ceiling for unspecified owned history limits.
+    """Use the resource estimate ceiling for unspecified component history limits.
 
     Parameters
     ----------

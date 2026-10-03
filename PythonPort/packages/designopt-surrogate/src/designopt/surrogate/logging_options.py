@@ -1,4 +1,7 @@
-"""Logging-level contract shared by surrogate learning workflows.
+"""Resolve logging settings for surrogate learning workflows.
+
+Convert named or numeric severities to logging levels.
+None and off disable progress records without changing the selected learning workflow.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

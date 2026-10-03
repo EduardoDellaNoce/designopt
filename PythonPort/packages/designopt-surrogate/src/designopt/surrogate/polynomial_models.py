@@ -1,8 +1,8 @@
-"""Bounded total-degree polynomial surrogate models.
+"""Fit and predict total-degree polynomial response models.
 
-Exponent enumeration and feature construction are output-proportional and use
-explicit resource limits. This capability module depends only on core arrays
-and the shared surrogate model contracts.
+Enumerate only retained exponent combinations and evaluate their monomial features.
+Explicit limits bound the basis, returned matrices, and temporary feature tiles.
+This module depends on core arrays and shared model interfaces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -59,6 +59,11 @@ def polynomial_exponents(
     ndarray of int, shape (n_terms, n_dimensions)
         Exponent vectors sorted first by total degree and then deterministically
         within a degree.
+
+    Notes
+    -----
+    Enumerate nonnegative integer compositions for each total degree. This visits
+    retained monomials directly instead of a larger Cartesian grid with rejected terms.
     """
     if (
         isinstance(n_dimensions, bool)
@@ -86,9 +91,9 @@ def polynomial_exponents(
     rows = np.zeros((term_count, n_dimensions), dtype=np.int64)
     cursor = 1
     for total_degree in range(1, degree + 1):
-        # Stars-and-bars yields compositions of ``total_degree`` in lexicographic
-        # order. Reversing each composition preserves the legacy graded order
-        # without visiting the rejected Cartesian-product tuples.
+        # Enumerate integer compositions of total_degree in lexicographic order.
+        # Reverse each composition to preserve the public graded exponent order.
+        # This avoids generating Cartesian-product tuples that exceed the total degree.
         positions = range(total_degree + n_dimensions - 1)
         for separators in combinations(positions, n_dimensions - 1):
             previous = -1
@@ -127,6 +132,11 @@ def polynomial_features(
     -------
     ndarray of shape (n_samples, n_terms)
         Monomial feature matrix.
+
+    Notes
+    -----
+    Raise each input coordinate to its monomial exponent and multiply across dimensions.
+    Tile feature calculations to limit temporary power storage.
     """
     x = _matrix(samples, "samples")
     raw_powers = _real_numeric_array(exponents, "exponents")
@@ -182,7 +192,7 @@ def polynomial_features(
 
 @dataclass(slots=True)
 class PolynomialSurrogate:
-    """Multi-output total-degree polynomial least-squares surrogate.
+    """Fit total-degree polynomial least-squares models to multiple outputs.
 
     Basis size, exponent storage, feature output, and temporary feature tiles
     have independent explicit limits. Increase a limit only after estimating
@@ -226,6 +236,11 @@ class PolynomialSurrogate:
         -------
         Self
             This fitted polynomial model.
+
+        Notes
+        -----
+        Construct the total-degree monomial basis and solve multi-output least squares
+        for its coefficients. Check term and matrix limits before feature allocation.
         """
         x, y = _training_matrices(design_samples, measures)
         exponents = polynomial_exponents(

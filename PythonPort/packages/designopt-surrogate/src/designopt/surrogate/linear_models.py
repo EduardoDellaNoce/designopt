@@ -1,7 +1,8 @@
-"""Linear least-squares surrogate model.
+"""Fit and query linear least-squares response models.
 
-This capability module depends only on core arrays and the shared surrogate
-prediction/training contracts.
+Fit one coefficient matrix to paired design and response rows, with optional weights.
+Prediction multiplies the design basis by the fitted coefficients.
+This module depends on core arrays and shared prediction and training interfaces.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,7 +21,7 @@ from designopt.surrogate.model_protocols import Prediction, _matrix, _real_numer
 
 @dataclass(slots=True)
 class LinearSurrogate:
-    """Multi-output ordinary or weighted linear least-squares surrogate."""
+    """Fit ordinary or weighted linear least-squares models to multiple outputs."""
 
     include_intercept: bool = True
     _fitted_include_intercept: bool = field(default=True, init=False, repr=False)
@@ -57,6 +58,11 @@ class LinearSurrogate:
         ------
         ValueError
             If shapes disagree or the supplied weights are invalid.
+
+        Notes
+        -----
+        Build the linear design matrix with the configured intercept. Apply observation
+        or matrix weights, then solve least squares for all output coefficients.
         """
         raw_x = _real_numeric_array(design_samples, "design_samples")
         raw_y = _real_numeric_array(measures, "measures")
@@ -180,6 +186,11 @@ class LinearSurrogate:
         ------
         RuntimeError
             If the model has not been fitted.
+
+        Notes
+        -----
+        Multiply the query design matrix, including any fitted intercept column, by the
+        fitted coefficient matrix. Linear predictions do not supply uncertainty.
         """
         if self.coefficients is None or self.design_samples is None:
             raise RuntimeError("the surrogate has not been fitted")

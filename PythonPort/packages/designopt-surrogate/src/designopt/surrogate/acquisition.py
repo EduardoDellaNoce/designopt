@@ -1,4 +1,8 @@
-"""Usable acquisition candidates and their independent convergence evidence.
+"""Validate acquisition candidates and retain optimizer completion information.
+
+A bounded finite candidate can remain useful when optimization reaches an iteration limit.
+Keep candidate coordinates separate from convergence status and apply the selected acceptance
+policy.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +27,7 @@ class AcquisitionOptimizationResult(ImmutableArrayRecord):
     Parameters
     ----------
     designs : ndarray of shape (n_candidates, n_dimensions)
-        Finite usable candidate coordinates, validated against bounds by caller.
+        Finite candidate coordinates. The caller checks them against the bounds.
     objective : ndarray of shape (n_candidates,), optional
         Minimized negative acquisition, when supplied by the optimizer.
     converged : bool or None
@@ -91,7 +95,7 @@ def accepted_optimizer_designs(
     Returns
     -------
     ndarray
-        Accepted sample-major candidates.
+        Accepted candidate matrix with one design per row.
 
     Raises
     ------
@@ -99,6 +103,12 @@ def accepted_optimizer_designs(
         If policy, coordinates, or domain alignment is invalid.
     RuntimeError
         If error policy rejects reported nonconvergence.
+
+    Notes
+    -----
+    Validate coordinates against the inclusive box before applying the nonconvergence
+    policy. Missing convergence information from coordinate-only callbacks remains
+    unknown.
     """
     if nonconvergence not in {"use_candidate", "error"}:
         raise ValueError("nonconvergence must be use_candidate or error")

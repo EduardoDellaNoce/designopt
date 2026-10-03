@@ -1,8 +1,9 @@
-"""Bounded native Gaussian-process surrogate and family selection.
+"""Fit bounded Gaussian process models and select kernel and mean-basis families.
 
-This capability module owns kernel/basis configuration, covariance fitting, and
-chunked posterior prediction. It depends only on core arrays and shared model
-contracts; other concrete surrogate families are independent siblings.
+Return posterior means and latent or response standard deviations.
+Covariance fitting uses training observations; prediction processes bounded query chunks.
+This module depends on core arrays and shared model interfaces, independently of other model
+families.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -76,9 +77,9 @@ class _OptimizerConfigurationError(ValueError):
 
 @dataclass(slots=True)
 class GaussianProcessSurrogate:
-    """Native NumPy/SciPy multi-output Gaussian-process surrogate.
+    """Fit and predict multiple outputs with a NumPy and SciPy Gaussian process.
 
-    The native backend supports this continuous configuration: standardization,
+    The native model supports these settings: standardization,
     basis/mean choice, kernel choice, scalar or
     automatic-relevance length scales, noise, hyperparameter optimization,
     optimizer options, an observable fit-failure policy, and optional
@@ -89,7 +90,7 @@ class GaussianProcessSurrogate:
     pairwise matrices fit ``prediction_working_memory_bytes``; returned mean and
     deviation arrays are outside that working-memory allowance. The estimate
     covers the two dominant cross-covariance work arrays, not arbitrary kernel
-    temporaries, BLAS workspace, or total process memory.
+    temporaries, Basic Linear Algebra Subprograms (BLAS) workspace, or total process memory.
 
     Response uncertainty is the default: ``noise`` is a covariance variance
     in normalized response units. Explicit ``uncertainty_kind="latent"``
@@ -98,8 +99,15 @@ class GaussianProcessSurrogate:
     the final fit. Invalid pending configuration is rejected before refitting.
     ``model_selection_policy`` exposes grouped partitions, custom splitters,
     observation/output weights, and a scoped minimized scorer. Defaults retain
-    deterministic modulo folds and raw unweighted MSE. Its row metadata matches
+    deterministic modulo folds and raw unweighted mean squared error (MSE). Its row metadata matches
     accepted finite observations; configure a new policy when appending rows.
+
+    Notes
+    -----
+    Gaussian covariance relates observed and queried designs. The mean basis models the
+    deterministic trend; the covariance models residual correlation. Cholesky
+    factorization gives posterior mean and variance without explicitly forming a
+    covariance inverse.
     """
 
     kernel: GaussianKernelName | GaussianKernelFunction = "squared_exponential"
@@ -265,7 +273,7 @@ class GaussianProcessSurrogate:
         self._freeze_fitted_arrays()
 
     def _freeze_fitted_arrays(self) -> None:
-        """Replace fitted arrays with owning read-only snapshots."""
+        """Copy fitted arrays into read-only snapshots."""
 
         for name in (
             "design_samples",
@@ -289,7 +297,7 @@ class GaussianProcessSurrogate:
             )
 
     def _select_discrete_configuration(self, x: FloatArray, y: FloatArray) -> None:
-        """Choose kernel/basis families by deterministic out-of-fold mean-square error."""
+        """Choose kernel and basis families by deterministic out-of-fold mean-square error."""
 
         self.model_selection_fit_count = 0
         if self.kernel_candidates is None and self.basis_candidates is None:
@@ -307,7 +315,7 @@ class GaussianProcessSurrogate:
         partitions = () if folds < 2 else self.model_selection_policy.splits(x, y, folds)
         if partitions:
             folds = len(partitions)
-            # Validate scoring configuration before fitting any candidate.
+            # Validate scoring settings before fitting a candidate model.
             self.model_selection_policy.score(y, y)
         if len(kernel_choices) * len(basis_choices) * folds + 1 > self.maximum_model_selection_fits:
             raise ValueError("Gaussian-process search exceeds maximum_model_selection_fits")
@@ -357,7 +365,7 @@ class GaussianProcessSurrogate:
 
     @property
     def fitted_length_scale(self) -> FloatArray | None:
-        """Return fitted scalar/ARD length scales.
+        """Return fitted scalar/automatic relevance determination (ARD) length scales.
 
         Returns
         -------
@@ -380,7 +388,9 @@ class GaussianProcessSurrogate:
         return self._fitted_noise
 
     def _initial_length_scale(self, dimension: int) -> FloatArray:
-        """Broadcast and validate initial scalar or ARD GP length scales."""
+        """Broadcast and validate initial scalar or automatic relevance determination (ARD) Gaussian
+        process (GP) length scales.
+        """
         if self.length_scale is None:
             return np.full(dimension, max(np.sqrt(dimension), 1.0), dtype=np.float64)
         values = _real_numeric_array(self.length_scale, "length_scale").reshape(-1)
@@ -418,7 +428,9 @@ class GaussianProcessSurrogate:
         length_scale: FloatArray,
         kernel: str | GaussianKernelFunction | None = None,
     ) -> FloatArray:
-        """Evaluate and validate the configured GP covariance matrix between sample sets."""
+        """Evaluate and validate the configured Gaussian process (GP) covariance matrix between
+        sample sets.
+        """
         selected = self.kernel if kernel is None else kernel
         alpha = (
             self.rational_quadratic_alpha
@@ -508,9 +520,9 @@ class GaussianProcessSurrogate:
 
         float_bytes = np.dtype(np.float64).itemsize
         working_elements = max(self.prediction_working_memory_bytes // float_bytes, 1)
-        # Cross-covariance and its Cholesky solve coexist during variance
-        # evaluation. Callable kernels also need a square self-covariance block
-        # to obtain the prior diagonal through their documented matrix protocol.
+        # Cross-covariance and its Cholesky solution coexist while computing variance.
+        # Callable kernels also need a square self-covariance block
+        # to obtain the prior diagonal through the public matrix interface.
         rows = working_elements // max(2 * training_count, 1)
         if callable(self._fitted_kernel):
             rows = min(
@@ -527,7 +539,9 @@ class GaussianProcessSurrogate:
         return rows
 
     def _optimization_flags(self) -> tuple[bool, bool]:
-        """Resolve whether GP length-scale and noise likelihood optimization are enabled."""
+        """Resolve whether Gaussian process (GP) length-scale and noise likelihood optimization are
+        enabled.
+        """
         if isinstance(self.optimize_hyperparameters, bool):
             return self.optimize_hyperparameters, self.optimize_hyperparameters
         if isinstance(self.optimize_hyperparameters, str):
@@ -553,7 +567,9 @@ class GaussianProcessSurrogate:
         initial_length: FloatArray,
         initial_noise: float,
     ) -> tuple[FloatArray, float, tuple[FloatArray, bool], FloatArray]:
-        """Optimize configured GP hyperparameters and produce a Cholesky factorization."""
+        """Optimize configured Gaussian process (GP) hyperparameters and produce a Cholesky
+        factorization.
+        """
         optimize_length, optimize_noise = self._optimization_flags()
         optimize_length = optimize_length and xs.shape[0] > 1
         optimize_noise = optimize_noise and xs.shape[0] > 1
@@ -589,7 +605,7 @@ class GaussianProcessSurrogate:
             return _real_numeric_array(length, "length"), noise
 
         def likelihood(log_parameters: FloatArray) -> float:
-            """Evaluate negative log marginal likelihood for GP hyperparameters.
+            """Evaluate negative log marginal likelihood for Gaussian process (GP) hyperparameters.
 
             Parameters
             ----------
@@ -645,7 +661,7 @@ class GaussianProcessSurrogate:
         return fitted_length, fitted_noise, factor, alpha
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit basis, covariance, and optional GP hyperparameters.
+        """Fit basis, covariance, and optional Gaussian process (GP) hyperparameters.
 
         Parameters
         ----------
@@ -663,6 +679,13 @@ class GaussianProcessSurrogate:
         ------
         RuntimeError
             If fitting fails and ``fit_failure_action`` is ``"error"``.
+
+        Notes
+        -----
+        Build the selected mean basis and covariance after validating the configuration.
+        Optimize enabled continuous parameters, factor covariance, and retain accepted
+        finite observations. Fit on an isolated candidate so failed refitting preserves
+        prior predictions.
         """
         candidate = copy(self)
         candidate.__post_init__()
@@ -764,7 +787,7 @@ class GaussianProcessSurrogate:
         *,
         uncertainty_kind: Literal["response", "latent"] | None = None,
     ) -> Prediction:
-        """Predict GP posterior means and marginal standard deviations.
+        """Predict Gaussian process (GP) posterior means and marginal standard deviations.
 
         Parameters
         ----------
@@ -785,6 +808,12 @@ class GaussianProcessSurrogate:
         ------
         RuntimeError
             If the model has not been fitted.
+
+        Notes
+        -----
+        Compute cross-covariance to training designs and use the fitted Cholesky factor
+        to condition the prior. Process exact query blocks to bound temporary matrices.
+        Add modeled observation-noise variance only for response uncertainty.
         """
         kind = self.uncertainty_kind if uncertainty_kind is None else uncertainty_kind
         if kind not in {"response", "latent"}:
@@ -872,7 +901,7 @@ def gaussian_process_search_surrogate(
     model_selection_folds: int = 5,
     **model_options: object,
 ) -> GaussianProcessSurrogate:
-    """Create a native GP with cross-validated kernel/basis family search.
+    """Create a native Gaussian process (GP) with cross-validated kernel and basis family search.
 
     Continuous length-scale and noise optimization remains controlled by
     :class:`GaussianProcessSurrogate`; this factory adds the discrete family
@@ -893,6 +922,12 @@ def gaussian_process_search_surrogate(
     -------
     GaussianProcessSurrogate
         Unfitted native surrogate configured to select its kernel and basis.
+
+    Notes
+    -----
+    Score each kernel and basis configuration with held-out observations. Fit the
+    selected configuration to all accepted data while preserving the continuous
+    optimizer settings.
     """
 
     return GaussianProcessSurrogate(
