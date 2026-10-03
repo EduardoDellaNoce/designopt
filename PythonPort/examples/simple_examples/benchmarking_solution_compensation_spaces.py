@@ -1,17 +1,15 @@
-"""Sweep solution-compensation-space configurations across the benchmark registry.
+"""Compare two compensation configurations across selected analytical benchmarks.
 
-For a selection of
-benchmarks from :data:`designopt.point.benchmarks.BENCHMARK_REGISTRY`, build a
-bottom-up :class:`~designopt.sso.MappingEvaluator` and compare two
-:class:`~designopt.sso.CompensationEvaluator` configurations --
-"ModeA" (a single closest-evaluated reuse candidate, unbounded optimizations)
-and "ModeB" (a richer closest-evaluated pool, bounded optimizations, bad
-designs included in the cache) -- across several Monte Carlo batches of Latin
-hypercube samples drawn in the compensation (A-)space. Good/feasible and
-bad/infeasible counts are tallied per mode and printed as a summary table.
-
-This example keeps the comparative sweep. It does not validate feasibility with a
-million-point random sample in B-space, and it writes no figures or archive files.
+Hold A-space variables fixed and optimize B-space variables to satisfy requirements for each sampled
+design.
+ModeA reuses one closest evaluated candidate and permits an unlimited number of optimizations.
+ModeB reuses all closest evaluated candidates, includes unsuccessful designs, and permits three
+optimizations per sample.
+Each repetition uses fresh evaluator configurations and the same Latin hypercube A-space samples for
+both modes.
+Return and print counts of satisfied and violated designs.
+It does not validate the results with a million-point B-space sample, and it writes no
+figures or archives.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,8 +28,8 @@ from designopt.core.sampling import latin_hypercube_sample
 from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 from designopt.sso import CompensationEvaluator, MappingEvaluator
 
-#: Benchmarks with a clean A/B split and cheap evaluations, chosen for a
-#: sweep that finishes quickly as a library example.
+#: Benchmarks with separate fixed A-space and optimized B-space variables, selected for a
+#: short example study with inexpensive model evaluations.
 DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
     "Booth",
     "Branin",
@@ -44,7 +42,12 @@ DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CompensationModeResult(ImmutableArrayRecord):
-    """Aggregate outcome for one compensation-evaluator configuration.
+    """Store requirement counts for one compensation configuration.
+
+    A-space contains fixed design choices. B-space contains the variables optimized to compensate
+    for them.
+    Divide satisfied-design count by total sample count to estimate this configuration's feasible
+    fraction.
 
     Attributes
     ----------
@@ -78,12 +81,15 @@ class CompensationModeResult(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CompensationBenchmarkResult(ImmutableArrayRecord):
-    """Per-benchmark results across every compensation-evaluator mode.
+    """Store each compensation configuration's sampled counts for one benchmark.
+
+    All configurations evaluate the same fixed-variable samples within a repetition, which supports
+    a paired comparison.
 
     Attributes
     ----------
     benchmark_key : str
-        Registry key, e.g. ``"Booth"``.
+        Registry key, for example ``"Booth"``.
     display_name : str
         Human-readable benchmark name.
     mode_results : tuple of CompensationModeResult
@@ -99,7 +105,12 @@ def _compensation_evaluator_modes(
     base_evaluator: MappingEvaluator,
     entry: BenchmarkDefinition,
 ) -> dict[str, CompensationEvaluator]:
-    """Build the ModeA / ModeB compensation-evaluator configurations.
+    """Create the two compensation evaluators used in this comparison.
+
+    A-space variables remain fixed during each evaluation. The evaluator searches B-space values to
+    compensate for them.
+    ModeA uses one cached candidate and no optimization cap. ModeB uses the full cache and caps
+    optimization attempts at three.
 
     Parameters
     ----------
@@ -115,7 +126,6 @@ def _compensation_evaluator_modes(
         unbounded optimizations (one-candidate reuse); ``"ModeB"``
         pools every closest-evaluated candidate (including bad designs) but
         caps the number of optimizations per sample (reuse with a finite optimization limit).
-        budget-bounded reuse).
     """
 
     mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
@@ -152,7 +162,12 @@ def run_compensation_sweep(
     n_runs: int = 2,
     seed: int = 13,
 ) -> tuple[CompensationBenchmarkResult, ...]:
-    """Run the ModeA/ModeB compensation sweep over a benchmark selection.
+    """Return feasibility counts for both compensation configurations on each requested benchmark.
+
+    Draw one Latin hypercube A-space sample for each seeded repetition and give it to both modes.
+    Create fresh modes for every repetition so cached candidate state does not pass between
+    repetitions.
+    Finite sampled counts describe the configured runs and do not establish region-wide feasibility.
 
     Parameters
     ----------

@@ -1,7 +1,8 @@
-"""Bounded solve-and-check recipes for one constrained point or a design region.
+"""Solve a constrained point problem or search a design region with explicit work limits.
 
-Run with MPLBACKEND=Agg to export figures headlessly. Designs and responses in
-these recipes are dimensionless; physical models must retain consistent units.
+Check each result with independent analytic or sampled evidence.
+Use MPLBACKEND=Agg to export figures without a display.
+Designs and responses are dimensionless; physical models must preserve consistent units.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,11 +31,10 @@ from designopt.sso import Box, BoxOptimizationResult, BoxSsoOptions, MappingEval
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CheckedRegion(ImmutableArrayRecord):
-    """Region outcome and independently sampled empirical acceptance evidence.
+    """Store a box-search result and independently sampled acceptance evidence.
 
-    ``validation_samples`` and ``validation_acceptable`` retain the separate
-    seed's sampled evidence. ``purity`` is their acceptable fraction, not a
-    certificate that every point in the returned region satisfies requirements.
+    validation_samples and validation_acceptable use a separate seed from optimization.
+    Their acceptable fraction is purity. Finite samples cannot certify every point in the region.
     """
 
     optimization: BoxOptimizationResult
@@ -44,7 +44,11 @@ class CheckedRegion(ImmutableArrayRecord):
 
 
 def _point_problem() -> OptimizationProblem:
-    """Construct the dimensionless bowl with x+y <= 1 and bounds [0,2]^2."""
+    """Create a dimensionless quadratic objective with ``x+y <= 1`` and bounds ``[0,2]^2``.
+
+    Squared distance to [1,1] measures the objective. The constraint places the optimum at
+    [0.5,0.5].
+    """
     return OptimizationProblem(
         objective=lambda designs: np.sum((designs - 1.0) ** 2, axis=1),
         initial_design=np.array([[0.25, 0.25]]),
@@ -57,12 +61,13 @@ def _point_problem() -> OptimizationProblem:
 
 
 def run_point() -> OptimizationResult:
-    """Solve a constrained quadratic, then independently check its physical residual.
+    """Solve the constrained quadratic and reject an unsuccessful or infeasible result.
 
-    The objective is squared distance to [1,1]. The residual x+y-1 <= 0 and
-    box [0,2]^2 give the analytic optimum [0.5,0.5], objective 0.5. SLSQP gets
-    at most 40 iterations and separate hard caps of 200 objective/constraint
-    callback rows. A failed termination or infeasible final point is rejected.
+    Squared distance to [1,1], residual x+y-1 <= 0, and bounds [0,2]^2 give optimum [0.5,0.5] with
+    objective 0.5.
+    Sequential least squares programming (SLSQP) receives at most 40 iterations.
+    Separate limits permit at most 200 objective rows and 200 constraint rows.
+    Check termination and the final residual independently before accepting the analytic result.
     """
     problem = _point_problem()
     result = solve(problem, "scipy-minimize", options={"maxiter": 40, "ftol": 1e-10})
@@ -77,12 +82,12 @@ def run_point() -> OptimizationResult:
 
 
 def run_budget_limited_point() -> OptimizationResult:
-    """Retain a feasible incumbent after a deliberately tiny objective-row budget.
+    """Return the feasible initial design after a one-row objective budget ends pattern search.
 
-    Pattern search receives one objective evaluation, so it retains the initial
-    [0.25,0.25] point with objective 1.125 and reports MAX_EVALUATIONS. Feasibility
-    remains independently checkable, but the outcome does not establish an optimum.
-    Constraint work has its separate 200-row cap from the shared problem.
+    The retained point is [0.25,0.25] with objective 1.125 and status MAX_EVALUATIONS.
+    This feasible incumbent is the best evaluated candidate so far; it does not establish an
+    optimum.
+    Constraint evaluations retain their separate 200-row limit.
     """
     result = solve(
         _point_problem(), "pattern-search", options=PatternSearchOptions(max_evaluations=1)
@@ -95,12 +100,13 @@ def run_budget_limited_point() -> OptimizationResult:
 def run_region(
     *, iterations: int = 6, validation_samples: int = 500, figure_path: str | Path | None = None
 ) -> CheckedRegion:
-    """Search a seeded empirical box and check it using a separate generator.
+    """Return a seeded box search and validation samples from an independent generator.
 
-    The mapping is radius squared with inclusive upper limit one. Each SSO
-    iteration evaluates 100 designs, starting at the feasible origin. The final
-    check uses an independent seed and does not count toward the search budget.
-    Optional PNG export uses a directly owned Figure and always clears it.
+    Squared radius must be no greater than one. Each Solution Space Optimization (SSO) iteration
+    evaluates 100 designs from a feasible origin.
+    The final validation uses a separate seed and does not consume search work.
+    If figure_path is supplied, save a Portable Network Graphics (PNG) figure and clear it after
+    use.
     """
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 2:
         raise ValueError("iterations must be an integer of at least two")

@@ -1,8 +1,9 @@
-"""Train a surrogate from noisy data and use it to find a solution space.
+"""Fit a surrogate to noisy data, search a solution box, and check its noise-free feasibility.
 
-It generates reproducible noisy measurements, audits a linear fast-forward model with
-cross-validation, finds a high-margin feasible seed, grows a box solution space using the
-surrogate, and independently checks that box against the noise-free system.
+Generate reproducible measurements and cross-validate a linear fast-forward model.
+Find a feasible seed with margin from the requirement boundaries, then grow a box using the
+surrogate.
+Draw separate validation samples and evaluate the noise-free system.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,7 +32,11 @@ FloatArray = NDArray[np.float64]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DataToSolutionSpaceResult(ImmutableArrayRecord):
-    """Outputs of the data-to-solution-space example workflow.
+    """Store fitted-model checks, seed optimization, box search, and independent validation.
+
+    Cross-validation evaluates predictions on withheld data. Separate noise-free samples estimate
+    feasibility of the returned region.
+    Solution Space Optimization (SSO) records the candidate box and sampled search history.
 
     Attributes
     ----------
@@ -40,7 +45,8 @@ class DataToSolutionSpaceResult(ImmutableArrayRecord):
     optimum : MappedOptimizationResult
         Point-optimization result used to seed the initially zero-volume box.
     solution_space : BoxOptimizationResult
-        Final box-SSO result, including the candidate box and sampled trace.
+        Final box Solution Space Optimization (SSO) result, including the candidate box and sampled
+        trace.
     validation_purity : float
         Fraction of an independent, uniformly sampled validation set whose
         noise-free measures satisfy both performance intervals.
@@ -53,12 +59,15 @@ class DataToSolutionSpaceResult(ImmutableArrayRecord):
 
 
 def noise_free_system(designs: FloatArray) -> FloatArray:
-    """Evaluate the two affine measures underlying the synthetic data.
+    """Return two affine performance measures for each three-variable design.
+
+    An affine measure combines a constant with weighted design variables.
+    The two different weight vectors constrain different directions in design space.
 
     Parameters
     ----------
     designs : ndarray of shape (n_samples, 3)
-        Sample-major design matrix. Columns are the three independent design
+        Design matrix with one sample per row. Columns are the three independent design
         variables; the example treats them as dimensionless.
 
     Returns
@@ -91,10 +100,10 @@ def training_data(
     noise_standard_deviation: float = 0.025,
     rng: np.random.Generator,
 ) -> tuple[FloatArray, FloatArray]:
-    """Generate noisy observations of the affine demonstration system.
+    """Return uniformly sampled designs and noisy affine system measurements.
 
-    Designs are sampled uniformly from the cube ``[-1, 1] ** 3``. Independent
-    zero-mean Gaussian noise is then added to each noise-free measure.
+    Sample the cube ``[-1, 1] ** 3``. Add independent zero-mean Gaussian noise to each measure.
+    The supplied generator controls both design samples and measurement noise.
 
     Parameters
     ----------
@@ -143,11 +152,14 @@ def run(
     sso_samples: int = 200,
     validation_samples: int = 5_000,
 ) -> DataToSolutionSpaceResult:
-    """Execute the complete data-to-model-to-solution-space workflow.
+    """Generate measurements, fit a model, search a box, and return independent validation evidence.
 
-    The workflow generates data, cross-validates a linear surrogate, searches
-    for a feasible high-margin seed, grows a box with stochastic SSO, and then
-    estimates the box purity against the independent noise-free system.
+    Cross-validate a linear surrogate and optimize a feasible seed with margin from requirement
+    limits.
+    Use stochastic Solution Space Optimization (SSO) to grow a box from that seed.
+    Check new samples against the noise-free system rather than the learned surrogate.
+    The purity estimates sampled feasibility and does not prove robust feasibility throughout the
+    box.
 
     Parameters
     ----------

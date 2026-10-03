@@ -1,31 +1,30 @@
 # Learn DesignOpt through examples
 
-DesignOpt helps you choose design variables that meet requirements. You can
-search for one best design (**point optimization**) or find a whole region of
-acceptable designs (**solution-space optimization**). For example, a truss
-model predicts how much a structure bends; requirements say how much bending
-is acceptable. The same workflow can be learned with a simple sphere before
-working with a physical model.
+DesignOpt selects design variables that meet requirements.
+**Point optimization** searches for one best design.
+**Solution Space Optimization (SSO)** searches for a region of acceptable designs.
+For example, a truss model predicts displacement, and requirements limit the permitted displacement.
+A sphere example teaches the same design-and-requirement workflow with a mathematical model.
 
-## Choose where to start
+## Choose a starting example
 
-| Folder | Use it when you want to… | Start here |
+| Folder | Purpose | Start here |
 | --- | --- | --- |
-| [tutorials](tutorials/README.md) | Learn the concepts and API one step at a time. | [01: predict outputs from design choices](tutorials/tutorial_01_system_mapping.py), then [02: find acceptable regions](tutorials/tutorial_02_box_solution_space.py). |
-| [simple_examples](simple_examples/README.md) | See a method on an abstract mathematical problem, without needing engineering knowledge. | [Find a box inside a sphere](simple_examples/solution_space_sphere.py). |
-| [application_examples](application_examples/README.md) | Connect design variables and requirements to a physical system. | [Analyze a loaded truss](application_examples/truss_analysis.py), then explore car crashes or drones. |
+| [tutorials](tutorials/README.md) | Learn concepts and the application programming interface (API) in sequence. | [01: predict outputs from design choices](tutorials/tutorial_01_system_mapping.py), then [02: find acceptable regions](tutorials/tutorial_02_box_solution_space.py). |
+| [simple_examples](simple_examples/README.md) | Apply a method to a mathematical problem that requires no engineering background. | [Find a box inside a sphere](simple_examples/solution_space_sphere.py). |
+| [application_examples](application_examples/README.md) | Connect design variables and requirements to a physical system. | [Analyze a loaded truss](application_examples/truss_analysis.py), then examine car crashes or drones. |
 
-Tutorials are organized by learning objective. The other two folders are
-organized by the **problem's meaning**, not code length or difficulty:
-trusses and drones are applications; spheres, analytical functions, synthetic
-data, and abstract component-sharing intervals are simple examples. Some
-simple examples contain advanced or longer-running benchmark studies.
+Tutorials follow learning objectives.
+The other folders group examples by the problem they describe.
+Trusses and drones are physical applications.
+Spheres, analytical functions, synthetic data, and abstract component-sharing intervals are mathematical examples.
+Some mathematical examples contain advanced studies that take longer to run.
 
-## Run your first example
+## Run the first examples
 
-You need Python 3.12–3.14 and `uv`; see the
+Install Python 3.12–3.14 and `uv` as described in the
 [workspace setup guide](../README.md#installation-and-availability).
-From the repository root:
+From the repository root, run:
 
 ```shell
 cd PythonPort
@@ -35,23 +34,20 @@ uv run python examples/simple_examples/solution_space_sphere.py
 uv run python examples/application_examples/truss_analysis.py
 ```
 
-The first script prints predicted outputs for a small set of designs. The
-sphere example prints box bounds and the fraction of independently sampled
-points that satisfy the requirement. The truss example prints displacement
-and stress arrays. These examples print results to the terminal; they do not
-open a plot window. Each folder guide explains the other scripts' outputs,
-data needs, and figure options.
+The first script prints model outputs for a small set of designs.
+The sphere script prints box bounds and the acceptable fraction of an independently sampled validation set.
+The truss script prints displacement and stress arrays.
+These three examples print terminal output and open no plot window.
+Each folder guide describes the remaining scripts, required data, and figure options.
 
-## Read and adapt an example
+## Read and modify an example
 
-1. Read the module's opening description to understand the problem.
-2. Find `run()` (or the named sweep function) and read its docstring for inputs
-   and outputs. The block at the bottom shows how the script calls it.
-3. Change one input or requirement and rerun. NumPy design arrays have one
-   design per row and one variable per column.
-4. Inspect the returned result when you need more than the printed summary.
+1. Read the module description to understand its problem and assumptions.
+2. Read the `run()` docstring, or the named study function, for inputs and outputs. The final script block shows its call.
+3. Change one input or requirement, then run the example again. NumPy design arrays contain one design per row and one variable per column.
+4. Inspect the returned result for details beyond the printed summary.
 
-From a Python session started in `PythonPort`, you can also import examples:
+You can also import examples from a Python session started in `PythonPort`:
 
 ```python
 from examples.simple_examples.solution_space_sphere import run
@@ -60,24 +56,15 @@ box, validation_fraction = run()
 print(box.lower, box.upper, validation_fraction)
 ```
 
-Imports do not run the examples. Numerical methods live in the installed
-`designopt` packages; these scripts demonstrate their public APIs.
-For algorithm options, see [point optimization](../docs/point-optimization.md)
+Importing a module does not run its example.
+The installed `designopt` packages contain the numerical methods.
+These scripts demonstrate the public APIs.
+For algorithm options, read [point optimization](../docs/point-optimization.md)
 and the [documentation home](../docs/index.md).
 
-## Repository notes
+## Source layout and verification
 
-- The former flat scripts now live in the two problem folders. Update old
-  commands and imports to include the category. The ellipse and distance
-  models formerly in `engineering_applications.py` now live in
-  [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
-- [tests](tests/) contains verification code, not learning material. Full
-  script checks run headlessly in temporary directories in the dedicated
-  examples lane. See [local verification](../README.md#local-verification).
-- Application data lives beside its examples under `application_examples/data`.
-  Drone snapshots are in its adjacent `quadrotor_catalogues` directory. Preserve
-  it when copying source examples and read its
-  [provenance and redistribution-rights record](application_examples/data/quadrotor_catalogues/provenance.json).
-  These are source-example inputs excluded from runtime distributions.
-- Long studies should write outputs to a directory you choose. Importing the
-  library does not create result folders.
+- The former flat scripts now reside in the two problem folders. Include the folder in commands and imports. The ellipse and distance models moved from `engineering_applications.py` to [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
+- [tests](tests/) verifies behavior. Full script checks run without a display in temporary directories through the dedicated examples lane. See [local verification](../README.md#local-verification).
+- Application inputs reside under `application_examples/data`. Drone snapshots reside in its `quadrotor_catalogues` subdirectory. Keep that directory when copying source examples. Read the [provenance and redistribution-rights record](application_examples/data/quadrotor_catalogues/provenance.json). Runtime distributions exclude these source-example inputs.
+- For long studies, select an output directory explicitly. Importing the library creates no result folders.

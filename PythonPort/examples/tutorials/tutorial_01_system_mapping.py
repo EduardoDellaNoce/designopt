@@ -1,4 +1,6 @@
-"""Tutorial 01: create a vectorized bottom-up system mapping.
+"""Tutorial 01: predict model outputs for multiple design rows in one call.
+
+A bottom-up mapping converts design variables and shared parameters into performance measures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,26 +17,32 @@ FloatArray = NDArray[np.float64]
 
 
 def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
-    """Compute each sample's Euclidean distance from a target point.
+    """Return each design's Euclidean distance from the shared target point.
+
+    Subtract the target from every row and take the Euclidean vector norm.
+    The output retains one column to satisfy the mapping interface for one performance measure.
 
     Parameters
     ----------
     designs : ndarray of shape (n_samples, n_variables)
-        Sample-major design matrix.
+        Design matrix with one sample per row.
     target : ndarray of shape (n_variables,)
         Reference coordinates broadcast across every design row.
 
     Returns
     -------
     ndarray of shape (n_samples, 1)
-        One L2 distance per design. The retained singleton column satisfies the
-        bottom-up mapping protocol for one performance measure.
+        One Euclidean distance (L2 norm) per design. The retained singleton column satisfies the
+        bottom-up mapping interface for one performance measure.
     """
     return np.linalg.norm(designs - target, axis=1, keepdims=True)
 
 
 def run() -> FloatArray:
-    """Evaluate three designs through the standard mapping contract.
+    """Return distances for three designs through the standard mapping interface.
+
+    CallableMapping passes one shared target vector when parameter_mode is single.
+    The response retains one performance column for all three rows.
 
     Returns
     -------

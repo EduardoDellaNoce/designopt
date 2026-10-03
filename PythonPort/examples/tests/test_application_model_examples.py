@@ -1,4 +1,7 @@
-"""Behavioral tests for the consolidated native Python application examples.
+"""Check engineering model outputs against analytic and reference values.
+
+Verify bead travel time, crash measures, quadrotor costs and feasibility, truss responses, and
+objective constraints.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -57,7 +60,7 @@ class AnalyticalApplicationTests(unittest.TestCase):
 
 
 class QuadrotorApplicationTests(unittest.TestCase):
-    """Check the UAV physics, catalogues, costs, and fleet scaling."""
+    """Check the unmanned aerial vehicle (UAV) physics, catalogues, costs, and fleet scaling."""
 
     def test_reference_design_has_clearance_geometry_and_feasible_components(self) -> None:
         """The documented 13-variable reference design matches cross-language values."""
@@ -114,7 +117,9 @@ class TrussApplicationTests(unittest.TestCase):
     """Check all three distinct truss-design application model families."""
 
     def test_constant_continuous_bars_reduce_to_parallel_axial_stiffness(self) -> None:
-        """One division has the exact closed-form EA/L response."""
+        """One division has the exact analytic E*A/L response, with Young's modulus E, area A, and
+        length L.
+        """
 
         result = truss_examples.two_bar_continuous_area_stiffness(
             np.array([[0.1, 0.2]]),
@@ -156,7 +161,9 @@ class TrussApplicationTests(unittest.TestCase):
         np.testing.assert_allclose(full.physical_feasibility, [[-0.018, -0.018]])
 
     def test_movable_node_model_reconstructs_geometry_and_optional_outputs(self) -> None:
-        """NaN coordinates are filled sample-wise and absent mass/buckling use -inf."""
+        """Missing coordinates, represented by not-a-number (NaN), are filled for each sample.
+        Unavailable mass and buckling use -inf.
+        """
 
         base = truss_examples.two_bar_definition(load=-1000.0)
         movable = truss_examples.TrussApplicationDefinition(

@@ -1,4 +1,7 @@
-"""Tutorial 08: inspect Omega requirement-space semantics.
+"""Tutorial 08: compare labels under all four Omega requirement-space rules.
+
+Each rule combines performance satisfaction and physical feasibility into acceptable and useful
+labels.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,7 +15,10 @@ from designopt.core.evaluation import RequirementSpace, requirement_space_labels
 
 
 def run() -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """Classify the same designs under all four Omega requirement spaces.
+    """Return acceptable and useful labels for every performance-feasibility combination.
+
+    Apply each Omega rule to the same four controlled designs.
+    The shared inputs make changes in label-combination policy directly visible.
 
     Returns
     -------

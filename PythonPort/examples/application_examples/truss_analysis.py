@@ -1,4 +1,7 @@
-"""Analyze a planar triangular truss and report displacement and stress.
+"""Analyze a planar triangular truss and report its displacements and stresses.
+
+Use a stiffness solve for the supported three-bar structure. The tube example also evaluates bounded
+radius and wall-fraction designs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,12 +22,14 @@ from designopt.truss import (
 
 
 def run() -> TrussResult:
-    """Solve a stable three-bar planar truss under a vertical point load.
+    """Solve a stable planar three-bar truss under a downward point load.
 
-    The model is a triangular, two-dimensional truss with 1e-4 m² bar areas,
-    210 GPa Young's modulus, and a 10 kN downward force at the apex. The left
-    support is fixed and the right support is a horizontal roller. ``NaN`` in
-    the prescribed-displacement matrix marks a free degree of freedom.
+    Use ``1e-4 m²`` bar areas, 210 gigapascals (GPa) Young's modulus, and a 10 kilonewton (kN) apex
+    load.
+    Fix the left support. Let the right roller move horizontally while fixing its vertical
+    displacement.
+    ``NaN`` marks a free degree of freedom in prescribed_displacements.
+    The assembled bar stiffness equations determine nodal motion and support reactions.
 
     Returns
     -------
@@ -45,14 +50,15 @@ def run() -> TrussResult:
 
 
 def run_tube_designs(*, number_samples: int = 4) -> TrussBarEvaluation:
-    """Sample physically evaluable tubes using radius and wall fraction.
+    """Sample tube designs and return their truss performance and feasibility measures.
 
-    Radii are in [0.01,0.02] metres and thickness/radius in [0.05,0.30]. Each
-    tube therefore has positive area and thickness below its radius. Young's
-    modulus is 210 GPa, density 7800 kg/m³ and yield strength 250 MPa. The
-    returned stress_to_yield_ratio and buckling_ratio columns have acceptance
-    upper limit one. Numerically unevaluable candidates raise ValueError;
-    a search should use this bounded parameterization to avoid invalid tubes.
+    Draw radii in [0.01,0.02] metres and wall-thickness/radius fractions in [0.05,0.30].
+    These ranges give positive area and thickness below radius.
+    Use 210 gigapascals (GPa) Young's modulus, 7800 kg/m³ density, and 250 megapascals (MPa) yield
+    strength.
+    Accept stress_to_yield_ratio and buckling_ratio values no greater than one.
+    Numerically unevaluable designs raise ValueError. The bounded parameterization avoids invalid
+    tube geometry.
     """
     if (
         isinstance(number_samples, bool)

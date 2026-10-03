@@ -1,4 +1,7 @@
-"""Direct analytic lessons, real-value boundaries and owning result snapshots.
+"""Check example outputs, real-input validation, and independent stored results.
+
+Use analytic designs, bounded work, controlled catalogue files, and source-buffer mutations to
+verify observable behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -77,7 +80,9 @@ def test_physical_and_objective_examples_require_raw_real_designs(
     model: Callable[[object], object],
     width: int,
 ) -> None:
-    """Complex inputs, including zero-imaginary object entries, cannot lose their signal."""
+    """Complex inputs, including zero-imaginary object entries, must be rejected before conversion
+    can remove their complex type.
+    """
     values = np.full((1, width), complex(1.0, imaginary), dtype=object if object_dtype else complex)
     with pytest.raises(ValueError, match="real"):
         model(values)
@@ -89,7 +94,7 @@ def test_curve_height_counterpart_rejects_raw_complex_values(
     imaginary: float,
     object_dtype: bool,
 ) -> None:
-    """A caller-provided curve cannot silently discard a complex height channel."""
+    """A caller-provided curve rejects complex curve heights before real-valued conversion."""
     with pytest.raises(ValueError, match="real"):
         bead_slide_time(
             [
@@ -107,7 +112,7 @@ def test_ellipse_parameters_require_raw_real_values(
     imaginary: float,
     object_dtype: bool,
 ) -> None:
-    """Both ellipse definitions preserve raw complex-input diagnostics."""
+    """Both ellipse definitions preserve complex-input validation."""
     parameters = np.array([[0, 0, 1, 1, 0]] * 2, dtype=object if object_dtype else complex)
     parameters[0, 0] = complex(0.0, imaginary)
     with pytest.raises(ValueError, match="system_parameters"):
@@ -120,7 +125,7 @@ def test_crash_and_bead_parameter_vectors_require_raw_real_values(
     imaginary: float,
     object_dtype: bool,
 ) -> None:
-    """Complex shared physical parameters retain their signal before conversion."""
+    """Complex shared physical parameters retain their type before conversion."""
     dtype = object if object_dtype else complex
     crash_parameters = np.array([1000.0, 0.5, 0.25, 10.0], dtype=dtype)
     crash_parameters[0] = complex(1000.0, imaginary)
@@ -134,7 +139,7 @@ def test_crash_and_bead_parameter_vectors_require_raw_real_values(
 
 @pytest.mark.parametrize("imaginary", [0.0, 1.0])
 def test_crash_speed_and_quadrotor_payload_require_real_scalars(imaginary: float) -> None:
-    """NumPy complex scalars cannot silently project to an impact speed or payload."""
+    """NumPy complex scalars must be rejected as an impact speed or payload."""
     with pytest.raises(ValueError, match="initial_vehicle_speed"):
         car_crash_5d([[100.0, 200.0, 1000.0, 0.5, 0.25]], np.complex128(complex(10.0, imaginary)))
     with pytest.raises(ValueError, match="payload_mass"):
@@ -148,7 +153,7 @@ def test_loaded_catalogue_facets_require_real_values(
     field: str,
     imaginary: float,
 ) -> None:
-    """Public component feasibility rejects complex points or normals in a catalogue file."""
+    """Component feasibility rejects complex points or normals in a catalogue file."""
     properties = ("kv", "peak_current_a", "mass_g")
     header = [f"point_{name}" for name in properties] + [f"normal_{name}" for name in properties]
     values = ["1.0"] * len(header)

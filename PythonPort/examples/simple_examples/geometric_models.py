@@ -1,8 +1,7 @@
-"""Explore ellipse requirements and distances defining spherical regions.
+"""Evaluate ellipse scores and distances that define spherical requirement regions.
 
-These dimensionless geometric models illustrate how numerical requirements
-classify designs, without attaching a mechanical interpretation to them.
-Run this file to print ellipse scores and distances for small sample sets.
+These dimensionless models show how numerical limits classify designs.
+Running the file prints ellipse scores and distances for small sample sets.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,7 +24,12 @@ def two_ellipses_requirement_space(
     designs: object,
     system_parameters: object | None = None,
 ) -> tuple[FloatArray, FloatArray]:
-    """Evaluate overlapping performance and physical-feasibility ellipses.
+    """Return performance and physical-feasibility scores from two overlapping ellipses.
+
+    Translate and rotate each point into the ellipse's coordinates, then compute its squared
+    normalized radius.
+    A value no greater than one lies inside or on that ellipse.
+    Separate scores permit different Omega rules for combining performance and physical feasibility.
 
     Parameters
     ----------
@@ -42,7 +46,7 @@ def two_ellipses_requirement_space(
     performance : ndarray of shape (n_samples,)
         Normalized performance ellipse score.
     physical_feasibility : ndarray of shape (n_samples,)
-        Normalized catalogue/physical ellipse score.
+        Squared normalized radius in the physical-feasibility ellipse.
 
     Raises
     ------
@@ -77,19 +81,22 @@ def two_ellipses_requirement_space(
 
 
 def distance_to_centers(designs: object, centers: object | None = None) -> FloatArray:
-    """Compute the Euclidean distance from every design to every center.
+    """Return every design's Euclidean distance to every reference center.
+
+    Subtract each center from each design and take the vector norm.
+    Distance limits define spherical or hollow-spherical requirement regions.
 
     Parameters
     ----------
     designs : array_like of shape (n_samples, n_variables)
-        Sample-major design coordinates.
+        Design coordinates with one sample per row.
     centers : array_like of shape (n_centers, n_variables), optional
         Reference centers. If omitted, the origin is used as a single center.
 
     Returns
     -------
     ndarray of shape (n_samples, n_centers)
-        L2 distance from design row ``i`` to center row ``j`` at ``[i, j]``.
+        Euclidean distance (L2 norm) from design row ``i`` to center row ``j`` at ``[i, j]``.
 
     Raises
     ------

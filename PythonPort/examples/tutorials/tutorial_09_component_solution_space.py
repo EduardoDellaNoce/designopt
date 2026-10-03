@@ -1,4 +1,7 @@
-"""Tutorial 09: optimize two component candidate regions.
+"""Tutorial 09: search separate candidate regions for two groups of design variables.
+
+Solution Space Optimization (SSO) evaluates the combined Cartesian product while retaining each
+component's geometry.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,13 +29,13 @@ from designopt.sso import (
 
 
 def run() -> ComponentOptimizationResult:
-    """Find separate candidate regions for two separable design variables.
+    """Return two component regions for a system with separable squared-variable measures.
 
-    The system reports ``x[0] ** 2`` and ``x[1] ** 2`` with upper limits one
-    and 0.25. A :class:`ComponentLayout` assigns each design variable to its
-    own one-dimensional component while SSO assesses their Cartesian product.
-    Each factory creates a region configured to own its trimming geometry;
-    the optimizer initializes it from the corresponding local seed box.
+    Require ``x[0] ** 2`` no greater than one and ``x[1] ** 2`` no greater than 0.25.
+    ComponentLayout places each variable in its own group.
+    Solution Space Optimization (SSO) assesses their Cartesian product while each region uses its
+    own trimming geometry.
+    Factories initialize those geometries from local seed boxes.
 
     Returns
     -------

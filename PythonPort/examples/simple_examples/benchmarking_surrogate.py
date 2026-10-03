@@ -1,17 +1,15 @@
-"""Compare random vs. active-learning surrogate convergence across benchmarks.
+"""Compare surrogate classification error under random sampling and active learning.
 
-For a selection of benchmarks from
-:data:`designopt.point.benchmarks.BENCHMARK_REGISTRY`, a Gaussian-process
-surrogate is trained under two sampling policies -- uniform random sampling
-and Gaussian-misclassification active learning
-(:func:`designopt.surrogate.active_learning.train_active`) -- and the
-misclassification error rate against the benchmark's desired-output limits is
-tracked as the training budget grows, estimated against a large Monte Carlo
-test set (:func:`designopt.surrogate.metrics` machinery).
-
-This example keeps the comparative convergence sweep of Random GP and Bayesian-style
-active learning. It does not run top-down or support vector machine (SVM) active
-learning, and it writes no intermediate-model archives or convergence plots.
+Fit Gaussian-process (GP) models to selected benchmarks as training sample counts increase.
+Random models use nested prefixes of one sample set. Active learning adds points selected for
+Gaussian misclassification acquisition.
+Both policies start from paired seeded designs and use the same independent Monte Carlo test set.
+Classify predicted means against the benchmark limits and record the disagreement fraction.
+The study compares Random GP and Bayesian-style active
+learning.
+It does not cover top-down or support vector machine (SVM) active learning.
+This example returns and prints curves without writing intermediate models, archives, or convergence
+plots.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -32,8 +30,8 @@ from designopt.surrogate.active_learning import (
 )
 from designopt.surrogate.models import GaussianProcessSurrogate
 
-#: Cheap, single-output benchmarks chosen so the sweep finishes quickly as a
-#: library example.
+#: Inexpensive single-output benchmarks selected for a short
+#: example study.
 DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = ("Booth", "Branin", "McCormick", "ThreeHumpCamel")
 
 #: Cumulative training-set sizes at which the convergence curve is sampled.
@@ -42,7 +40,10 @@ DEFAULT_BUDGETS: tuple[int, ...] = (10, 15, 20, 30)
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ConvergencePoint(ImmutableArrayRecord):
-    """One (budget, error rate) sample of a convergence curve.
+    """Store classification error at one cumulative training-sample count.
+
+    The error fraction compares predicted-mean labels with benchmark labels on the independent Monte
+    Carlo test set.
 
     Attributes
     ----------
@@ -59,18 +60,21 @@ class ConvergencePoint(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BenchmarkSurrogateResult(ImmutableArrayRecord):
-    """Convergence curves for one benchmark across both sampling policies.
+    """Store classification-error curves for random sampling and active learning on one benchmark.
+
+    Both policies use the same independent test set. Their training counts permit comparison at
+    equal sample budgets.
 
     Attributes
     ----------
     benchmark_key : str
-        Registry key, e.g. ``"Booth"``.
+        Registry key, for example ``"Booth"``.
     display_name : str
         Human-readable benchmark name.
     random_gp : tuple of ConvergencePoint
-        Error rate vs. training-set size for uniform random sampling.
+        Error rate as a function of training-set size for uniform random sampling.
     active_learning : tuple of ConvergencePoint
-        Error rate vs. training-set size for Gaussian-misclassification
+        Error rate as a function of training-set size for Gaussian-misclassification
         active learning.
     """
 
@@ -81,7 +85,10 @@ class BenchmarkSurrogateResult(ImmutableArrayRecord):
 
 
 def _classify(measure: np.ndarray, lower: np.ndarray, upper: np.ndarray) -> np.ndarray:
-    """Return a Boolean feasibility label for each row of ``measure``."""
+    """Return whether every measure in each row lies within its inclusive limits.
+
+    Combine lower and upper comparisons across output columns with logical AND.
+    """
 
     return np.all((measure >= lower) & (measure <= upper), axis=1)
 
@@ -93,7 +100,10 @@ def _error_rate(
     lower: np.ndarray,
     upper: np.ndarray,
 ) -> float:
-    """Fraction of ``test_points`` whose predicted mean label disagrees."""
+    """Return the fraction of test labels that disagree with the surrogate's predicted-mean labels.
+
+    Predict each test measure, classify it against the limits, and average Boolean disagreements.
+    """
 
     predicted_mean = model.predict(test_points).mean
     predicted_labels = _classify(predicted_mean, lower, upper)
@@ -112,7 +122,12 @@ def _random_gp_curve(
     test_labels: np.ndarray,
     rng: np.random.Generator,
 ) -> tuple[ConvergencePoint, ...]:
-    """Fit nested prefixes of one random design at the requested budgets."""
+    """Return classification errors for nested prefixes of one random training sample set.
+
+    Evaluate the largest requested sample set once. Fit a Gaussian-process (GP) model to each
+    requested prefix.
+    Retaining earlier samples reduces unrelated changes between training counts within this run.
+    """
 
     points: list[ConvergencePoint] = []
     all_x = rng.uniform(lower_bounds, upper_bounds, size=(max(budgets), lower_bounds.size))
@@ -140,7 +155,11 @@ def _active_learning_curve(
     test_labels: np.ndarray,
     rng: np.random.Generator,
 ) -> tuple[ConvergencePoint, ...]:
-    """Run one active-learning trace and evaluate it at every requested budget."""
+    """Return classification errors along one active-learning sample sequence.
+
+    Start with the smallest requested random design and acquire points up to the largest budget.
+    Fit a Gaussian-process model to each requested prefix and evaluate it on the same test set.
+    """
 
     n_initial = min(budgets)
     initial_design = rng.uniform(lower_bounds, upper_bounds, size=(n_initial, lower_bounds.size))
@@ -175,18 +194,23 @@ def run_surrogate_sweep(
     n_test_samples: int = 2_000,
     seed: int = 13,
 ) -> tuple[BenchmarkSurrogateResult, ...]:
-    """Sweep Random-GP vs. active-learning surrogate convergence.
+    """Return random-sampling and active-learning error curves for each benchmark.
+
+    Sort distinct positive training budgets. Use a common independent test set for both policies.
+    Give both training generators seed+1 so they start from paired designs.
+    A single seeded curve illustrates one run. Repeat across seeds to estimate comparison
+    uncertainty.
 
     Parameters
     ----------
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
         Registry keys to sweep; each must have a single desired-output limit.
     budgets : sequence of int, default=DEFAULT_BUDGETS
-        Increasing cumulative training-set sizes at which to sample the
-        convergence curve.
+        Distinct positive cumulative training-set sizes for the error curve.
+        The implementation sorts them before evaluation.
     n_test_samples : int, default=2000
         Monte Carlo test-set size used to estimate the misclassification
-        error rate (the small default keeps the example fast).
+        error rate (the small default limits example work).
     seed : int, default=13
         Base random seed.
 

@@ -1,4 +1,6 @@
-"""Tutorial 05: optimize late variables for every early-variable design.
+"""Tutorial 05: hold early choices fixed and optimize later variables for each design.
+
+Compensation searches later-variable values that satisfy the same system requirements.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,11 +19,11 @@ from designopt.sso import (
 
 
 def run() -> DesignEvaluation:
-    """Compensate ``b`` so each early-variable design approaches ``a + b = 1``.
+    """Optimize ``b`` for four fixed values of ``a`` and return their deficits.
 
-    Four values of the early variable ``a`` are evaluated. For each row, the
-    compensation evaluator optimizes the late variable ``b`` within ``[0, 1]``
-    and appends the closest optimized full design to its working set.
+    The target is ``a + b = 1``. Search ``b`` within ``[0, 1]`` for each row.
+    A-space is the fixed early-variable space. B-space is the optimized later-variable space.
+    Append optimized full designs to the reuse set for subsequent evaluations.
 
     Returns
     -------

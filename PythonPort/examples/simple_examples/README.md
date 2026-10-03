@@ -3,19 +3,19 @@
 [All examples](../README.md) · [Tutorials](../tutorials/README.md) ·
 [Physical applications](../application_examples/README.md)
 
-These problems use abstract coordinates, functions, or synthetic data. They
-let you focus on how a method works without first learning a physical model.
-“Simple” describes the problem context; the benchmark studies are more advanced.
+These examples use mathematical coordinates, functions, or synthetic data.
+They explain methods without requiring a physical-system model.
+The benchmark studies use more advanced methods than the small examples.
 
 ## Small examples
 
 | Example | Question it answers | What running it produces |
 | --- | --- | --- |
 | [solution_space_sphere.py](solution_space_sphere.py) | How can we find ranges of variables whose combinations lie inside a sphere? | Box bounds and an independent validation fraction. Start here after tutorials 01–02. |
-| [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, retained pattern-search/SLSQP phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
-| [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | What changes inside a trust-region, L-BFGS, simplex, CMA-ES, multiplier, or least-squares step? | Known solutions and selected decisions from all seven methods' histories. Read tutorial 06 first. |
+| [point_optimization.py](point_optimization.py) | How do we find a minimum of an analytical function, with or without constraints? | A Rosenbrock solution, pattern-search and sequential least squares programming (SLSQP) phase results, and a mixed-integer genetic-algorithm result. See tutorial 06 first. |
+| [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | Inspect decisions in trust-region, curvature, simplex, population, multiplier, and least-squares methods. | Known solutions and selected decisions from seven method histories. Read tutorial 06 first. Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) stores curvature pairs; covariance matrix adaptation evolution strategy (CMA-ES) adapts a population's sampling distribution. |
 | [geometric_models.py](geometric_models.py) | How do ellipse scores and distances turn coordinates into requirement measures? | Scores for two overlapping ellipses and distances to the origin. Distance bounds can define spheres or hollow spheres. |
-| [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract feasible intervals. There is no physical component model in this example. |
+| [product_family_design.py](product_family_design.py) | When can several products share a component value? | Heuristic and optimal sharing assignments, a common design, and cost for three abstract feasible intervals. Shared interval intersections determine compatible values. The cost combines variant count and squared design magnitude. |
 | [data_to_model_to_solution_space.py](data_to_model_to_solution_space.py) | Can we learn from noisy measurements and use the learned model to find acceptable designs? | Cross-validation metrics, box bounds, and validation against the noise-free synthetic system; the returned result also retains the feasible seed. Read tutorials 02–03 first. |
 
 From `PythonPort`, after [environment setup](../../README.md#installation-and-availability):
@@ -26,8 +26,8 @@ uv run python examples/simple_examples/product_family_design.py
 ```
 
 These scripts print numerical results and do not need external datasets.
-The sphere's sampled validation fraction is an empirical check, not a proof
-that every point in the box is feasible.
+The sphere's validation fraction estimates feasibility from sampled points.
+Finite samples cannot prove that every point in the box meets the requirement.
 
 ## Benchmark studies and plots
 
@@ -37,20 +37,19 @@ that every point in the box is feasible.
 | [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Feasible/infeasible sample summaries across a benchmark selection. Read tutorial 05 first. |
 | [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes. Read tutorial 03 first. |
 
-The analytical objectives and their bounds, output limits, and variable
-splits are defined in the library's `designopt.point.benchmarks.BENCHMARK_REGISTRY`.
-The sweep scripts run benchmark studies
-at native scale and may take longer than the small examples. Import
-`run_compensation_sweep` or `run_surrogate_sweep` to select benchmarks and
-sample counts before running a larger study.
+The library's `designopt.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
+The study scripts run selected benchmark configurations with modest work limits.
+They may take longer than the small examples.
+Import `run_compensation_sweep` or `run_surrogate_sweep` to select benchmarks and sample counts.
+The compensation example has no million-point validation and saves no archived plots.
+The surrogate example compares random Gaussian-process sampling with active learning only.
 
-For figures, import `plot_benchmark` from
-`examples.simple_examples.visualize_benchmark_functions`; it returns Matplotlib
-figures for supported one- and two-dimensional functions. Save a returned
-figure with `figure.savefig(path)`, or display it in an interactive session.
-See the function docstrings for the other plotting entry points.
+Import `plot_benchmark` from `examples.simple_examples.visualize_benchmark_functions` to create supported one- and two-dimensional figures.
+Save a returned Matplotlib figure with `figure.savefig(path)`.
+To display it, use an interactive session.
+Read the function docstrings for other plotting entry points.
 
-Compensation repetitions construct fresh evaluator modes. Surrogate
-comparisons use nested random prefixes and paired initial designs. A single
-seeded curve illustrates a run; comparisons intended as scientific evidence
-should repeat across seeds and report uncertainty.
+Each compensation repetition creates fresh evaluators, so cached candidates do not pass between repetitions.
+Surrogate comparisons use nested random sample sets and paired initial designs.
+A single seeded curve describes one run.
+For scientific comparisons, repeat across seeds and report uncertainty.

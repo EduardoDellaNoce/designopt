@@ -1,4 +1,6 @@
-"""Tutorial 03: compare polynomial and Gaussian-process surrogates.
+"""Tutorial 03: compare polynomial and Gaussian-process prediction errors.
+
+Both approximations learn the same observations and are checked at withheld interval midpoints.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,10 +14,10 @@ from designopt.surrogate import GaussianProcessSurrogate, PolynomialSurrogate, r
 
 
 def run() -> dict[str, float]:
-    """Compare polynomial and Gaussian-process surrogate accuracy.
+    """Return prediction errors for polynomial and Gaussian-process models.
 
-    Both models learn the same one-dimensional oscillatory quadratic from nine
-    training points and are evaluated on eight held-out interval midpoints.
+    Fit both to nine samples of the same oscillatory quadratic.
+    Check them on eight withheld interval midpoints so validation uses points absent from training.
 
     Returns
     -------

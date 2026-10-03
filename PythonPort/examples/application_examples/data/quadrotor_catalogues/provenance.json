@@ -1,6 +1,6 @@
 {
   "schema": "quadrotor-python-catalogue-snapshots-v1",
-  "description": "Independently retained Python source-example snapshots of the original catalogue convex hulls, one comma-separated values (CSV) file per component; numerical values are preserved.",
+  "description": "Python source-example copies of the original catalogue convex hulls, one comma-separated values (CSV) file per component. The numerical values are unchanged.",
   "owning_component": "PythonPort/examples/application_examples/quadrotor_uav.py",
   "snapshot_owner": "Python example maintainer",
   "origin_source": "Eduardo Rodrigues Della Noce compiled the catalogue in October and November 2025 from product specifications listed on getfpv.com and rotorriot.com.",

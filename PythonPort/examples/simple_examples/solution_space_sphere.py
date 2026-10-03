@@ -1,4 +1,7 @@
-"""Find and independently validate a box inside a spherical feasible region.
+"""Find a candidate box inside a spherical region and validate it with independent samples.
+
+Optimization and validation use separate random generators. The validation fraction describes
+sampled feasibility.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,12 +15,13 @@ from designopt.sso import Box, BoxSsoOptions, MappingEvaluator, optimize_box
 
 
 def run() -> tuple[Box, float]:
-    """Optimize and independently validate a box inside the unit sphere.
+    """Search for a box inside the unit sphere and return an independent validation fraction.
 
-    The performance mapping is squared distance from the origin, so good
-    designs satisfy ``sum(x**2) <= 1``. Box SSO searches inside
-    ``[-1.25, 1.25] ** 3`` using a reproducible generator. A second generator
-    samples the returned box to keep validation independent of optimization.
+    Squared distance from the origin defines acceptable designs by ``sum(x**2) <= 1``.
+    Solution Space Optimization (SSO) searches inside ``[-1.25, 1.25] ** 3`` with a seeded
+    generator.
+    A second generator draws validation samples from the returned box.
+    Finite samples support an empirical result; they cannot prove that every point is feasible.
 
     Returns
     -------

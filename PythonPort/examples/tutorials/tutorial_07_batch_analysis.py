@@ -1,4 +1,7 @@
-"""Tutorial 07: run independent, reproducible option cases.
+"""Tutorial 07: compare sample counts using reproducible per-case random generators.
+
+Each case starts from the same seed. The study therefore pairs shared initial draws across
+configurations.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -12,12 +15,12 @@ from designopt.sso import BatchCase, BatchResult, run_batch
 
 
 def run() -> BatchResult:
-    """Compare two sample counts with reproducible per-case random streams.
+    """Return sample means for two sample-count cases with paired initial random draws.
 
-    The ``large`` case inherits from ``small`` and overrides only
-    ``number_samples``. ``run_batch`` resets the seed for each case, so the
-    first 50 standard-normal values are identical and the sample-count effect
-    can be compared without unrelated random variation.
+    The large case inherits small's options and overrides number_samples from 50 to 200.
+    run_batch starts each generator from the same seed, so the first 50 normal draws match.
+    This pairing reduces unrelated sample variation; one pair does not establish statistical
+    significance.
 
     Returns
     -------

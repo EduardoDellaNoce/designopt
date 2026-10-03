@@ -1,4 +1,7 @@
-"""Analytic teaching examples and invalid-study boundary regressions.
+"""Check tutorial classifications and rejection of invalid engineering-study inputs.
+
+Use analytic limits, controlled catalogue hulls, and invalid counts to verify public example
+behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

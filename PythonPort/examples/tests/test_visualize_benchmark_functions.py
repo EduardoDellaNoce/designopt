@@ -1,4 +1,7 @@
-"""Behavioral tests for the recreated benchmark visualization example.
+"""Check benchmark samples, statistics, and plotted numeric geometry.
+
+Use literal analytical values and rendered coordinates to verify curve, surface, and classification
+content.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

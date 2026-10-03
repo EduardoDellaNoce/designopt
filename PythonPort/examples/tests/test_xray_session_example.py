@@ -1,4 +1,6 @@
-"""End-to-end test for the Box X-Ray car-crash example.
+"""Check workbook-configured car-crash projections, box optimization, and exports.
+
+Verify evaluated crash measures and compare archived numeric evidence with the session results.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,7 +19,7 @@ import examples.application_examples.xray_session as example
 
 
 class XRaySessionExampleTests(unittest.TestCase):
-    """Exercise the headless workbook parse/evaluate path and its exports."""
+    """Exercise the workbook parsing and evaluation without a display and its exports."""
 
     def test_headless_run_parses_workbook_and_evaluates_all_projections(self) -> None:
         """The default call needs no display and evaluates every desired pair."""
@@ -78,7 +80,9 @@ class XRaySessionExampleTests(unittest.TestCase):
             )
 
     def test_optimize_updates_the_retained_solution_box(self) -> None:
-        """Requesting optimization retains a box-SSO trace on the session."""
+        """Requesting optimization retains a box Solution Space Optimization (SSO) trace on the
+        session.
+        """
 
         initial_domain, _ = example.parse_xray_workbook(example.WORKBOOK)
         initial_box = initial_domain.get_design_box()

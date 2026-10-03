@@ -1,4 +1,7 @@
-"""Tutorial 04: combine low- and high-fidelity design evaluators.
+"""Tutorial 04: replace selected approximate evaluations with exact model results.
+
+A threshold policy chooses which samples receive high-fidelity correction near the requirement
+boundary.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -17,11 +20,11 @@ from designopt.sso import (
 
 
 def run() -> DesignEvaluation:
-    """Correct uncertain low-fidelity samples with a high-fidelity model.
+    """Return corrected evaluations for three two-variable designs.
 
-    The low-fidelity model underestimates squared radius by ten percent. The
-    decision policy forwards samples whose performance score lies within 0.15
-    of the feasibility boundary to the exact high-fidelity model.
+    The approximate model underestimates squared radius by ten percent.
+    Send samples with performance scores within 0.15 of the feasibility boundary to the exact model.
+    This threshold corrects selected boundary labels while retaining other approximate results.
 
     Returns
     -------

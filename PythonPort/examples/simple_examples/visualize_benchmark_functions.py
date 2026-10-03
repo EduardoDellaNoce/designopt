@@ -1,14 +1,14 @@
-"""Visualize the benchmark suite used by the benchmarking examples.
+"""Sample benchmark functions, report output statistics, and plot one- or two-variable examples.
 
-For a selection of benchmarks from
-:data:`designopt.point.benchmarks.BENCHMARK_REGISTRY`, this module computes
-per-output summary statistics (mean, median, std, min, max, and the
-percentage of samples within the desired output limits) and draws the
-1D function-curve and 2D surface/projection-classification plots.
-
-The module keeps the statistics table and the 1D/2D plotting core. It writes no figure
-files and draws no 3D projection plots or multi-output comparison figures. By default it
-runs a selection of benchmarks, not the entire registry.
+Compute means, medians, standard deviations, minima, maxima, and the percentage satisfying every
+output limit.
+One-dimensional plots show function curves. Two-dimensional plots show surfaces and sample
+classifications.
+The module works on selected ``BENCHMARK_REGISTRY`` entries.
+The module does not write figure files or produce three-dimensional and multi-output
+comparisons.
+This module keeps reusable statistics and one- and two-dimensional plotting without those archive
+side effects.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,12 +21,12 @@ from dataclasses import dataclass
 
 import numpy as np
 from matplotlib.figure import Figure
-from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (registers the 3D projection)
+from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (Registers the three-dimensional projection.)
 
 from designopt.core.arrays import ImmutableArrayRecord, as_float_array, as_samples
 from designopt.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 
-#: A short, fast-plotting selection covering 1D, 2D, and higher-dimensional
+#: A small selection covering one, two, and more design variables in
 #: benchmarks from the stored benchmark registry.
 DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
     "Booth",
@@ -35,13 +35,14 @@ DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
     "Ackley-2",
 )
 
-#: Structured 1D sample count.
+#: Regular one-dimensional sample count.
 DEFAULT_N_SAMPLES_1D = 100
 
-#: Per-axis structured 2D grid resolution. The default grid has 100 x 100 = 10000 points.
+#: Levels per axis in the regular two-dimensional grid. The default grid has 100 x 100 =
+#: 10000 points, equal to this value squared.
 DEFAULT_N_LEVELS_2D = 100
 
-#: Random higher-dimensional sample count (a small count that keeps the example fast).
+#: Random higher-dimensional sample count (a small count that limits the example work).
 DEFAULT_N_SAMPLES_HIGH_D = 20_000
 
 
@@ -69,11 +70,11 @@ class BenchmarkStatistics(ImmutableArrayRecord):
     Attributes
     ----------
     benchmark_key : str
-        Registry key, e.g. ``"Booth"``.
+        Registry key, for example ``"Booth"``.
     display_name : str
         Human-readable benchmark name.
     design_samples : ndarray of shape (n_samples, n_dimensions)
-        Sample-major design points the benchmark was evaluated at.
+        Design points used to evaluate the benchmark, with one sample per row.
     output_values : ndarray of shape (n_samples, n_outputs)
         Benchmark outputs at ``design_samples``.
     is_within_desired_limits : ndarray of shape (n_samples,)
@@ -93,7 +94,12 @@ class BenchmarkStatistics(ImmutableArrayRecord):
     percentage_good: float
 
     def __post_init__(self) -> None:
-        """Validate one benchmark identity before retaining owning array snapshots."""
+        """Check sample dimensions against the benchmark before copying its arrays into the result.
+
+        Require one label per sample and one statistics record per output.
+        Independent read-only arrays prevent later source-buffer edits from changing retained
+        results.
+        """
         entry = BENCHMARK_REGISTRY[self.benchmark_key]
         samples = as_samples(self.design_samples, name="design_samples")
         outputs = as_samples(self.output_values, name="output_values")
@@ -113,7 +119,10 @@ class BenchmarkStatistics(ImmutableArrayRecord):
 
 
 def _positive_count(value: int, name: str) -> None:
-    """Reject zero, fractional, Boolean and noninteger benchmark work counts."""
+    """Reject a sampling or plotting count that is not a positive integer.
+
+    Boolean values are rejected explicitly because Python treats bool as an integer subclass.
+    """
     if (
         isinstance(value, (bool, np.bool_))
         or not isinstance(value, (int, np.integer))
@@ -123,7 +132,10 @@ def _positive_count(value: int, name: str) -> None:
 
 
 def _plot_entry(statistics: BenchmarkStatistics, dimensions: int) -> BenchmarkDefinition:
-    """Resolve the record's single identity and require the plot's input dimensions."""
+    """Resolve the benchmark record and validate the dimensions required by the plot.
+
+    Require the requested design width and one output column before creating a figure.
+    """
     entry = BENCHMARK_REGISTRY[statistics.benchmark_key]
     if statistics.design_samples.shape[1] != dimensions or statistics.output_values.shape[1] != 1:
         raise ValueError("statistics dimensionality does not match this plot")
@@ -138,11 +150,10 @@ def _sample_design_space(
     n_samples_high_d: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Sample the design space, structured for 1D/2D and random beyond.
+    """Return a regular grid for one or two variables, or uniform random samples for more variables.
 
-    Use dimensionality-dependent sampling: a full-factorial grid
-    for one and two dimensions (so surface/line plots have a regular grid to
-    reshape), and independent uniform random sampling otherwise.
+    Regular grids can be reshaped into curves and surfaces. A single level uses the midpoint.
+    For more variables, random sampling avoids the growth in Cartesian grid combinations.
     """
 
     lower = entry.design_space_lower_bound
@@ -178,17 +189,22 @@ def compute_benchmark_statistics(
     n_samples_high_d: int = DEFAULT_N_SAMPLES_HIGH_D,
     rng: np.random.Generator | None = None,
 ) -> BenchmarkStatistics:
-    """Sample one registry benchmark and compute its summary statistics.
+    """Return sampled benchmark outputs, descriptive statistics, and accepted-sample labels.
+
+    Use a regular grid in one or two dimensions and random draws in higher dimensions.
+    Classify a sample as accepted only when every output satisfies its inclusive limits.
+    Compute population standard deviation with ddof=0. The accepted percentage describes these
+    samples.
 
     Parameters
     ----------
     key : str
         Key into :data:`designopt.point.benchmarks.BENCHMARK_REGISTRY`.
     n_samples_1d : int, default=DEFAULT_N_SAMPLES_1D
-        Positive structured sample count used for one-dimensional benchmarks.
+        Positive regular-grid sample count used for one-dimensional benchmarks.
         One sample is the domain midpoint.
     n_levels_2d : int, default=DEFAULT_N_LEVELS_2D
-        Positive per-axis structured grid resolution for two-dimensional
+        Positive number of regular-grid levels per axis for two-dimensional
         benchmarks. One level uses the domain midpoint; surface plotting
         separately requires at least two distinct levels per axis.
     n_samples_high_d : int, default=DEFAULT_N_SAMPLES_HIGH_D
@@ -349,15 +365,15 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics) -> Figure:
     ----------
     statistics : BenchmarkStatistics
         Result of :func:`compute_benchmark_statistics` for a benchmark whose
-        design space has exactly two dimensions, sampled on a structured
+        design space has exactly two dimensions, sampled on a regular
         grid with at least two distinct levels per axis (as produced by
         :func:`compute_benchmark_statistics`).
 
     Returns
     -------
     matplotlib.figure.Figure
-        A single 3D-axes figure with the function surface and any finite
-        desired output limits drawn as translucent planes.
+        A figure with one three-dimensional axes displaying the function surface.
+        Translucent planes show any finite desired output limits.
     """
 
     entry = _plot_entry(statistics, 2)
@@ -457,12 +473,12 @@ def plot_benchmark(
     statistics: BenchmarkStatistics | None = None,
     rng: np.random.Generator | None = None,
 ) -> tuple[Figure, ...]:
-    """Plot one registry benchmark, dispatching on its dimensionality.
+    """Return plots supported by the benchmark's design and output dimensions.
 
-    One-dimensional benchmarks with a single output get a function-curve
-    figure; two-dimensional benchmarks get a surface figure and a
-    classification-projection figure. Benchmarks with three or more
-    dimensions, or more than one output, have no plot; only the statistics table applies.
+    With one design variable and one output, return a function curve.
+    With two design variables and one output, return a surface and classification scatter plot.
+    For more variables or outputs, return an empty tuple; statistics remain available.
+    Require a supplied statistics record to match key before creating figures.
 
     Parameters
     ----------

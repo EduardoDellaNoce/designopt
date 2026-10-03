@@ -1,9 +1,9 @@
-"""Compare transparent optimizers on analytical example problem families.
+"""Compare local, sequential, and population searches on analytical example problems.
 
-This example keeps
-the three behaviorally distinct objectives (Rosenbrock, Himmelblau, and the
-weighted paraboloids) as reusable problem factories, then demonstrates local,
-hybrid, and population orchestration once.
+Provide reusable Rosenbrock, Himmelblau, and weighted paraboloid problem definitions
+examples.
+Run a local search, a pattern-search and local-refinement sequence, and a mixed-integer genetic
+algorithm.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,12 +42,15 @@ type FloatArray = NDArray[np.float64]
 
 
 def himmelblau(points: FloatArray) -> FloatArray:
-    """Evaluate Himmelblau's two-dimensional multimodal objective.
+    """Return Himmelblau objective values for each two-variable design.
+
+    The sum of two squared polynomial residuals is nonnegative and has four global minima with value
+    zero.
 
     Parameters
     ----------
     points : ndarray of shape (n_samples, 2)
-        Sample-major coordinates at which to evaluate the objective.
+        Objective input coordinates, with one design per row.
 
     Returns
     -------
@@ -72,7 +75,9 @@ def himmelblau(points: FloatArray) -> FloatArray:
 
 
 def weighted_paraboloid(points: FloatArray) -> FloatArray:
-    """Evaluate the two- or four-dimensional weighted paraboloid example.
+    """Return weighted squared distances from the known two- or four-dimensional optimum.
+
+    Positive weights make the objective nonnegative. It reaches zero only at the documented center.
 
     Parameters
     ----------
@@ -102,7 +107,11 @@ def weighted_paraboloid(points: FloatArray) -> FloatArray:
 
 
 def make_problem(family: ProblemFamily) -> OptimizationProblem:
-    """Construct one of the bounded demonstration problems.
+    """Create the selected bounded objective problem and its optional nonlinear constraints.
+
+    Return the objective, initial design, bounds, and descriptive name.
+    For constrained variants, attach inequality residuals whose nonpositive values identify feasible
+    points.
 
     Parameters
     ----------
@@ -175,7 +184,10 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
 
 
 def run() -> OptimizationResult:
-    """Minimize a bounded Rosenbrock problem with quasi-Newton search.
+    """Minimize bounded Rosenbrock and print the final local-search outcome.
+
+    A quasi-Newton method approximates curvature from successive gradient changes.
+    Return its final design, termination information, evaluation counts, and retained iterations.
 
     Returns
     -------
@@ -199,11 +211,13 @@ def run() -> OptimizationResult:
 
 
 def run_constrained_workflows() -> tuple[SequentialOptimizationResult, OptimizationResult]:
-    """Run compact hybrid and mixed-integer optimization demonstrations.
+    """Return a sequential constrained search and a mixed-integer genetic-algorithm result.
 
-    A constrained quadratic bowl is first searched by pattern search and then
-    refined by the SciPy constrained local wrapper. A second bowl is solved by
-    a seeded genetic algorithm with its first variable restricted to integers.
+    Search a quadratic objective with pattern search, then refine it with the SciPy constrained local
+    wrapper.
+    Solve a second quadratic objective with a seeded genetic algorithm whose first variable is
+    integral.
+    Small iteration and population limits keep the demonstration bounded.
 
     Returns
     -------

@@ -1,4 +1,6 @@
-"""Tutorial 02: find an empirical box inside a circular feasible region.
+"""Tutorial 02: search a candidate box inside a circular feasible region.
+
+Solution Space Optimization (SSO) grows and trims the box using finite sampled labels.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,11 +20,13 @@ from designopt.sso import (
 
 
 def run() -> BoxOptimizationResult:
-    """Find an empirical box inside a circular feasible region.
+    """Return a sampled box-search result for designs inside the unit circle.
 
-    The mapping returns squared distance from the origin and accepts values no
-    greater than one. A seeded SSO run grows a box from the origin inside the
-    square ``[-1.5, 1.5] ** 2`` while retaining evaluated samples.
+    Squared distance from the origin must be no greater than one.
+    A seeded Solution Space Optimization (SSO) run grows from the origin inside
+    ``[-1.5, 1.5] ** 2``.
+    Finite sampled labels guide growth and trimming; they do not prove feasibility throughout the
+    returned box.
 
     Returns
     -------

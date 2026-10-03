@@ -1,4 +1,7 @@
-"""Behavioral checks for the abstract ellipse and spherical-region examples.
+"""Check ellipse scores and center distances against analytic geometry.
+
+Use known centers, rotated axes, and a three-four-five triangle to verify values and input
+validation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +21,8 @@ def test_ellipse_centers_have_zero_corresponding_score() -> None:
 
     performance, feasibility = two_ellipses_requirement_space([[11.0, 5.0], [5.0, 6.0]])
     np.testing.assert_allclose([performance[0], feasibility[1]], [0.0, 0.0], atol=1e-12)
-    # A right-angle rotation of unequal axes gives independent world-space anchors.
+    # A right-angle rotation of unequal axes gives analytic points in the original coordinate
+    # system.
     parameters = [[0, 0, 2, 1, np.pi / 2], [3, 4, 3, 1, 0]]
     performance, feasibility = two_ellipses_requirement_space(
         [[0, 2], [6, 4]],

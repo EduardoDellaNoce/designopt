@@ -1,21 +1,16 @@
-"""Runnable Box X-Ray walkthrough for the five-dimensional car-crash problem.
+"""Evaluate and optionally export the five-variable car-crash X-Ray example.
 
-The workbook ``examples/application_examples/data/XRayInputCarCrash.xlsx`` configures the
-design variables, quantities of interest, and the constant initial speed. This module binds
-those settings to the :func:`engineering_applications.car_crash_5d` model.
-
-:func:`run` is headless by default -- it parses the
-workbook and evaluates the configured 2D projections directly through
-:class:`~designopt.sso.xray.XRaySession`, with no Matplotlib figure or
-display required. Pass ``save_directory`` to also exercise the restored
-session export surface (:meth:`~designopt.sso.xray.XRaySession.export_npz`
-and :meth:`~designopt.sso.xray.XRaySession.export_results_table`), or
-``show=True`` to additionally build the interactive ``designopt.xray``
-Matplotlib GUI, matching ``solution_space_box_xray_create_gui``. When
-``show`` or ``save_directory`` is requested, export goes through
-:class:`~designopt.xray.gui.XRayController` instead, whose
-:meth:`~designopt.xray.gui.XRayController.save` additionally writes one
-300 dpi PNG per projection axes and the combined figure.
+Read examples/application_examples/data/XRayInputCarCrash.xlsx for variables, quantities of
+interest, and constant impact speed.
+It binds those settings to engineering_applications.car_crash_5d.
+By default, run evaluates two-variable projections directly through XRaySession without a display or
+Matplotlib figure.
+If show or save_directory is requested, create the interactive graphical user interface (GUI)
+controller.
+Its export includes the combined figure and one Portable Network Graphics (PNG) image per projection
+at 300 dots per inch by default.
+The session also provides export_npz and export_results_table for numeric exports without the
+application window.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -40,11 +35,11 @@ WORKBOOK = Path(__file__).parent / "data" / "XRayInputCarCrash.xlsx"
 
 
 def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
-    """Adapt :func:`car_crash_5d` to the domain's parameter-vector calling contract.
+    """Return car-crash outputs using the domain's shared parameter vector.
 
-    :class:`~designopt.sso.xray.XRayDomain` calls plain functions as
-    ``evaluator(samples, parameter_vector)``; :func:`car_crash_5d` instead
-    takes the initial speed as a scalar keyword.
+    Read the first parameter as scalar impact speed, then pass it to car_crash_5d.
+    XRayDomain calls plain mappings as evaluator(samples, parameter_vector), while the crash model
+    accepts scalar speed.
     """
 
     return car_crash_5d(samples, float(np.asarray(parameters)[0]))
@@ -78,21 +73,28 @@ def run(
     show: bool = False,
     rng: np.random.Generator | None = None,
 ) -> XRaySessionResult:
-    """Evaluate the car-crash X-Ray projections and optionally export them.
+    """Evaluate car-crash projections and optionally optimize, display, or export them.
+
+    Use generator seed 7 when rng is omitted. The workbook sets variables, active requirements, and
+    initial bounds.
+    Direct session evaluation avoids figure allocation when neither display nor export is requested.
+    Otherwise, use a controller and always close its figures before returning.
 
     Parameters
     ----------
     optimize : bool, default=False
-        Run box SSO against the active quantities of interest before export.
+        Run box Solution Space Optimization (SSO) against the active quantities of interest before
+        export.
         Remaining energy and deformation order have upper bounds of zero;
         their unavailable lower limits remove only those bounds. Maximum
         acceleration is constrained to the interval ``[0, 320]``.
     save_directory : str | Path | None
         When given, writes a timestamped export folder below this directory.
     show : bool, default=False
-        Also build the interactive ``designopt.xray`` Matplotlib GUI. With a
+        Also build the interactive ``designopt.xray`` Matplotlib graphical user interface (GUI).
+        With a
         display available and ``__main__`` execution this opens a blocking
-        window; tests and headless runs should leave this ``False``.
+        window; tests and runs without a display should leave this ``False``.
     rng : numpy.random.Generator | None
         Generator for sampling and optimization. A fixed seed keeps this
         example's documented output reproducible by default.

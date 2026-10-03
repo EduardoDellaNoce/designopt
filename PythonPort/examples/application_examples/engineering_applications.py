@@ -1,10 +1,10 @@
-"""Evaluate bead-slide travel time and simplified car-crash responses.
+"""Evaluate bead travel time and simplified vehicle crash responses.
 
-The module contains the bead-slide, two-variable crash, and five-variable crash
-physical models. Running it prints the solved bead-slide
-curve parameters and analytical/numerical travel times. The crash functions
-are also used by the neighboring ``xray_session.py`` walkthrough.
-Importing the module does not run a simulation or create figures.
+Use the physical models of the bead-slide, two-variable crash, and five-variable crash problems.
+Running the module solves a bead's fastest-descent curve and prints its parameters and analytical
+and numerical travel times.
+The adjacent xray_session.py example also uses the crash functions.
+Importing the module performs no simulation and creates no figures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,7 +28,11 @@ type Curve = Callable[[FloatArray], FloatArray]
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BrachistochroneSolution(ImmutableArrayRecord):
-    """Cycloid parameters connecting the origin to a lower endpoint.
+    """Store cycloid parameters for a frictionless bead's fastest descent between two points.
+
+    This path is the brachistochrone. Its start is the origin, and its endpoint lies below the
+    origin.
+    A cycloid is the curve traced by a point on a circle as that circle rolls along a straight line.
 
     Attributes
     ----------
@@ -149,7 +153,12 @@ def solve_brachistochrone(
     horizontal_distance: float,
     vertical_distance: float,
 ) -> BrachistochroneSolution:
-    """Solve the brachistochrone joining the origin to a lower endpoint.
+    """Find the frictionless bead's fastest-descent path to a lower endpoint.
+
+    Return the radius and terminal angle of the cycloid joining the specified positive horizontal
+    and downward distances.
+    The path assumes constant gravity and no friction. A bracketed angle solve selects the physical
+    solution without an initial guess.
 
     Parameters
     ----------
@@ -185,7 +194,11 @@ def solve_brachistochrone(
     scaled = distances / np.max(distances)
 
     def residual(angle: float) -> float:
-        """Return a scaled angle equation with its removable zero-angle root removed."""
+        """Return the scaled cycloid angle residual without the artificial zero-angle root.
+
+        Divide the endpoint factors by angle squared. Near zero, use series expansions to avoid
+        cancellation.
+        """
         if angle < 1e-3:
             horizontal = angle / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
             vertical = 0.5 if angle == 0.0 else 2.0 * (np.sin(angle / 2.0) / angle) ** 2
@@ -220,11 +233,12 @@ def bead_slide_time(
     curves: Sequence[Curve],
     system_parameters: object,
 ) -> FloatArray:
-    """Estimate bead descent time along one or more height curves.
+    """Estimate descent time along each supplied height curve.
 
-    Each curve is sampled on a horizontal grid concentrated at the launch
-    point. Time is integrated exactly along each straight polyline segment
-    under ``9.80 m/s²`` gravity, including the integrable launch singularity.
+    Sample more closely near the launch point, where the bead starts at rest.
+    Integrate time exactly along each straight segment under ``9.80 m/s²`` gravity.
+    Conservation of energy sets speed from the loss of height, including the integrable launch
+    singularity.
 
     Parameters
     ----------
@@ -282,10 +296,16 @@ def bead_slide_time(
 
 
 def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
-    """Evaluate the two-force simplified frontal car-crash model.
+    """Return remaining energy, maximum acceleration, and deformation order for each two-force
+    design.
 
-    The vehicle has two energy-absorbing structures with constant collapse
-    forces ``F1`` and ``F2`` over critical displacements ``d1`` and ``d2``.
+    Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over displacements
+    ``d1`` and ``d2``.
+    Subtract their absorbed work from initial kinetic energy. Divide the second force by mass for
+    acceleration.
+    The force difference indicates whether the first structure collapses before the second.
+    This simplified model uses constant forces and does not represent a time-resolved crash
+    simulation.
 
     Parameters
     ----------
@@ -335,7 +355,12 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
 
 
 def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
-    """Evaluate force and vehicle choices in the five-variable crash model.
+    """Return crash measures for variable forces, vehicle mass, and deformation distances.
+
+    Use the same constant-force energy, acceleration, and deformation-order equations as
+    car_crash_2d.
+    All rows share the specified impact speed. The five design columns provide the remaining model
+    inputs.
 
     Parameters
     ----------
@@ -384,10 +409,12 @@ def _car_crash_outputs(
     displacement_2: FloatArray,
     speed: float,
 ) -> FloatArray:
-    """Assemble the three shared crash measures from validated vectors.
+    """Return the three crash measures from validated inputs.
 
-    All arguments have shape ``(n_samples,)`` except scalar ``speed``. The
-    returned columns are remaining energy, acceleration, and force order.
+    All arguments have shape ``(n_samples,)`` except scalar ``speed``.
+    Remaining energy is initial kinetic energy minus force-displacement work.
+    The other columns are acceleration from the second force and the first-minus-second force
+    difference.
     """
 
     energy = 0.5 * mass * speed**2 - (force_1 * displacement_1 + force_2 * displacement_2)
@@ -400,7 +427,10 @@ def _samples(
     width: int | None = None,
     name: str,
 ) -> FloatArray:
-    """Normalize and validate a finite sample-major matrix.
+    """Convert input to a finite design matrix and check its column count.
+
+    Each row represents one design. Use the shared sample validator before checking this model's
+    required width.
 
     Parameters
     ----------
@@ -427,7 +457,10 @@ def _samples(
 
 
 def _vector(value: object, *, size: int, name: str) -> FloatArray:
-    """Normalize and validate a finite one-dimensional vector of fixed size."""
+    """Convert input to a finite vector with the specified number of entries.
+
+    Use the shared vector validator, then reject an incorrect length or nonfinite value.
+    """
 
     vector = as_vector(value, name=name)
     if vector.shape != (size,) or np.any(~np.isfinite(vector)):

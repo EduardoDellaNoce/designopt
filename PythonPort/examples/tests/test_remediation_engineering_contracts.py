@@ -1,4 +1,6 @@
-"""Analytic checks for maintained engineering and validation examples.
+"""Check engineering examples and benchmark responses against analytic values.
+
+Verify bead integration, cycloid refinement, validation counts, and physical input domains.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,7 @@
-"""Optimize a three-product family with shared one-dimensional components.
+"""Compare component sharing for three products with one-dimensional feasible intervals.
+
+Group compatible intervals heuristically and optimize all allowed sharing assignments with a common
+cost function.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +21,11 @@ from designopt.sso.family import (
 
 
 def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
-    """Score a product-family design by commonality and design magnitude.
+    """Return a cost combining component-group count and design magnitude.
+
+    Add ``0.01`` times the squared Euclidean norm to the number of groups.
+    Fewer variants reduce the first term; smaller component values reduce the second.
+    This weighted sum trades both terms together rather than imposing a lexicographic ordering.
 
     Parameters
     ----------
@@ -33,20 +40,20 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
     -------
     float
         Number of component groups plus ``0.01`` times the squared Euclidean
-        norm of ``design``. Commonality is therefore the primary objective and
-        smaller feasible component values break ties.
+        norm of ``design``. The group-count term encourages shared components.
+        The magnitude term also affects the total cost.
     """
 
     return float(assignment.number_of_groups + 0.01 * np.sum(design**2))
 
 
 def run() -> tuple[BoxGrouping, BoxExhaustiveResult]:
-    """Compare heuristic interval grouping with exhaustive family design.
+    """Return heuristic interval grouping and exhaustive product-family optimization results.
 
-    Three products are represented by one-dimensional feasible intervals. The
-    heuristic groups mutually compatible intervals, while the exhaustive
-    optimizer evaluates every allowed sharing assignment using
-    :func:`sharing_cost`.
+    Three products have one-dimensional feasible intervals. Products can share a component value
+    where their intervals intersect.
+    The heuristic proposes compatible groups. The exhaustive optimizer considers every allowed
+    assignment using sharing_cost.
 
     Returns
     -------

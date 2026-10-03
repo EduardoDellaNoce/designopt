@@ -1,4 +1,7 @@
-"""Behavioral tests for the recreated benchmarking sweep study examples.
+"""Check compensation and surrogate benchmark-study results.
+
+Verify requested benchmark order, sample accounting, reproducibility, and classification-error
+ranges.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

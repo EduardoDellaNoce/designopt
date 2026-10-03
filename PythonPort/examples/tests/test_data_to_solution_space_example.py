@@ -1,4 +1,7 @@
-"""End-to-end test for the native data-to-solution-space example.
+"""Check the complete noisy-data, surrogate, and solution-box example.
+
+Use a seeded bounded workflow and evaluate its retained seed and independent noise-free validation
+fraction.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,7 +22,9 @@ class DataToSolutionSpaceExampleTests(unittest.TestCase):
 
     @pytest.mark.slow
     def test_complete_seeded_workflow_returns_a_validated_box(self) -> None:
-        """The example composes the native model and solution-space APIs."""
+        """The example composes the model and solution-space application programming interfaces
+        (APIs).
+        """
 
         result = example.run(
             seed=4,
@@ -33,7 +38,7 @@ class DataToSolutionSpaceExampleTests(unittest.TestCase):
         self.assertEqual(result.solution_space.candidate_box.dimension, 3)
         self.assertTrue(np.isfinite(result.validation_purity))
         # The affine noise-free system and small training noise should yield
-        # a useful region; allow sampling/model error rather than accept zero purity.
+        # a high-purity region. Allow sampling and model error within the stated threshold.
         self.assertGreaterEqual(result.validation_purity, 0.9)
         measures = example.noise_free_system(result.optimum.design.reshape(1, -1))
         self.assertTrue(np.all((measures >= 0.70) & (measures <= 1.30)))

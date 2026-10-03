@@ -1,4 +1,6 @@
-"""Tutorial 06: optimize one design while retaining iteration and line-search traces.
+"""Tutorial 06: minimize one design objective and retain the search history.
+
+Steepest descent follows the negative gradient and uses a line search to select accepted steps.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,18 +17,19 @@ from designopt.point.results import OptimizationResult
 
 
 def run() -> OptimizationResult:
-    """Minimize a two-dimensional paraboloid and retain its search trace.
+    """Minimize squared distance from ``[1, -2]`` and return the retained search trace.
 
-    The objective is squared distance from ``[1, -2]``. Steepest descent starts
-    at ``[4, 3]``, respects the box ``[-5, 5] ** 2``, and stops after at most
-    40 iterations.
+    Start steepest descent at ``[4, 3]`` within ``[-5, 5] ** 2``. Permit at most 40 iterations.
+    The negative gradient gives the search direction, and the line search chooses each accepted
+    step.
 
     Returns
     -------
     OptimizationResult
         Final design and objective, termination status, evaluation counts, and
         accepted iterations and line-search trials. Finite-difference probes count
-        toward evaluations but are not individually retained by this direct API.
+        toward evaluations but are not individually retained by this direct application programming
+        interface (API).
     """
 
     def objective(points: np.ndarray) -> np.ndarray:
@@ -35,7 +38,7 @@ def run() -> OptimizationResult:
         Parameters
         ----------
         points : ndarray of shape (n_samples, 2)
-            Sample-major design matrix.
+            Design matrix with one sample per row.
 
         Returns
         -------

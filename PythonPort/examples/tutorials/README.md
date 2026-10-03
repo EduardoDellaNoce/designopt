@@ -1,226 +1,175 @@
-# DesignOpt Python tutorials
+# Solution Space Optimization (SSO) tutorials
 
 [All examples](../README.md) · [Mathematical examples](../simple_examples/README.md) ·
 [Physical applications](../application_examples/README.md)
 
-Start here if you are new to DesignOpt. A design is a set of variable values;
-a model predicts its outputs, and requirements decide whether those outputs
-are acceptable. These lessons show how to express that workflow in Python.
+These tutorials introduce DesignOpt through small Python examples.
+A design contains variable values.
+A model predicts its outputs, and requirements determine whether those outputs are acceptable.
+The lessons demonstrate this workflow and explain the methods behind it.
 
-These tutorials use Python composition, typed dataclasses, and explicit
-`numpy.random.Generator` instances instead of a global random state.
-Every stochastic tutorial constructs its own generator; none modifies NumPy's
-global state.
+Python combines objects, typed data classes, and explicit `numpy.random.Generator` instances.
+A data class stores named result fields.
+Each stochastic tutorial creates its own generator and leaves NumPy's global random state unchanged.
 
-Each tutorial is an ordinary module with a `run()` function returning a typed
-result, so it can be imported by tests or executed directly with
-`uv run python examples/tutorials/tutorial_NN_name.py`.
+Each module provides a `run()` function with a typed return value.
+Import it to inspect the result, or execute it with `uv run python examples/tutorials/tutorial_NN_name.py`.
 
-## Tutorial flow and learning path
+## Learning sequence
 
-Tutorials 02-09 all build on the mapping/evaluator pattern introduced in
-Tutorial 01. Beyond that, follow your need: 03-05 extend one box-optimization
-run with surrogates, multi-fidelity correction, and compensation; 06-09 are
-independent looks at point optimization, batch analysis, requirement spaces,
-and component decomposition.
+Tutorial 01 introduces the mapping and evaluation pattern used by later lessons.
+Tutorials 03–05 extend evaluation with surrogate models, fidelity selection, and compensation.
+Tutorials 06–09 cover point optimization, batch analysis, requirement rules, and component decomposition.
+Follow the prerequisites listed below, then choose lessons for the behavior you need.
 
 ### Tutorial 01: System mapping
+
 **File:** [tutorial_01_system_mapping.py](tutorial_01_system_mapping.py)
 
-**What you'll learn:**
-- How to write a vectorized system function operating on sample-major arrays
-- How `CallableMapping` turns a system function into a bottom-up mapping
-- The `(n_samples, n_dimensions)` array convention used throughout the library
+Write a vectorized system function and wrap it with `CallableMapping`.
+The example returns one distance per design in a single mapping call.
 
-**Key concepts:**
-- Design samples are `(n_samples, n_dimensions)` NumPy arrays; every row is
-  one design
-- A mapping evaluates every row in one vectorized call, not one design at a
-  time
-- `CallableMapping` wraps a vectorized system function
+Design arrays have shape `(n_samples, n_dimensions)`.
+Each row contains one design, and each column contains one variable.
+Vectorized evaluation processes the rows together.
+`CallableMapping` wraps a system function in the mapping interface of the library.
 
 **Prerequisites:** None.
 
----
-
 ### Tutorial 02: Box solution-space optimization
+
 **File:** [tutorial_02_box_solution_space.py](tutorial_02_box_solution_space.py)
 
-**What you'll learn:**
-- How to set up `MappingEvaluator` and `BoxSsoOptions` and call `optimize_box`
-- How the grow/trim iteration finds a box-shaped region of good designs
-- How to read a `BoxOptimizationResult`
+Configure `MappingEvaluator` and `BoxSsoOptions`, then call `optimize_box`.
+Inspect the bounds and retained evidence in `BoxOptimizationResult`.
+The example searches for a box inside a circular feasible region.
 
-**Key concepts:**
-- Solution spaces find *regions* of good designs, not a single optimum
-- Box-shaped solution spaces are easy to interpret and to manufacture against
-- `optimize_box` grows a box outward from a feasible seed, then trims samples
-  that fail the design evaluator
+SSO searches for a region of acceptable designs.
+Starting from a feasible seed, the algorithm grows the box and trims it using sampled evaluator labels.
+Box bounds provide interpretable variable ranges for design and manufacturing decisions.
+Finite samples guide the search but cannot prove that every point in the returned box is feasible.
 
 **Prerequisites:** Tutorial 01.
-
----
 
 ### Tutorial 03: Surrogate models
+
 **File:** [tutorial_03_surrogate_model.py](tutorial_03_surrogate_model.py)
 
-**What you'll learn:**
-- How `PolynomialSurrogate` and `GaussianProcessSurrogate` share one `fit`/
-  `predict` contract
-- How to compare surrogate accuracy with `regression_metrics`
+Fit `PolynomialSurrogate` and `GaussianProcessSurrogate` to the same observations.
+Use their shared `fit` and `predict` methods, then compare errors with `regression_metrics`.
+The example validates predictions at interval midpoints excluded from training.
 
-**Key concepts:**
-- Surrogate models approximate an expensive system function from a fixed
-  training set
-- Different surrogate families trade off smoothness, extrapolation behavior,
-  and fitting cost
-- `regression_metrics` reports the same error measures regardless of which
-  surrogate produced the predictions
+A surrogate approximates a system function from training data.
+Polynomial and Gaussian-process models differ in smoothness, extrapolation behavior, and fitting cost.
+`regression_metrics` uses the same error definitions for both models, which supports a direct comparison.
 
 **Prerequisites:** Tutorial 01.
-
----
 
 ### Tutorial 04: Multi-fidelity evaluation
+
 **File:** [tutorial_04_multi_fidelity.py](tutorial_04_multi_fidelity.py)
 
-**What you'll learn:**
-- How `MultiFidelityEvaluator` wraps a fast evaluator and an expensive one
-- How `score_threshold_decision` decides when a low-fidelity result needs
-  high-fidelity correction
+Combine approximate and exact evaluators with `MultiFidelityEvaluator`.
+Use `score_threshold_decision` to select which approximate results receive exact correction.
+The example corrects selected samples near a requirement boundary.
 
-**Key concepts:**
-- Multi-fidelity evaluation uses a cheap model for most samples and an
-  expensive model only where the cheap model is uncertain
-- The decision callable, not the evaluator, owns the fidelity switch policy
-- This reduces expensive evaluations while keeping labels accurate near the
-  requirement boundary
+A low-fidelity model is a cheaper approximation; a high-fidelity model provides the more accurate response.
+The decision callable determines which samples use the high-fidelity result.
+A threshold policy can reduce expensive evaluations while correcting selected labels near the boundary.
+It leaves unselected approximate results unchanged, so its accuracy depends on the selection rule and models.
 
-**Prerequisites:** Tutorials 01-02.
-
----
+**Prerequisites:** Tutorials 01–02.
 
 ### Tutorial 05: Compensation
+
 **File:** [tutorial_05_compensation.py](tutorial_05_compensation.py)
 
-**What you'll learn:**
-- How `CompensationEvaluator` splits variables into a fixed A-space and an
-  optimized B-space
-- How to read a `CompensationEvaluationOutput`
+Split variables with `CompensationEvaluator` and inspect `CompensationEvaluationOutput`.
+A-space contains fixed early choices; B-space contains variables optimized for each A-space sample.
+The example holds ``a`` fixed and searches ``b`` to meet ``a + b = 1``.
 
-**Key concepts:**
-- A-space variables define the reported solution space and stay fixed during
-  each compensation evaluation
-- B-space variables are optimized, per A-space sample, to compensate and
-  restore feasibility
-- Compensation can report a larger feasible region than treating every
-  variable as fixed
+A-space variables define the reported solution space and stay fixed during each compensation evaluation.
+The search changes B-space values to restore requirement satisfaction.
+This permits feasible A-space choices that would fail if every variable remained fixed.
+The outcome depends on B-space bounds and the optimizer's ability to find a feasible response.
 
 **Prerequisites:** Tutorial 02.
-
----
 
 ### Tutorial 06: Point optimization
+
 **File:** [tutorial_06_point_optimization.py](tutorial_06_point_optimization.py)
 
-**What you'll learn:**
-- How to define an `OptimizationProblem` with `Bounds` and call a local
-  solver directly (`steepest_descent`)
-- How to read the retained iteration trace on an `OptimizationResult`
+Define `OptimizationProblem` and `Bounds`, then call `steepest_descent`.
+Read the retained iterations in `OptimizationResult`.
+The example minimizes squared distance to a known target.
 
-**Key concepts:**
-- Point optimization finds *one* best design, unlike solution-space
-  optimization's regions
-- Every solver returns the same `OptimizationResult` contract regardless of
-  algorithm family
-- The retained trace supports the point-optimization progress plots in
-  `designopt.point.plotting`
+Point optimization searches for one best design.
+Steepest descent follows the negative gradient and uses a line search to select accepted steps.
+Solvers use the same `OptimizationResult` interface across algorithm families.
+The retained trace also supports progress plots in `designopt.point.plotting`.
 
 **Prerequisites:** Tutorial 01.
-
----
 
 ### Tutorial 07: Batch analysis
+
 **File:** [tutorial_07_batch_analysis.py](tutorial_07_batch_analysis.py)
 
-**What you'll learn:**
-- How to define `BatchCase` variants that inherit and override options
-- How `run_batch` resets the random seed per case for a fair comparison
+Define `BatchCase` variants that inherit options and override selected values.
+Call `run_batch` to collect their results.
+The example compares means from 50 and 200 normal samples.
 
-**Key concepts:**
-- Batch analysis runs several option configurations and collects their
-  results together
-- Per-case seed reset isolates the effect of the option under study from
-  unrelated sampling variation
-- Useful for algorithm tuning and option-sensitivity studies
+Each case starts its generator from the same seed.
+The first 50 draws therefore match across these two cases.
+This pairing reduces sampling differences unrelated to sample count.
+One paired comparison does not establish statistical significance.
+Batch analysis supports option-sensitivity studies and algorithm tuning.
 
 **Prerequisites:** Tutorial 02.
 
----
-
 ### Tutorial 08: Requirement spaces
+
 **File:** [tutorial_08_requirement_spaces.py](tutorial_08_requirement_spaces.py)
 
-**What you'll learn:**
-- How the four `RequirementSpace` values (Omega-0 through Omega-3) change
-  which designs count as acceptable and useful
-- How `requirement_space_labels` classifies the same designs differently
-  under each convention
+Apply all four `RequirementSpace` values, Omega-0 through Omega-3, to the same designs.
+Use `requirement_space_labels` to inspect acceptable and useful labels under each rule.
 
-**Key concepts:**
-- Performance requirements and physical-feasibility requirements are
-  distinct axes that a requirement space combines
-- Omega-0 through Omega-3 trade off strictness between the two axes
-- The chosen requirement space changes what a design evaluator reports as
-  good, independent of the underlying measures
+Performance satisfaction and physical feasibility are separate Boolean conditions.
+Each Omega rule combines these conditions differently.
+The rule changes the evaluator's classification without changing the underlying measures.
 
 **Prerequisites:** Tutorial 01.
 
----
-
 ### Tutorial 09: Component solution spaces
+
 **File:** [tutorial_09_component_solution_space.py](tutorial_09_component_solution_space.py)
 
-**What you'll learn:**
-- How `ComponentSsoOptions` and `optimize_components` decompose a design
-  space into independent component regions
-- How a `ComponentLayout` assigns variables to components
-- How `candidate_factories` chooses each component's geometry and binds its
-  immutable `trimming_options`
+Use `ComponentLayout` to assign variables to two component groups.
+Configure `ComponentSsoOptions` and call `optimize_components`.
+Use `candidate_factories` to select each region's geometry and bind its immutable `trimming_options`.
+`ComponentOptimizationResult` returns one region per component and the system-level outcome.
 
-**Key concepts:**
-- Components group related design variables into independently optimized
-  candidate regions
-- Component decomposition supports modular design and team ownership of
-  subspaces
-- `ComponentOptimizationResult` reports one region per component plus the
-  system-level outcome
+Each component retains its own candidate geometry.
+The optimizer evaluates combinations from the components' Cartesian product against system requirements.
+A Cartesian product contains all combinations of points from the component regions.
+This representation supports modular design and separate team ownership while checking the combined system.
 
 **Prerequisites:** Tutorial 02.
 
-## Getting started
+## Run the tutorials
 
-From the repository's `PythonPort` directory, after following
-[dependency setup](../../README.md), run any tutorial directly:
+From `PythonPort`, follow [dependency setup](../../README.md), then run:
 
 ```shell
 uv run python examples/tutorials/tutorial_01_system_mapping.py
 uv run python examples/tutorials/tutorial_02_box_solution_space.py
 ```
 
-1. Read Tutorial 01 first; every later tutorial reuses its mapping pattern.
-2. Follow Tutorial 02 to learn box solution-space optimization, the
-   prerequisite for tutorials 04, 05, 07, and 09.
-3. Choose the rest by need: fast evaluation → 03; expensive simulations → 04;
-   variable compensation → 05; a single optimal design → 06; algorithm
-   tuning → 07; multiple requirement types → 08; modular decomposition → 09.
+1. Read Tutorial 01 for the shared design-to-output mapping pattern.
+2. Read Tutorial 02 before tutorials 04, 05, 07, and 09.
+3. Select another lesson: surrogate predictions (03), expensive simulations (04), compensation (05), point optimization (06), option studies (07), requirement rules (08), or component regions (09).
 
-## Tips for learning
+## Modify and extend a lesson
 
-- Read each tutorial's `run()` docstring before its body; it states the
-  problem being solved and what the returned result means.
-- Modify the seeded `numpy.random.Generator` or option values and re-run to
-  see how results change.
-- Continue with [mathematical examples](../simple_examples/README.md) to
-  explore algorithms, or [physical applications](../application_examples/README.md)
-  to work with trusses, crash models, and drones.
+- Read each `run()` docstring for its problem, assumptions, and returned result.
+- Change the `numpy.random.Generator` seed or option values, then run the lesson again to inspect their effects.
+- Continue with [mathematical examples](../simple_examples/README.md) for methods, or [physical applications](../application_examples/README.md) for trusses, crashes, and drones.

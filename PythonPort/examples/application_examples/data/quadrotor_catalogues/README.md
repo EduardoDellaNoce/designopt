@@ -1,16 +1,16 @@
 # Quadrotor catalogue snapshots
 
-These independently retained Python example inputs are snapshots of the original
-component convex hulls. They preserve the physical-feasibility scores of the
-quadrotor model. The example resolves this directory relative to its own
-module. It also accepts compatible user-supplied files through
-`feasibility_data_folder`.
+These files let the Python example evaluate catalogue compatibility on its own.
+They hold the facet values of the original component convex hulls exactly.
+They preserve the physical-feasibility scores of the quadrotor model.
+The example resolves this directory relative to its own module.
+Use `feasibility_data_folder` to supply another compatible directory.
 
-The snapshots contain facet points and normals for motor, frame, ESC, battery,
-and propeller catalogues. Eduardo Rodrigues Della Noce compiled the catalogue in
-October and November 2025 from product specifications listed on getfpv.com and
-rotorriot.com. Snapshot hashes and unresolved ownership/permission fields are
-recorded in [provenance.json](provenance.json).
+The snapshots contain facet points and normals for motor, frame, electronic speed controller (ESC), battery, and propeller catalogues.
+A convex hull encloses the available catalogue points.
+Facet normals define its boundary planes and support physical-feasibility scores for candidate component properties.
+Eduardo Rodrigues Della Noce compiled the catalogue in October and November 2025 from product specifications listed on getfpv.com and rotorriot.com.
+[provenance.json](provenance.json) records snapshot hashes and unresolved ownership and permission fields.
 
 Redistribution rights remain unresolved. These files are retained for local
 source-example evaluation and are excluded from the Python runtime

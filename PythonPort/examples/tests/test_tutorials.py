@@ -1,11 +1,8 @@
-"""Subprocess smoke tests for the shipped tutorials and example scripts.
+"""Run tutorials and examples as standalone Python scripts in the dedicated slow lane.
 
-Every script under ``examples/tutorials``, ``examples/application_examples``,
-and ``examples/simple_examples`` is run headlessly exactly as
-``docs/examples.md`` instructs users to run it. This guards against
-``__main__``-only regressions (such as the tutorial 05 crash this test was
-added to catch) that an import-only test would miss, since importing a module
-never executes its ``if __name__ == "__main__":`` block.
+Use the Agg plotting backend and a temporary working directory.
+Direct execution runs each module's main block, which import-based checks do not execute.
+Capture process output to explain any failure.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -46,7 +43,7 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
     Returns
     -------
     subprocess.CompletedProcess[str]
-        Completed process with captured stdout/stderr for failure reporting.
+        Completed process with captured standard output and standard error for failure reporting.
     """
 
     env = dict(os.environ)
@@ -63,7 +60,7 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
 
 
 def _assert_runs_cleanly(script: Path) -> None:
-    """Fail with captured stdout/stderr when ``script`` exits nonzero."""
+    """Report captured standard output and standard error when ``script`` exits nonzero."""
 
     result = _run_script(script)
     assert result.returncode == 0, (

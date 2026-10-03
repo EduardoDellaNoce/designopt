@@ -1,10 +1,9 @@
-"""Read the decisions made by seven native point-optimization methods.
+"""Solve known point-optimization problems and print selected decisions from seven methods.
 
 Run from PythonPort with ``python examples/simple_examples/inspect_optimization_decisions.py``.
-The box problem has its minimum at [0.25, -0.5]; the constrained problem
-fixes its design at one; the residual problem fits a line with slope two and
-intercept one. These known answers let the histories explain how the methods
-work without adding a complicated application model.
+The bounded quadratic has minimum [0.25, -0.5]. An equality fixes the constrained design at one.
+The residual problem fits a line with slope two and intercept one.
+These analytic results let the histories illustrate each method's decisions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,7 +41,12 @@ from designopt.point.results import OptimizationResult
 
 
 def run() -> dict[str, OptimizationResult]:
-    """Solve known problems and print representative decisions from their histories.
+    """Return seven optimizer results and print selected retained decisions.
+
+    Use known bounded, constrained, and least-squares problems to explain the histories.
+    Covariance matrix adaptation evolution strategy (CMA-ES) uses a local seeded generator.
+    Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) retains curvature information through
+    vector pairs.
 
     Returns
     -------
