@@ -4,7 +4,7 @@ RESULTS/
 # Local test reports and reports of executable lines covered by tests from run_local_quality_checks
 artifacts/
 
-# Python stored temporary data, isolated package environments, builds, and generated reports
+# Python caches (stored temporary data), isolated package environments, builds, and generated reports
 __pycache__/
 .pytest_cache/
 .pytest-tmp/
