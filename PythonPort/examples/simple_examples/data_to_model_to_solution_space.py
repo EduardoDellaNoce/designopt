@@ -1,7 +1,9 @@
-"""Fit a surrogate to noisy data, search a solution box, and check its noise-free feasibility.
+"""Fit a surrogate to noisy data, search a solution box, and check its noise-free
+feasibility.
 
 Generate reproducible measurements and cross-validate a linear fast-forward model.
-Find a feasible seed with margin from the requirement boundaries, then grow a box using the
+Find a feasible seed with margin from the requirement boundaries, then grow a box using
+the
 surrogate.
 Draw separate validation samples and evaluate the noise-free system.
 
@@ -34,9 +36,11 @@ FloatArray = NDArray[np.float64]
 class DataToSolutionSpaceResult(ImmutableArrayRecord):
     """Store fitted-model checks, seed optimization, box search, and independent validation.
 
-    Cross-validation evaluates predictions on withheld data. Separate noise-free samples estimate
+    Cross-validation evaluates predictions on withheld data. Separate noise-free samples
+    estimate
     feasibility of the returned region.
-    Solution Space Optimization (SSO) records the candidate box and sampled search history.
+    Solution Space Optimization (SSO) records the candidate box and sampled search
+    history.
 
     Attributes
     ----------
@@ -45,7 +49,8 @@ class DataToSolutionSpaceResult(ImmutableArrayRecord):
     optimum : MappedOptimizationResult
         Point-optimization result used to seed the initially zero-volume box.
     solution_space : BoxOptimizationResult
-        Final box Solution Space Optimization (SSO) result, including the candidate box and sampled
+        Final box Solution Space Optimization (SSO) result, including the candidate box
+        and sampled
         trace.
     validation_purity : float
         Fraction of an independent, uniformly sampled validation set whose
@@ -59,7 +64,8 @@ class DataToSolutionSpaceResult(ImmutableArrayRecord):
 
 
 def noise_free_system(designs: FloatArray) -> FloatArray:
-    """Return two affine performance measures for each three-variable design.
+    """Return two affine (a weighted sum plus a constant) performance measures for each
+    three-variable design.
 
     An affine measure combines a constant with weighted design variables.
     The two different weight vectors constrain different directions in design space.
@@ -126,7 +132,12 @@ def training_data(
     ------
     ValueError
         If the sample count is below four or the noise standard deviation is
-        negative or non-finite.
+        negative or NaN (not a number) or infinite.
+
+    Notes
+    -----
+    An affine response is a weighted sum of coordinates plus a constant. Gaussian noise
+    follows a normal distribution.
     """
 
     if (
@@ -152,13 +163,17 @@ def run(
     sso_samples: int = 200,
     validation_samples: int = 5_000,
 ) -> DataToSolutionSpaceResult:
-    """Generate measurements, fit a model, search a box, and return independent validation evidence.
+    """Generate measurements, fit a model, search a box, and return independent validation
+    evidence.
 
-    Cross-validate a linear surrogate and optimize a feasible seed with margin from requirement
+    Cross-validate a linear surrogate and optimize a feasible seed with margin from
+    requirement
     limits.
-    Use stochastic Solution Space Optimization (SSO) to grow a box from that seed.
+    Use stochastic (using random samples or choices) Solution Space Optimization (SSO)
+    to grow a box from that seed.
     Check new samples against the noise-free system rather than the learned surrogate.
-    The purity estimates sampled feasibility and does not prove robust feasibility throughout the
+    The purity estimates sampled feasibility and does not prove robust feasibility
+    throughout the
     box.
 
     Parameters
@@ -184,6 +199,11 @@ def run(
     Notes
     -----
     The purity is a Monte Carlo estimate, not a proof of robust feasibility.
+
+    Cross-validation assesses predictions on observation groups withheld from their
+    corresponding training fits.
+    The seed sets the random-generator initial state. Monte Carlo validation estimates
+    use random samples.
     """
 
     if isinstance(validation_samples, bool) or not isinstance(validation_samples, int):

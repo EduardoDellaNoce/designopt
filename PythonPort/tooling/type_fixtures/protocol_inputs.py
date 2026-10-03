@@ -1,7 +1,14 @@
-"""Check positional-only inputs for public evaluator and mapping adapters with the type checker.
+"""Check positional-only inputs for public evaluator and mapping adapters with the type
+checker.
 
-Adapters can use different parameter names because the public protocols require positional
+Adapters can use different parameter names because the public protocols require
+positional
 calls.
+
+Positional-only parameters accept values by argument order and reject those values
+passed by parameter name.
+A protocol specifies required methods and attributes. Type-check fixtures are controlled
+examples checked without executing them.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,7 +32,8 @@ from designopt.core.arrays import FloatArray
 
 
 class EvaluatorAdapter:
-    """Provide an evaluator whose positional parameter name differs from the protocol name."""
+    """Provide an evaluator whose positional parameter name differs from the protocol (a
+    required method and attribute interface) name."""
 
     def evaluate(self, samples: FloatArray, /) -> DesignEvaluation:
         """Return one performance value and no physical constraints for each input row."""
@@ -56,6 +64,6 @@ evaluator.evaluate(batch)
 mapping.response(batch)
 functional_mapping.response(())
 # If either keyword becomes valid, strict warn_unused_ignores rejects its now-unnecessary
-# suppression.
+# suppression. A suppression asks mypy to ignore a reported type error on that line.
 evaluator.evaluate(design_sample=batch)  # type: ignore[call-arg]
 mapping.response(design_sample=batch)  # type: ignore[call-arg]

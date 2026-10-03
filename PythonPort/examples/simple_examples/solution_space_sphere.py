@@ -1,6 +1,7 @@
 """Find a candidate box inside a spherical region and validate it with independent samples.
 
-Optimization and validation use separate random generators. The validation fraction describes
+Optimization and validation use separate random generators. The validation fraction
+describes
 sampled feasibility.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -18,10 +19,12 @@ def run() -> tuple[Box, float]:
     """Search for a box inside the unit sphere and return an independent validation fraction.
 
     Squared distance from the origin defines acceptable designs by ``sum(x**2) <= 1``.
-    Solution Space Optimization (SSO) searches inside ``[-1.25, 1.25] ** 3`` with a seeded
+    Solution Space Optimization (SSO) searches inside ``[-1.25, 1.25] ** 3`` with a seeded (using a
+    specified random-generator initial value)
     generator.
     A second generator draws validation samples from the returned box.
-    Finite samples support an empirical result; they cannot prove that every point is feasible.
+    Finite samples support an empirical result; they cannot prove that every point is
+    feasible.
 
     Returns
     -------

@@ -1,8 +1,12 @@
-"""Run tutorials and examples as standalone Python scripts in the dedicated slow lane.
+"""Run tutorials and examples as standalone Python scripts in the dedicated slow-test
+group.
 
-Use the Agg plotting backend and a temporary working directory.
-Direct execution runs each module's main block, which import-based checks do not execute.
+Use the Agg plotting implementation and a temporary working directory.
+Direct execution runs each module's main block, which import-based checks do not
+execute.
 Capture process output to explain any failure.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +27,7 @@ REPO_ROOT = EXAMPLES_ROOT.parent
 
 TUTORIAL_SCRIPTS = sorted((EXAMPLES_ROOT / "tutorials").glob("tutorial_*.py"))
 
-# Discover walkthroughs in both problem categories for the dedicated slow lane.
+# Discover walkthroughs in both problem categories for the dedicated slow-test group.
 EXAMPLE_SCRIPTS = sorted(
     path
     for category in ("application_examples", "simple_examples")
@@ -33,7 +37,8 @@ EXAMPLE_SCRIPTS = sorted(
 
 
 def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
-    """Run ``path`` as a subprocess with a non-interactive plotting backend.
+    """Run ``path`` as a subprocess (a separate process started by this program) with a
+    non-interactive plotting implementation.
 
     Parameters
     ----------
@@ -43,7 +48,8 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
     Returns
     -------
     subprocess.CompletedProcess[str]
-        Completed process with captured standard output and standard error for failure reporting.
+        Completed process with captured standard output and standard error for failure
+        reporting.
     """
 
     env = dict(os.environ)

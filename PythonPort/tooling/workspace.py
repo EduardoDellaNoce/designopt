@@ -1,6 +1,7 @@
 """Discover workspace projects and validate their declared metadata.
 
-Use project metadata and source layout to select release, development, and qualification inputs.
+Use project metadata and source layout to select release, development, and qualification
+inputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,6 +39,13 @@ class WorkspaceProject:
         Declared optional dependency requirements.
     dependencies : tuple of str
         Declared ordinary requirements.
+
+    Notes
+    -----
+    A distribution is an installable project with its own metadata and version. Import
+    roots are its top-level Python import names.
+    An umbrella project selects component dependencies without providing its own
+    implementation packages.
     """
 
     name: str
@@ -54,9 +62,15 @@ class WorkspaceProject:
 def _import_roots(project: Path, *, development: bool) -> tuple[str, ...]:
     """Return public import roots from the project source layout.
 
-    Include ordinary packages and immediate namespace components defined by Python Enhancement
-    Proposal (PEP) 420. Development projects use their own directory. Buildable projects use
+    Include ordinary packages and immediate namespace components defined by Python
+    Enhancement
+    Proposal (PEP) 420. Development projects use their own directory. Buildable projects
+    use
     their src directory.
+
+    A namespace package can combine package portions from separate directories without a
+    common __init__.py file.
+    Import roots are the top-level names used to import those packages.
     """
     source = project if development else project / "src"
     if not source.is_dir():
@@ -86,23 +100,27 @@ def discover_workspace(workspace: Path) -> tuple[WorkspaceProject, ...]:
     Parameters
     ----------
     workspace : pathlib.Path
-        Root containing umbrella metadata and the packages, apps, and examples directories.
+        Root containing umbrella (the metadata-only project that selects component
+        dependencies) metadata and the packages, apps, and examples directories.
 
     Returns
     -------
     tuple of WorkspaceProject
-        Projects in stable path order. Release tools select buildable members. Development and
+        Projects in stable path order. Release tools select buildable members.
+        Development and
         security checks can include development members.
 
     Raises
     ------
     ValueError
-        If project metadata is invalid or canonical distribution names collide.
+        If project metadata is invalid or canonical distribution (an installable Python
+        project with its own metadata and version) names collide.
 
     Notes
     -----
     Read each existing project metadata file and derive its role, imports, tests, and
-    dependencies. Reject duplicate normalized distribution names to keep project selection
+    dependencies. Reject duplicate normalized distribution names to keep project
+    selection
     unambiguous.
     """
     root = workspace.resolve()

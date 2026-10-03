@@ -10,6 +10,7 @@ Run source examples from `PythonPort` after the
 If a required dependency is missing, repair the environment.
 Do not substitute an unrelated model.
 Do not assume that an unverified registry name identifies this project.
+A registry hosts packages for installation by name.
 
 ## Shape or real-value diagnostic
 
@@ -23,11 +24,12 @@ in the diagnostic and check that input before rerunning.
 
 Inspect `status`, `success`, `converged`, `budget_exhausted` and actual counts
 for a point result. Evaluate final bounds and physical residuals independently;
-inequality callbacks use `c(x) <= 0`. A feasible incumbent from a limited search
+inequality callbacks, caller-supplied constraint functions, use `c(x) <= 0`.
+An incumbent is the best design found so far. A feasible incumbent from a limited search
 does not establish an optimum. `run_budget_limited_point()` illustrates this
 with one objective row. Callback-row caps can raise a contextual budget error
-before additional model work; method-native limits can return a structured
-limited outcome. Use [point controls](point-optimization.md) to select them.
+before additional model work. These caps count sample rows passed to callbacks.
+Limits built into the selected method can return a structured limited outcome. Use [point controls](point-optimization.md) to select them.
 
 For a solution-space optimization (SSO) region, inspect termination evidence and independently sample the returned region.
 A validation fraction describes the tested samples; it does not guarantee feasibility for unsampled designs. See [solution-space controls](solution-space-optimization.md)
@@ -46,9 +48,11 @@ See [the truss example](examples/applications.md) for a bounded parameterization
 ## Headless figure export fails
 
 Set `MPLBACKEND=Agg` before starting Python and choose a writable destination.
+Agg is Matplotlib's plotting backend for image output without a display.
 For the region recipe, pass `figure_path="region.png"`; it clears its owned
 figure even if saving fails. For returned Matplotlib figures, save with
 `figure.savefig(path)` and close only figures the calling workflow owns.
+An owned figure is created and managed by that workflow.
 
 Advanced [execution contracts](contracts.md) and [point retention controls](point-optimization.md#plotting-and-scale)
 describe the detailed evidence and resource policies.

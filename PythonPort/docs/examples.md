@@ -36,6 +36,7 @@ It evaluates the committed `XRayInputCarCrash.xlsx` Box X-Ray workbook.
 It saves the combined projections figure and one Portable Network Graphics (PNG) image per projection axes under `RESULTS/XRay/`.
 Each image uses 300 dots per inch (DPI).
 With a graphical user interface (GUI) backend, it also opens the interactive interface.
+A plotting backend is the implementation that renders figures or opens windows.
 If imported with `from examples.application_examples.xray_session import run`, the walkthrough runs without a display by default.
 Pass `save_directory=` to write the same figures without opening a window. See [Box X-Ray](xray.md) for the
 underlying session and export API.

@@ -1,6 +1,7 @@
 """Check Python source for unsafe calls and embedded credentials.
 
-Apply repository-specific syntax rules locally. Other qualification sessions provide dependency
+Apply repository-specific syntax rules locally. Other qualification sessions provide
+dependency
 and static-analysis checks.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -69,7 +70,8 @@ def _call_name(function: ast.expr) -> str:
 
     Notes
     -----
-    Walk name and attribute expressions. Dynamic expressions have no reliable static call name.
+    Walk name and attribute expressions. Dynamic expressions have no reliable static
+    call name.
     """
 
     if isinstance(function, ast.Name):
@@ -122,7 +124,8 @@ def _literal_secret_errors(node: ast.AST, path: Path) -> list[str]:
 
     Notes
     -----
-    Check secret-like variable names and literal assigned values. The syntax check reports
+    Check secret-like variable names and literal assigned values. The syntax check
+    reports
     embedded credentials without executing the source.
     """
 
@@ -161,8 +164,13 @@ def source_security_errors(source: str, path: Path = Path("<memory>")) -> list[s
 
     Notes
     -----
-    Parse an abstract syntax tree (AST) and inspect call targets and assignments. This source
+    Parse an abstract syntax tree (AST) and inspect call targets and assignments. This
+    source
     policy checks explicit syntax patterns and does not execute the code.
+
+    An abstract syntax tree represents parsed source statements and expressions as
+    structured nodes.
+    Static checks inspect those nodes without executing the supplied program.
     """
 
     try:
@@ -193,11 +201,12 @@ def _source_files() -> Iterable[Path]:
     Yields
     ------
     pathlib.Path
-        Unique source files in deterministic order.
+        Unique source files in deterministic (reproducible for the same inputs) order.
 
     Notes
     -----
-    Use declared workspace projects and local tooling directories. Exclude duplicate paths.
+    Use declared workspace projects and local tooling directories. Exclude duplicate
+    paths.
     """
 
     files = {

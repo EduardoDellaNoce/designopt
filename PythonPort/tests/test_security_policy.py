@@ -23,7 +23,8 @@ def test_dynamic_execution_and_unsafe_deserialization_are_rejected() -> None:
 
 
 def test_shell_subprocess_and_literal_credentials_are_rejected() -> None:
-    """Verify that shell expansion and embedded credential-like strings fail closed."""
+    """Verify that shell expansion and embedded credential-like strings reject incomplete or
+    invalid inputs."""
 
     source = "import subprocess\napi_key = 'embedded'\nsubprocess.run('tool', shell=True)\n"
     errors = run_security_checks.source_security_errors(source, Path("unsafe.py"))

@@ -1,8 +1,8 @@
-"""Compare local, sequential, and population searches on analytical example problems.
+"""Compare local, sequential, and population searches on formula-based example problems.
 
-Provide reusable Rosenbrock, Himmelblau, and weighted paraboloid problem definitions
-examples.
-Run a local search, a pattern-search and local-refinement sequence, and a mixed-integer genetic
+Provide reusable Rosenbrock, Himmelblau, and weighted paraboloid problem definitions.
+Run a local search, a pattern-search and local-refinement sequence, and a mixed-integer
+genetic
 algorithm.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -44,7 +44,8 @@ type FloatArray = NDArray[np.float64]
 def himmelblau(points: FloatArray) -> FloatArray:
     """Return Himmelblau objective values for each two-variable design.
 
-    The sum of two squared polynomial residuals is nonnegative and has four global minima with value
+    The sum of two squared polynomial residuals is nonnegative and has four global
+    minima with value
     zero.
 
     Parameters
@@ -77,7 +78,8 @@ def himmelblau(points: FloatArray) -> FloatArray:
 def weighted_paraboloid(points: FloatArray) -> FloatArray:
     """Return weighted squared distances from the known two- or four-dimensional optimum.
 
-    Positive weights make the objective nonnegative. It reaches zero only at the documented center.
+    Positive weights make the objective nonnegative. It reaches zero only at the
+    documented center.
 
     Parameters
     ----------
@@ -110,7 +112,8 @@ def make_problem(family: ProblemFamily) -> OptimizationProblem:
     """Create the selected bounded objective problem and its optional nonlinear constraints.
 
     Return the objective, initial design, bounds, and descriptive name.
-    For constrained variants, attach inequality residuals whose nonpositive values identify feasible
+    For constrained variants, attach inequality residuals whose nonpositive values
+    identify feasible
     points.
 
     Parameters
@@ -187,7 +190,8 @@ def run() -> OptimizationResult:
     """Minimize bounded Rosenbrock and print the final local-search outcome.
 
     A quasi-Newton method approximates curvature from successive gradient changes.
-    Return its final design, termination information, evaluation counts, and retained iterations.
+    Return its final design, termination information, evaluation counts, and retained
+    iterations.
 
     Returns
     -------
@@ -213,9 +217,11 @@ def run() -> OptimizationResult:
 def run_constrained_workflows() -> tuple[SequentialOptimizationResult, OptimizationResult]:
     """Return a sequential constrained search and a mixed-integer genetic-algorithm result.
 
-    Search a quadratic objective with pattern search, then refine it with the SciPy constrained local
+    Search a quadratic objective with pattern search, then refine it with the
+    SciPy constrained local
     wrapper.
-    Solve a second quadratic objective with a seeded genetic algorithm whose first variable is
+    Solve a second quadratic objective with a seeded (using a specified random-generator
+    initial value) genetic algorithm whose first variable is
     integral.
     Small iteration and population limits keep the demonstration bounded.
 

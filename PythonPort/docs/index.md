@@ -33,12 +33,12 @@ assert result.objective_value < 1e-6
 print(np.round(result.point, 3))  # [ 1. -2.]
 ```
 
-The objective is a sum of squares, so its analytic minimum is zero at
+The objective is a sum of squares, so its analytic minimum, derived directly from the formula, is zero at
 `[1, -2]`. Checking this answer is stronger than checking termination alone.
 For constrained problems, also evaluate the final physical residuals.
 If the outcome is budget-limited or infeasible, inspect it before using its design.
 
-For a reproducible stochastic search, reuse that problem:
+For a reproducible stochastic search, whose results depend on random sampling, reuse that problem:
 
 ```python
 from designopt.point import DifferentialEvolutionOptions
@@ -68,6 +68,7 @@ DesignOpt is a Python library for engineering design optimization.
 
 The `designopt` umbrella installs independently versioned core, point, surrogate, solution-space optimization (SSO), truss, and X-Ray distributions.
 Each component contributes its import subtree to the shared `designopt` namespace.
+A distribution is an installable project. The namespace is the common prefix of its modules' import names.
 The namespace follows Python Enhancement Proposal (PEP) 420, which lets separate distributions share the parent namespace.
 
 ```python
@@ -86,7 +87,8 @@ assume a name-only `pip install` command identifies this project until a
 release owner records and verifies the published artifact.
 
 The claimed runtime range is CPython 3.12 through 3.14 on Windows.
-The local release gate executes all three minor versions.
+The local release gate, the required check set, executes all three minor versions.
+Qualification records successful completion of those required checks.
 Support for Python 3.15+, Linux, and macOS remains unclaimed until metadata and retained qualification evidence are extended.
 
 ## Recommended starting points

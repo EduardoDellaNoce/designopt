@@ -26,10 +26,12 @@ def two_ellipses_requirement_space(
 ) -> tuple[FloatArray, FloatArray]:
     """Return performance and physical-feasibility scores from two overlapping ellipses.
 
-    Translate and rotate each point into the ellipse's coordinates, then compute its squared
+    Translate and rotate each point into the ellipse's coordinates, then compute its
+    squared
     normalized radius.
     A value no greater than one lies inside or on that ellipse.
-    Separate scores permit different Omega rules for combining performance and physical feasibility.
+    Separate scores permit different Omega rules for combining performance and physical
+    feasibility.
 
     Parameters
     ----------
@@ -51,7 +53,8 @@ def two_ellipses_requirement_space(
     Raises
     ------
     ValueError
-        If designs or parameters have invalid dimensions or contain non-finite
+        If designs or parameters have invalid dimensions or contain NaN (not a number)
+        or infinite
         values.
 
     Notes

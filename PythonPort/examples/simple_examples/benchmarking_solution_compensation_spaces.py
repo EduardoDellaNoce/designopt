@@ -1,15 +1,23 @@
-"""Compare two compensation configurations across selected analytical benchmarks.
+"""Compare two compensation configurations across selected formula-based benchmarks.
 
-Hold A-space variables fixed and optimize B-space variables to satisfy requirements for each sampled
+Hold A-space variables fixed and optimize B-space variables to satisfy requirements for
+each sampled
 design.
-ModeA reuses one closest evaluated candidate and permits an unlimited number of optimizations.
-ModeB reuses all closest evaluated candidates, includes unsuccessful designs, and permits three
+ModeA reuses one closest evaluated candidate and permits an unlimited number of
+optimizations.
+ModeB reuses all closest evaluated candidates, includes unsuccessful designs, and
+permits three
 optimizations per sample.
-Each repetition uses fresh evaluator configurations and the same Latin hypercube A-space samples for
+Each repetition uses fresh evaluator configurations and the same Latin hypercube A-space
+samples for
 both modes.
 Return and print counts of satisfied and violated designs.
 It does not validate the results with a million-point B-space sample, and it writes no
 figures or archives.
+
+A Latin hypercube divides each coordinate range into equal strata and samples each
+stratum once.
+This spreads samples across each coordinate range while randomizing their combinations.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -44,9 +52,11 @@ DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
 class CompensationModeResult(ImmutableArrayRecord):
     """Store requirement counts for one compensation configuration.
 
-    A-space contains fixed design choices. B-space contains the variables optimized to compensate
+    A-space contains fixed design choices. B-space contains the variables optimized to
+    compensate
     for them.
-    Divide satisfied-design count by total sample count to estimate this configuration's feasible
+    Divide satisfied-design count by total sample count to estimate this configuration's
+    feasible
     fraction.
 
     Attributes
@@ -83,13 +93,14 @@ class CompensationModeResult(ImmutableArrayRecord):
 class CompensationBenchmarkResult(ImmutableArrayRecord):
     """Store each compensation configuration's sampled counts for one benchmark.
 
-    All configurations evaluate the same fixed-variable samples within a repetition, which supports
+    All configurations evaluate the same fixed-variable samples within a repetition,
+    which supports
     a paired comparison.
 
     Attributes
     ----------
     benchmark_key : str
-        Registry key, for example ``"Booth"``.
+        Key in the stored benchmark list, for example ``"Booth"``.
     display_name : str
         Human-readable benchmark name.
     mode_results : tuple of CompensationModeResult
@@ -107,9 +118,11 @@ def _compensation_evaluator_modes(
 ) -> dict[str, CompensationEvaluator]:
     """Create the two compensation evaluators used in this comparison.
 
-    A-space variables remain fixed during each evaluation. The evaluator searches B-space values to
+    A-space variables remain fixed during each evaluation. The evaluator searches
+    B-space values to
     compensate for them.
-    ModeA uses one cached candidate and no optimization cap. ModeB uses the full cache and caps
+    ModeA uses one cached candidate and no optimization cap. ModeB uses the full cache
+    and caps
     optimization attempts at three.
 
     Parameters
@@ -117,7 +130,8 @@ def _compensation_evaluator_modes(
     base_evaluator : MappingEvaluator
         Full-design evaluator wrapping the benchmark function and its limits.
     entry : BenchmarkDefinition
-        Registry entry supplying the A/B-space partition and bounds.
+        Record in the stored benchmark list supplying the A/B-space partition and
+        bounds.
 
     Returns
     -------
@@ -125,7 +139,8 @@ def _compensation_evaluator_modes(
         ``"ModeA"`` reuses a single closest-evaluated candidate with
         unbounded optimizations (one-candidate reuse); ``"ModeB"``
         pools every closest-evaluated candidate (including bad designs) but
-        caps the number of optimizations per sample (reuse with a finite optimization limit).
+        caps the number of optimizations per sample (reuse with a finite optimization
+        limit).
     """
 
     mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
@@ -162,17 +177,21 @@ def run_compensation_sweep(
     n_runs: int = 2,
     seed: int = 13,
 ) -> tuple[CompensationBenchmarkResult, ...]:
-    """Return feasibility counts for both compensation configurations on each requested benchmark.
+    """Return feasibility counts for both compensation configurations on each requested
+    benchmark.
 
-    Draw one Latin hypercube A-space sample for each seeded repetition and give it to both modes.
-    Create fresh modes for every repetition so cached candidate state does not pass between
+    Draw one Latin hypercube A-space sample for each seeded (using a specified
+    random-generator initial value) repetition and give it to both modes.
+    Create fresh modes for every repetition so cached candidate state does not pass
+    between
     repetitions.
-    Finite sampled counts describe the configured runs and do not establish region-wide feasibility.
+    Finite sampled counts describe the configured runs and do not establish region-wide
+    feasibility.
 
     Parameters
     ----------
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
-        Registry keys to sweep; each must appear in
+        Keys in the stored benchmark list to sweep; each must appear in
         :data:`~designopt.point.benchmarks.BENCHMARK_REGISTRY`.
     n_points_per_run : int, default=20
         Number of Latin-hypercube A-space samples drawn per Monte Carlo run.
@@ -185,6 +204,13 @@ def run_compensation_sweep(
     -------
     tuple of CompensationBenchmarkResult
         One result per requested benchmark, in the given order.
+
+    Notes
+    -----
+    A Latin hypercube samples once from each equal coordinate stratum. Monte Carlo
+    estimates use random samples.
+    The seed sets the random-generator initial state, making the configured repetitions
+    reproducible.
     """
 
     for name, count in (("n_runs", n_runs), ("n_points_per_run", n_points_per_run)):

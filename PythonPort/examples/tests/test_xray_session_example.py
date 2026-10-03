@@ -1,6 +1,10 @@
 """Check workbook-configured car-crash projections, box optimization, and exports.
 
-Verify evaluated crash measures and compare archived numeric evidence with the session results.
+Verify evaluated crash measures and compare archived numeric evidence with the session
+results.
+
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

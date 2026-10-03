@@ -1,15 +1,18 @@
 # Standalone Python contracts
 
 The Python product installs and qualifies its distributions with its own code.
-Native Python dependencies provide its numerical capabilities.
+Python dependencies provide its numerical capabilities.
+A contract states the accepted inputs, returned results, and conditions that affect behavior.
+Qualification completes the required local release checks; a lane is one selected check group.
 Optional external result comparisons use a separate evidence lane.
 
 ## Arrays, evaluators and unavailable information
 
 Design and response arrays are sample-major: rows represent designs, and columns represent variables or requirements.
-Python indices are zero-based.
+Python indices are zero-based: the first index is 0.
 Normalize accepted orientations once at the public boundary.
-For each requested design, each supplied collaborator channel must return one associated response row.
+For each requested design, each supplied function or model channel must return one associated response row.
+A channel is one returned group of response columns.
 Validate batches before combining them.
 Empty batches retain their known output width.
 An evaluation channel with no requirements has zero columns and the same sample row count.
@@ -19,10 +22,11 @@ A `(0, n_outputs)` matrix preserves the known output width of an empty batch.
 Numeric mapping adapters consume numeric matrices.
 `FunctionalDesignMapping` consumes a sequence of tuples of interpolation functions.
 Evaluator and mapping protocols accept the input batch positionally.
-This lets structural collaborators use different parameter names without requiring interchangeable keyword names.
+A protocol specifies required methods and attributes. Positional input passes the batch without naming the parameter.
+This lets caller-supplied objects use different parameter names without requiring interchangeable keyword names.
 
 An empty per-row `evaluate_samples` call requires an explicit `output_shape`;
-without one it raises `ValueError` because no output schema has been observed.
+without one it raises `ValueError` because no output layout has been observed.
 The declared trailing dimensions are preserved; `output_shape=()` represents
 a scalar result and produces one output column.
 
@@ -56,10 +60,11 @@ They also remove these observations before mean squared logarithmic error (MSLE)
 Maximum error remains an unweighted diagnostic over all rows.
 These statistical NaNs differ from invalid evaluation NaNs.
 
-Callables are runtime collaborators.
-Mapping serialization follows the supplied callable and data's own serialization contract.
-Closures, external handles, and arbitrary executable code are not universally portable.
-Archive values and provenance explicitly.
+Callables are functions or objects that can be called during execution.
+Mapping serialization, the conversion into saved data, follows the supplied callable and data's own saving rules.
+Closures retain surrounding variables. External handles reference resources outside the saved values.
+These objects and arbitrary executable code are not universally portable.
+Archive values and provenance, the record of source, inputs, and versions, explicitly.
 A saved function reference does not prove that later imported code has the same behavior.
 
 ## Outcomes and algorithm contracts
@@ -68,10 +73,11 @@ A feasible witness is a design that passes the required feasibility checks.
 Certified infeasibility proves that no such design exists.
 A search miss means only that the search found no witness.
 Use infeasibility caches or superset pruning only when a certificate supports them.
+A cache stores previous results. Pruning removes searches that earlier evidence proves cannot succeed.
 A certified infeasible intersection makes every containing intersection infeasible.
 Convergence does not prove feasibility.
 Verify returned bounds, constraints, values, and evaluation evidence together.
-If refinement fails, preserve an already verified incumbent design.
+If refinement fails, preserve an already verified incumbent design, the best feasible design recorded so far.
 Report partial completion and actual completed and skipped work.
 
 Bayesian `success` requires a feasible design meeting the requested objective
@@ -85,7 +91,7 @@ register is preserved as a historical snapshot.
 
 Solution-space convergence requires small normalized geometry change plus the
 required purity, including changed cuts and equal-volume movement. Bounds or
-volume alone are insufficient. Deterministic geometry ties compare canonical
+volume alone are insufficient. Repeatable geometry tie-breaking compares standardized
 normalized geometry in declared-variable order. Candidate generation replaces
 geometry; update is incremental. Full-product viable retention precedes rejected
 point removal. Consolidation accepts a box already meeting purity before trimming.
@@ -96,14 +102,15 @@ with an explicit weight override. Point sampling rejects supplied outside points
 by default; its sweep policy is explicit, with default constraint tolerance `1e-6`.
 Compensation starts reject out-of-bounds values and deduplicate by default;
 explicit noisy repeats remain distinct work. An empty trusted model range
-raises an owned error by default, with a named reject-all alternative.
+raises a project-defined error by default, with a named reject-all alternative.
 Exact Armijo threshold equality is accepted. Failed backtracking returns
 accepted step zero and retains the last
-rejected trial separately. Native solver substitutions can produce different
+rejected trial separately. Python solver substitutions can produce different
 trajectories while meeting the same observable problem contract.
 
 Gaussian process (GP) predictions use response uncertainty by default.
 Latent uncertainty is also available explicitly.
+Response uncertainty includes observation noise. Latent uncertainty describes the underlying function without that noise.
 Acquisition evidence identifies the selected uncertainty quantity and its variance or standard-deviation units.
 A one-point grid uses its midpoint.
 A one-color palette uses the first supplied color.
@@ -124,30 +131,35 @@ separate limits. Equivalent input forms cannot silently reset an operation
 total. Sampling batch limits constrain actual work independently of an objective
 stop condition.
 
-Resource policies use overflow-safe estimates before allocating or materializing large collections.
-Streaming and chunk processing also enforce limits during execution.
+Resource policies use overflow-safe estimates before creating large arrays or collections.
+Streaming produces items as requested. Chunk processing handles limited groups of items.
+Both also enforce limits during execution.
 Use `None` for an unlimited override only where the application programming interface (API) documents it.
 X-Ray's mandatory absolute caps cannot be disabled.
 Worksheet text, literal nesting, and produced-element limits have separate scopes.
 Retain effective options, work counts, and termination diagnostics even when large history is disabled.
-Identify callback-owned allocations because they are outside the orchestrator's owned-memory estimate.
+Identify memory allocated inside supplied functions because it is outside the coordinating algorithm's memory estimate.
 
-Public immutable records are owning, read-only snapshots of arrays and nested
-data, including after serialization. Mutable sessions/services are explicit.
+Public immutable records hold independent read-only copies of arrays and nested data, including after saving and loading.
+Immutable values cannot be changed. Mutable sessions/services can be changed and are explicit.
 `snapshot_value` provides this recursive container contract for other consumers.
 Ordinary equality compares exact array shapes and contents and nested value
 containers for the same concrete record type; it has no numerical tolerance.
 Corresponding NaNs compare equal as unavailable markers; finite values still
 require exact equality.
-Array-bearing value records are unhashable. Fields explicitly declared opaque
-retain their collaborator identity and compare by identity. `DesignEvaluation`
+Array-bearing value records are unhashable: they cannot serve as dictionary keys or set members.
+Opaque fields are retained as external objects, rather than copied into the value record.
+Opaque means that this implementation does not inspect the object's internal contents.
+They retain their supplied object identity and compare by identity. `DesignEvaluation`
 and `MappingResult` metadata are borrowed opaque model output; their numeric
-arrays remain owned snapshots. Pickling follows the opaque object's native
-serialization behavior and restores the owning array snapshots.
+arrays remain owned snapshots. Pickling converts objects into saved data using the opaque object's own
+saving behavior and restores the independent array snapshots.
 Caller-supplied figures, axes, and output destinations remain borrowed.
+Borrowed resources stay under the caller's control; the operation closes only resources it creates.
 Register cleanup promptly.
 Transfer ownership only after success.
-Archive transactions validate and stage the complete requested hierarchy before replacing destinations.
+Archive transactions validate and prepare the complete requested folder hierarchy before replacing destinations.
+A transaction treats these replacements as one recoverable operation.
 Handled failures preserve previous bytes.
 `RunArchive` rejects entry while that same instance is active. After exit the
 instance may be reused, and owned handlers, streams and stream locks are
@@ -162,12 +174,13 @@ checkout and its declared dependencies.
 
 Results distinguish unavailable data, undefined statistics, invalid arithmetic, infeasibility, convergence, useful completion, and incomplete work.
 Every complete qualification binds exact source, options, commands, and artifact hashes.
+An artifact is a generated file. Its hash is a fingerprint calculated from its bytes.
 Local technical qualification does not authorize publication or resolve rights or registry ownership.
 The [destination register](project-destinations.md) lists public destinations that the owner must still select.
 
 ## Small analytic fixture specifications
 
-These Python-owned fixtures run with native Python packages only:
+These fixtures, controlled test inputs with expected results, run with Python packages only:
 
 | Controlled input | Expected observable result |
 | --- | --- |

@@ -1,9 +1,12 @@
 # Surrogate models application programming interface (API)
 
-The `designopt.surrogate` namespace provides regression, classification, active learning, uncertainty validation, and plotting.
+The `designopt.surrogate` namespace, the shared import-name family, provides regression, classification, active learning, uncertainty validation, and plotting.
 Sample-major arrays store one design per row and one variable or response per column.
 
 ## Models and capabilities
+
+These model protocols specify required methods and input/result rules.
+A surrogate predicts an expensive model's responses from fitted observations.
 
 `PredictionModel` requires `predict`.
 `TrainableModel` also requires `fit`.
@@ -14,22 +17,24 @@ validation that only read fitted data and predict. `predict_measures` works
 with prediction-only models. Predictions hold
 one row per design and one column per response. `select_prediction` accepts
 integer output indices, rejecting Boolean and fractional values, and preserves
-named uncertainty metadata. Prediction boundaries reject malformed collaborator
-batches before ranking or evaluation. Fitted wrappers accept `(0, d)` queries
-and return known-width empty results without calling their backend. Complex,
+named uncertainty metadata. Prediction boundaries reject malformed batches from caller-supplied models
+before ranking or evaluation. Fitted wrappers accept `(0, d)` queries
+and return known-width empty results without calling their calculation implementation. Complex,
 Boolean, and nonnumeric designs and measures raise before float conversion.
 
-Native families are `LinearSurrogate`, `PolynomialSurrogate`,
+Python model families are `LinearSurrogate`, `PolynomialSurrogate`,
 `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
-`cascade_forward_network_surrogate` returns the native cascade model;
+`cascade_forward_network_surrogate` returns the Python cascade model;
 `stepwise_linear_surrogate` returns a stepwise model. Neither offers the generic
 search arguments. The kernel, tree, ensemble, neural-network, and support vector machine (SVM) regression factories return `SklearnRegressorSurrogate` and support `parameter_space`,
 `search_method`, and `search_options`. scikit-learn is a required dependency.
-`gaussian_process_search_surrogate` selects native kernel/basis families using
+`gaussian_process_search_surrogate` selects Python kernel/basis families using
 cross-validation and records candidate scores and the selected configuration.
+Cross-validation trains on some data groups and checks predictions on held-out groups called folds.
 Its `ModelSelectionPolicy` accepts grouped partitions or an explicit splitter,
 an original-unit loss callback, and observation/output weights. The default is
 the existing deterministic modulo partition and raw mean squared error.
+The default assigns rows to folds by their index remainder, so identical row order gives identical groups.
 
 ```python
 import numpy as np
@@ -41,26 +46,27 @@ model.update([[3.0]], [[7.0]])
 assert np.allclose(model.predict([[0.5]]).mean, [[2.0]])
 ```
 
-Native model prediction uses the configuration retained at the last successful
+Python model prediction uses the configuration retained at the last successful
 fit. Changing pending configuration does not change an existing fitted model.
-A successful refit commits the replacement.
+A successful refit installs the replacement fitted state.
 Gaussian process (GP) and nonlinear models expose
 `fit_failure_action="fallback" | "error"`, with per-output `used_fallback`,
 `fit_failures`, and `fit_failure_kinds` diagnostics. Numerical or convergence failures can select fallback.
 Invalid configuration and malformed nonlinear responses raise errors. Nonlinear responses must contain one finite value per input
 row, shaped `(n,)` or `(n, 1)`. Native GP, nonlinear, and cascade models accept
-an optional `optimizer` callable for integration and controlled failure tests.
+an optional `optimizer` callable, a function or object invoked like a function, for integration and controlled failure tests.
 It must honor the corresponding SciPy optimizer's arguments/result attributes.
 The cascade convenience factory also accepts this optimizer and its scoped
 `optimizer_options`.
 
 `SklearnRegressorSurrogate.fit` and `train_svm_classifier` accept `sample_weight`
-and `FitMetadataPolicy`. Row metadata follows nonfinite-row filtering. Regression
+and `FitMetadataPolicy`. Row metadata follows nonfinite-row filtering.
+Nonfinite values are NaN or positive or negative infinity. Regression
 updates append matching row metadata; omitted observation weights become unit
 weights for that batch. Static controls and metadata keys must remain consistent
 across updates. Pipeline weights route to the final step by default; an explicit
 `sample_weight_parameter` selects another fit keyword. Unsupported backend
-metadata raises through the backend, and global sklearn routing is unchanged.
+metadata raises through the selected implementation, and global sklearn routing is unchanged.
 
 ## Classification
 
@@ -76,20 +82,22 @@ limits over every measured output. It fills the maximum requested batch from
 ranked distinct candidates when available. `snapshot_policy` uses the shared
 `ActiveLearningSnapshotPolicy`; the default metrics-only policy does not copy live models. `retain_candidates=False` omits candidate arrays and `trace_sink`
 receives iteration records as they are produced.
+A trace sink is a caller-supplied function or object that accepts records for external storage.
 
 ## Active learning and history
 
 `train_active` selects the most uncertain point from a sampled candidate pool.
-`train_bayesian_uncertainty` instead uses an injected `UncertaintyOptimizer`
+`train_bayesian_uncertainty` instead uses a caller-supplied `UncertaintyOptimizer`
 (default `scipy_uncertainty_optimizer`) to maximize each response's standard
 deviation. `BayesianMeasureSelection` records the selection outcome.
 `gaussian_misclassification_probability` and its acquisition wrapper are
 separate utilities; deterministic predictions use inclusive limit membership.
-Native GP public predictions use response uncertainty by default. Existing
+Python GP public predictions use response uncertainty by default.
+Response uncertainty includes observation noise. Latent uncertainty describes the underlying function without that noise. Existing
 acquisition samplers, candidate strategies and learning queries explicitly
 request latent uncertainty when the predictor declares that capability.
 Generic predictors receive their ordinary design-only call and supply the
-uncertainty defined by their prediction contract.
+uncertainty defined by their prediction contract, their declared input/result rules.
 
 `train_active`, Bayesian training, and top-down training accept
 `allow_repeated_evaluations=False` by default to skip exact previously evaluated
@@ -98,7 +106,7 @@ rows. Set it to True for deliberate noisy repeats. Basic
 top-down iteration records additionally expose skipped-repeat counts. All three
 result families now retain actual `evaluated_rows`, `model_fits`, `stop_reason`,
 effective options and work evidence independently of trace retention. See the
-[result records](api/surrogates.md) for each route's available channels.
+[result records](api/surrogates.md) for each route's available channels, the groups of retained values.
 Returned training data contains finite accepted observations.
 `logging_level=None` or `"off"` disables progress logging.
 
@@ -110,22 +118,22 @@ The built-in SciPy and directional acquisition optimizers return
 available, convergence/status evidence, and actual query/iteration counts.
 Ordinary nonconvergence keeps finite bounded candidates by default;
 `nonconvergence="error"` rejects reported nonconvergence. Configuration and
-callback errors propagate in either mode. Coordinate-only injected optimizers
+callback errors propagate in either mode. Coordinate-only caller-supplied optimizers
 remain usable and have unreported convergence/work evidence.
 
 The shared snapshot policy defaults to `SnapshotMode.METRICS_ONLY`.
 `PARAMETERS` invokes a supplied parameter snapshotter, `CHECKPOINTS` copies
-models at the requested cadence, and `FULL_MODELS` copies each pre-update model.
+models at the requested cadence, the interval between saved rounds, and `FULL_MODELS` copies each pre-update model.
 `retain_final=True` includes the actual budget- or progress-limited final round,
 even when it is off cadence.
 The final post-update model remains in `result.model`. Full model histories can
 require quadratic storage; opt into them only when that history is needed.
 
-Learning results expose immutable `effective_options` independently of history
+Learning results expose immutable `effective_options`, which cannot be changed after creation, independently of history
 mode, including the effective evaluation/fit/resource controls, repetition
 policy, and initial random number generator (RNG) state. `work` reports attempted and completed predictor
 rows, proposal/completed rounds, outer fits, and known nested fits. Unreported
-backend nested fitting remains `None`. Completion logs use the actual completed
+nested fitting inside an external implementation remains `None`. Completion logs use the actual completed
 round count and a stable termination token.
 Basic `train_active` retains one cumulative outer refit per accepted round;
 Bayesian training updates its existing model and reports new expensive rows
@@ -135,14 +143,15 @@ when performed; resumed observations remain in training data without being
 charged again.
 
 `LearningWorkPolicy` caps total predictor rows (including optimizer calls and
-SVM retries), proposal rounds, retained training rows, and owned trace/snapshot
-array bytes. Initialization and resumed training data respect retained-row caps;
+SVM retries), proposal rounds, retained training rows, and bytes in trace/snapshot
+arrays created by the implementation. Initialization and resumed training data respect retained-row caps;
 resumed rows are not charged to the new expensive-evaluation budget. The default
 stops after one round without a novel accepted design. `retain_trace=False` with
 `trace_sink` streams records while keeping final training data and aggregate
-work evidence. The trace byte estimate excludes opaque metadata, custom backend
-private state, and library workspaces. Known native model snapshot growth and
-configured candidate histories are preflighted; observable record arrays are
+work evidence. The trace byte estimate excludes opaque metadata whose internal storage is unknown,
+private state in caller-supplied models, and library workspaces.
+Known Python model snapshot growth and configured candidate histories are checked before work;
+observable record arrays are
 checked again when retained. An unspecified trace byte cap uses the effective
 resource policy's allocation ceiling.
 
@@ -190,9 +199,9 @@ supplied. `training_weights` and `diagnostic_weights` are independent: vector
 training weights follow training rows, covariance training weights follow both
 training axes, and diagnostic weights follow held-out/reporting rows. A fold needs at least one positive diagnostic weight.
 `fit_metadata` follows each fold.
-`fit_adapter` supports other fitting interfaces while preserving correctly sliced row payloads.
+`fit_adapter` supports other fitting interfaces while preserving correctly sliced row metadata.
 The final fit uses all rows and their aligned fitting inputs. Work controls
-preflight known fold/prediction totals. `regression_metrics` normalizes finite
+check known fold/prediction totals before work. `regression_metrics` normalizes finite
 sample weights without overflow.
 `find_uncertainty_score` scans score-stratified candidates within
 `maximum_evaluations` (default 1000), evaluating all candidates when within that
@@ -212,13 +221,15 @@ effective frozen policies. Gaussian interval probabilities use tail symmetry
 and stable complements so representable far-tail mass is preserved.
 
 GP prediction limits estimate the two main cross-covariance work arrays.
+Cross-covariance relates prediction samples to fitted training samples.
 They do not estimate total process memory or arbitrary custom-kernel temporary arrays.
 Training limits apply per covariance matrix.
-Plot and Graphics Interchange Format (GIF) estimates also cover documented owned buffers.
-Renderers, encoders, and library workspaces can use additional memory. Lower
+Plot and Graphics Interchange Format (GIF) estimates also cover documented buffers created by these functions.
+Renderers convert drawing objects to images. Encoders write images or animations in the selected file format.
+These tools and library workspaces can use additional memory. Lower
 resolutions and bounded histories remain useful for large runs.
 
-Core figure export merges native `savefig_options` over defaults. Unsupported black-and-white Encapsulated PostScript (EPS) output raises an error.
+Core figure export merges Matplotlib `savefig_options` over defaults. Unsupported black-and-white Encapsulated PostScript (EPS) output raises an error.
 Renderer, content, layout, and EPS metadata compatibility options do not promise a different rendering implementation.
 GIF `delaytime` is seconds and `duration` is milliseconds regardless of numeric
 type. Rotation export restores elevation, azimuth, roll, and vertical axis.

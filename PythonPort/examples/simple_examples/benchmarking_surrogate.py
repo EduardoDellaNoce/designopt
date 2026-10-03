@@ -1,15 +1,26 @@
 """Compare surrogate classification error under random sampling and active learning.
 
-Fit Gaussian-process (GP) models to selected benchmarks as training sample counts increase.
-Random models use nested prefixes of one sample set. Active learning adds points selected for
+Fit Gaussian-process (GP) models to selected benchmarks as training sample counts
+increase.
+Random models use nested prefixes of one sample set. Active learning adds points
+selected for
 Gaussian misclassification acquisition.
-Both policies start from paired seeded designs and use the same independent Monte Carlo test set.
-Classify predicted means against the benchmark limits and record the disagreement fraction.
-The study compares Random GP and Bayesian-style active
+Both policies start from paired seeded (using a specified random-generator initial
+value) designs and use the same independent Monte Carlo test set.
+Classify predicted means against the benchmark limits and record the disagreement
+fraction.
+The study compares Random GP and Bayesian-style
+active
 learning.
 It does not cover top-down or support vector machine (SVM) active learning.
-This example returns and prints curves without writing intermediate models, archives, or convergence
+This example returns and prints curves without writing intermediate models, archives, or
+convergence
 plots.
+
+A Gaussian process models unknown responses using covariance between observed and
+queried designs.
+Acquisition is a score used to select the next expensive evaluation. Monte Carlo
+estimates use random samples.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -42,7 +53,8 @@ DEFAULT_BUDGETS: tuple[int, ...] = (10, 15, 20, 30)
 class ConvergencePoint(ImmutableArrayRecord):
     """Store classification error at one cumulative training-sample count.
 
-    The error fraction compares predicted-mean labels with benchmark labels on the independent Monte
+    The error fraction compares predicted-mean labels with benchmark labels on the
+    independent Monte
     Carlo test set.
 
     Attributes
@@ -60,15 +72,17 @@ class ConvergencePoint(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class BenchmarkSurrogateResult(ImmutableArrayRecord):
-    """Store classification-error curves for random sampling and active learning on one benchmark.
+    """Store classification-error curves for random sampling and active learning on one
+    benchmark.
 
-    Both policies use the same independent test set. Their training counts permit comparison at
+    Both policies use the same independent test set. Their training counts permit
+    comparison at
     equal sample budgets.
 
     Attributes
     ----------
     benchmark_key : str
-        Registry key, for example ``"Booth"``.
+        Key in the stored benchmark list, for example ``"Booth"``.
     display_name : str
         Human-readable benchmark name.
     random_gp : tuple of ConvergencePoint
@@ -100,9 +114,11 @@ def _error_rate(
     lower: np.ndarray,
     upper: np.ndarray,
 ) -> float:
-    """Return the fraction of test labels that disagree with the surrogate's predicted-mean labels.
+    """Return the fraction of test labels that disagree with the surrogate's predicted-mean
+    labels.
 
-    Predict each test measure, classify it against the limits, and average Boolean disagreements.
+    Predict each test measure, classify it against the limits, and average Boolean
+    disagreements.
     """
 
     predicted_mean = model.predict(test_points).mean
@@ -124,9 +140,13 @@ def _random_gp_curve(
 ) -> tuple[ConvergencePoint, ...]:
     """Return classification errors for nested prefixes of one random training sample set.
 
-    Evaluate the largest requested sample set once. Fit a Gaussian-process (GP) model to each
+    Evaluate the largest requested sample set once. Fit a Gaussian-process (GP) model to
+    each
     requested prefix.
-    Retaining earlier samples reduces unrelated changes between training counts within this run.
+    Retaining earlier samples reduces unrelated changes between training counts within
+    this run.
+
+    A prefix contains the first requested number of rows from the largest training set.
     """
 
     points: list[ConvergencePoint] = []
@@ -157,8 +177,13 @@ def _active_learning_curve(
 ) -> tuple[ConvergencePoint, ...]:
     """Return classification errors along one active-learning sample sequence.
 
-    Start with the smallest requested random design and acquire points up to the largest budget.
-    Fit a Gaussian-process model to each requested prefix and evaluate it on the same test set.
+    Start with the smallest requested random design and acquire points up to the largest
+    budget.
+    Fit a Gaussian-process model to each requested prefix and evaluate it on the same
+    test set.
+
+    A Gaussian process models unknown responses through covariance between designs.
+    The budget is the maximum cumulative number of training designs.
     """
 
     n_initial = min(budgets)
@@ -196,15 +221,18 @@ def run_surrogate_sweep(
 ) -> tuple[BenchmarkSurrogateResult, ...]:
     """Return random-sampling and active-learning error curves for each benchmark.
 
-    Sort distinct positive training budgets. Use a common independent test set for both policies.
+    Sort distinct positive training budgets. Use a common independent test set for both
+    policies.
     Give both training generators seed+1 so they start from paired designs.
-    A single seeded curve illustrates one run. Repeat across seeds to estimate comparison
+    A single seeded (using a specified random-generator initial value) curve illustrates
+    one run. Repeat across seeds to estimate comparison
     uncertainty.
 
     Parameters
     ----------
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
-        Registry keys to sweep; each must have a single desired-output limit.
+        Keys in the stored benchmark list to sweep; each must have a single
+        desired-output limit.
     budgets : sequence of int, default=DEFAULT_BUDGETS
         Distinct positive cumulative training-set sizes for the error curve.
         The implementation sorts them before evaluation.
@@ -218,6 +246,12 @@ def run_surrogate_sweep(
     -------
     tuple of BenchmarkSurrogateResult
         One result per requested benchmark, in the given order.
+
+    Notes
+    -----
+    A budget is a cumulative training-design count. Monte Carlo error estimates use
+    random validation designs.
+    A seed sets the initial random-generator state for reproducible design selection.
     """
 
     if (

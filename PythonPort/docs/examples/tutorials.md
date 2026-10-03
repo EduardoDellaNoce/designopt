@@ -4,7 +4,7 @@ From the Python source checkout, install the workspace as described in
 [installation](../releasing.md#installation-and-registry-status). Each module under
 `examples/tutorials/` has a `run()` function returning a result and can also be
 executed directly. Read its docstring for controls and returned evidence.
-Stochastic examples own a NumPy generator.
+Stochastic examples use random sampling. Each creates its own NumPy generator and controls its reproducible random state.
 
 ## First mapping
 
@@ -21,7 +21,7 @@ is passed with `parameter_mode="single"`.
 
 Tutorial 02 asks for all sampled designs whose squared radius is at most one.
 It starts from the feasible origin, searches within a bounded square with an
-explicit seed, and divides its small iteration budget between exploration and
+explicit seed, and divides its maximum iteration count between exploration and
 consolidation. Inspect `candidate_box`, termination evidence and the sampled
 trace. A returned box is empirical evidence; independent validation is needed
 before claiming that its interior satisfies the requirement.
@@ -37,16 +37,18 @@ dimensionless variables. For a physical model, state the coordinate, force,
 mass and response units before defining limits.
 
 `run_point()` uses inequalities `c(x) <= 0`, finite bounds, and separate hard callback-row caps.
+A callback is a supplied model function. A callback-row cap limits how many design rows that function may evaluate.
 It allows 40 Sequential Least Squares Programming (SLSQP) iterations.
 It rejects failed termination or independently detected final infeasibility.
 It also checks the analytic constrained optimum. `run_region()` uses 100 rows per iteration and
 a fixed seed, then a separate seed for validation. Its `purity` is a sampled
 fraction, not a proof of robust feasibility. The validation budget is separate
 from the search budget. For export without a display, pass `figure_path="region.png"` under `MPLBACKEND=Agg`.
-The recipe owns its figure and clears it on every outcome.
+The recipe creates its own figure and clears it on every outcome.
+Agg renders images without a display; it is a noninteractive Matplotlib plotting backend.
 
 `run_budget_limited_point()` deliberately allows only one pattern-search
-objective row. It retains a feasible incumbent and exposes `budget_exhausted`,
+objective row. It retains a feasible incumbent, the best verified feasible design so far, and exposes `budget_exhausted`,
 `converged`, `success`, and actual counts.
 This outcome does not establish an optimum. Global callback-row caps and native solver limits are separate controls;
 see [point budgets](../point-optimization.md) before changing them.

@@ -4,7 +4,8 @@ Box X-Ray evaluates and displays two-variable projections against quantity-of-in
 Use these projections to inspect a design box and drag its bounds interactively.
 The reusable `designopt.sso.xray` engine also runs without a display.
 The separate `designopt-xray` application under `apps/` provides the interactive Matplotlib controller.
-Computation remains in the engine, so the frontend can be replaced independently. For the
+Computation remains in the engine, so the frontend can be replaced independently.
+The frontend contains the user interface. The engine performs the calculations. For the
 solution spaces X-Ray projects, see
 [Solution-space optimization](solution-space-optimization.md).
 
@@ -20,17 +21,19 @@ CamelCase aliases through `configure(**options)`, plus focused setters
 matching `update_*` and `get_*` pairs for incremental edits from a graphical user interface (GUI) or script. `with_solution_box` returns a modified copy without mutating the
 original domain.
 
-A domain can be built directly from the dataclasses, or parsed from a
+A domain can be built directly from the dataclasses, records with named typed fields, or parsed from a
 five-sheet Excel workbook with `parse_xray_workbook(path, evaluator=...)`,
 which returns a `(XRayDomain, XRaySession)` pair. Workbook parsing handles comma-decimal locales and resolves theme and tint colors through OpenPyXL.
 It does not require Windows Component Object Model (COM) automation.
 
-Sampler and optimization option mappings are owning recursive snapshots,
-including name/value input forms. Their public mappings and nested containers are read-only.
+Sampler and optimization option mappings store independent copies of their values and nested containers,
+including name/value input forms. A mapping associates names with values.
+Their public mappings and nested containers are read-only, so callers cannot change them in place.
 Use `configure(sampling_options=...)` or
 `configure(optimization_options=...)` to replace them. A replacement increments
-the domain revision. Hidden state inside borrowed evaluator/sampler callbacks
-remains unverifiable.
+the domain revision, a counter for configuration changes.
+Hidden state inside caller-supplied evaluator/sampler callbacks remains unverifiable.
+These borrowed objects remain under the caller's control.
 
 For raw mappings, `performance_deficit_options` and `physical_deficit_options`
 accept `MeasureDeficitOptions` with independent normalization and directional
@@ -47,10 +50,11 @@ corresponding evaluator rows).
 Figures, estimated memory, wall time, export rows, and export bytes are also
 bounded. `XRayDomain.plan_workload()` returns an immutable `XRayWorkPlan`
 covering pairs, samples, evaluations, figures, memory, and export estimates
-before allocating any sample array. Workbook input
+before allocating any sample array. An immutable plan cannot be changed after creation.
+Workbook input
 is additionally bounded by compressed and expanded bytes, archive member and
 compression-ratio limits, worksheet rows/columns/cells, and theme Extensible Markup Language (XML) bytes.
-The ZIP preflight also rejects encryption, duplicate members, excess sheets,
+The ZIP preflight checks the archive before parsing and also rejects encryption, duplicate members, excess sheets,
 and oversized declared worksheet dimensions before OpenPyXL opens the file.
 The read-only row iterator enforces the same limits against actual content.
 Workbook option and color literals inherit the shared text, nesting, and
@@ -62,8 +66,9 @@ ownership boundary.
 Projection plans are refined from the first validated chunk before numeric
 retention or aggregation. Deficits, named raw measures, normalization factors,
 prediction-validity channels and their dtypes each contribute to retained and
-temporary byte estimates. The refined channel layout and plans are retained
-with the completed result; opaque auxiliary callback metadata is excluded.
+temporary byte estimates. A channel is a group of response columns.
+A dtype specifies each array element's storage type. The refined channel layout and plans are retained
+with the completed result; opaque auxiliary callback metadata is excluded because its internal storage size is unknown.
 `evaluate_projections` validates the declared workload before sampling and
 admits response channels from the first validated evaluator chunk before
 retaining or aggregating them. A shared `ResourceBudgetPolicy`
@@ -79,7 +84,7 @@ and retained optimization results. Pass a NumPy generator explicitly to
 `evaluate_projections(rng=...)`, which
 computes the configured two-variable projections (`get_plot_desired_pairs`,
 or every pairwise combination when unset) with the same sampling and
-classification contracts as the selective-projection helper, and
+classification contracts, the input/result rules, as the selective-projection helper, and
 `optimize(rng=...)` runs box solution-space optimization against the active
 quantities of interest to update the solution box.
 `reset_for_new_domain(domain=...)` clears domain-dependent caches, revisions,
@@ -88,13 +93,14 @@ clears evidence when the domain identity changes. Domain identity and revision
 bind a computed result to the configuration it describes. `export_npz` and `export_results_table` write evaluated projections and a per-sample results table without the GUI.
 The outputs use compressed NumPy archives (NPZ) and comma-separated values (CSV), respectively.
 Exports enforce exact retained row counts and conservative byte estimates
-before opening a destination, then stage and atomically replace CSV/NPZ files.
-Freshness applies to channels actually serialized: a current projection CSV
+before opening a destination, then write temporary CSV/NPZ files and atomically replace the destinations.
+Atomic replacement makes a file's new bytes visible together.
+Freshness applies to channels actually serialized, meaning converted into file bytes: a current projection CSV
 can be written while retained optimization is stale, whereas a combined NPZ
 rejects stale optimization. `discard_optimization()` removes that evidence
 without changing manually edited bounds or current samples. Session archives
 record configured defaults separately from effective completed optimization
-options, native termination/outcome fields, random number generator (RNG) input state and admitted work
+options, Python termination/outcome fields, random number generator (RNG) input state and admitted work
 plans. Unsupported callback state is tagged rather than advertised as replayable.
 
 ## Interactive application
@@ -114,7 +120,9 @@ controller.show()
 
 `create_xray_gui` builds an `XRayController` with Matplotlib sliders, buttons, checkboxes, and
 click-and-drag bound editing on each projection axes.
-The factory defaults to `show=True`. With `synchronous_initial=None`, shown
+The factory, a function that creates the controller, defaults to `show=True`.
+Synchronous work finishes before the call returns. Asynchronous work finishes later in a background worker.
+With `synchronous_initial=None`, shown
 controllers submit their initial projection work asynchronously; `show=False`
 constructs a headless controller with synchronous initial evaluation. Set
 `synchronous_initial` explicitly to choose either behavior. The controller
@@ -134,8 +142,10 @@ submit model work and report failures through controller state. Destination-only
 and color-only edits redraw cached data without evaluating the model.
 
 Projection and optimization jobs run against isolated session snapshots on a
-single background worker. Cooperative cancellation is checked between
-projections and bounded evaluation chunks. A supervising deadline releases the controller and permanently
+single background worker. A worker runs model calculations separately from GUI updates.
+Cooperative cancellation is checked between
+projections and bounded evaluation chunks. A chunk is a limited batch of samples.
+Cancellation therefore depends on reaching these checks. A supervising deadline releases the controller and permanently
 discards a late result. Arbitrary third-party evaluator code cannot be forcibly terminated safely inside a Python thread.
 Therefore, a timed-out callback can continue in isolation until it returns.
 The application discards its result and does not wait for it during shutdown. The service rejects new jobs while that
@@ -162,14 +172,16 @@ directly from the command line; `--seed` makes the projection sampling
 reproducible.
 
 The frontend owns a typed `XRayViewState` for figures, axes, widgets, artists
-and editor navigation; none of these handles are retained by the engine.
+and editor navigation. Artists are Matplotlib drawing objects.
+The frontend creates and releases these user-interface resources; the engine retains none of their handles.
 `XRayRenderPolicy`, optionally passed to `create_xray_gui`, independently
 admits panel count, physical dimensions, current/export DPI and raster buffers
-before canvas creation or export. Its raster estimate also respects the domain
+before canvas creation or export. A raster buffer stores image pixels in memory.
+Its raster estimate also respects the domain
 memory cap. The default grid allows at most 64 panels; select fewer domain
 pairs for larger problems. PNG output estimates and axis crops are checked
 before serialization. These bounds cover raster buffers and conservative copies,
-not native-window or backend-internal allocations. The editor explicitly shows
+not allocations inside operating-system windows or the selected plotting implementation. The editor explicitly shows
 its native manager even when pyplot interactive mode is off; headless canvases
 continue to construct editors without native-window warnings.
 
@@ -181,7 +193,8 @@ The evaluator reference imports and executes user-provided Python code with
 the permissions of the current process. Workbooks and evaluator modules must
 therefore come from trusted sources. Workbook parsing uses read-only OpenPyXL,
 checks the Excel workbook (XLSX) ZIP container and parses theme Extensible Markup Language (XML) with `defusedxml`.
-These defenses do not sandbox callbacks. CSV exports prefix formula-like text
+These defenses do not sandbox callbacks.
+A sandbox would restrict executable code's access to the computer; these file checks do not provide that restriction. CSV exports prefix formula-like text
 (`=`, `+`, `-`, `@`, tab, or carriage return) so spreadsheet applications do
 not execute it as a formula by default.
 
@@ -189,7 +202,7 @@ In a full source checkout, `PythonPort/examples/application_examples/xray_sessio
 runnable workbook walkthrough of
 both the session application programming interface (API) without a display and the GUI export path.
 Running it directly (`uv run python examples/application_examples/xray_session.py`) writes the combined projections figure and one PNG per axes under `RESULTS/XRay/`. The example and workbook
-are development assets and are not included in either distribution artifact.
+are development assets and are not included in either installable package archive.
 
 ## Known substitutions
 

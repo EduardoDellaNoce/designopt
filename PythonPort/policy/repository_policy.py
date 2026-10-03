@@ -1,6 +1,7 @@
 """Check local repository policy and return diagnostics with stable identifiers.
 
-Discover current source and project inputs instead of enforcing fixed file or test counts.
+Discover current source and project inputs instead of enforcing fixed file or test
+counts.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,9 +32,11 @@ class Diagnostic:
 
 
 def source_license_errors(root: Path, identifier: str) -> list[Diagnostic]:
-    """Return authored-source license errors for each owning distribution.
+    """Return authored-source license errors for each owning distribution (an installable
+    Python project with its own metadata and version).
 
-    Compare source headers with the declared project license in the static-policy session.
+    Compare source headers with the declared project license in the static-policy
+    session.
     """
     return [
         Diagnostic("source-license", str(path), f"Missing SPDX identifier {identifier}")
@@ -66,7 +69,7 @@ def metadata_errors(root: Path) -> list[Diagnostic]:
 def discover_component_owners(root: Path) -> dict[str, tuple[str, ...]]:
     """Return test ownership from current buildable Python projects and their test directories.
 
-    New suites inherit their owning project without a separate suite manifest.
+    New suites inherit their owning project without a separate stored suite list.
     """
     owners: dict[str, tuple[str, ...]] = {}
     for project in discover_workspace(root):
@@ -89,9 +92,12 @@ def private_distribution_import_errors(root: Path) -> list[Diagnostic]:
     Returns
     -------
     list of Diagnostic
-        Private imports across distribution boundaries reported by local static policy. Imports
-        within the same distribution remain valid. This rule checks literal imports. Dynamic
-        lookup and attribute access are outside its scope. Independent behavior checks remain
+        Private imports across distribution (an installable Python project with its own
+        metadata and version) boundaries reported by local static policy. Imports
+        within the same distribution remain valid. This rule checks literal imports.
+        Dynamic
+        lookup and attribute access are outside its scope. Independent behavior checks
+        remain
         necessary.
 
     Notes
@@ -166,7 +172,8 @@ def check_repository(root: Path) -> list[Diagnostic]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print JavaScript Object Notation (JSON) diagnostics and return a nonzero status when policy
+    """Print JavaScript Object Notation (JSON) diagnostics and return a nonzero status when
+    policy
     fails.
     """
     from dataclasses import asdict

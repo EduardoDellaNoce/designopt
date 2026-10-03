@@ -40,6 +40,7 @@ The script resolves this path relative to its own file, so another working direc
 Direct execution saves the combined projection figure and one Portable Network Graphics (PNG) image per projection at 300 dots per inch (dpi).
 It also saves `results.csv` and `data.npz` under `RESULTS/XRay/`, relative to the current working directory.
 With an interactive plotting backend, it opens the graphical user interface (GUI).
+A backend is the plotting implementation that draws windows or image files.
 To evaluate without a display or files, import the function from a Python session in `PythonPort`:
 
 ```python
@@ -58,7 +59,7 @@ Maximum acceleration must lie in `[0, 320]`.
 
 ## Drone catalogues
 
-The default catalogues are snapshots stored in
+The default catalogues are snapshots, saved copies of data, stored in
 [data/quadrotor_catalogues](data/quadrotor_catalogues/README.md).
 Keep this data directory beside the example when copying its source.
 The model resolves it relative to its own file.
@@ -75,3 +76,4 @@ rights in these data.
 Use `feasibility_data_folder` to select another compatible catalogue directory.
 After changing catalogue files at the same path, call `refresh_component_catalogues()` before the next evaluation.
 This reloads the files instead of reusing cached hull data.
+The cache stores previously read convex hulls, which enclose each catalogue's component-property points.

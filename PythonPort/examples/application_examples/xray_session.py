@@ -1,16 +1,24 @@
 """Evaluate and optionally export the five-variable car-crash X-Ray example.
 
-Read examples/application_examples/data/XRayInputCarCrash.xlsx for variables, quantities of
+Read examples/application_examples/data/XRayInputCarCrash.xlsx for variables, quantities
+of
 interest, and constant impact speed.
 It binds those settings to engineering_applications.car_crash_5d.
-By default, run evaluates two-variable projections directly through XRaySession without a display or
+By default, run evaluates two-variable projections directly through XRaySession without
+a display or
 Matplotlib figure.
-If show or save_directory is requested, create the interactive graphical user interface (GUI)
+If show or save_directory is requested, create the interactive graphical user interface
+(GUI)
 controller.
-Its export includes the combined figure and one Portable Network Graphics (PNG) image per projection
+Its export includes the combined figure and one Portable Network Graphics (PNG) image
+per projection
 at 300 dots per inch by default.
-The session also provides export_npz and export_results_table for numeric exports without the
+The session also provides export_npz and export_results_table for numeric exports
+without the
 application window.
+
+A seed sets the initial random-generator state for reproducible samples.
+NPZ is NumPy's archive format for several numeric arrays.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,7 +46,8 @@ def _car_crash_5d_evaluator(samples: np.ndarray, parameters: np.ndarray) -> np.n
     """Return car-crash outputs using the domain's shared parameter vector.
 
     Read the first parameter as scalar impact speed, then pass it to car_crash_5d.
-    XRayDomain calls plain mappings as evaluator(samples, parameter_vector), while the crash model
+    XRayDomain calls plain mappings as evaluator(samples, parameter_vector), while the
+    crash model
     accepts scalar speed.
     """
 
@@ -75,15 +84,18 @@ def run(
 ) -> XRaySessionResult:
     """Evaluate car-crash projections and optionally optimize, display, or export them.
 
-    Use generator seed 7 when rng is omitted. The workbook sets variables, active requirements, and
+    Use generator seed 7 when rng is omitted. The workbook sets variables, active
+    requirements, and
     initial bounds.
-    Direct session evaluation avoids figure allocation when neither display nor export is requested.
+    Direct session evaluation avoids figure allocation when neither display nor export
+    is requested.
     Otherwise, use a controller and always close its figures before returning.
 
     Parameters
     ----------
     optimize : bool, default=False
-        Run box Solution Space Optimization (SSO) against the active quantities of interest before
+        Run box Solution Space Optimization (SSO) against the active quantities of
+        interest before
         export.
         Remaining energy and deformation order have upper bounds of zero;
         their unavailable lower limits remove only those bounds. Maximum
@@ -103,6 +115,11 @@ def run(
     -------
     XRaySessionResult
         The configured domain, evaluated session, and export folder, if any.
+
+    Notes
+    -----
+    A seed sets the initial random-generator state for reproducible samples.
+    A blocking application window keeps the call active until the window closes.
     """
 
     generator = np.random.default_rng(7) if rng is None else rng

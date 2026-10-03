@@ -1,6 +1,7 @@
 """Tutorial 08: compare labels under all four Omega requirement-space rules.
 
-Each rule combines performance satisfaction and physical feasibility into acceptable and useful
+Each rule combines performance satisfaction and physical feasibility into acceptable and
+useful
 labels.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

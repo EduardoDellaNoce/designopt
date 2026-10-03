@@ -1,7 +1,10 @@
 """Check release ownership, workspace discovery, and numerical correctness requirements.
 
-Use controlled metadata, file mutations, and process outcomes to verify rejection and cleanup
+Use controlled metadata, file mutations, and process outcomes to verify rejection and
+cleanup
 behavior.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -49,7 +52,8 @@ def _project(root: Path, name: str, *, buildable: bool = True, dependencies: str
 
 @pytest.mark.parametrize("kind", ["report", "artifact", "sbom", "log"])
 def test_attestation_cannot_overwrite_verified_inputs(tmp_path: Path, kind: str) -> None:
-    """Check that each evidence category keeps its exact verified bytes after a rejected output."""
+    """Check that each evidence category keeps its exact verified bytes after a rejected
+    output."""
     report, artifacts = _qualified_report(tmp_path)
     destinations = {
         "report": report,
@@ -80,7 +84,8 @@ def test_attestation_emits_complete_fresh_output(tmp_path: Path) -> None:
 
 
 def test_publisher_rejects_linked_distribution_root_escape(tmp_path: Path) -> None:
-    """Verify that a linked directory cannot move verified artifact scope outside its report."""
+    """Verify that a linked directory cannot move verified artifact (a generated file, such as
+    an archive or report) scope outside its report."""
     report, _ = _qualified_report(tmp_path / "bundle")
     original = report.parent / "distributions"
     outside = tmp_path / "outside"
@@ -108,7 +113,8 @@ def test_repository_identity_scopes_cleanliness_to_python_product(
     tmp_path: Path,
     combined: bool,
 ) -> None:
-    """Verify that standalone and combined trees qualify the owning product and detect its edits."""
+    """Verify that standalone and combined trees qualify the owning product and detect its
+    edits."""
     workspace = tmp_path / "PythonPort" if combined else tmp_path
     _project(workspace, "example-product")
     git = ["git", "-c", f"safe.directory={tmp_path.as_posix()}"]
@@ -140,7 +146,8 @@ def test_repository_identity_scopes_cleanliness_to_python_product(
 
 
 def test_workspace_discovery_separates_development_and_public_import_names(tmp_path: Path) -> None:
-    """Verify that build eligibility, normalized names and real import roots drive lane choices."""
+    """Verify that build eligibility, normalized names and real import roots drive test-group
+    choices."""
     _project(tmp_path, "Product_Root")
     component = tmp_path / "packages/strange-folder"
     _project(component, "Other.Component")
@@ -223,7 +230,8 @@ def test_release_plan_does_not_overwrite_a_concurrent_edit(tmp_path: Path) -> No
 
 @pytest.mark.parametrize("input_kind", ["lock", "peer_metadata", "citation"])
 def test_release_plan_rejects_changed_candidate_inputs(tmp_path: Path, input_kind: str) -> None:
-    """Verify that late changes to every consulted input block replacements and retain the edited
+    """Verify that late changes to every consulted input block replacements and retain the
+    edited
     bytes.
     """
     _project(tmp_path, "designopt")

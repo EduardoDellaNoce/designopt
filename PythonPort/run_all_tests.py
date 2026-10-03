@@ -1,6 +1,10 @@
 """Run selected DesignOpt Python tests and enforce requested coverage requirements.
 
-Use a private subprocess environment and the shared strict-skip policy for local qualification.
+Use a private subprocess (a separate process started by this program) environment and
+the shared strict-skip policy for local qualification.
+
+Coverage measures how much executable source the tests exercise. Strict skip policy
+rejects tests that did not run.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -92,7 +96,8 @@ def _coverage_requested(options: argparse.Namespace) -> bool:
 
 
 def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[str, str]:
-    """Return a subprocess environment with private plotting caches and temporary files.
+    """Return a subprocess (a separate process started by this program) environment with
+    private plotting caches and temporary files.
 
     Configure plotting before imports so tests can run without a display.
     """
@@ -125,6 +130,9 @@ def _junit_file(options: argparse.Namespace, base_temp: Path) -> Path:
     """Return the JUnit XML test-report path.
 
     If no path is supplied, place the report under the private base temporary directory.
+
+    JUnit is a test-report format. Extensible Markup Language (XML) stores its
+    structured test outcomes.
     """
 
     if options.junit_file is not None:
@@ -135,20 +143,22 @@ def _junit_file(options: argparse.Namespace, base_temp: Path) -> Path:
 def _coverage_json_file(base_temp: Path) -> Path:
     """Return the internal JavaScript Object Notation (JSON) coverage-report path.
 
-    Use this report to check branch coverage independently of combined coverage.
+    Use this report to check branch coverage (the fraction of tested decision outcomes)
+    independently of combined coverage.
     """
 
     return base_temp / "coverage.json"
 
 
 def _branch_fail_under() -> float:
-    """Return the branch-only coverage floor from ``pyproject.toml``.
+    """Return the branch-only coverage minimum from ``pyproject.toml``.
 
     Returns
     -------
     float
         ``[tool.designopt.coverage] branch_fail_under``, or ``0.0`` when the workspace declares
-        no branch floor. A zero floor adds no minimum branch-coverage requirement.
+        no branch-coverage minimum. A zero floor adds no minimum branch-coverage
+        requirement.
     """
 
     document = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -157,9 +167,10 @@ def _branch_fail_under() -> float:
 
 
 def _module_line_fail_under() -> dict[str, float]:
-    """Return normalized source-file paths and their required line-coverage floors.
+    """Return normalized source-file paths and their required line-coverage minimums.
 
-    Read the declared project policy so coverage checks apply to the configured risk modules.
+    Read the declared project policy so coverage checks apply to the configured risk
+    modules.
     """
 
     document = tomllib.loads((PYTHON_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -171,7 +182,8 @@ def _module_line_fail_under() -> dict[str, float]:
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
     """Return a strict pytest command for the parsed runner options.
 
-    Translate test paths, private caches, coverage outputs, and skip policy into explicit
+    Translate test paths, private caches, coverage outputs, and skip policy into
+    explicit
     arguments.
     """
 
@@ -226,12 +238,14 @@ def _branch_coverage_percent(coverage_json_file: Path) -> float | None:
     -------
     float or None
         ``100 * covered_branches / num_branches`` from the report totals, or ``None`` when the
-        report is missing or the workspace has no branches to measure (coverage.py reports
+        report is missing or the workspace has no branches to measure (coverage.py
+        reports
         ``num_branches == 0`` in that case).
 
     Notes
     -----
-    Use branch counts from the report totals instead of combined line and branch coverage.
+    Use branch counts from the report totals instead of combined line and branch
+    coverage (the fraction of tested decision outcomes).
     """
 
     if not coverage_json_file.is_file():
@@ -244,7 +258,8 @@ def _branch_coverage_percent(coverage_json_file: Path) -> float | None:
 
 
 def module_coverage_errors(coverage_json_file: Path) -> list[str]:
-    """Return errors for missing module coverage or values below the declared line-coverage floors.
+    """Return errors for missing module coverage or values below the declared line-coverage
+    minimums.
 
     Match normalized report paths with the configured source-file policy.
     """
@@ -285,14 +300,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns
     -------
     int
-        Zero when every selected test passes and all requested coverage gates are satisfied;
+        Zero when every selected test passes and all requested coverage required checks
+        are satisfied;
         otherwise return a nonzero status. With ``--fail-on-skips``, reject collection and
         runtime skips using the qualification policy.
 
     Notes
     -----
-    Run pytest in a private subprocess environment. After successful test execution, check
-    requested branch and module coverage floors.
+    Run pytest in a private subprocess (a separate process started by this program)
+    environment. After successful test execution, check
+    requested branch and module coverage minimums.
     """
 
     options = _parser().parse_args(argv)

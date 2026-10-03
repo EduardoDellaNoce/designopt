@@ -1,6 +1,9 @@
-"""Check engineering examples and benchmark responses against analytic values.
+"""Check engineering examples and benchmark responses against formula-based values.
 
-Verify bead integration, cycloid refinement, validation counts, and physical input domains.
+Verify bead integration, cycloid refinement, validation counts, and physical input
+domains.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,7 +30,7 @@ from examples.simple_examples.data_to_model_to_solution_space import run
 
 @pytest.mark.parametrize("count", [2, 5, 17, 101])
 def test_straight_bead_descent_is_grid_independent(count: int) -> None:
-    """The launch singularity integrates to the analytic straight-slope time."""
+    """The launch singularity integrates to the formula-based straight-slope time."""
     value = bead_slide_time([lambda x: 1 - x], [1, 1, count])
     np.testing.assert_allclose(value, [2 / np.sqrt(9.8)], rtol=2e-14)
 
@@ -86,6 +89,7 @@ def test_micro_actuator_rejects_nonpositive_physical_inputs(points: list[float])
 
 
 def test_micro_actuator_positive_fixture_has_analytic_pull_in_response() -> None:
-    """The independent micrometer fixture resolves gap and voltage in stated units."""
+    """The independent micrometer controlled test input resolves gap and voltage in stated
+    units."""
     actual = electrostatic_parallel_plate_micro_actuator_model(np.array([[3, 1000, 1]]))
     np.testing.assert_allclose(actual, [[1, 30.0587300779393]], rtol=1e-12, atol=1e-12)

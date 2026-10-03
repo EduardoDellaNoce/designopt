@@ -2,7 +2,7 @@
 
 Application evaluators first return one displacement column: `dot(force, displacement) / norm(force)`.
 This work-conjugate displacement measures movement in the applied load direction.
-Mass and element stress and buckling channels follow it.
+Mass and element stress and buckling channels, each a group of output columns, follow it.
 For a zero-load model, the displacement is zero.
 Loaded and unloaded definitions therefore retain the same output layout. Tube/material models
 name their dimensionless stress channels `stress_to_yield_ratio[index]`;
@@ -41,6 +41,7 @@ For repeated area/modulus evaluations, `prepare_truss_geometry(model)` returns
 validated geometry and sparse assembly indices reusable through
 `analyze_truss(model, geometry=geometry)`. Each solve rebuilds numerical stiffness
 and factorization, so material changes cannot reuse stale numerical state.
+Sparse assembly stores the nonzero stiffness entries. Factorization prepares the matrix for solving the displacement equations.
 
 `TrussGeometry` derives lengths, directions, and assembly maps from coordinates and connectivity at construction.
 Callers cannot supply those derived fields. When
@@ -66,9 +67,9 @@ owned assembly, QR workspace, output snapshots and convenience design expansion
 using integer pre-allocation estimates. Wrappers expand at most `batch_size`
 rows at once; complete returned arrays still need to fit the policy. Results
 retain the effective policy and batch memory estimate. Sparse factor fill and
-collaborator allocations are outside these deterministic estimates. All
+allocations inside caller-supplied functions are outside these repeatable estimates. All
 available response channels must be finite; explicit absent mass/buckling
-sentinels remain separate. Representable physical products use binary exponent
+placeholder values remain separate. Representable physical products use binary exponent
 scaling and continuous compliance uses normalized interpolation/integration.
 
 Sample tubes as radius plus wall fraction: `thickness = radius * wall_fraction`
@@ -79,6 +80,7 @@ fourth powers. Invalid or unrepresentable candidate responses raise `ValueError`
 A search must use a physically evaluable parameterization or handle that outcome explicitly. See the [physical example](../examples/applications.md).
 
 If plotting into caller-supplied axes fails, remove artists and colorbars created by that operation.
+An artist is a Matplotlib drawing object, such as a line or patch.
 Restore the original limits and axes position.
 Caller-owned artists remain attached.
 

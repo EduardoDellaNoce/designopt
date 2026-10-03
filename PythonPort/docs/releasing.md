@@ -2,12 +2,14 @@
 
 ## Independent release projects
 
-The root `designopt` project is an umbrella containing metadata only. It installs
+The root `designopt` project is an umbrella containing metadata only.
+An umbrella distribution installs a group of related packages without adding importable code. It installs
 `designopt-core[all]`, `designopt-point`, `designopt-surrogate`, `designopt-sso`,
 `designopt-truss`, and `designopt-xray`. Libraries are rooted at
 `packages/<distribution>/`; X-Ray is rooted at `apps/designopt-xray/`.
 
-Each distribution has its own version, changelog, source archive, and wheel.
+Each distribution, an independently installable package, has its own version, changelog, source archive, and wheel.
+A source archive contains files used to build the package. A wheel contains the package ready for installation.
 Imports remain `designopt.core`, `designopt.point`, and so on. No component
 requires the umbrella. Sibling requirements use compatible version ranges,
 not synchronized exact versions.
@@ -15,6 +17,8 @@ not synchronized exact versions.
 ## Installation and registry status
 
 From a standalone Python source checkout, use its own workspace and lock:
+The checkout is the local source copy. The workspace groups related projects.
+The lock file records exact dependency versions for repeatable installation.
 
 ```shell
 uv sync --locked --all-packages --group dev --group docs
@@ -34,10 +38,12 @@ ownership. After publication, `pip install designopt`
 installs the complete family, including workbook and palette support and the
 X-Ray command. `pip install designopt-point` installs just point and core plus
 their runtime dependencies. Core exposes `io`, `colors`, and `all` extras.
+An extra is a named set of optional dependencies.
 The umbrella retains those extra names for compatibility and includes their
 features by default. scikit-learn is required by `designopt-surrogate`.
 
 The shared development lock is separate from the published dependency ranges.
+A registry hosts packages for installation by name.
 Registry ownership and availability must be checked as part of publication;
 a project name in this checkout is not evidence of a public release.
 
@@ -47,7 +53,10 @@ figure exports, use [first-run troubleshooting](troubleshooting.md).
 ## Declared and qualified environments
 
 Metadata declares supported ranges.
-The required qualification lanes provide evidence for those declarations:
+The required qualification lanes provide evidence for those declarations.
+A lane is a group of checks. Qualification means that all required checks pass for the release candidate.
+The locked matrix repeats checks across the required Python versions using the lock file.
+Dependency-edge lanes check the lowest or highest permitted dependency versions.
 
 | Area | Declared by metadata | Required qualification lanes |
 | --- | --- | --- |
@@ -61,13 +70,16 @@ The required qualification lanes provide evidence for those declarations:
 The pre-release report qualifies a release only when all three CPython sessions pass.
 CPython 3.15+ remains unsupported until both metadata and the executed matrix change.
 The dependency-edge sessions run representative core, surrogate, SSO, and app
-behavior; they do not prove every intermediate transitive combination. A different operating system (OS) or additional dependency policy requires a separate report and explicit policy update.
+behavior; they do not prove every intermediate transitive combination.
+A transitive dependency is required by another dependency, rather than directly by the project. A different operating system (OS) or additional dependency policy requires a separate report and explicit policy update.
 The report must reject qualification when any required check fails.
 
 ## Coverage policy
 
-`pyproject.toml` is the source of truth for the combined line-plus-branch
+`pyproject.toml` defines the combined line-plus-branch
 floor, the separate branch-only floor, and risk-module line ratchets.
+Line coverage measures executed statements. Branch coverage measures executed decision paths.
+A floor or ratchet is a required minimum coverage value.
 `run_all_tests.py --coverage` reads those values and fails if a configured
 module disappears from the report. Inspect `[tool.designopt.coverage]` and
 its `module_line_fail_under` table when changing coverage policy; avoid
@@ -88,8 +100,8 @@ declares such things as:
 - the globally registered distribution name;
 - its current version and supported Python versions;
 - required and optional dependencies;
-- its build backend and which source files enter the wheel;
-- console entry points, where applicable.
+- its build backend, the tool that creates package archives, and which source files enter the wheel;
+- console entry points, the installed command names and their Python functions, where applicable.
 
 The root `pyproject.toml` serves both roles: it contains the published
 `designopt` metadata and the development workspace's shared tool configuration.
@@ -99,7 +111,8 @@ normal project source and should not be generated blindly.
 Each component wheel contains only its `designopt.<component>` subtree and
 license metadata. Its source archive adds its own tests, README, changelog,
 and build metadata. The umbrella has no import files and includes only release
-metadata. The package gate validates each archive against its owning source
+metadata. The package gate is a required packaging check.
+It validates each archive against its owning source
 project and tests installations from both wheels and source archives.
 
 Generate `uv.lock` with `uv lock` or `uv sync`.
@@ -120,7 +133,8 @@ The usual dependency change is therefore:
 All component distributions, the X-Ray app, and the umbrella are independently
 versioned. Compatible component updates do not require an umbrella release.
 
-Use canonical versions from Python Enhancement Proposal (PEP) 440. Common forms include:
+Use canonical versions from Python Enhancement Proposal (PEP) 440.
+Canonical versions use its standard spelling and ordering rules. Common forms include:
 
 - `1.4.0.dev0` for a development version;
 - `1.4.0a1` or `1.4.0b1` for alpha or beta testing;
@@ -129,7 +143,8 @@ Use canonical versions from Python Enhancement Proposal (PEP) 440. Common forms 
 - `1.4.1` for a compatible fix.
 
 Choosing major, minor, or patch is a maintainer decision, normally guided by
-semantic-versioning intent. Python does not infer versions from Git commits.
+semantic-versioning intent. Major versions indicate incompatible changes, minor versions add compatible features, and patch versions fix compatible behavior.
+Python does not infer versions from Git commits, which record saved source revisions.
 Each upload must use a version not already published for that distribution,
 because PyPI does not permit replacing an existing distribution/version file
 with different contents.
@@ -156,7 +171,7 @@ uv run python prepare_release.py designopt-point 0.1.1
 
 Use `designopt-xray` as the first argument for an app release. The command:
 
-1. validates the distribution, canonical PEP 440 version, and monotonic
+1. validates the distribution, canonical PEP 440 version, and increasing
    version direction, rejecting downgrades and duplicate release headings;
 2. verifies required tools and that every target can be replaced atomically;
 3. discovers the owning Git root and requires a clean Python product subtree for
@@ -170,7 +185,9 @@ Use `designopt-xray` as the first argument for an app release. The command:
    touched files back byte-for-byte on handled replacement failures; and
 7. reports that it did not build, tag, push, or publish anything.
 
+Atomic replacement makes each file's new bytes visible together.
 Preparation owns an exclusive workspace lock during planning, candidate generation, and replacement.
+The lock prevents another preparation process from updating the same workspace at that time.
 It snapshots consulted metadata and lock bytes before candidate work.
 If the plan becomes stale, reject it and preserve concurrent edits.
 Existing verified reports, archives, and evidence are protected inputs.
@@ -184,9 +201,10 @@ Development versions leave notes under `Unreleased`. `--date YYYY-MM-DD`
 overrides the release date. `--skip-lock` is accepted only with `--dry-run` and
 is diagnostic rather than release preparation. `--allow-empty-changelog`
 requires an intentional empty release. A normal dry run validates the isolated candidate lock and prints deterministic Secure Hash Algorithm 256-bit (SHA-256) evidence.
+SHA-256 calculates a fingerprint from file bytes. Identical bytes produce the same fingerprint.
 Repeated dry runs over identical bytes produce identical evidence without changing source.
 
-After preparation, run the complete local gate:
+After preparation, run the complete local gate, the required release-check sequence:
 
 ```shell
 uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py \
@@ -215,9 +233,9 @@ The gate validates the umbrella and every component project's metadata, then use
 active interpreter environment match the complete workspace plus the `dev` and
 `docs` groups. Only after that required stage does it run direct source/import
 quality, performance, and final-coverage commands. Ordinary qualification uses
-the Python implementation and its native fixtures only.
+the Python implementation and its controlled Python test data only.
 An external evaluator or a neutral result comparison is an optional,
-separately selected diagnostic lane. The required gate
+separately selected diagnostic lane, a check group for investigation. The required gate
 tests the repository source policy, runs Bandit and strict locked/hashed
 dependency auditing, enforces focused release-tool coverage, tests isolated
 installs, builds each project's wheel and source distribution from a clean Git export,
@@ -226,10 +244,14 @@ enforces the 3.12/3.13/3.14 CPython matrix, minimum/latest dependency-edge
 sessions, and bounded algorithmic performance checks, and runs numerical behavior
 plus the X-Ray command-line interface (CLI) against clean installs of each exact artifact set. Every
 stage has a timeout and records start/end timestamps, its declared outputs, a
-small allowlist of non-secret environment fields, and its retained log. The
+small allowlist of non-secret environment fields, and its retained log.
+An allowlist names the fields permitted in the report. The
 performance stage writes JSON and HTML evidence. Its version 4 policy requires two increasing work sizes for every numerical probe.
+Each probe is a controlled performance measurement.
 Each probe must provide deterministic estimated work units, an acceptable time-scaling ratio, reference and tolerance checks, and SHA-256 output checksums.
+A checksum detects changed output bytes. The time-scaling ratio compares run times as estimated work increases.
 Python-memory and wall-time measurements are also required.
+Wall time is elapsed real time. Traced bytes measure Python allocations tracked by the memory tracer.
 Missing or failed checks prevent qualification. The
 streaming family-enumeration probe additionally measures retained traced bytes
 after disposing its generator; no fixed materialization count is accepted as
@@ -240,10 +262,13 @@ The tested archives are retained under
 `artifacts/pre-release/my-candidate-01/distributions` for the example invocation,
 and their SHA-256 hashes are recorded in
 the report. Required logs and declared outputs must be new or changed from the
-transaction's pre-run fingerprint snapshot; the report binds every fresh path
-to the retained hash inventory. The same directory contains a lock-derived CycloneDX software bill of materials (SBOM), `qualification-sbom.cdx.json`.
+the transaction's pre-run fingerprint snapshot; the report binds every fresh path
+to the retained hash inventory. A snapshot records file fingerprints before execution. The same directory contains a lock-derived CycloneDX software bill of materials (SBOM), `qualification-sbom.cdx.json`.
 It also contains unsigned `qualification-provenance.intoto.json` evidence following in-toto and Supply-chain Levels for Software Artifacts (SLSA) conventions.
+Provenance records source, inputs, and build steps. In-toto defines a format for this record.
+SLSA defines software supply-chain evidence conventions. The SBOM lists dependencies.
 A focused run, dirty source tree, or any use of `--skip-stage` produces diagnostic evidence only.
+A dirty source tree contains uncommitted changes. Diagnostic evidence supports investigation and cannot approve a release.
 Such a report cannot qualify a release even when every executed command succeeds.
 
 Publication is a later manual process.
@@ -260,7 +285,8 @@ uv run python publish_qualified_artifacts.py \
   --report artifacts/pre-release/my-candidate-01/pre-release-report.json
 ```
 
-`publish_qualified_artifacts.py` fails closed unless the report is
+`publish_qualified_artifacts.py` fails closed, rejecting verification unless every required condition holds.
+It accepts a report only when the report is
 release-qualified under the current policy, identifies a clean commit, contains
 the exact required stage and declared-output manifest, carries a complete
 freshness transaction, lists a wheel and source distribution for every project,
@@ -268,6 +294,7 @@ and every archive, log, declared output, SBOM, and provenance
 size and SHA-256 digest matches. It also validates CycloneDX structure and
 binds the unsigned in-toto statement back to the source commit, `uv.lock`,
 stage records, and a wheel/source pair for every distribution.
+The declared-output manifest is a stored inventory of required output files.
 
 After verification, create a byte-bound template without publishing:
 
@@ -278,6 +305,7 @@ uv run python publish_qualified_artifacts.py \
 ```
 
 An independent technical reviewer and a separate publication owner must complete the template.
+This release attestation records their decisions and binds them to the exact release bytes.
 Record their identities, review and approval references, decisions, and exact publication target.
 Record timezone-aware approval timestamps later than qualification.
 The default template denies both decisions. It is valid only for the report,
@@ -318,7 +346,8 @@ not proof that no vulnerability exists.
 
 ## PyPI ownership
 
-PyPI names are global and normalized for uniqueness. Publishing `designopt`
+PyPI names are global and normalized for uniqueness.
+Normalization compares names using standard letter case and separator rules. Publishing `designopt`
 controls that project name only; it does not reserve every name beginning with
 `designopt-`. Publishing `designopt-xray` likewise controls only that project.
 Another account may register an available `designopt-somethingelse` name.
@@ -339,13 +368,14 @@ reporting process and trust boundaries.
 The executed stage specification is authoritative for the runner and publisher.
 Qualification rejects skipped tests, including collection skips. On Windows,
 the archive link-defense tests require symlink capability; an unavailable
-prerequisite fails qualification and remains visible in JUnit. Ordinary local
+prerequisite fails qualification and remains visible in JUnit, the structured test-result report format. Ordinary local
 test runs may retain explicit skips for diagnostics.
 
 Required integration runs select slow scenarios explicitly. Qualification clears
 ambient pytest selectors and plugin controls, and retains resolved commands in
 stage evidence. A starting commit and lock digest are retained alongside final
 identity; dirty starts and any detected identity drift prevent qualification.
+Identity drift means the source revision or lock fingerprint changed during the run.
 The live-checkout checks detect drift at stage boundaries, so maintainers must
 still run qualification exclusively without concurrent source edits.
 
@@ -356,7 +386,7 @@ Choose a new directory for each invocation.
 Do not reuse a completed bundle.
 Stage log paths are relative to the bundle, and JSON reports are replaced
 atomically per file. Archive validation compares copied source/data bytes with
-the export, excluding backend-generated metadata. Library sdists include only
+the export, excluding metadata generated by the build tool. Library source distributions (sdists) include only
 the self-contained domain tests: after installing `.[all]` plus pytest, run
 `python -m pytest tests -o addopts= --collect-only` in the extracted sdist, or
 omit `--collect-only` to execute them. Checkout release-tool tests are not shipped.

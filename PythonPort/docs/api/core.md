@@ -10,6 +10,7 @@
 ## Core arrays
 
 Import shared array aliases and conversion helpers from `designopt.core.arrays`.
+A type alias is a reusable name for an expected array type.
 The `designopt.core` package root also exports the reusable `snapshot_value` helper.
 
 ::: designopt.core.arrays
@@ -20,8 +21,9 @@ The `designopt.core` package root also exports the reusable `snapshot_value` hel
 ## Core protocols
 
 Evaluators and mappings across all packages implement these structural protocols.
-The facade exposes the definitions from their owning modules.
-Input batches are positional-only.
+A protocol specifies required methods and attributes without requiring inheritance from one class.
+The public module exposes definitions from their implementation modules.
+Input batches are positional-only: pass the batch directly, without its parameter name.
 Functional-design consumers use `FunctionalDesignMapping` rather than the numeric `BottomUpMapping` contract.
 
 ::: designopt.core.protocols
@@ -55,7 +57,7 @@ designs: full factorial, Latin hypercube, random, and hit-and-run.
 
 ## Core validation
 
-Design array and label predicates used by evaluators, mappings, and the
+Design array and label checks used by evaluators, mappings, and the
 solution-space packages.
 
 ::: designopt.core.validation
@@ -85,6 +87,7 @@ to the submodule instead:
 ## Scalar design-space grids
 
 Structured grids use one explicit callback role and sample-major channel validation.
+A callback is a supplied function. Sample-major arrays have one design per row; channels are returned response groups.
 
 ::: designopt.core.grid
     options:
@@ -103,7 +106,8 @@ data, used by the solution-space, surrogate, and X-Ray packages.
 
 ## Numerical differentiation
 
-Finite-difference derivatives with explicit native stencil and shape contracts.
+Finite-difference derivatives with explicit Python stencil and shape rules.
+A stencil specifies the offset points and weights used to estimate derivatives.
 See [core numerical controls](../core-numerics.md) for scale, resource,
 distance, grid and explicit geometry examples.
 
@@ -132,7 +136,7 @@ Sampling-frequency-aware signal transforms and analysis helpers.
 
 ## Resource policies
 
-Operation-specific allocation, retention, and input-preflight limits.
+Limits on memory allocation, retained data, and planned input work, checked before the operation starts.
 
 ::: designopt.core.resources
     options:
@@ -155,15 +159,17 @@ across the DesignOpt family.
 
 `save_figure`, `save_print_figure`, and `save_gif_video_3d_azimuth_rotation` render the complete requested output set before replacing destinations.
 Existing regular files are backed up first.
-If rendering or commit fails and the failure is handled, restore prior bytes and remove newly created destinations.
+If rendering or the final file replacement fails and the failure is handled, restore prior bytes and remove newly created destinations.
 The shared `designopt.core.io.staged_output_files` context manager gives other owned file outputs the same contract.
+A context manager controls setup and cleanup for a Python `with` block.
+Owned outputs are files created or replaced by that operation; its contract defines replacement and recovery behavior.
 It rejects overlapping paths, directories, and symbolic-link destinations.
 If filesystem recovery fails, an exception group identifies retained backups for manual recovery.
 The contract does not provide process-crash recovery, reader isolation, or locks.
 Archive hierarchies use their separate transaction protocol.
 Caller-supplied figures remain open.
 Rotation export restores the original camera view.
-Native `savefig_options` override basic export defaults, including dots per inch (DPI).
+Matplotlib's `savefig_options` override basic export defaults, including dots per inch (DPI).
 
 Circle, ellipse, sphere and ellipsoid plotters accept `resource_policy`.
 `maximum_samples` limits generated vertices or surface grid cells, and
@@ -174,7 +180,8 @@ limits; large trusted requests use an explicitly larger `ResourceBudgetPolicy`.
 level counts and resampling arrays. GIF rotation export budgets predictable
 retained frame bytes before capture. These estimates exclude Matplotlib
 artists/renderers, interpolator internals, encoder/subprocess allocations,
-and user option payloads; they are not whole-process memory limits.
+and user-supplied option data; they are not whole-process memory limits.
+Artists are Matplotlib drawing objects. Renderers and encoders turn them into images or video files.
 
 Paul Tol's nightfall and iridescent intermediate colors follow his
 [Figure 14 and Figure 20 definitions](https://sronpersonalpages.nl/~pault/).

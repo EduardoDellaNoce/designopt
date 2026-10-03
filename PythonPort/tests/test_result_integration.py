@@ -1,6 +1,8 @@
-"""Check immutable array ownership across optimization, surrogate, and truss results.
+"""Check immutable (cannot be changed) array ownership across optimization, surrogate, and
+truss results.
 
-Mutate caller inputs after construction to verify that result snapshots retain their original
+Mutate caller inputs after construction to verify that result snapshots retain their
+original
 values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -19,7 +21,8 @@ from designopt.truss import TrussResult
 
 
 def test_solution_space_value_objects_copy_and_freeze_arrays() -> None:
-    """Verify that core geometry, evaluations, and labels are stable immutable snapshots."""
+    """Verify that core geometry, evaluations, and labels are stable immutable (cannot be
+    changed) snapshots."""
 
     source = np.array([0.0, 1.0])
     box = Box(source, source + 1.0)
@@ -48,7 +51,8 @@ def test_solution_space_value_objects_copy_and_freeze_arrays() -> None:
 
 
 def test_cross_package_results_do_not_alias_caller_arrays() -> None:
-    """Verify that surrogate and truss result records enforce the same public array contract."""
+    """Verify that surrogate and truss result records enforce the same public array interface
+    rules."""
 
     source = np.array([[1.0, 2.0]])
     active = ActiveLearningResult(LinearSurrogate(), source, source, ())

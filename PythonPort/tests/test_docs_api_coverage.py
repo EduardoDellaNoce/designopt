@@ -16,7 +16,8 @@ from policy.api_documentation import WorkspaceIndex
 
 
 def test_empty_source_inventory_is_rejected(tmp_path: Path) -> None:
-    """Verify that the checker refuses an empty source tree rather than reporting success without
+    """Verify that the checker refuses an empty source tree rather than reporting success
+    without
     input.
     """
     with pytest.raises(ValueError, match="zero Python modules"):

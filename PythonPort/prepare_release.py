@@ -1,8 +1,15 @@
-"""Prepare release metadata for one independently versioned DesignOpt distribution.
+"""Prepare release metadata for one independently versioned DesignOpt distribution (an
+installable Python project with its own metadata and version).
 
-Compute metadata changes and generate a dependency lock in an isolated candidate workspace.
-Apply validated bytes with rollback protection. Building, tagging, and uploading use separate
+Compute metadata changes and generate a dependency lock (a file recording selected
+dependency versions) in an isolated candidate workspace.
+Apply validated bytes with rollback protection. Building, tagging, and uploading use
+separate
 release steps.
+
+Metadata includes project versions, dependency requirements, and citation records.
+A transaction applies planned changes together; rollback restores the original bytes if
+replacement fails.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,13 +52,19 @@ class Project:
 
 @dataclass(frozen=True, slots=True)
 class ReleasePlan:
-    """Store immutable input bytes for one release preparation transaction.
+    """Store immutable (cannot be changed) input bytes for one release preparation transaction.
 
     Parameters
     ----------
     inputs : tuple of pairs
-        Every consulted metadata or lock path and its planned bytes. None means the lock did not
+        Every consulted metadata or lock path and its planned bytes. None means the lock
+        did not
         exist. Reject intervening input changes before writing.
+
+    Notes
+    -----
+    A transaction applies planned changes together. The saved inputs detect changes made
+    by another writer before replacement.
     """
 
     inputs: tuple[tuple[Path, bytes | None], ...]
@@ -59,7 +72,8 @@ class ReleasePlan:
     def validate(self) -> None:
         """Reject any input whose bytes changed after the release plan was made.
 
-        Compare current file bytes with the recorded inputs to prevent overwriting concurrent
+        Compare current file bytes with the recorded inputs to prevent overwriting
+        concurrent
         changes.
         """
         for path, expected in self.inputs:
@@ -85,7 +99,8 @@ def _release_plan(changes: dict[Path, tuple[str, str]], python_root: Path) -> Re
 
 
 def discover_projects(python_root: Path) -> dict[str, Project]:
-    """Return publishable umbrella, library, and application projects.
+    """Return publishable umbrella (the metadata-only project that selects component
+    dependencies), library, and application projects.
 
     Parameters
     ----------
@@ -95,7 +110,8 @@ def discover_projects(python_root: Path) -> dict[str, Project]:
     Returns
     -------
     dict of str to Project
-        Projects keyed by their normalized Python Package Index (PyPI) distribution names.
+        Projects keyed by their normalized Python Package Index (PyPI) distribution (an
+        installable Python project with its own metadata and version) names.
 
     Raises
     ------
@@ -134,8 +150,12 @@ def canonical_version(value: str) -> str:
 
     Notes
     -----
-    Parse the version, then compare its canonical representation with the supplied text. Reject
+    Parse the version, then compare its canonical representation with the supplied text.
+    Reject
     alternative spellings rather than rewriting the caller input.
+
+    Python Enhancement Proposal 440 defines accepted Python version forms. Canonical
+    means its standard normalized spelling.
     """
 
     try:
@@ -171,7 +191,8 @@ def replace_project_version(text: str, version: str) -> str:
 
     Notes
     -----
-    Replace the version text in the project table once while preserving surrounding metadata
+    Replace the version text in the project table once while preserving surrounding
+    metadata
     text.
     """
 
@@ -193,7 +214,8 @@ def update_changelog(
     Parameters
     ----------
     text : str
-        Complete distribution changelog text.
+        Complete distribution (an installable Python project with its own metadata and
+        version) changelog text.
     version : str
         Canonical target version.
     release_date : datetime.date
@@ -214,7 +236,8 @@ def update_changelog(
 
     Notes
     -----
-    Development versions retain the original changelog. A previously prepared release with no
+    Development versions retain the original changelog. A previously prepared release
+    with no
     new notes retains its existing heading.
     """
 
@@ -250,7 +273,9 @@ def update_changelog(
 
 
 def update_citation(text: str, version: str) -> str:
-    """Replace the whole-family citation version with the umbrella distribution version.
+    """Replace the whole-family citation version with the umbrella (the metadata-only project
+    that selects component dependencies) distribution (an installable Python project
+    with its own metadata and version) version.
 
     Parameters
     ----------
@@ -271,7 +296,8 @@ def update_citation(text: str, version: str) -> str:
 
     Notes
     -----
-    The whole-family citation follows the umbrella release while component versions remain
+    The whole-family citation follows the umbrella release while component versions
+    remain
     independent.
     """
 
@@ -293,7 +319,8 @@ def prepare_changes(
     release_date: date,
     allow_empty_changelog: bool = False,
 ) -> dict[Path, tuple[str, str]]:
-    """Compute all metadata edits needed for one distribution release.
+    """Compute all metadata edits needed for one distribution (an installable Python project
+    with its own metadata and version) release.
 
     Parameters
     ----------
@@ -320,8 +347,10 @@ def prepare_changes(
 
     Notes
     -----
-    Update the selected project version and changelog. Update the whole-family citation only for
-    the umbrella distribution. Reject downgrades and inconsistent equal-version edits.
+    Update the selected project version and changelog. Update the whole-family citation
+    only for
+    the umbrella (the metadata-only project that selects component dependencies)
+    distribution. Reject downgrades and inconsistent equal-version edits.
     """
 
     target_version = canonical_version(version)
@@ -389,6 +418,9 @@ def print_changes(changes: dict[Path, tuple[str, str]], python_root: Path) -> No
     Notes
     -----
     Unified diffs show the proposed metadata edits without writing them.
+
+    A unified diff shows neighboring context, removed lines, and added lines for each
+    proposed change.
     """
 
     for path, (old_text, new_text) in changes.items():
@@ -408,9 +440,11 @@ def _release_digest(
     python_root: Path,
     candidate_lock: bytes | None,
 ) -> str:
-    """Return deterministic evidence hashes for candidate metadata and dependency-lock bytes.
+    """Return deterministic (reproducible for the same inputs) evidence hashes for candidate
+    metadata and dependency-lock bytes.
 
-    Sort input paths before hashing so evidence does not depend on mapping insertion order.
+    Sort input paths before hashing so evidence does not depend on mapping insertion
+    order.
     """
 
     digest = hashlib.sha256()
@@ -438,7 +472,8 @@ def _require_executable(name: str) -> str:
 def _require_clean_source(python_root: Path) -> None:
     """Reject real release preparation when the owning workspace has uncommitted changes.
 
-    Use scoped repository identity so peer product changes do not alter this workspace check.
+    Use scoped repository identity so peer product changes do not alter this workspace
+    check.
     """
 
     identity = repository_identity(python_root)
@@ -495,7 +530,8 @@ def _preflight_writable_targets(
 def _candidate_ignore(_directory: str, names: list[str]) -> set[str]:
     """Exclude generated and local directories while copying an isolated candidate workspace.
 
-    Keep caches, environments, and retained artifacts out of lock generation inputs.
+    Keep caches, environments, and retained artifacts (generated files, such as archives
+    or reports) out of lock generation inputs.
     """
 
     ignored_names = {
@@ -524,7 +560,8 @@ def _candidate_ignore(_directory: str, names: list[str]) -> set[str]:
 
 
 def _validate_candidate_metadata(candidate_root: Path) -> None:
-    """Validate candidate project versions, citation metadata, and the generated dependency lock.
+    """Validate candidate project versions, citation metadata, and the generated dependency
+    lock (a file recording selected dependency versions).
 
     Use the same canonical metadata rules that local release qualification applies.
     """
@@ -553,9 +590,11 @@ def _candidate_lock_bytes(
     python_root: Path,
     uv_executable: str,
 ) -> bytes:
-    """Generate and validate a dependency lock in an isolated candidate workspace.
+    """Generate and validate a dependency lock (a file recording selected dependency versions)
+    in an isolated candidate workspace.
 
-    Apply proposed metadata to the copy so lock generation cannot modify live release inputs.
+    Apply proposed metadata to the copy so lock generation cannot modify live release
+    inputs.
     """
 
     with tempfile.TemporaryDirectory(prefix="designopt-prepare-release-") as temporary:
@@ -604,6 +643,9 @@ def _atomic_write(path: Path, content: bytes) -> None:
     Notes
     -----
     Stage the bytes in the target directory before replacing the target file.
+
+    Atomic replacement exposes either the previous file or the complete replacement,
+    without a partially written file.
     """
 
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
@@ -629,8 +671,11 @@ def _restore_files(originals: dict[Path, bytes | None]) -> None:
 
     Notes
     -----
-    Restore existing files from their saved bytes. Remove paths that were absent before the
+    Restore existing files from their saved bytes. Remove paths that were absent before
+    the
     transaction.
+
+    Rollback restores the original state after a failed set of changes.
     """
 
     restore_errors: list[OSError] = []
@@ -667,12 +712,14 @@ def apply_changes(
     lock : bool
         Whether to include a regenerated ``uv.lock`` in the transaction.
     candidate_lock : bytes or None, optional
-        Already-generated lock bytes from the isolated candidate workspace. When omitted and
+        Already-generated lock bytes from the isolated candidate workspace. When omitted
+        and
         ``lock`` is true, this function generates them before starting the real transaction.
     uv_executable : str, optional
         Executable used only when candidate lock bytes were not supplied.
     candidate_lock_factory : callable or None, optional
-        Injected isolated lock generator. None selects the native generator. Generate candidate
+        Injected isolated lock generator. None selects the built-in generator. Generate
+        candidate
         bytes while holding the preparation ownership lock.
 
     Raises
@@ -682,8 +729,14 @@ def apply_changes(
 
     Notes
     -----
-    Validate planned inputs and candidate bytes before live replacement. If replacement fails,
+    Validate planned inputs and candidate bytes before live replacement. If replacement
+    fails,
     restore the exact original bytes, including the original lock state.
+
+    A transaction applies planned changes together. Rollback restores the original bytes
+    if replacement fails.
+    The ownership lock prevents overlapping preparation writers from changing the same
+    release inputs.
     """
 
     if not lock and candidate_lock is not None:
@@ -744,7 +797,8 @@ def parser() -> argparse.ArgumentParser:
 
     Notes
     -----
-    Expose distribution and version selection, preview mode, and dependency-lock controls.
+    Expose distribution (an installable Python project with its own metadata and
+    version) and version selection, preview mode, and dependency-lock controls.
     """
 
     argument_parser = argparse.ArgumentParser(
@@ -780,7 +834,8 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Prepare one distribution and report the changed release files.
+    """Prepare one distribution (an installable Python project with its own metadata and
+    version) and report the changed release files.
 
     Parameters
     ----------
@@ -795,8 +850,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Notes
     -----
-    Print proposed metadata diffs before applying a requested real transaction. The candidate
-    lock and input snapshot validate the exact bytes that will be written.
+    Print proposed metadata diffs before applying a requested real transaction. The
+    candidate
+    lock and input snapshot (an independent saved state copy) validate the exact bytes
+    that will be written.
     """
 
     arguments = parser().parse_args(argv)

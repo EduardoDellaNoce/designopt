@@ -1,4 +1,5 @@
-"""Check local links, declared options, Python ranges, and text encoding in Python documentation.
+"""Check local links, declared options, Python ranges, and text encoding in Python
+documentation.
 
 Run these source consistency rules in the local static-policy session.
 
@@ -30,7 +31,8 @@ _MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
     """Return authored Markdown files from the Python workspace.
 
-    Exclude hidden, environment, artifact, and generated-site directories before checking
+    Exclude hidden, environment, artifact (a generated file, such as an archive or
+    report), and generated-site directories before checking
     documentation.
     """
 
@@ -61,7 +63,11 @@ def _link_target(raw_target: str) -> str:
 def _slug_base(heading: str) -> str:
     """Return the base heading anchor used by GitHub and MkDocs.
 
-    Remove formatting and punctuation, normalize case, and replace whitespace with hyphens.
+    Remove formatting and punctuation, normalize case, and replace whitespace with
+    hyphens.
+
+    An anchor identifies a location within a document. A fragment after # in a link
+    selects that location.
     """
 
     value = _EXPLICIT_ANCHOR.sub("", heading)
@@ -81,6 +87,9 @@ def _anchors(markdown: Path) -> set[str]:
     """Return explicit and generated anchors for a Markdown document.
 
     Count repeated heading names to reproduce numbered duplicate anchors.
+
+    An anchor identifies a location within a document. Repeated headings receive
+    different anchors so links remain unambiguous.
     """
 
     text = markdown.read_text(encoding="utf-8")
@@ -101,7 +110,8 @@ def _anchors(markdown: Path) -> set[str]:
 def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PYTHON_ROOT) -> None:
     """Reject local file links or Markdown fragments that do not resolve.
 
-    Decode link paths and compare fragments with the destination document anchors. Exclude
+    Decode link paths and compare fragments with the destination document anchors.
+    Exclude
     external links.
     """
 
@@ -140,9 +150,13 @@ def check_python_markdown_local_links_and_anchors_resolve(python_root: Path = PY
 
 
 def check_documented_extras_exist_in_project_metadata(python_root: Path = PYTHON_ROOT) -> None:
-    """Reject documented designopt optional extras that the umbrella metadata does not declare.
+    """Reject documented designopt optional extras (named groups of optional dependencies) that
+    the umbrella metadata does not declare.
 
     Compare referenced extras with the project optional-dependency keys.
+
+    An extra is a named group of optional dependencies. The umbrella is the metadata-
+    only project that selects DesignOpt components.
     """
 
     project = tomllib.loads((python_root / "pyproject.toml").read_text(encoding="utf-8"))
@@ -176,7 +190,8 @@ def check_python_project_ranges_agree(python_root: Path = PYTHON_ROOT) -> None:
 def check_python_docs_are_utf8_without_known_mojibake(python_root: Path = PYTHON_ROOT) -> None:
     """Reject documentation containing known text-encoding corruption markers.
 
-    Read authored Markdown as Unicode Transformation Format, 8-bit (UTF-8), then check the known
+    Read authored Markdown as Unicode Transformation Format, 8-bit (UTF-8), then check
+    the known
     invalid sequences.
     """
 

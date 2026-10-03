@@ -1,6 +1,7 @@
 """Find the owning Git repository and report Python workspace source state.
 
-Scope cleanliness checks to the product subtree, including when other products share the repository.
+Scope cleanliness checks to the product subtree, including when other products share the
+repository.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,7 +25,8 @@ class RepositoryContext:
 
     Notes
     -----
-    Keep the owning repository and inspected subtree together so Git queries use a consistent
+    Keep the owning repository and inspected subtree together so Git queries use a
+    consistent
     scope.
     """
 
@@ -55,7 +57,11 @@ class RepositoryContext:
     def identity(self) -> dict[str, str | bool | None]:
         """Return the source commit and workspace cleanliness evidence.
 
-        Restrict Git status to the product subtree. Record query failures as dirty source state.
+        Restrict Git status to the product subtree. Record query failures as dirty
+        source state.
+
+        A commit identifies a saved Git revision. Dirty source contains uncommitted
+        changes in the inspected workspace.
         """
         commit = self.git("rev-parse", "HEAD")
         status = self.git("status", "--porcelain", "--untracked-files=all", "--", self.prefix)
@@ -122,7 +128,8 @@ def discover_repository(workspace: Path) -> RepositoryContext:
 def repository_identity(workspace: Path) -> dict[str, str | bool | None]:
     """Return the commit and scoped source state for a workspace.
 
-    If repository discovery fails, retain the error and mark the source as dirty.
+    If repository discovery fails, retain the error and mark the source as dirty
+    (containing uncommitted source changes).
     """
     try:
         return discover_repository(workspace).identity()

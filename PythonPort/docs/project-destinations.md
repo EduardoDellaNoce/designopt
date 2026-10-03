@@ -1,6 +1,6 @@
 # Owner-selected project destinations
 
-This register lists public destinations that the Python product owner must still select.
+This register is a stored list of public destinations that the Python product owner must still select.
 The labels are searchable placeholders, not live links.
 
 | Destination | Owner TODO |
@@ -10,6 +10,8 @@ The labels are searchable placeholders, not live links.
 | Private security reporting | `TODO_OWNER_SECURITY_REPORTING_URL` |
 
 When destinations are approved, update this register, owning distribution metadata, and citation and source records together.
-A private Git origin does not establish registry ownership, a public website, an archive digital object identifier (DOI), or a security mailbox.
+A private Git origin is a configured remote repository address.
+It does not establish ownership of a package name on a registry, a package-hosting service.
+It also does not establish a public website, an archive digital object identifier (DOI), or a security mailbox.
 Do not invent metadata addresses from placeholders.
 Publication and rights approval remain separate owner decisions.

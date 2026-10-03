@@ -4,6 +4,8 @@
 
 `designopt.point` provides concise public imports.
 The implementation modules below own algorithms, options, and history records.
+Here, ownership identifies the module that defines each public name.
+A contract specifies input and result rules. A callback is a supplied function called during optimization.
 Examples and internal callers can import those definitions directly.
 
 ::: designopt.point
@@ -21,7 +23,7 @@ the initial state. Method overviews explain population and acquisition timing.
 Every callback uses sample-major arrays: one design per row.
 Constraint matrices have exactly one row per requested design, including empty requests.
 `(0, k)` preserves the known width of an empty request.
-`None` or `[]` denotes an absent constraint channel.
+`None` or `[]` denotes an absent constraint channel, a group of returned constraint columns.
 Nonempty objective evaluations require at least one output column.
 A constant zero objective must return a real zero value explicitly. Logging uses the same
 real-valued validation boundary and preserves scalar and matrix layouts.
@@ -30,12 +32,14 @@ Linear and nonlinear constraints retain their own acceptance tolerances when
 composed. `ConstraintValues.feasible()` uses each source's column limits;
 `feasible(tolerance=...)` deliberately applies one explicit global override.
 The fallback for unannotated residuals remains `1e-6`. Linear programming (LP) and quadratic programming (QP) result problems
-retain their affine constraints and can be inspected or replayed by a generic
+retain their affine constraints, weighted sums of variables plus constants, and can be inspected or replayed by a generic
 solver. Callback LP/QP recovery uses bounded centered/scaled probes by default,
 holds fixed coordinates fixed, and counts recovery and validation callback work.
-`LPBackendOptions` controls HiGHS; `SimplexOptions` belongs to native simplex.
+`LPBackendOptions` controls HiGHS; `SimplexOptions` belongs to the Python simplex implementation.
+A backend is the selected calculation implementation. Recovery probes evaluate controlled points to infer and verify program coefficients.
 
-Violation scalarization uses ordered output target intervals and positive finite
+Violation scalarization combines several response violations into one value.
+It uses ordered output target intervals and positive finite
 normalization divisors. For positive weights, increasing a positive target
 violation increases its linear merit. Ordinary objective direction remains an
 explicit weighting choice. A custom `EvaluationOptions.scalarizer` applies only
@@ -51,18 +55,18 @@ callbacks still require finite values; `NaN` and positive infinity are invalid.
 `EvaluationBudget` optionally limits actual objective and constraint callback
 rows across initialization, numerical probes, nested work, preparation, and final
 checks. Whole batches must fit before invocation. If the budget is exhausted, raise `EvaluationBudgetExceededError` with status `MAX_EVALUATIONS` and actual row and batch counts.
-The error also retains a feasible scalar incumbent when one was captured.
+The error also retains a feasible scalar incumbent, the best feasible scalar-objective design recorded so far, when one was captured.
 Unavailable incumbent evidence is `None`. No extra verification calls are spent after exhaustion. Callback
 internals and later plotting work are outside the cap. Scoped
 `FeasibleStartOptions` can also limit recovery independently, and reuse the main
 population generator unless a recovery generator is explicitly supplied.
 
-SciPy analytic derivative counts are actual boundary calls; without an injected
-derivative they use available backend counts, or `None` for unavailable evidence.
+SciPy analytic derivative counts are actual boundary calls; without a caller-supplied derivative,
+they use available SciPy implementation counts, or `None` for unavailable evidence.
 The differential-evolution adapter supports serial sample-major callbacks and
 rejects `vectorized=True` or `workers != 1` before model evaluation. `SolverSpec`
 loads only the selected implementation and options type and can describe a small
-caller-provided adapter without editing a global plugin registry.
+caller-provided adapter without editing a process-wide stored list of solver implementations.
 
 ::: designopt.point.problem
     options:

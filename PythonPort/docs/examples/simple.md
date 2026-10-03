@@ -1,6 +1,6 @@
 # Mathematical examples
 
-These source-checkout modules use abstract geometry and analytical functions
+These modules in the repository copy use abstract geometry and analytical functions, defined by mathematical formulas,
 to explain algorithms. After [installation](../releasing.md#installation-and-registry-status),
 run them from `PythonPort` or import their documented entry points to select
 a smaller workload.
@@ -23,8 +23,9 @@ The validation fraction estimates feasibility from tested samples.
 It does not certify every design in the returned region. Benchmark modules
 `visualize_benchmark_functions.py`, `benchmarking_solution_compensation_spaces.py`,
 and `benchmarking_surrogate.py` expose plotting or sweep entry points. Select
-benchmarks, sample counts, and repetition budgets before a large study.
+benchmarks, sample counts, and maximum repetition counts before a large study.
 Figures returned by plotting functions can be saved with `figure.savefig(path)`.
+A seed selects a reproducible initial state for the random number generator.
 Repeat scientific comparisons across seeds and report uncertainty.
 
 ## Solve, inspect and refine one point

@@ -7,13 +7,17 @@ mathematical examples, and physical applications, or try the
 
 This directory contains DesignOpt, a Python library for solution space optimization (SSO).
 The implementation uses Python conventions and sample-major arrays: one design per row and one variable per column.
+Release qualification completes the required local checks.
 
-The repository is a `uv` workspace with independently installable distributions:
+The repository is a `uv` workspace with independently installable distributions.
+A workspace manages related Python projects together. `uv` installs and runs their selected dependency environment.
+A distribution is an installable project; its import namespace is the prefix used to load its Python modules.
+The umbrella installs the component family. Extras select optional dependency groups:
 
 | Distribution | Import namespace | Responsibility |
 | --- | --- | --- |
 | `designopt` | No code of its own | Umbrella installing the complete family and all extras |
-| `designopt-core` | `designopt.core` | Shared contracts, numerics, geometry, plotting, and I/O |
+| `designopt-core` | `designopt.core` | Shared input/result rules, numerics, geometry, plotting, and input and output (I/O) |
 | `designopt-point` | `designopt.point` | Point optimization |
 | `designopt-surrogate` | `designopt.surrogate` | Surrogate models and active learning |
 | `designopt-sso` | `designopt.sso` | Solution spaces, product families, and reusable X-Ray engine |
@@ -23,16 +27,17 @@ The repository is a `uv` workspace with independently installable distributions:
 Each component owns its source, tests, metadata, changelog, wheel, and source archive.
 A wheel is an installable Python distribution archive.
 Components and the umbrella can have separate versions and releases.
-Import-linter checks their dependency boundaries.
+Import-linter checks their dependency boundaries: the rules stating which modules may import other modules.
 
 `examples/` is a development member. `docs/` is workspace
 tooling and is not published.
 
 ## Installation and availability
 
-CPython 3.12, 3.13, or 3.14 is required. This checkout defines the intended
+CPython, the standard Python implementation, at version 3.12, 3.13, or 3.14 is required. This checkout defines the intended
 package names; publication and registry ownership must be verified by the
-release owner. After the packages have been published to your index:
+release owner. A registry or package index stores distributions for installation.
+After the packages have been published to your index:
 
 ```shell
 python -m pip install designopt        # all components, X-Ray, workbook and color extras
@@ -68,20 +73,24 @@ This lets separate wheels contribute `designopt.*` packages without sharing sour
 ## Python API conventions
 
 - Design collections have shape `(n_samples, n_dimensions)`.
-- Python indices are zero-based.
-- Stochastic APIs accept an explicit `numpy.random.Generator`. Where the
+- Python indices are zero-based: the first index is 0.
+- Stochastic APIs, whose results can vary with random sampling, accept an explicit `numpy.random.Generator`. Where the
   argument is optional, omitting it draws a fresh unseeded generator; the only
   documented exception is
   `designopt.surrogate.validation.cross_validate`, whose fold partition falls
   back to `CROSS_VALIDATION_PARTITION_SEED` so reported metrics are reproducible.
 - Shared array aliases (`FloatArray`, `BoolArray`, `IntArray`) and coercion
   helpers live in `designopt.core.arrays`; integer arrays use `numpy.int64`.
+  An alias gives an array type a reusable name. Coercion converts accepted inputs to the required array type.
 - Public APIs use typed dataclasses and protocols.
+  A dataclass stores named settings or result fields.
+  A protocol specifies required methods and attributes without requiring inheritance from one class.
 - Missing or unprocessed data remains `None`; it is not converted to zero.
-- Names are Python-native. `designopt.point.solve` dispatches solvers by name; see
-  [docs/point-optimization.md](docs/point-optimization.md).
+- Names follow Python conventions. `designopt.point.solve` dispatch selects and calls
+  a solver by name; see [docs/point-optimization.md](docs/point-optimization.md).
 
-The [standalone contracts](docs/contracts.md) define channel validation, inactive requirements, predictor counts, work budgets, retention budgets, and partial completion.
+The [standalone contracts](docs/contracts.md) define input and result rules.
+They cover response-column validation, inactive requirements, predictor counts, work limits, retained-data limits, and partial completion.
 The [destination register](docs/project-destinations.md) records public destinations that the owner must still select.
 
 For example:
@@ -129,8 +138,10 @@ Create the local equivalents of hosted test artifacts with:
 uv run python run_local_quality_checks.py
 ```
 
-This enforces the configured combined and branch-coverage floors and writes
-JUnit, XML coverage, and HTML coverage artifacts below `artifacts/`.
+This enforces the configured combined and branch-coverage floors, or minimum required coverage levels.
+Coverage records which lines and decision branches tests execute.
+JUnit reports store test outcomes. Extensible Markup Language (XML) and Hypertext Markup Language (HTML) store machine-readable and browser-readable coverage reports.
+The generated reports go below `artifacts/`.
 
 Before a release or important handoff, run:
 
@@ -138,25 +149,32 @@ Before a release or important handoff, run:
 uv run --locked --all-packages --group dev --group docs python run_pre_release_checks.py --artifact-root artifacts/pre-release/my-candidate-01 --fail-on-skips
 ```
 
-The composed gate first checks release metadata.
+The composed gate, the complete required check set, first checks release metadata.
+The lockfile records exact package versions. The active environment is the interpreter and packages used by the run.
 It then runs `uv sync --locked --check --active`.
 This command must confirm that the lockfile and active environment match the complete workspace, including the `dev` and `docs` groups.
 If the check fails, qualification stops.
 
 The gate runs Ruff, strict mypy, dependency contracts, Python application programming interface (API) policy, repository policy, and documentation checks.
+Ruff checks source style and common coding errors. Mypy checks declared Python types.
+Dependency contracts specify allowed imports. Bandit checks source for selected security patterns.
 It also checks source policy, Bandit results, exact hashed dependencies, isolated installations, and release-tool coverage floors.
 Further stages test supported CPython versions, dependency-range edges, paired-size performance, installed behavior, tests, and library coverage.
 Wheel and source distribution (sdist) contents are checked recursively against archives built from a clean Git export.
 Each stage has a timeout, start and end timestamps, declared outputs, safe environment fields, and a retained log.
 
 The gate retains release-tool coverage XML, performance JSON and HTML, tested archives, and their Secure Hash Algorithm 256-bit (SHA-256) hashes.
-It also retains a CycloneDX software bill of materials (SBOM) and unsigned provenance using in-toto and Supply-chain Levels for Software Artifacts (SLSA) conventions.
+It also retains a CycloneDX software bill of materials (SBOM), a structured dependency inventory.
+Unsigned provenance records the source, inputs, and steps behind the outputs without a digital signature.
+The records follow the in-toto statement format and Supply-chain Levels for Software Artifacts (SLSA) conventions.
 All retained evidence stays below the selected artifact root.
 Required logs and outputs must be new or changed since the run began.
 Their paths are bound to the retained SHA-256 inventory.
 Runs with a dirty tree, `--skip-stage`, or focused test paths produce diagnostic reports only.
+A dirty tree has uncommitted changes. Diagnostic reports describe limited checks without establishing release qualification.
 They cannot qualify a release.
 Independent review and attestation remain required.
+An attestation records review and publication approval tied to the exact source, packages, and evidence files.
 Choose a fresh unused bundle for every run. Verification and attestation must
 receive its exact report path:
 
@@ -178,11 +196,13 @@ Cleanup preserves existing sibling scratch directories and retained reports.
 
 Each version 4 performance probe compares two work sizes.
 It records deterministic operation counts, scaling, and an independent reference or invariant with a numeric tolerance.
+Deterministic counts repeat for the same inputs. An invariant is a property that every valid result must satisfy.
 It also records an output SHA-256 checksum, traced peak memory, and wall time checked against the permitted limits.
 Streaming retention measures the change in traced bytes after generator disposal.
+Traced bytes come from Python's memory tracker. Wall time is elapsed real time.
 Missing evidence or failed correctness checks make the performance stage return a nonzero status.
 Excessive scaling, memory, retention, or wall time also fails the stage and prevents release qualification.
-Individual Nox sessions remain available, including `isolated`, `package`,
+Individual Nox sessions, named check groups, remain available, including `isolated`, `package`,
 `lint`, `types`, `security`, and `docs`. Run `uv run nox -s security` for the
 source-policy, static-analysis, and dependency-advisory checks alone. A clean
 advisory scan is time-bounded evidence from the databases available when it
@@ -208,7 +228,7 @@ Linux and macOS may work, but remain unclaimed until separate complete reports a
 runs representative behavior with lowest direct dependency resolution on
 Python 3.12 and highest compatible resolution on Python 3.14. Those two edge
 lanes plus the locked matrix are the claimed dependency evidence; they do not
-prove every intermediate transitive combination.
+prove every intermediate transitive combination, including dependencies required by other dependencies.
 
 ## Versions and releases
 
@@ -225,11 +245,11 @@ uv run python prepare_release.py designopt-point 0.1.1.dev0
 Use `designopt-xray` instead when preparing the app. The helper updates only
 the selected distribution's version and release notes and updates
 `CITATION.cff` for a `designopt` release. It rejects downgrades, validates a
-candidate lock in an isolated copy before committing, requires clean source
+candidate lock in an isolated copy before replacing checkout files, requires clean source
 for real final-release preparation, and atomically installs the prevalidated
 metadata and `uv.lock`. It never builds, tags, pushes, or publishes.
 
-This point bump remains within the umbrella's `>=0.1.0.dev0,<0.2` selection.
+This point-version increase remains within the umbrella's `>=0.1.0.dev0,<0.2` selection.
 A release at `0.2` or above also requires updating and qualifying every affected
 consumer range, including the umbrella, before preparing its lock and artifacts.
 For first-run issues, see the [setup and workflow troubleshooting guide](docs/examples/tutorials.md#if-the-first-run-fails).

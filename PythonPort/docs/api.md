@@ -11,10 +11,13 @@
 
 ## Public constants and type aliases
 
-The API contract includes the module-level attributes listed below.
+The API contract, the public input and result rules, includes the module-level attributes listed below.
+A module-level attribute is a name accessed directly through its module.
+A type alias is a reusable name for a declared type; a union accepts any listed alternative.
+A callable is a function or object that can be called. A callback is a supplied function called by another operation.
 The mkdocstrings renderer creates function and class headings but omits constants and Python Enhancement Proposal (PEP) 695 type aliases.
 Therefore, list public module-level attributes in this table.
-The repository-policy lane discovers exports without a manually maintained test allowlist.
+The repository-policy test group discovers exports, the names available to callers, without a manually maintained list of permitted test names.
 
 | Public name | Contract |
 | --- | --- |
@@ -41,7 +44,7 @@ The repository-policy lane discovers exports without a manually maintained test 
 | `designopt.sso.family.components.ScoreFunction` | Product-family score callback type alias. |
 | `designopt.sso.family.search.FamilyCostFunction` | Product-family assignment cost callback alias. |
 | `designopt.sso.family.search.InequalityConstraint` | Continuous nonpositive-feasible constraint callback alias. |
-| `designopt.sso.family.search.PatternKey` | Canonical integer tuple used as a search-cache key. |
+| `designopt.sso.family.search.PatternKey` | Standardized integer tuple identifying stored search results for reuse. |
 | `designopt.sso.family.search.ScalarObjective` | Continuous scalar-objective callback alias. |
 | `designopt.sso.family.search.VariantConstraint` | Per-variant constraint callback alias. |
 | `designopt.sso.regions.MEASURE_ESTIMATION_SEED` | Fixed seed used for reproducible candidate-region measure estimation. |

@@ -1,6 +1,7 @@
 """Expose the local pre-release qualification command-line interface (CLI).
 
-Delegate to tooling.qualification so Python callers and command-line runs use the same injected
+Delegate to tooling.qualification so Python callers and command-line runs use the same
+caller-supplied
 execution controls.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

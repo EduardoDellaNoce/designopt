@@ -2,6 +2,10 @@
 
 ## Surrogates
 
+A surrogate approximates a system response from training data.
+The API exposes fitted predictions and training controls through shared method interfaces.
+A protocol names methods and attributes a model must provide. A re-export makes the same definition available from another module.
+
 ::: designopt.surrogate
     options:
       show_root_heading: true

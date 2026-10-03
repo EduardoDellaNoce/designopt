@@ -1,7 +1,9 @@
 """Check local test runners and qualification evidence with controlled processes and files.
 
-Inject stage outcomes and archive contents to test failure propagation, freshness, and
+Supply stage outcomes and archive contents to test failure propagation, freshness, and
 containment.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -48,7 +50,8 @@ def _artifact_policy_workspace(root: Path) -> Path:
 
 
 def test_exact_recursive_wheel_policy_rejects_nested_tampering(tmp_path: Path) -> None:
-    """Verify that wheel validation compares every package and dist-info member exactly."""
+    """Verify that wheel (a built Python installation archive) validation compares every
+    package and distribution-metadata member exactly."""
 
     workspace = _artifact_policy_workspace(tmp_path / "workspace")
     wheel = tmp_path / "designopt-1.0-py3-none-any.whl"
@@ -68,7 +71,8 @@ def test_exact_recursive_wheel_policy_rejects_nested_tampering(tmp_path: Path) -
 
 
 def test_exact_recursive_sdist_policy_rejects_missing_source(tmp_path: Path) -> None:
-    """Verify that sdist validation rejects an archive missing even one nested clean-source file."""
+    """Verify that source-distribution validation rejects an archive missing even one nested
+    clean-source file."""
 
     workspace = _artifact_policy_workspace(tmp_path / "workspace")
     sdist = tmp_path / "designopt-1.0.tar.gz"
@@ -125,7 +129,8 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
         check: bool,
         env: dict[str, str],
     ) -> SimpleNamespace:
-        """Capture the subprocess contract without executing pytest."""
+        """Capture the subprocess (a separate process started by this program) interface rules
+        without executing pytest."""
 
         del command, cwd, check
         observed.update(env=env)
@@ -154,10 +159,12 @@ def test_run_all_tests_isolates_storage_and_propagates_failure(
 
 
 def test_performance_summary_fails_closed_without_valid_correctness_evidence() -> None:
-    """Verify that a missing output checksum prevents an otherwise cheap probe qualifying."""
+    """Verify that a missing output checksum (a value calculated from content for integrity
+    comparisons) prevents an otherwise cheap probe qualifying."""
 
     def case(label: str, work_units: int) -> dict[str, object]:
-        """Create one synthetic measured case with an invalid checksum."""
+        """Create one synthetic measured case with an invalid checksum (a value calculated from
+        content for integrity comparisons)."""
 
         return {
             "label": label,
@@ -229,7 +236,8 @@ def test_risk_module_coverage_ratchets_fail_on_missing_or_low_files(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Verify that configured risk modules cannot disappear or regress when aggregate coverage is
+    """Verify that configured risk modules cannot disappear or regress when aggregate coverage
+    is
     high.
     """
 
@@ -319,12 +327,13 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Verify that a timed-out stage and its child processes are terminated and retains a bounded
+    """Verify that a timed-out stage and its child processes are terminated and retains a
+    bounded
     diagnostic tail.
     """
 
     class HungProcess:
-        """Minimal process double that never completes before termination."""
+        """Controlled process object that never completes before termination."""
 
         terminated = False
 
@@ -378,7 +387,8 @@ def test_pre_release_stage_timeout_is_fail_closed_and_logged(
 
 
 def test_release_evidence_requires_primary_outputs_and_every_required_log(tmp_path: Path) -> None:
-    """Verify that required evidence must be complete and changed after the run baseline."""
+    """Verify that required evidence must be complete and changed after the run baseline (the
+    saved state before the current run)."""
 
     log_file = tmp_path / "logs" / "tests-coverage.log"
     stage = run_pre_release_checks.StageResult(
@@ -582,7 +592,8 @@ def test_evidence_inventory_excludes_paths_outside_the_report_root(tmp_path: Pat
 
 
 def test_evidence_inventory_reports_captured_contents_once(tmp_path: Path) -> None:
-    """Check that overlapping output declarations retain one record with the file's actual bytes."""
+    """Check that overlapping output declarations retain one record with the file's actual
+    bytes."""
     import hashlib
 
     log = tmp_path / "metadata.log"
@@ -606,7 +617,8 @@ def test_evidence_inventory_reports_captured_contents_once(tmp_path: Path) -> No
 
 
 def test_evidence_root_brackets_are_literal_path_characters(tmp_path: Path) -> None:
-    """Verify that a legal directory name cannot turn an absolute log path into a glob."""
+    """Verify that a legal directory name cannot turn an absolute log path into a glob (a
+    file-path pattern using wildcards)."""
     root = tmp_path / "review[local]"
     log = root / "logs" / "metadata.log"
     log.parent.mkdir(parents=True)

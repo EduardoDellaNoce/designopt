@@ -1,10 +1,12 @@
 # Core numerical controls
 
 Core numerical routines use sample-major inputs: one design per row and one variable per column.
-Returned tensors put output axes before derivative directions.
+Returned tensors, arrays with several axes, put output axes before derivative directions.
 `gradient` returns `(samples, outputs, dimensions)`.
 `hessian` adds a second dimension axis and also retains `gradient_values`.
 Empty batches with known output width retain these axes.
+A callback is a caller-supplied function. Its contract states the accepted inputs and expected results.
+A channel groups returned response columns.
 A design with no free dimensions has an empty derivative tensor with the required shape.
 `gradient_from_function_values` follows the same contract.
 Declare empty output width with an `(0, outputs)` matrix.
@@ -51,14 +53,14 @@ its gradient, Jacobian and Hessian controls are relative steps, with the
 existing point defaults preserved.
 
 `ResourceBudgetPolicy` bounds planned stencil work before callbacks. Once
-callback widths are known, a shared planner checks the simultaneously live
-owned coordinate, response, derivative, snapshot and stencil-scratch arrays
-for every tuple channel before assembling derivatives. Callback-owned
-workspace and opaque NumPy/SciPy workspace are outside the estimate. Set
+callback widths are known, a shared planner checks arrays held at the same time:
+coordinates, responses, derivatives, saved copies, and temporary stencil arrays.
+It checks each returned response group before assembling derivatives.
+Memory inside supplied functions and NumPy/SciPy internals is outside the estimate. Set
 `retain_evaluation_trace=False` to return shaped empty evaluation-point and
 response matrices while preserving the derivative, step and stencil evidence.
 
-All successful distance rankings use finite nonnegative backend distances.
+All successful distance rankings use finite nonnegative distances from the selected calculation implementation.
 Undefined cosine distances and unrepresentable separations raise
 `designopt.core.regions.DistanceMetricError`. Translation and scaling change
 origin-sensitive geometry: for cosine, default normalization may create a
@@ -76,7 +78,7 @@ order, segment_distances = sort_min_distance(points, n_initial_points=4)
 ```
 
 The effective start count cannot exceed the available row count.
-The method tries the leading rows deterministically.
+The method tries the leading rows in a repeatable order.
 The result remains a permutation of all input rows, with first segment distance zero.
 The budget diagnostic reports the effective start count so the caller can choose a smaller count.
 
@@ -89,7 +91,7 @@ absent equality channel keeps coordinates without inventing equality values.
 General tensor callback outputs retain their separate `evaluate_samples`
 contract.
 
-Native geometry code constructs an object and then queries it explicitly:
+Python geometry code constructs an object and then queries it explicitly:
 
 ```python
 from designopt.core.geometry import ellipse_2d
@@ -99,5 +101,6 @@ radius_squared = ellipse.normalized_radius_squared([[0, 0], [2, 0]])
 ```
 
 The documented parameter-vector call forms remain available
-for existing comparison workflows. New native code should use the explicit
+for existing comparison workflows. New Python code should use the explicit
 factory/query form to keep the returned object type clear.
+A factory constructs an object; a query asks that object for a geometric result.

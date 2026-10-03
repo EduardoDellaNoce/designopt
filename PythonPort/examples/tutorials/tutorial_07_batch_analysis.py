@@ -1,6 +1,7 @@
 """Tutorial 07: compare sample counts using reproducible per-case random generators.
 
-Each case starts from the same seed. The study therefore pairs shared initial draws across
+Each case starts from the same seed. The study therefore pairs shared initial draws
+across
 configurations.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -18,8 +19,10 @@ def run() -> BatchResult:
     """Return sample means for two sample-count cases with paired initial random draws.
 
     The large case inherits small's options and overrides number_samples from 50 to 200.
-    run_batch starts each generator from the same seed, so the first 50 normal draws match.
-    This pairing reduces unrelated sample variation; one pair does not establish statistical
+    run_batch starts each generator from the same seed, so the first 50 normal draws
+    match.
+    This pairing reduces unrelated sample variation; one pair does not establish
+    statistical
     significance.
 
     Returns
@@ -44,7 +47,8 @@ def run() -> BatchResult:
         Parameters
         ----------
         evaluator : object or None
-            Optional evaluator supplied by the batch protocol. This numerical
+            Optional evaluator supplied by the batch protocol (a required method and
+            attribute interface). This numerical
             demonstration does not use it.
         rng : numpy.random.Generator
             Per-case generator initialized by :func:`run_batch`.
@@ -55,6 +59,12 @@ def run() -> BatchResult:
         -------
         dict[str, float]
             Mapping with the scalar sample mean under ``"sample_mean"``.
+
+        Notes
+        -----
+        A mapping stores output names as keys and their values as results.
+        Standard-normal samples follow a normal distribution with zero mean and unit
+        standard deviation.
         """
 
         del evaluator

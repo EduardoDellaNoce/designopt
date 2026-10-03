@@ -3,7 +3,7 @@
 These source-checkout examples connect design variables to physical responses.
 Follow [installation](../releasing.md#installation-and-registry-status).
 Preserve the units documented by each model.
-Read tutorial 01 for the mapping contract.
+Read tutorial 01 for the mapping contract, the rules for design inputs and response outputs.
 
 | Source module under `examples/application_examples/` | Result to inspect |
 | --- | --- |
@@ -22,6 +22,7 @@ The truss and bead examples use no external dataset. The adjacent
 X-Ray example. Running `xray_session.py` directly writes combined and per-projection figures, comma-separated values (CSV) results, and compressed NumPy archives (NPZ).
 Outputs go under `RESULTS/XRay/`.
 With a graphical user interface (GUI) backend, it also opens the interface.
+A plotting backend is the implementation that renders figures or opens windows.
 Importing `run()` evaluates without a display by default:
 
 ```python
@@ -42,7 +43,7 @@ Preserve that directory when copying the Python source examples. The snapshots r
 catalogue values. They are source-example inputs,
 excluded from Python runtime distributions, and their redistribution rights
 remain unresolved. Public release is blocked as recorded in that directory's
-`provenance.json` data provenance record.
+`provenance.json` data provenance record, which identifies the data source, the file hashes, and unresolved rights decisions.
 Call `refresh_component_catalogues()` after changing catalogue bytes at the
 same path.
 

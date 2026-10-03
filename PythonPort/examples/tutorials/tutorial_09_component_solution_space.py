@@ -1,6 +1,7 @@
 """Tutorial 09: search separate candidate regions for two groups of design variables.
 
-Solution Space Optimization (SSO) evaluates the combined Cartesian product while retaining each
+Solution Space Optimization (SSO) evaluates the combined Cartesian product (all
+combinations of one value from each set) while retaining each
 component's geometry.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -33,7 +34,8 @@ def run() -> ComponentOptimizationResult:
 
     Require ``x[0] ** 2`` no greater than one and ``x[1] ** 2`` no greater than 0.25.
     ComponentLayout places each variable in its own group.
-    Solution Space Optimization (SSO) assesses their Cartesian product while each region uses its
+    Solution Space Optimization (SSO) assesses their Cartesian product while each region
+    uses its
     own trimming geometry.
     Factories initialize those geometries from local seed boxes.
 
@@ -41,7 +43,13 @@ def run() -> ComponentOptimizationResult:
     -------
     ComponentOptimizationResult
         Candidate region for each component, combined feasibility estimates,
-        phase history, and termination information from the seeded run.
+        phase history, and termination information from the seeded (using a specified
+        random-generator initial value) run.
+
+    Notes
+    -----
+    A factory is a function or object that creates a new geometry. The Cartesian product
+    combines one design from each component region.
     """
     evaluator = MappingEvaluator(
         lambda designs: np.column_stack((designs[:, 0] ** 2, designs[:, 1] ** 2)),

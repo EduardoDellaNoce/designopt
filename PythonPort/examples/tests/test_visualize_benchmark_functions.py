@@ -1,6 +1,7 @@
 """Check benchmark samples, statistics, and plotted numeric geometry.
 
-Use literal analytical values and rendered coordinates to verify curve, surface, and classification
+Use literal formula-based values and rendered coordinates to verify curve, surface, and
+classification
 content.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -28,7 +29,7 @@ from examples.simple_examples.visualize_benchmark_functions import (
 
 
 def _assert_booth_surface(figure: Figure) -> None:
-    """Locate the actual surface through projected analytic corner heights."""
+    """Locate the actual surface through projected formula-based corner heights."""
     FigureCanvasAgg(figure).draw()
     axes = next(axis for axis in figure.axes if axis.name == "3d")
     surfaces = [artist for artist in axes.collections if artist.get_array() is not None]
@@ -53,7 +54,7 @@ def _assert_booth_surface(figure: Figure) -> None:
 
 class TestComputeBenchmarkStatistics:
     def test_1d_benchmark_uses_a_structured_linspace_grid(self) -> None:
-        """The Forrester grid spans [0, 1] uniformly and retains analytic responses."""
+        """The Forrester grid spans [0, 1] uniformly and retains formula-based responses."""
         result = compute_benchmark_statistics("ForresterEtAl2008", n_samples_1d=25)
         assert result.design_samples.shape == (25, 1)
         assert result.output_values.shape == (25, 1)
@@ -70,7 +71,7 @@ class TestComputeBenchmarkStatistics:
         )
 
     def test_gramacy_lee_grid_includes_its_finite_zero_endpoint(self) -> None:
-        """The structured grid evaluates the registry's zero lower bound."""
+        """The structured grid evaluates the stored named list's zero lower bound."""
 
         result = compute_benchmark_statistics("GramacyLee2012", n_samples_1d=25)
         assert result.design_samples[0, 0] == 0.0
@@ -98,10 +99,10 @@ class TestComputeBenchmarkStatistics:
         )
 
     def test_higher_dimensional_benchmark_uses_random_sampling(self) -> None:
-        """Random draws stay bounded and varied and preserve two analytic Ackley anchors."""
+        """Random draws stay bounded and varied and preserve two formula-based Ackley anchors."""
 
         class AnchorGenerator(np.random.Generator):
-            """Keep random variation while supplying two known analytic designs."""
+            """Keep random variation while supplying two known formula-based designs."""
 
             def uniform(self, low: object, high: object, size: object) -> np.ndarray:
                 """Return bounded random rows with origin and all-two anchors."""

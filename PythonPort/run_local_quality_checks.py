@@ -2,6 +2,9 @@
 
 Delegate test selection and coverage enforcement to the shared DesignOpt test runner.
 
+JUnit is a test-report format. Extensible Markup Language (XML) stores its structured
+test outcomes.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -47,25 +50,33 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the strict test suite and write JUnit, Cobertura, and Hypertext Markup Language (HTML)
+    """Run the strict test suite and write JUnit, Cobertura, and Hypertext Markup Language
+    (HTML)
     coverage reports.
 
     Parameters
     ----------
     argv : sequence of str or None, optional
-        Command-line arguments without the executable name. The positional argument selects the
-        artifact root. Forward ``--test-paths`` and ``--fail-on-skips`` to :mod:`run_all_tests`.
+        Command-line arguments without the executable name. The positional argument
+        selects the
+        artifact (a generated file, such as an archive or report) root. Forward
+        ``--test-paths`` and ``--fail-on-skips`` to :mod:`run_all_tests`.
 
     Returns
     -------
     int
-        Zero when all tests pass and the configured coverage thresholds are met; otherwise
+        Zero when all tests pass and the configured coverage thresholds are met;
+        otherwise
         pytest's nonzero process status.
 
     Notes
     -----
-    Use the shared test runner so report-producing runs enforce the same coverage and skip
+    Use the shared test runner so report-producing runs enforce the same coverage and
+    skip
     requirements.
+
+    JUnit stores test outcomes; Cobertura stores coverage data in an Extensible Markup
+    Language (XML) report format.
     """
 
     options = _parser().parse_args(argv)

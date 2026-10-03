@@ -1,6 +1,8 @@
 # Architecture
 
 Shared work limits use immutable `designopt.core.ResourceBudgetPolicy` fields.
+Immutable fields cannot be changed after construction. A budget is the maximum work or memory permitted for one operation.
+A contract specifies input and result rules. Generated artifacts are reports, package archives, and other output files.
 Each subsystem adapts only its own fields into a narrowly scoped policy.
 There is no mutable process-wide budget.
 File readers and work planners validate the effective policy before allocating large arrays or buffers.
@@ -10,6 +12,8 @@ Keeping budgets with each operation prevents unrelated operations from changing 
 ## Workspace layout
 
 The root project is the `designopt` umbrella and shared development workspace.
+A workspace manages related projects together. The umbrella installs their distributions, the separately installable projects.
+A wheel is an installable Python archive. Extras are optional dependency groups.
 Library projects live under `packages/designopt-*/`, and the X-Ray application
 lives under `apps/designopt-xray/`. Each component has its own `pyproject.toml`,
 `src/designopt/<component>/`, `tests/`, licenses, README, and changelog.
@@ -21,10 +25,12 @@ docs, policy tooling, examples, and generated artifacts remain outside them.
 
 The shared namespace follows Python Enhancement Proposal (PEP) 420 and has no `designopt/__init__.py`.
 This lets component wheels coexist without overwriting one another's files.
+The namespace is their shared import-name prefix, `designopt`.
 
 ## Dependency boundaries
 
 Core owns shared protocols and foundations.
+A protocol specifies methods and attributes an accepted object must provide.
 Point optimization, surrogates, solution-space optimization (SSO), and truss analysis depend on core without importing one another.
 The application uses core and the reusable X-Ray engine from SSO.
 No library depends on the umbrella.
@@ -42,7 +48,7 @@ Arrows point from a dependency toward its consumer.
 Import-linter checks these rules.
 Isolated package sessions install each project's declared local dependencies, including their dependencies.
 Shared version ranges permit compatible independent releases.
-The workspace lock records one tested development combination.
+The workspace lock records one tested development combination of exact dependency versions.
 
 ## Ownership rules
 
@@ -64,11 +70,12 @@ directory. One command still runs the complete family.
 
 The X-Ray frontend provides an executable user interface (UI).
 Its `apps/` location lets it own an entry point, application dependencies, and an independent release schedule.
+An entry point connects an installed command name to its Python function. The engine performs the underlying calculations.
 Separating the engine from the UI lets future frontends reuse the computation without moving or copying it.
 
 ## Version ownership
 
 Every distribution owns its own version and changelog. A component release
 updates only that component. Release the umbrella when its dependency ranges
-or metadata need to change; compatible component patches need no umbrella bump.
+or metadata need to change; compatible component fixes need no umbrella version increase.
 The root `CITATION.cff` follows the umbrella version.

@@ -1,6 +1,7 @@
-"""Create retained release-evidence fixtures for publication tests.
+"""Create retained release-evidence controlled test inputs for publication tests.
 
-Write controlled archive bytes, logs, and primary outputs, then use the real report writer to
+Write controlled archive bytes, logs, and primary outputs, then use the real report
+writer to
 bind their hashes.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

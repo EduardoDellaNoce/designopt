@@ -1,7 +1,11 @@
-"""Check engineering model outputs against analytic and reference values.
+"""Check engineering model outputs against analytic physics and scaling invariants.
 
-Verify bead travel time, crash measures, quadrotor costs and feasibility, truss responses, and
+Verify bead travel time, crash measures, quadrotor costs and feasibility, truss
+responses, and
 objective constraints.
+
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -117,7 +121,8 @@ class TrussApplicationTests(unittest.TestCase):
     """Check all three distinct truss-design application model families."""
 
     def test_constant_continuous_bars_reduce_to_parallel_axial_stiffness(self) -> None:
-        """One division has the exact analytic E*A/L response, with Young's modulus E, area A, and
+        """One division has the exact formula-based E*A/L response, with Young's modulus E, area A,
+        and
         length L.
         """
 

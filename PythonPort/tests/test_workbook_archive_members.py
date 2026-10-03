@@ -1,7 +1,10 @@
 """Check archive metadata limits shared by workbook readers.
 
-Use controlled ZIP entries to test duplicate, encryption, expanded-size, compression, and
+Use controlled ZIP entries to test duplicate, encryption, expanded-size, compression,
+and
 member-count rules.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

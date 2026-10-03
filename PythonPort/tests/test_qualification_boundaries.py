@@ -1,6 +1,7 @@
 """Check source identity, private execution storage, and retained evidence boundaries.
 
-Use temporary workspaces and injected stage outputs to test cleanup, relocation, and
+Use temporary workspaces and caller-supplied stage outputs to test cleanup, relocation,
+and
 qualification completeness.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -49,7 +50,8 @@ def test_execution_storage_is_exclusive_and_preserves_sibling_runs(tmp_path: Pat
 
 
 def test_execution_storage_cleans_up_after_cancellation(tmp_path: Path) -> None:
-    """Verify that an interrupted gate leaves its chosen parent and existing evidence intact."""
+    """Verify that an interrupted required check leaves its chosen parent and existing evidence
+    intact."""
     with (
         pytest.raises(KeyboardInterrupt),
         checks.qualification_storage(tmp_path, windows=False) as root,
@@ -61,7 +63,8 @@ def test_execution_storage_cleans_up_after_cancellation(tmp_path: Path) -> None:
 
 
 def test_nested_execution_storage_reuses_the_bound_short_parent(tmp_path: Path) -> None:
-    """Verify that nested gates allocate fresh siblings rather than extending a session's TEMP."""
+    """Verify that nested required checks allocate fresh siblings rather than extending a
+    session's TEMP."""
     with checks.qualification_storage(tmp_path, windows=False) as outer:
         environment = checks.qualification_environment(
             tmp_path / "evidence",
@@ -108,7 +111,8 @@ def test_explicit_execution_parent_overrides_an_enclosing_binding(tmp_path: Path
 
 
 def test_unbound_storage_redirector_does_not_control_default_parent(tmp_path: Path) -> None:
-    """Check that a storage binding takes effect only for an enclosing qualification environment."""
+    """Check that a recorded execution-storage path takes effect only for an enclosing
+    qualification environment."""
     ambient_parent = tmp_path / "ambient"
     environment = {"DESIGNOPT_QUALIFICATION_STORAGE_PARENT": str(ambient_parent)}
     with checks.qualification_storage(source=environment, windows=False) as root:
@@ -118,7 +122,8 @@ def test_unbound_storage_redirector_does_not_control_default_parent(tmp_path: Pa
 
 
 def test_windows_execution_storage_rejects_an_excessively_long_parent(tmp_path: Path) -> None:
-    """Verify that a long scratch base is rejected before launching native dependency imports."""
+    """Verify that a long scratch base is rejected before launching compiled dependency
+    imports."""
     parent = tmp_path / ("long-parent-" * 8)
     with (
         pytest.raises(checks.ExecutionPathError, match="environment-root"),
@@ -131,7 +136,10 @@ def test_windows_execution_storage_rejects_an_excessively_long_parent(tmp_path: 
 def test_gate_routes_nox_and_transient_storage_away_from_retained_evidence(
     tmp_path: Path,
 ) -> None:
-    """Verify that a deep evidence path does not lengthen Nox installs or temporary test files."""
+    """Verify that a deep evidence path does not lengthen Nox installs or temporary test files.
+
+    A Nox session runs named commands in an isolated Python environment.
+    """
     artifacts = tmp_path / "reports" / "deep" / "candidate"
     scratch = Path(
         os.environ.get("DESIGNOPT_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
@@ -147,7 +155,10 @@ def test_gate_routes_nox_and_transient_storage_away_from_retained_evidence(
         log_file: Path,
         declared_outputs: tuple[str, ...] = (),
     ) -> checks.StageResult:
-        """Validate the child execution contract, failing the first Nox stage."""
+        """Validate the child execution interface rules, failing the first Nox stage.
+
+        A Nox session runs named commands in an isolated Python environment.
+        """
         nonlocal observed_root
         temporary = Path(environment["TEMP"])
         observed_root = temporary.parent
@@ -193,7 +204,8 @@ def test_gate_routes_nox_and_transient_storage_away_from_retained_evidence(
 
 
 def test_qualification_does_not_inherit_test_selection(tmp_path: Path) -> None:
-    """Verify that an ambient selector cannot hide a failing controlled test from qualification."""
+    """Verify that an ambient selector cannot hide a failing controlled test from
+    qualification."""
     (tmp_path / "test_controlled.py").write_text(
         "def test_selected(): pass\ndef test_required(): assert False\n", encoding="utf-8"
     )
@@ -278,7 +290,8 @@ def test_wheel_source_bytes_must_match_export(tmp_path: Path) -> None:
 def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Check that the real composed graph accepts complete successful evidence from its executor."""
+    """Check that the real composed graph accepts complete successful evidence from its
+    executor."""
     monkeypatch.setattr(
         checks, "_repository_identity", lambda: {"commit": "controlled", "dirty": False}
     )
@@ -321,7 +334,8 @@ def test_actual_stage_graph_can_qualify_with_controlled_stage_outputs(
 
 
 def test_completed_evidence_is_not_overwritten(tmp_path: Path) -> None:
-    """Check that an attempted artifact-root reuse preserves the existing completed report bytes."""
+    """Check that an attempted artifact-root reuse preserves the existing completed report
+    bytes."""
     report = tmp_path / "pre-release-report.json"
     original = b'{"finished_at": "2026-09-07T00:00:00Z", "evidence": "retained"}'
     report.write_bytes(original)

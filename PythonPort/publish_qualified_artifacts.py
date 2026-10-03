@@ -1,6 +1,7 @@
 """Expose the archive verification and publication command-line interface (CLI).
 
-Delegate to tooling.publication so Python callers and command-line runs use the same injected
+Delegate to tooling.publication so Python callers and command-line runs use the same
+caller-supplied
 execution controls.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

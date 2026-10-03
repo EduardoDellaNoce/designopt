@@ -1,7 +1,8 @@
 """Check that computational records retain independent, read-only array snapshots.
 
-Exercise nested containers, serialization, and explicitly caller-owned payloads to distinguish
-their ownership contracts.
+Exercise nested containers, serialization (conversion of object state into saved data),
+and explicitly caller-owned payloads to distinguish
+their ownership interface rules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -38,8 +39,9 @@ from designopt.surrogate.gaussian_process import GaussianProcessSurrogate
 def _objective(points: FloatArray) -> FloatArray:
     """Return the first design coordinate from a batch.
 
-    Keep the fixture callable at module scope so optimization problems can be serialized with
-    pickle.
+    Keep the controlled test function at module scope so optimization problems can be
+    serialized with
+    pickle (Python's object serialization format).
     """
 
     return points[:, 0]
@@ -47,7 +49,8 @@ def _objective(points: FloatArray) -> FloatArray:
 
 @dataclass(frozen=True, slots=True)
 class _NestedRecord(ImmutableArrayRecord):
-    """Store nested snapshot containers and one payload that retains caller ownership."""
+    """Store nested snapshot (an independent saved state copy) containers and one payload that
+    retains caller ownership."""
 
     samples: FloatArray
     payload: object
@@ -55,7 +58,7 @@ class _NestedRecord(ImmutableArrayRecord):
 
 
 def _arrays_in(value: object) -> list[NDArray[Any]]:
-    """Collect arrays recursively from one record or immutable container."""
+    """Collect arrays recursively from one record or immutable (cannot be changed) container."""
 
     if isinstance(value, np.ndarray):
         return [value]
@@ -73,7 +76,8 @@ def _arrays_in(value: object) -> list[NDArray[Any]]:
 
 
 def _concrete_records() -> tuple[ImmutableArrayRecord, ...]:
-    """Construct representative immutable records from geometry, mapping, optimization, and family
+    """Construct representative immutable (cannot be changed) records from geometry, mapping,
+    optimization, and family
     grouping.
 
     Use small literal arrays to exercise each record family ownership behavior.
@@ -156,7 +160,8 @@ def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
 
 
 def test_all_migrated_records_store_read_only_arrays_after_pickle() -> None:
-    """Verify that concrete arrays remain owning, read-only snapshots after serialization."""
+    """Verify that concrete arrays remain owning, read-only snapshots after serialization
+    (conversion of object state into saved data)."""
 
     records = _concrete_records()
     for record in records:

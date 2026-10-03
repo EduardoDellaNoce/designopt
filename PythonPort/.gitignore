@@ -1,10 +1,10 @@
 # https://github.com/github/gitignore/blob/main/Python.gitignore
-# Bytecode, optimized Python files, and dynamic-link libraries (DLLs)
+# Bytecode (saved compiled Python instructions), optimized Python files, and dynamic-link libraries (DLLs)
 __pycache__/
 *.py[codz]
 *$py.class
 
-# C extensions
+# C extensions: compiled modules loaded by Python
 *.so
 
 # Distribution and packaging outputs
@@ -37,7 +37,7 @@ MANIFEST
 pip-log.txt
 pip-delete-this-directory.txt
 
-# Unit test and coverage outputs
+# Unit-test results and coverage reports showing executed lines and branches
 htmlcov/
 .tox/
 .nox/
@@ -63,7 +63,7 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 
-# Flask instance data and asset caches
+# Flask instance data and cached copies of generated web files
 instance/
 .webassets-cache
 
@@ -120,6 +120,7 @@ ipython_config.py
 #   Include pixi.lock in version control to reproduce the selected dependency environment.
 # pixi.lock
 #   Pixi creates a virtual environment in .pixi, as venv does in .venv.
+#   A virtual environment keeps one project's interpreter settings and installed packages separate.
 #   Exclude the environment directory from version control.
 .pixi/*
 !.pixi/config.toml
@@ -179,7 +180,7 @@ dmypy.json
 # pytype static type analyzer
 .pytype/
 
-# Cython debug symbols
+# Cython debug symbols: names and locations used to inspect compiled code
 cython_debug/
 
 # PyCharm
@@ -205,7 +206,7 @@ cython_debug/
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 
-# Ruff cache
+# Ruff cache: saved results from source-style and error checks
 .ruff_cache/
 
 # Python Package Index (PyPI) configuration

@@ -1,7 +1,11 @@
 """Check surrogate mapping and evaluator composition across packages.
 
-Use linear predictions with analytic deficits to verify metadata retention and prediction-range
+Use linear predictions with formula-based deficits to verify metadata retention and
+prediction-range
 handling.
+
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

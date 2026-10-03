@@ -1,6 +1,7 @@
 """Measure numerical workloads and retain performance and correctness evidence.
 
-Qualification requires complete correctness records and results within the declared scaling,
+Qualification requires complete correctness records and results within the declared
+scaling,
 memory, and time limits.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -68,7 +69,8 @@ class _ProbeBudget:
 # They are not stable microbenchmark thresholds across CPython and dependency versions.
 @dataclass(frozen=True, slots=True)
 class _ProbeDefinition:
-    """Pair one measured workload with correctness-producing cases and its qualification budget."""
+    """Pair one measured workload with correctness-producing cases and its qualification
+    budget."""
 
     name: str
     budget: _ProbeBudget
@@ -78,7 +80,8 @@ class _ProbeDefinition:
 def _budget_for(name: str) -> _ProbeBudget:
     """Return the qualification budget for a registered workload.
 
-    Use the execution registry so workload selection and budget selection remain consistent.
+    Use the execution stored named list so workload selection and budget selection
+    remain consistent.
     """
     return next(probe.budget for probe in _probe_definitions() if probe.name == name)
 
@@ -86,7 +89,8 @@ def _budget_for(name: str) -> _ProbeBudget:
 def _checksum(*values: np.ndarray) -> str:
     """Return a content hash that includes array values, data type, and shape.
 
-    Include array metadata so differently shaped or typed results have distinct evidence.
+    Include array metadata so differently shaped or typed results have distinct
+    evidence.
     """
 
     digest = hashlib.sha256()
@@ -136,7 +140,8 @@ def _correctness(
 def _valid_correctness_evidence(value: object) -> bool:
     """Return whether a correctness record has all required fields and valid values.
 
-    Reject incomplete or inconsistent records before interpreting performance measurements.
+    Reject incomplete or inconsistent records before interpreting performance
+    measurements.
     """
 
     if not isinstance(value, dict):
@@ -175,6 +180,9 @@ def _measure_case(
     """Measure one workload case and retain either its result evidence or failure details.
 
     Capture errors in the report so one failed case does not discard other measurements.
+
+    A probe is a selected workload whose correctness and resource use are measured
+    together.
     """
 
     budget = _budget_for(name)
@@ -359,7 +367,8 @@ def _measure_probe(
 
 
 def polynomial_rows_are_distinct(exponents: np.ndarray) -> bool:
-    """Return whether bounded monomial exponent rows are unique.
+    """Return whether bounded monomial (a product of variables raised to integer powers)
+    exponent rows are unique.
 
     Check row uniqueness independently of the expected enumeration count.
     """
@@ -367,10 +376,15 @@ def polynomial_rows_are_distinct(exponents: np.ndarray) -> bool:
 
 
 def family_prefix_starts_correctly(prefix: Sequence[tuple[int, ...]], variants: int) -> bool:
-    """Return whether family assignments start with the manually derived lexicographic prefix.
+    """Return whether family assignments start with the manually derived lexicographic (ordered
+    by the first differing entry) prefix.
 
     Use canonical restricted growth string (RGS) labels so each set partition has one
     representation.
+
+    A restricted growth string uses labels starting at zero; each next label is at most
+    one above the largest earlier label.
+    This assigns one canonical labeling to each partition into groups.
     """
     if variants < 3:
         expected = [(0,) * variants]
@@ -390,9 +404,11 @@ def family_prefix_starts_correctly(prefix: Sequence[tuple[int, ...]], variants: 
 def enumerate_polynomial(
     dimensions: int, degree: int, *, enumerator: Callable[..., np.ndarray] = polynomial_exponents
 ) -> dict[str, Any]:
-    """Check bounded monomial enumeration against count, degree, and uniqueness requirements.
+    """Check bounded monomial (a product of variables raised to integer powers) enumeration
+    against count, degree, and uniqueness requirements.
 
-    Use the analytic count and exponent invariants as independent correctness evidence.
+    Use the formula-based count and exponent invariants as independent correctness
+    evidence.
     """
     exponents = enumerator(dimensions, degree)
     expected_terms = math.comb(dimensions + degree, degree)
@@ -427,9 +443,16 @@ def stream_family_assignments(
     """Measure family assignment streaming and check canonical restricted growth string (RGS)
     order.
 
-    Keep one previous row and compare the initial rows with a manually derived prefix. Strict
-    lexicographic increase establishes uniqueness without retaining all consumed rows. This
+    Keep one previous row and compare the initial rows with a manually derived prefix.
+    Strict
+    lexicographic (ordered by the first differing entry) increase establishes uniqueness
+    without retaining all consumed rows. This
     order check alone does not establish that the stream contains every partition.
+
+    A restricted growth string starts at zero; each next label is at most one above the
+    largest earlier label.
+    Streaming processes one assignment at a time rather than storing the complete
+    assignment collection.
     """
     digest = hashlib.sha256()
     before_current, _ = tracemalloc.get_traced_memory()
@@ -484,7 +507,8 @@ def point_history(
 ) -> dict[str, Any]:
     """Measure objective evaluation with full population histories retained.
 
-    Count actual evaluated rows so history retention and objective work remain visible in the
+    Count actual evaluated rows so history retention and objective work remain visible
+    in the
     evidence.
     """
     measured_rows = 0
@@ -665,7 +689,9 @@ def _probe_definitions() -> tuple[_ProbeDefinition, ...]:
         candidates_examined = 0
 
         def criterion(values: np.ndarray) -> np.ndarray:
-            """Count candidate rows and select candidates for deterministic rejection-sampling
+            """Count candidate rows and select candidates for deterministic (reproducible for the
+            same
+            inputs) rejection-sampling
             evidence.
             """
 
@@ -963,7 +989,8 @@ def _write_html(path: Path, report: dict[str, Any]) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run performance workloads and write JavaScript Object Notation (JSON) and Hypertext Markup
+    """Run performance workloads and write JavaScript Object Notation (JSON) and Hypertext
+    Markup
     Language (HTML) reports.
 
     Use the selected output directory and return qualification failure when any required

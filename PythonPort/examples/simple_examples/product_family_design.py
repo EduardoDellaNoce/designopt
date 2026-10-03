@@ -1,6 +1,7 @@
 """Compare component sharing for three products with one-dimensional feasible intervals.
 
-Group compatible intervals heuristically and optimize all allowed sharing assignments with a common
+Group compatible intervals heuristically and optimize all allowed sharing assignments
+with a common
 cost function.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -25,7 +26,8 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
 
     Add ``0.01`` times the squared Euclidean norm to the number of groups.
     Fewer variants reduce the first term; smaller component values reduce the second.
-    This weighted sum trades both terms together rather than imposing a lexicographic ordering.
+    This weighted sum trades both terms together rather than imposing a lexicographic
+    ordering.
 
     Parameters
     ----------
@@ -42,6 +44,13 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
         Number of component groups plus ``0.01`` times the squared Euclidean
         norm of ``design``. The group-count term encourages shared components.
         The magnitude term also affects the total cost.
+
+    Notes
+    -----
+    Lexicographic ordering gives strict priority to the first objective before
+    considering the next.
+    The weighted sum can instead accept a change in either term when the total
+    decreases.
     """
 
     return float(assignment.number_of_groups + 0.01 * np.sum(design**2))
@@ -50,9 +59,11 @@ def sharing_cost(design: np.ndarray, assignment: AssignmentScheme) -> float:
 def run() -> tuple[BoxGrouping, BoxExhaustiveResult]:
     """Return heuristic interval grouping and exhaustive product-family optimization results.
 
-    Three products have one-dimensional feasible intervals. Products can share a component value
+    Three products have one-dimensional feasible intervals. Products can share a
+    component value
     where their intervals intersect.
-    The heuristic proposes compatible groups. The exhaustive optimizer considers every allowed
+    The heuristic proposes compatible groups. The exhaustive optimizer considers every
+    allowed
     assignment using sharing_cost.
 
     Returns

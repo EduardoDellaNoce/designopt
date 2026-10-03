@@ -1,6 +1,7 @@
 """Check compensation and surrogate benchmark-study results.
 
-Verify requested benchmark order, sample accounting, reproducibility, and classification-error
+Verify requested benchmark order, sample accounting, reproducibility, and
+classification-error
 ranges.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

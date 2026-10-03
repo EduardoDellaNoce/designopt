@@ -1,6 +1,7 @@
 """Tutorial 04: replace selected approximate evaluations with exact model results.
 
-A threshold policy chooses which samples receive high-fidelity correction near the requirement
+A threshold policy chooses which samples receive high-fidelity correction near the
+requirement
 boundary.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -23,8 +24,10 @@ def run() -> DesignEvaluation:
     """Return corrected evaluations for three two-variable designs.
 
     The approximate model underestimates squared radius by ten percent.
-    Send samples with performance scores within 0.15 of the feasibility boundary to the exact model.
-    This threshold corrects selected boundary labels while retaining other approximate results.
+    Send samples with performance scores within 0.15 of the feasibility boundary to the
+    exact model.
+    This threshold corrects selected boundary labels while retaining other approximate
+    results.
 
     Returns
     -------
@@ -32,6 +35,13 @@ def run() -> DesignEvaluation:
         Combined evaluation for three two-dimensional designs. Its metadata
         records fidelity selection, and its performance deficits use the
         high-fidelity result where the decision policy requested correction.
+
+    Notes
+    -----
+    Fidelity is the model's level of approximation. Metadata records which model
+    evaluated each selected row.
+    A deficit is a signed requirement-violation measure; nonpositive values satisfy the
+    selected limit.
     """
     low = MappingEvaluator(
         lambda designs: (0.9 * np.sum(designs**2, axis=1))[:, None],

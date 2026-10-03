@@ -1,18 +1,20 @@
 # Point optimization application programming interface (API)
 
 The `designopt.point` namespace provides typed solvers and a shared `OptimizationResult` contract.
+A namespace is an import-name prefix. A contract specifies the accepted inputs and returned result fields.
+A callback is a supplied function called during a solve; its backend is the selected calculation implementation.
 Results expose the solver's decisions and retained evidence.
 
 ## Problem definition
 
 `OptimizationProblem` accepts:
 
-- sample-major scalar or vector objectives;
+- sample-major scalar or vector objectives, with one design per row;
 - closed variable bounds;
 - nonlinear inequality and equality residuals;
 - coefficient-form linear inequalities and equalities through
   `LinearConstraints`;
-- zero-based integer-variable indices.
+- zero-based integer-variable indices, where the first index is 0.
 
 Designs, bounds, coefficients, controls and numerical callback outputs must be
 real. Validation inspects the original values before conversion to float, so
@@ -26,6 +28,7 @@ Linear and nonlinear residuals are combined automatically.
 Native genetic algorithm (GA), differential evolution (DE), particle swarm optimization (PSO), sampling, and SciPy differential evolution project integer variables before every evaluation.
 Continuous-only solvers reject integer metadata explicitly.
 
+Affine functions are weighted sums of variables plus constants.
 Affine, quadratic, and standard-form program coefficient extraction retains
 its structured probe points, normalized callback outputs, and adapter metadata
 on the returned coefficient records. Independent numeric validation checks affine
@@ -78,7 +81,7 @@ The unconstrained form rejects a constrained problem because discarding its cons
 
 ## Extension points
 
-Where supported, local methods accept injected gradient, Hessian, line-search, conjugacy-coefficient, and convergence functions. `scipy_minimize` also accepts single-point
+Where supported, local methods accept caller-supplied gradient, Hessian, line-search, conjugacy-coefficient, and convergence functions. `scipy_minimize` also accepts single-point
 `gradient` and `hessian` collaborators, forwarded to supporting SciPy methods.
 Adapters retain the native `backend_result` for backend-specific multipliers,
 derivatives and population diagnostics. Set `retain_backend_result=False` to omit
@@ -94,8 +97,8 @@ verification LP. Final verification retains the selected analytic providers.
 Modified Newton and trust region expose `hessian_step`; quasi-Newton and SQP
 expose the independent relative Broyden–Fletcher–Goldfarb–Shanno (BFGS) `curvature_tolerance`, defaulting to 1e-12.
 
-Python closures and `functools.partial` are preferred when a callback needs
-configuration. Mapping payloads are retained for population callbacks where
+Python closures and `functools.partial` are preferred when a callback needs configuration.
+A closure retains surrounding variables. `functools.partial` fixes selected arguments in a reusable function. Mapping payloads are retained for population callbacks where
 sharing one callback with multiple option sets is useful.
 
 ## Least-squares problems
@@ -229,8 +232,8 @@ problem constraints. Use generated sampling for a bounded budget-limited search.
 `ProgramCoefficients` representation uses `0.5 * x.T @ Q @ x`. Use `QuadraticProgram.from_coefficients(coefficients, bounds)` for the explicit
 half-quadratic conversion; `LinearProgram.from_coefficients` handles affine
 records. Models and option
-arrays own read-only snapshots; explicitly supplied random generators remain
-stateful collaborators.
+arrays own read-only snapshots, independent copies that cannot be changed.
+Explicitly supplied random generators remain stateful objects controlled by the caller.
 
 ## Plotting and scale
 
@@ -262,6 +265,7 @@ Animation saves inherit the configured frame rate, dots per inch (DPI), and writ
 Saving restores the selected frame.
 `selected_frames` selects still-image exports only.
 
+An incumbent is the best feasible design recorded so far. Retention limits bound saved data rather than performed model work.
 Local and population `history_limit` caps retained iteration records after
 `history_stride` thinning. Local `retain_evaluations`, `retain_line_search`, and
 `retain_derivatives` independently control response decomposition, detailed line
@@ -341,7 +345,7 @@ mean policy supplies no probabilistic feasibility certificate.
 Python's compact GP keeps hyperparameter fitting off by default, and its supplied
 NumPy generator owns randomness; native fitting and stochastic trajectories remain
 runtime-specific algorithm contracts.
-The injected trainer currently returns the compact point `GaussianProcess`;
+The caller-supplied trainer currently returns the compact point `GaussianProcess`;
 a generic training protocol is deferred until an additional maintained model
 needs it. Plotting accepts the smaller structural prediction interface.
 

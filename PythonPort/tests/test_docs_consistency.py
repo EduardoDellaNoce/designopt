@@ -1,6 +1,7 @@
 """Check Markdown heading anchors and link-target parsing.
 
-Use small authored documents to exercise duplicate headings, explicit anchors, and spaces in
+Use small authored documents to exercise duplicate headings, explicit anchors, and
+spaces in
 paths.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

@@ -1,7 +1,11 @@
-"""Check static policy, archive selection, command-line interfaces, and enumeration correctness.
+"""Check static policy, archive selection, command-line interfaces, and enumeration
+correctness.
 
-Use controlled source trees and deliberately invalid outputs to test observable rejection
+Use controlled source trees and deliberately invalid outputs to test observable
+rejection
 behavior.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,7 +35,8 @@ from tooling.publication import select_artifacts
 
 
 def test_local_import_does_not_reexport_unrelated_callable(tmp_path: Path) -> None:
-    """Verify that a helper-local import cannot satisfy a public application programming interface
+    """Verify that a helper-local import cannot satisfy a public application programming
+    interface
     (API)'s authored coverage.
     """
     package = tmp_path / "src" / "controlled"
@@ -51,7 +56,8 @@ def test_local_import_does_not_reexport_unrelated_callable(tmp_path: Path) -> No
 
 
 def test_module_definition_replaces_import_alias(tmp_path: Path) -> None:
-    """Verify that the final module binding owns an imported name overwritten by a definition."""
+    """Verify that the final module name assignment owns an imported name overwritten by a
+    definition."""
     package = tmp_path / "controlled"
     package.mkdir()
     (package / "__init__.py").write_text(
@@ -76,14 +82,16 @@ def test_conditional_module_import_remains_a_reexport(tmp_path: Path) -> None:
 
 
 def test_documentation_scan_uses_selected_root(tmp_path: Path) -> None:
-    """Verify that a broken candidate link is diagnosed without consulting the live checkout."""
+    """Verify that a broken candidate link is diagnosed without consulting the working source
+    tree."""
     (tmp_path / "README.md").write_text("[missing](absent.md)\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"absent\.md"):
         check_python_markdown_local_links_and_anchors_resolve(tmp_path)
 
 
 def test_discovered_owner_includes_new_suite_without_manifest(tmp_path: Path) -> None:
-    """Verify that a component's new suite automatically acquires its owning distribution."""
+    """Verify that a component's new suite automatically acquires its owning distribution (an
+    installable Python project with its own metadata and version)."""
     project = tmp_path / "packages" / "controlled"
     tests = project / "tests"
     tests.mkdir(parents=True)
@@ -98,7 +106,8 @@ def test_discovered_owner_includes_new_suite_without_manifest(tmp_path: Path) ->
 
 
 def test_artifact_pair_mismatch_is_rejected_per_project() -> None:
-    """Check that independent project versions are valid, mixed within-project pairs are invalid."""
+    """Check that independent project versions are valid, mixed within-project pairs are
+    invalid."""
     good = (
         "designopt-1.0-py3-none-any.whl",
         "designopt-1.0.tar.gz",
@@ -132,13 +141,15 @@ def test_security_default_argv_rejects_unknown_option() -> None:
 
 
 def test_polynomial_correctness_rejects_duplicate_rows() -> None:
-    """Verify that plausible bounded output counts cannot hide repeated monomial exponents."""
+    """Verify that plausible bounded output counts cannot hide repeated monomial (a product of
+    variables raised to integer powers) exponents."""
     assert polynomial_rows_are_distinct(np.array([[0, 0], [1, 0], [0, 1]]))
     assert not polynomial_rows_are_distinct(np.zeros((3, 2), dtype=int))
 
 
 def test_family_prefix_correctness_rejects_repeated_or_skipped_beginning() -> None:
-    """Verify that canonical labels also need the hand-computed initial restricted growth string
+    """Verify that canonical labels also need the hand-computed initial restricted growth
+    string
     (RGS) progression.
     """
     assert family_prefix_starts_correctly([(0, 0, 0), (0, 0, 1), (0, 1, 0)], 3)
@@ -157,7 +168,8 @@ def test_family_prefix_correctness_rejects_repeated_or_skipped_beginning() -> No
 def test_ambiguous_or_replaced_binding_is_not_an_equivalent_api(
     tmp_path: Path, binding: str
 ) -> None:
-    """Verify that documentation of a distinct possible object cannot satisfy the public binding."""
+    """Verify that documentation of a distinct possible object cannot satisfy the public
+    binding."""
     package = tmp_path / "controlled"
     package.mkdir()
     (package / "__init__.py").write_text(binding + "__all__=['solve']\n", encoding="utf-8")

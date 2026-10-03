@@ -2,6 +2,8 @@
 
 Use controlled filenames and project metadata to test the release-selection rules.
 
+pytest.mark.parametrize runs a test once for each specified input case.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -32,7 +34,8 @@ from tooling.distributions import (
 def test_artifact_identity_normalizes_supported_projects(
     filename: str, expected: tuple[str, str, Version]
 ) -> None:
-    """Verify that wheel and sdist naming conventions yield the supported project identity."""
+    """Verify that wheel (a built Python installation archive) and source-distribution naming
+    conventions yield the supported project identity."""
     assert artifact_identity(filename) == expected
 
 
@@ -47,7 +50,8 @@ def test_foreign_or_malformed_artifact_is_rejected(filename: str) -> None:
 
 
 def test_release_requires_a_wheel_and_sdist_for_each_project() -> None:
-    """Verify that duplicates, missing pairs, foreign archives and extras fail completeness."""
+    """Verify that duplicates, missing pairs, foreign archives and extras (named groups of
+    optional dependencies) fail completeness."""
     complete = tuple(
         item.name.replace("-", "_") + suffix
         for item in RELEASE_DISTRIBUTIONS
@@ -61,7 +65,8 @@ def test_release_requires_a_wheel_and_sdist_for_each_project() -> None:
 
 
 def test_discovery_and_install_closure_follow_project_dependencies(tmp_path: Path) -> None:
-    """Check that selection includes transitive extras without installing sibling consumers."""
+    """Check that selection includes indirect extras (named groups of optional dependencies)
+    without installing sibling consumers."""
     fixtures = {
         ".": ("designopt", '["designopt-point", "designopt-truss"]'),
         "packages/designopt-core": ("designopt-core", "[]"),

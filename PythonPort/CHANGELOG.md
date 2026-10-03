@@ -11,7 +11,7 @@
   and singleton palettes use their first color.
 - Repair simplex certificates and semidefinite quadratic programming (QP) directions on mixed coordinate
   scales, preserve accepted versus rejected line-search evidence, normalize
-  constraint penalties, and report feasibility, convergence, budgets, actual
+  constraint penalties, and report feasibility, convergence, maximum permitted work, actual
   evaluation rows, and useful completion separately from retained history.
 - Make Bayesian success require the requested feasible objective threshold.
   Preserve usable budget-limited designs through a separate useful-completion
@@ -19,7 +19,8 @@
 - Stabilize weighted scoring, classification, and regression metrics on extreme
   finite values and zero-weight rows.
   Report adjusted R-squared (R²) only when a model or caller supplies the predictor count.
-- Repair compensation witness selection and cache evidence, fast-forward trusted
+- Repair compensation witness selection and cache evidence. A witness is a feasible design; a cache stores previous results.
+  Repair fast-forward trusted
   ranges and validity channels, generated starts, workbook header choice,
   integer validation, and initial-time ordinary differential equation (ODE) queries.
 - Align box/component trimming around full-product viable retention,
@@ -28,25 +29,27 @@
   consolidation trimming. Keep useful shape points limited to intermediate
   construction and expose unavailable custom-search evidence explicitly.
 - Add bounded family enumeration, work controls, proof-aware infeasibility
-  caches, immutable measure estimates, and accurate streaming and work-count evidence. A bounded search miss does not certify an infeasible intersection.
-- Harden X-Ray snapshots, stale-result rejection, raw response and validity
-  metadata, projection budgets, transactional exports, and worker lifecycle
-  diagnostics. Background threads report residual callbacks honestly.
+  caches, measure estimates that cannot be changed, and accurate streaming and work-count evidence. A bounded search miss does not certify an infeasible intersection.
+- Harden X-Ray snapshots, independent saved copies of state, and stale-result rejection, raw response columns and their validity records, projection work limits,
+  exports that restore previous files after handled failure, and background-worker start/stop diagnostics.
+  Background threads report residual callbacks, supplied functions still running after timeout, honestly.
 - Preserve caller-owned figures, axes, random generators, diaries, and files in
   plotting, batch, examples, and archive workflows. Test Windows archive link
-  containment using unprivileged native junctions and hard links.
+  containment using unprivileged Windows junctions and hard links.
+  Junctions redirect directory paths. Hard links give a file another name on the same filesystem.
 - Correct independent engineering and benchmark models, including truss scalar
   load-direction displacement and mechanism diagnostics, validated bead
   endpoints, Hartman constants, and the negative five-well Shekel band [-8,-5].
-- Retain typed sample-major application programming interfaces (APIs), executable examples/tutorials, optional
-  dependencies, native transparent solvers, surrogate families, and public
+- Retain typed application programming interfaces (APIs) with one design per array row, executable examples/tutorials, optional
+  dependencies, Python solvers with inspectable calculation steps, surrogate families, and public
   array/geometry helpers in their owning distributions.
-- Keep all qualification local: strict tests and coverage, lint and types,
-  dependency contracts, documentation, security, supported runtime/dependency
-  matrices, installed wheel/sdist checks, measured performance, and immutable evidence bound to the qualified source. Public publication remains a separate action.
+- Keep all qualification local: strict tests and coverage, source-style and declared-type checks,
+  rules for allowed imports, documentation, security, supported Python/dependency combinations,
+  installed wheel and source-distribution checks, measured performance, and saved evidence tied to the checked source.
+  A wheel is an installable Python archive. A source distribution (sdist) contains the files needed to build it. Public publication remains a separate action.
 - Make release tools own worker processes, retain cancellation and infrastructure
   evidence, protect verified inputs and contained bundles, and reject stale or
-  concurrent preparation. Share workspace discovery and keep comparison lanes opt-in.
+  concurrent preparation. Share workspace discovery and keep comparison tests in explicitly selected test groups.
   Require measured performance populations and declare Pillow for image exports.
 - Provide clear central placeholders for undecided public repository, support,
   and security-reporting destinations, with asset rights tracked separately.

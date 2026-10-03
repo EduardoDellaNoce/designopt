@@ -1,6 +1,9 @@
 """Check verification and publication of the exact retained release bytes.
 
-Mutate controlled evidence and approvals to confirm that invalid inputs prevent uploading.
+Mutate controlled evidence and approvals to confirm that invalid inputs prevent
+uploading.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +29,8 @@ def _approved_attestation(
     *,
     target: str = "pypi",
 ) -> Path:
-    """Write a valid two-party attestation for a qualified fixture."""
+    """Write a valid two-party attestation (a record of approval decisions and release content
+    hashes) for a qualified controlled test input."""
 
     release = publish_qualified_artifacts.verify_release(report_file)
     attestation = publish_qualified_artifacts.attestation_template(release)
@@ -85,7 +89,8 @@ def test_publisher_rejects_contradictory_passed_stage_outcomes(
 
 
 def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) -> None:
-    """Verify that the runner's real report schema is the publisher's accepted release contract."""
+    """Verify that the runner's real report record format is the publisher's accepted release
+    requirements."""
 
     report_file, artifacts = _qualified_report(tmp_path)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -111,7 +116,8 @@ def test_runner_written_report_crosses_the_publication_boundary(tmp_path: Path) 
 
 
 def test_stale_runner_evidence_cannot_cross_the_publication_boundary(tmp_path: Path) -> None:
-    """Check that a real runner report cannot qualify files unchanged from its starting snapshot."""
+    """Check that a real runner report cannot qualify files unchanged from its starting
+    snapshot (an independent saved state copy)."""
 
     report_file, _ = _qualified_report(tmp_path, stale_evidence=True)
     report = json.loads(report_file.read_text(encoding="utf-8"))
@@ -135,7 +141,8 @@ def test_publisher_rejects_report_without_freshness_binding(tmp_path: Path) -> N
 
 
 def test_publisher_rejects_freshness_claim_not_bound_to_every_hash(tmp_path: Path) -> None:
-    """Verify that freshness paths must cover the same artifact and evidence hashes being
+    """Verify that freshness paths must cover the same artifact (a generated file, such as an
+    archive or report) and evidence hashes being
     published.
     """
 
@@ -157,7 +164,9 @@ def test_publisher_rejects_freshness_claim_not_bound_to_every_hash(tmp_path: Pat
     ],
 )
 def test_verification_rejects_tampered_evidence(tmp_path: Path, relative: str) -> None:
-    """Verify that sBOM, provenance, and every retained stage log are hash-bound."""
+    """Verify that software bill of materials (SBOM), provenance (a record linking source,
+    inputs, and generated results), and every retained stage log are linked by recorded
+    content hashes."""
 
     report_file, _ = _qualified_report(tmp_path)
     (tmp_path / relative).write_bytes(b"tampered")
@@ -166,8 +175,8 @@ def test_verification_rejects_tampered_evidence(tmp_path: Path, relative: str) -
 
 
 def test_rehashed_sbom_tampering_still_fails_structural_validation(tmp_path: Path) -> None:
-    """Verify that updating a report hash cannot hide an software bill of materials (SBOM) whose
-    lock binding changed.
+    """Verify that updating a report hash cannot hide a software bill of materials (SBOM) whose
+    link to the dependency-lock contents changed.
     """
 
     report_file, _ = _qualified_report(tmp_path)
@@ -184,7 +193,8 @@ def test_rehashed_sbom_tampering_still_fails_structural_validation(tmp_path: Pat
 
 
 def test_rehashed_provenance_tampering_still_fails_subject_binding(tmp_path: Path) -> None:
-    """Check that a changed provenance subject still fails after its hash is updated."""
+    """Check that a changed provenance (a record linking source, inputs, and generated results)
+    subject still fails after its hash is updated."""
 
     report_file, _ = _qualified_report(tmp_path)
     provenance = tmp_path / "qualification-provenance.intoto.json"
@@ -321,7 +331,8 @@ def test_publication_rechecks_bytes_after_attestation(
 
 
 def test_attestation_must_remain_bound_and_independent(tmp_path: Path) -> None:
-    """Verify that stale qualification hashes and identical approval identities fail closed."""
+    """Verify that stale qualification hashes and identical approval identities reject
+    incomplete or invalid inputs."""
 
     report_file, _ = _qualified_report(tmp_path)
     path = _approved_attestation(report_file, tmp_path / "approval.json")

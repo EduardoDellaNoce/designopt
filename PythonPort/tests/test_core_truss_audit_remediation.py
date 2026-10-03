@@ -1,6 +1,10 @@
-"""Check filtering, geometry, mapping, integration, and truss behavior with controlled inputs.
+"""Check filtering, geometry, mapping, integration, and truss behavior with controlled
+inputs.
 
-Use analytic results and domain invariants to detect numerical or input-validation regressions.
+Use formula-based results and domain invariants to detect numerical or input-validation
+regressions.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -60,7 +64,8 @@ def test_filter_preserves_constants_and_additive_offsets() -> None:
 
 
 def test_derivative_filter_preserves_affine_irregular_signal() -> None:
-    """Verify that an irregular-time affine input has its exact derivative throughout."""
+    """Verify that an irregular-time affine (a weighted sum plus a constant) input has its
+    exact derivative throughout."""
     assert_allclose(derivative_with_low_pass_filter([7, 9, 13, 19], [0, 1, 3, 6]), 2, atol=1e-12)
 
 
@@ -102,7 +107,7 @@ def test_surrogate_mapping_rejects_missing_result_rows(prediction: object, chann
 
 
 def test_continuous_mapping_checks_structured_collaborator_rows() -> None:
-    """Verify that object-backed functional mappings enforce the same cardinality boundary."""
+    """Verify that functional mapping objects enforce the same row-count requirement."""
 
     class InvalidMapping:
         def response(self, samples: np.ndarray) -> object:
@@ -118,7 +123,8 @@ def test_continuous_mapping_checks_structured_collaborator_rows() -> None:
 def test_samplers_support_fixed_coordinate_subspaces(
     sampler: Callable[..., np.ndarray], fixed: bool
 ) -> None:
-    """Verify that mixed boxes vary freely and all-fixed boxes return the unique feasible design."""
+    """Verify that mixed boxes vary freely and all-fixed boxes return the unique feasible
+    design."""
     box = Box([0.0, 2.0], [0.0 if fixed else 1.0, 2.0])
     options = (
         {"options": HitAndRunOptions(ball_walk_probability=0)}
@@ -204,7 +210,7 @@ def test_ode_rejects_overflow_in_requested_time_evolution() -> None:
 
 
 def test_single_time_ode_returns_initial_state_without_derivative_work() -> None:
-    """Verify that the selected single-time contract queries the supplied initial state."""
+    """Verify that the selected single-time interface rules queries the supplied initial state."""
 
     def unavailable_derivative(x: object, t: object) -> list[float]:
         """Fail if an initial-state query attempts derivative evaluation."""
@@ -222,7 +228,8 @@ def test_dimensionless_box_contains_its_unique_empty_design() -> None:
 
 
 def test_hit_and_run_rejects_nan_radius_factor() -> None:
-    """Verify that a nonfinite radius update cannot disable adaptation validation."""
+    """Verify that a NaN (not a number) or infinite radius update cannot disable adaptation
+    validation."""
     with pytest.raises(ValueError, match="ball_walk_radius_update_factor"):
         HitAndRunOptions(ball_walk_radius_update_factor=np.nan)
 

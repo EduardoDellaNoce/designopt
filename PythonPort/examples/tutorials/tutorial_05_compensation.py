@@ -22,7 +22,8 @@ def run() -> DesignEvaluation:
     """Optimize ``b`` for four fixed values of ``a`` and return their deficits.
 
     The target is ``a + b = 1``. Search ``b`` within ``[0, 1]`` for each row.
-    A-space is the fixed early-variable space. B-space is the optimized later-variable space.
+    A-space is the fixed early-variable space. B-space is the optimized later-variable
+    space.
     Append optimized full designs to the reuse set for subsequent evaluations.
 
     Returns
@@ -31,6 +32,11 @@ def run() -> DesignEvaluation:
         Performance deficits for the compensated designs. ``metadata`` is a
         :class:`CompensationEvaluationOutput` containing each row's optimal
         B-space value, full design, and nested optimization result.
+
+    Notes
+    -----
+    Metadata is additional evaluation data. A deficit is a signed requirement-violation
+    measure; nonpositive values satisfy the selected limit.
     """
 
     base_evaluator = MappingEvaluator(

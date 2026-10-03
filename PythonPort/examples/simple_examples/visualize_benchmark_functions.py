@@ -1,13 +1,19 @@
-"""Sample benchmark functions, report output statistics, and plot one- or two-variable examples.
+"""Sample benchmark functions, report output statistics, and plot one- or two-variable
+examples.
 
-Compute means, medians, standard deviations, minima, maxima, and the percentage satisfying every
+Compute means, medians, standard deviations, minima, maxima, and the percentage
+satisfying every
 output limit.
-One-dimensional plots show function curves. Two-dimensional plots show surfaces and sample
+One-dimensional plots show function curves. Two-dimensional plots show surfaces and
+sample
 classifications.
-The module works on selected ``BENCHMARK_REGISTRY`` entries.
-The module does not write figure files or produce three-dimensional and multi-output
+The module works on selected BENCHMARK_REGISTRY
+entries.
+The module does not write figure files or produce three-dimensional and
+multi-output
 comparisons.
-This module keeps reusable statistics and one- and two-dimensional plotting without those archive
+This module keeps reusable statistics and one- and two-dimensional plotting without
+those archive
 side effects.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -70,7 +76,7 @@ class BenchmarkStatistics(ImmutableArrayRecord):
     Attributes
     ----------
     benchmark_key : str
-        Registry key, for example ``"Booth"``.
+        Key in the stored benchmark list, for example ``"Booth"``.
     display_name : str
         Human-readable benchmark name.
     design_samples : ndarray of shape (n_samples, n_dimensions)
@@ -97,7 +103,8 @@ class BenchmarkStatistics(ImmutableArrayRecord):
         """Check sample dimensions against the benchmark before copying its arrays into the result.
 
         Require one label per sample and one statistics record per output.
-        Independent read-only arrays prevent later source-buffer edits from changing retained
+        Independent read-only arrays prevent later source-array edits from changing
+        retained
         results.
         """
         entry = BENCHMARK_REGISTRY[self.benchmark_key]
@@ -121,7 +128,8 @@ class BenchmarkStatistics(ImmutableArrayRecord):
 def _positive_count(value: int, name: str) -> None:
     """Reject a sampling or plotting count that is not a positive integer.
 
-    Boolean values are rejected explicitly because Python treats bool as an integer subclass.
+    Boolean values are rejected explicitly because Python treats bool as an integer
+    subclass.
     """
     if (
         isinstance(value, (bool, np.bool_))
@@ -150,10 +158,13 @@ def _sample_design_space(
     n_samples_high_d: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Return a regular grid for one or two variables, or uniform random samples for more variables.
+    """Return a regular grid for one or two variables, or uniform random samples for more
+    variables.
 
-    Regular grids can be reshaped into curves and surfaces. A single level uses the midpoint.
-    For more variables, random sampling avoids the growth in Cartesian grid combinations.
+    Regular grids can be reshaped into curves and surfaces. A single level uses the
+    midpoint.
+    For more variables, random sampling avoids the growth in Cartesian grid
+    combinations.
     """
 
     lower = entry.design_space_lower_bound
@@ -193,7 +204,8 @@ def compute_benchmark_statistics(
 
     Use a regular grid in one or two dimensions and random draws in higher dimensions.
     Classify a sample as accepted only when every output satisfies its inclusive limits.
-    Compute population standard deviation with ddof=0. The accepted percentage describes these
+    Compute population standard deviation with ddof=0. The accepted percentage describes
+    these
     samples.
 
     Parameters
@@ -222,7 +234,15 @@ def compute_benchmark_statistics(
     Raises
     ------
     ValueError
-        Any configured count is zero, negative, fractional, Boolean or nonfinite.
+        Any configured count is zero, negative, fractional, Boolean or NaN (not a
+        number) (not a
+        number) or infinite.
+
+    Notes
+    -----
+    Population standard deviation divides squared deviations by the full observation
+    count.
+    The NumPy option ddof=0 selects that divisor without a sample-count correction.
     """
 
     for name, value in (
@@ -281,7 +301,7 @@ def print_benchmark_statistics_table(
     Parameters
     ----------
     keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
-        Registry keys to summarize, in table order.
+        Keys in the stored benchmark list to summarize, in table order.
     rng : numpy.random.Generator, optional
         Generator used for higher-dimensional random sampling.
 
@@ -332,6 +352,10 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics) -> Figure:
     matplotlib.figure.Figure
         A single-axes figure with the function curve and any finite desired
         output limits drawn as horizontal reference lines.
+
+    Notes
+    -----
+    The caller receives the newly created figure and remains responsible for closing it.
     """
 
     entry = _plot_entry(statistics, 1)
@@ -374,6 +398,10 @@ def plot_benchmark_2d_surface(statistics: BenchmarkStatistics) -> Figure:
     matplotlib.figure.Figure
         A figure with one three-dimensional axes displaying the function surface.
         Translucent planes show any finite desired output limits.
+
+    Notes
+    -----
+    The caller receives the newly created figure and remains responsible for closing it.
     """
 
     entry = _plot_entry(statistics, 2)
@@ -436,6 +464,10 @@ def plot_benchmark_2d_projection(
     matplotlib.figure.Figure
         A single-axes scatter plot classifying samples as within or outside
         the desired output limits.
+
+    Notes
+    -----
+    The caller receives the newly created figure and remains responsible for closing it.
     """
 
     entry = _plot_entry(statistics, 2)
@@ -476,14 +508,15 @@ def plot_benchmark(
     """Return plots supported by the benchmark's design and output dimensions.
 
     With one design variable and one output, return a function curve.
-    With two design variables and one output, return a surface and classification scatter plot.
+    With two design variables and one output, return a surface and classification
+    scatter plot.
     For more variables or outputs, return an empty tuple; statistics remain available.
     Require a supplied statistics record to match key before creating figures.
 
     Parameters
     ----------
     key : str
-        Registry key to plot.
+        Key in the stored benchmark list to plot.
     statistics : BenchmarkStatistics, optional
         Precomputed statistics with the same benchmark key; computed with
         default settings when omitted. A mismatch fails before figure creation.
@@ -494,6 +527,11 @@ def plot_benchmark(
     -------
     tuple of matplotlib.figure.Figure
         Zero, one, or two figures depending on the benchmark's dimensionality.
+
+    Notes
+    -----
+    The caller receives the newly created figures and remains responsible for closing
+    them.
     """
 
     entry = BENCHMARK_REGISTRY[key]

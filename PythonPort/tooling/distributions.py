@@ -1,7 +1,11 @@
 """Identify publishable projects and release archives for local release tools.
 
-Project metadata determines release eligibility. Archive names identify each distribution and
+Project metadata determines release eligibility. Archive names identify each
+distribution and
 its version.
+
+A distribution is an installable project with its own metadata and version.
+Its import packages can have different names from the distribution installed by pip.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,7 +25,13 @@ from tooling.workspace import discover_workspace
 
 @dataclass(frozen=True)
 class Distribution:
-    """Store one release project, its Nox session target, and its behavioral test selection."""
+    """Store one release project, its Nox session target, and its behavioral test selection.
+
+    A distribution is an installable project with its own metadata and version. A Nox
+    session is a named isolated command run.
+
+    A Nox session runs named commands in an isolated Python environment.
+    """
 
     name: str
     project: str
@@ -36,16 +46,19 @@ def discover_distributions(workspace: Path) -> tuple[Distribution, ...]:
     Parameters
     ----------
     workspace : pathlib.Path
-        Root containing the umbrella and component/application projects.
+        Root containing the umbrella (the metadata-only project that selects component
+        dependencies) and component/application projects.
 
     Returns
     -------
-    tuple of Distribution
+    tuple of Distribution (an installable Python project with its own metadata and
+    version)
         Buildable projects. Development-only workspace members are excluded.
 
     Notes
     -----
-    Workspace metadata determines which projects declare a build system. The metadata-only
+    Workspace metadata determines which projects declare a build system. The
+    metadata-only
     umbrella has no runtime test suite.
     """
     result = []
@@ -72,7 +85,8 @@ RELEASE_DISTRIBUTIONS = discover_distributions(Path(__file__).resolve().parents[
 
 
 def artifact_identity(filename: str) -> tuple[str, str, Version]:
-    """Identify a supported wheel or source archive, rejecting foreign projects.
+    """Identify a supported wheel (a built Python installation archive) or source archive,
+    rejecting foreign projects.
 
     Parameters
     ----------
@@ -92,7 +106,8 @@ def artifact_identity(filename: str) -> tuple[str, str, Version]:
 
     Notes
     -----
-    Wheel and source-distribution filename parsers enforce archive naming rules. The declared
+    Wheel and source-distribution filename parsers enforce archive naming rules. The
+    declared
     release projects restrict which normalized names are accepted.
     """
     if filename.endswith(".whl"):
@@ -109,10 +124,14 @@ def artifact_identity(filename: str) -> tuple[str, str, Version]:
 
 
 def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -> bool:
-    """Return whether each selected project has one wheel and one source distribution.
+    """Return whether each selected project has one wheel (a built Python installation archive)
+    and one source distribution (an archive of source files used for building) (an
+    installable Python project with its own metadata and version).
 
-    Each project must have matching archive versions. Projects can use independent versions.
-    Return false for duplicate archive kinds, foreign projects, or version mismatches. Grouping
+    Each project must have matching archive versions. Projects can use independent
+    versions.
+    Return false for duplicate archive kinds, foreign projects, or version mismatches.
+    Grouping
     archives by normalized project name prevents unrelated files from completing a pair.
     """
     required_projects = set(projects)
@@ -133,8 +152,10 @@ def matching_artifact_pairs(filenames: Iterable[str], projects: Iterable[str]) -
 
 
 def complete_artifact_set(filenames: Iterable[str]) -> bool:
-    """Return whether all supported projects have one matching wheel and source-distribution pair.
+    """Return whether all supported projects have one matching wheel (a built Python
+    installation archive) and source-distribution pair.
 
-    Use the complete release-project selection when checking archive identities and versions.
+    Use the complete release-project selection when checking archive identities and
+    versions.
     """
     return matching_artifact_pairs(filenames, (item.name for item in RELEASE_DISTRIBUTIONS))

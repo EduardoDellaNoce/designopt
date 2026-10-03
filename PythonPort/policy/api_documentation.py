@@ -2,6 +2,9 @@
 
 Inspect source definitions and re-export paths without importing runtime modules.
 
+A re-export makes an imported object available under another module's public name.
+A dotted path identifies the module and object by period-separated name segments.
+
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
 """
@@ -33,7 +36,11 @@ def _discover_source_roots(python_root: Path) -> list[Path]:
 def _module_dotted_name(src_root: Path, module_path: Path) -> str:
     """Return the dotted import name for a Python file below its source root.
 
-    Treat package __init__ files as the package name instead of adding an __init__ segment.
+    Treat package __init__ files as the package name instead of adding an __init__
+    segment.
+
+    A dotted import name uses periods to separate packages and the module name.
+    __init__.py initializes a package.
     """
 
     relative = module_path.relative_to(src_root).with_suffix("")
@@ -48,8 +55,12 @@ def _resolve_relative_module(
 ) -> str:
     """Return the absolute import name for a relative from-import target.
 
-    Follow Python __package__ rules. A package __init__ module belongs to its own package. An
+    Follow Python __package__ rules. A package __init__ module belongs to its own
+    package. An
     ordinary module belongs to its dotted parent package.
+
+    Relative imports start from the containing package. __package__ identifies that
+    package for Python import resolution.
     """
 
     if level == 0:
@@ -93,11 +104,16 @@ def _module_bindings(
     is_package: bool,
     known_modules: set[str],
 ) -> dict[str, set[tuple[str, str]]]:
-    """Return surviving module bindings across possible control-flow branches.
+    """Return surviving module name assignments across possible control-flow branches.
 
-    Do not infer a different origin from a missing optional import. Conflicting origins or
-    possible local replacements cannot establish equivalent public interfaces. Exclude bindings
+    Do not infer a different origin from a missing optional import. Conflicting origins
+    or
+    possible local replacements cannot establish equivalent public interfaces. Exclude
+    bindings
     inside functions and classes because they are outside module scope.
+
+    A binding associates a name with a value. Module scope means the file's top-level
+    names, outside functions and classes.
     """
     state = {name: set(origins) for name, origins in initial.items()}
 
@@ -234,7 +250,8 @@ class WorkspaceIndex:
     def _origin(self, module: str, name: str) -> tuple[str, str]:
         """Return the defining module by following exported aliases.
 
-        Track visited bindings to prevent an import cycle from causing unbounded traversal.
+        Track visited bindings to prevent an import cycle from causing unbounded
+        traversal.
         """
 
         origin_module, origin_name = module, name
@@ -249,7 +266,8 @@ class WorkspaceIndex:
     def is_renderable(self, module: str, name: str) -> bool:
         """Return whether the referenced name resolves to a function or class definition.
 
-        Bare module attributes do not produce headings in the installed documentation renderer.
+        Bare module attributes do not produce headings in the installed documentation
+        renderer.
         """
 
         origin_module, origin_name = self._origin(module, name)
@@ -258,9 +276,13 @@ class WorkspaceIndex:
     def candidate_qualified_names(self, module: str, name: str) -> set[str]:
         """Return dotted paths that can document the same underlying public object.
 
-        Follow imports back to the definition and forward through direct or transitive
-        re-exports. Any rendered path establishes coverage because each path refers to the same
+        Follow imports back to the definition and forward through direct or indirect
+        re-exports. Any rendered path establishes coverage because each path refers to
+        the same
         definition.
+
+        A qualified name contains its package, module, and object path.
+        Indirect re-exports pass the same imported object through more than one module.
         """
 
         origin_module, origin_name = self._origin(module, name)

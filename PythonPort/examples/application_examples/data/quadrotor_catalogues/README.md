@@ -2,6 +2,7 @@
 
 These files let the Python example evaluate catalogue compatibility on its own.
 They hold the facet values of the original component convex hulls exactly.
+A snapshot is a saved copy of data at a specific time.
 They preserve the physical-feasibility scores of the quadrotor model.
 The example resolves this directory relative to its own module.
 Use `feasibility_data_folder` to supply another compatible directory.
@@ -11,6 +12,7 @@ A convex hull encloses the available catalogue points.
 Facet normals define its boundary planes and support physical-feasibility scores for candidate component properties.
 Eduardo Rodrigues Della Noce compiled the catalogue in October and November 2025 from product specifications listed on getfpv.com and rotorriot.com.
 [provenance.json](provenance.json) records snapshot hashes and unresolved ownership and permission fields.
+Provenance is the record of source and permissions. A hash is a fingerprint calculated from file bytes.
 
 Redistribution rights remain unresolved. These files are retained for local
 source-example evaluation and are excluded from the Python runtime

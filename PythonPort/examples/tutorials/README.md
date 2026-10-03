@@ -8,9 +8,10 @@ A design contains variable values.
 A model predicts its outputs, and requirements determine whether those outputs are acceptable.
 The lessons demonstrate this workflow and explain the methods behind it.
 
-Python combines objects, typed data classes, and explicit `numpy.random.Generator` instances.
-A data class stores named result fields.
-Each stochastic tutorial creates its own generator and leaves NumPy's global random state unchanged.
+Python combines objects, typed dataclasses, and explicit `numpy.random.Generator` instances.
+A dataclass stores named settings or result fields.
+Each stochastic tutorial uses random sampling and creates its own generator.
+It leaves NumPy's global random state unchanged.
 
 Each module provides a `run()` function with a typed return value.
 Import it to inspect the result, or execute it with `uv run python examples/tutorials/tutorial_NN_name.py`.
@@ -74,7 +75,7 @@ Use `score_threshold_decision` to select which approximate results receive exact
 The example corrects selected samples near a requirement boundary.
 
 A low-fidelity model is a cheaper approximation; a high-fidelity model provides the more accurate response.
-The decision callable determines which samples use the high-fidelity result.
+The decision callable, a function or object invoked like a function, determines which samples use the high-fidelity result.
 A threshold policy can reduce expensive evaluations while correcting selected labels near the boundary.
 It leaves unselected approximate results unchanged, so its accuracy depends on the selection rule and models.
 
@@ -106,7 +107,7 @@ The example minimizes squared distance to a known target.
 Point optimization searches for one best design.
 Steepest descent follows the negative gradient and uses a line search to select accepted steps.
 Solvers use the same `OptimizationResult` interface across algorithm families.
-The retained trace also supports progress plots in `designopt.point.plotting`.
+The retained trace, the saved iteration records, also supports progress plots in `designopt.point.plotting`.
 
 **Prerequisites:** Tutorial 01.
 
@@ -146,6 +147,7 @@ The rule changes the evaluator's classification without changing the underlying 
 Use `ComponentLayout` to assign variables to two component groups.
 Configure `ComponentSsoOptions` and call `optimize_components`.
 Use `candidate_factories` to select each region's geometry and bind its immutable `trimming_options`.
+A factory creates a region object. Immutable options cannot be changed after creation.
 `ComponentOptimizationResult` returns one region per component and the system-level outcome.
 
 Each component retains its own candidate geometry.
@@ -170,6 +172,6 @@ uv run python examples/tutorials/tutorial_02_box_solution_space.py
 
 ## Modify and extend a lesson
 
-- Read each `run()` docstring for its problem, assumptions, and returned result.
+- Read each `run()` docstring, its help text, for its problem, assumptions, and returned result.
 - Change the `numpy.random.Generator` seed or option values, then run the lesson again to inspect their effects.
 - Continue with [mathematical examples](../simple_examples/README.md) for methods, or [physical applications](../application_examples/README.md) for trusses, crashes, and drones.

@@ -1,7 +1,8 @@
 """Evaluate bead travel time and simplified vehicle crash responses.
 
 Use the physical models of the bead-slide, two-variable crash, and five-variable crash problems.
-Running the module solves a bead's fastest-descent curve and prints its parameters and analytical
+Running the module solves a bead's fastest-descent curve and prints its parameters and
+formula-based
 and numerical travel times.
 The adjacent xray_session.py example also uses the crash functions.
 Importing the module performs no simulation and creates no figures.
@@ -30,9 +31,11 @@ type Curve = Callable[[FloatArray], FloatArray]
 class BrachistochroneSolution(ImmutableArrayRecord):
     """Store cycloid parameters for a frictionless bead's fastest descent between two points.
 
-    This path is the brachistochrone. Its start is the origin, and its endpoint lies below the
+    This path is the brachistochrone. Its start is the origin, and its endpoint lies
+    below the
     origin.
-    A cycloid is the curve traced by a point on a circle as that circle rolls along a straight line.
+    A cycloid is the curve traced by a point on a circle as that circle rolls along a
+    straight line.
 
     Attributes
     ----------
@@ -55,7 +58,7 @@ class BrachistochroneSolution(ImmutableArrayRecord):
 
     @property
     def travel_time(self) -> float:
-        """Return the analytical frictionless travel time under gravity.
+        """Return the formula-based frictionless travel time under gravity.
 
         Returns
         -------
@@ -93,6 +96,9 @@ class BrachistochroneSolution(ImmutableArrayRecord):
         -----
         The cycloid is parameterized on a dense angular grid and inverted with
         shape-preserving cubic interpolation.
+
+        Shape-preserving interpolation constructs a smooth curve without introducing
+        extra extrema between monotone data points.
         """
 
         positions = as_float_array(horizontal_positions, name="horizontal_positions")
@@ -135,6 +141,10 @@ def brachistochrone_endpoint_squared_error(
     This function returns each component squared;
     :func:`solve_brachistochrone` instead solves unsquared residuals for better
     numerical conditioning.
+
+    A residual is a predicted endpoint minus its required value.
+    Numerical conditioning describes how errors in inputs or arithmetic can affect the
+    solved parameters.
     """
 
     candidate = _vector(radius_angle, size=2, name="radius_angle")
@@ -155,9 +165,11 @@ def solve_brachistochrone(
 ) -> BrachistochroneSolution:
     """Find the frictionless bead's fastest-descent path to a lower endpoint.
 
-    Return the radius and terminal angle of the cycloid joining the specified positive horizontal
+    Return the radius and terminal angle of the cycloid joining the specified positive
+    horizontal
     and downward distances.
-    The path assumes constant gravity and no friction. A bracketed angle solve selects the physical
+    The path assumes constant gravity and no friction. A bracketed angle solve selects
+    the physical
     solution without an initial guess.
 
     Parameters
@@ -185,6 +197,11 @@ def solve_brachistochrone(
     The solve enforces the parametric equations
     ``x = r(theta - sin(theta))`` and ``y = r(1 - cos(theta))``. A bracketed
     scalar solve on the physical angle interval avoids initial-guess dependence.
+
+    A bracket identifies an angle interval containing a sign change of the scalar
+    residual.
+    A residual is the difference between the predicted endpoint relationship and its
+    required value.
     """
 
     distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
@@ -196,8 +213,13 @@ def solve_brachistochrone(
     def residual(angle: float) -> float:
         """Return the scaled cycloid angle residual without the artificial zero-angle root.
 
-        Divide the endpoint factors by angle squared. Near zero, use series expansions to avoid
+        Divide the endpoint factors by angle squared. Near zero, use series expansions
+        to avoid
         cancellation.
+
+        Cancellation loses significant digits when nearly equal terms are subtracted.
+        A series expansion evaluates the small-angle relationship using powers of the
+        angle.
         """
         if angle < 1e-3:
             horizontal = angle / 6.0 * (1.0 - angle**2 / 20.0 + angle**4 / 840.0)
@@ -237,7 +259,8 @@ def bead_slide_time(
 
     Sample more closely near the launch point, where the bead starts at rest.
     Integrate time exactly along each straight segment under ``9.80 m/s²`` gravity.
-    Conservation of energy sets speed from the loss of height, including the integrable launch
+    Conservation of energy sets speed from the loss of height, including the integrable
+    launch
     singularity.
 
     Parameters
@@ -262,13 +285,20 @@ def bead_slide_time(
     ------
     ValueError
         If the configuration is invalid, a curve returns the wrong shape or
-        non-finite values, inconsistent endpoints, or rises above its start.
+        NaN (not a number) or infinite values, inconsistent endpoints, or rises above
+        its start.
 
     Notes
     -----
     A flat segment at the initial height has infinite travel time because
     the bead starts at rest. Smooth-curve accuracy is controlled by polyline
     refinement; every straight descent is exact at any supported grid size.
+
+    A callable is a function or object supporting a function call.
+    The launch singularity is an unbounded time-per-distance value at zero speed whose
+    integrated time remains finite.
+    Polyline refinement adds straight segments to approximate the supplied smooth curve
+    more closely.
     """
 
     parameters = _vector(system_parameters, size=3, name="system_parameters")
@@ -301,10 +331,13 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
 
     Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over displacements
     ``d1`` and ``d2``.
-    Subtract their absorbed work from initial kinetic energy. Divide the second force by mass for
+    Subtract their absorbed work from initial kinetic energy. Divide the second force by
+    mass for
     acceleration.
-    The force difference indicates whether the first structure collapses before the second.
-    This simplified model uses constant forces and does not represent a time-resolved crash
+    The force difference indicates whether the first structure collapses before the
+    second.
+    This simplified model uses constant forces and does not represent a time-resolved
+    crash
     simulation.
 
     Parameters
@@ -325,7 +358,8 @@ def car_crash_2d(designs: object, system_parameters: object) -> FloatArray:
     Raises
     ------
     ValueError
-        If the designs/configuration have invalid shapes or non-finite values,
+        If the designs/configuration have invalid shapes or NaN (not a number) or
+        infinite values,
         or if vehicle mass is nonpositive.
 
     References
@@ -359,7 +393,8 @@ def car_crash_5d(designs: object, initial_vehicle_speed: float) -> FloatArray:
 
     Use the same constant-force energy, acceleration, and deformation-order equations as
     car_crash_2d.
-    All rows share the specified impact speed. The five design columns provide the remaining model
+    All rows share the specified impact speed. The five design columns provide the
+    remaining model
     inputs.
 
     Parameters
@@ -413,7 +448,8 @@ def _car_crash_outputs(
 
     All arguments have shape ``(n_samples,)`` except scalar ``speed``.
     Remaining energy is initial kinetic energy minus force-displacement work.
-    The other columns are acceleration from the second force and the first-minus-second force
+    The other columns are acceleration from the second force and the first-minus-second
+    force
     difference.
     """
 
@@ -429,7 +465,8 @@ def _samples(
 ) -> FloatArray:
     """Convert input to a finite design matrix and check its column count.
 
-    Each row represents one design. Use the shared sample validator before checking this model's
+    Each row represents one design. Use the shared sample validator before checking this
+    model's
     required width.
 
     Parameters
@@ -445,6 +482,11 @@ def _samples(
     -------
     ndarray
         Finite, two-dimensional ``float64`` view or copy.
+
+    Notes
+    -----
+    Coercible means NumPy can convert the input to an array. Float64 stores each
+    floating-point value in 64 bits.
     """
 
     samples = as_samples(value, name=name)
@@ -459,7 +501,9 @@ def _samples(
 def _vector(value: object, *, size: int, name: str) -> FloatArray:
     """Convert input to a finite vector with the specified number of entries.
 
-    Use the shared vector validator, then reject an incorrect length or nonfinite value.
+    Use the shared vector validator, then reject an incorrect length or NaN (not a
+    number) (not a
+    number) or infinite value.
     """
 
     vector = as_vector(value, name=name)

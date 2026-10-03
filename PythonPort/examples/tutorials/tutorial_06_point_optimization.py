@@ -1,6 +1,7 @@
 """Tutorial 06: minimize one design objective and retain the search history.
 
-Steepest descent follows the negative gradient and uses a line search to select accepted steps.
+Steepest descent follows the negative gradient and uses a line search to select accepted
+steps.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,7 +21,8 @@ def run() -> OptimizationResult:
     """Minimize squared distance from ``[1, -2]`` and return the retained search trace.
 
     Start steepest descent at ``[4, 3]`` within ``[-5, 5] ** 2``. Permit at most 40 iterations.
-    The negative gradient gives the search direction, and the line search chooses each accepted
+    The negative gradient gives the search direction, and the line search chooses each
+    accepted
     step.
 
     Returns
@@ -28,8 +30,15 @@ def run() -> OptimizationResult:
     OptimizationResult
         Final design and objective, termination status, evaluation counts, and
         accepted iterations and line-search trials. Finite-difference probes count
-        toward evaluations but are not individually retained by this direct application programming
+        toward evaluations but are not individually retained by this direct application
+        programming
         interface (API).
+
+    Notes
+    -----
+    The gradient contains objective derivatives with respect to the coordinates.
+    Finite-difference probes estimate those derivatives by evaluating nearby designs.
+    The trace is the sequence of retained search records.
     """
 
     def objective(points: np.ndarray) -> np.ndarray:

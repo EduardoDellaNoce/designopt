@@ -1,7 +1,11 @@
 """Check the complete noisy-data, surrogate, and solution-box example.
 
-Use a seeded bounded workflow and evaluate its retained seed and independent noise-free validation
+Use a seeded (using a specified random-generator initial value) bounded workflow and
+evaluate its retained seed and independent noise-free validation
 fraction.
+
+unittest.TestCase groups tests with optional setUp preparation and tearDown cleanup
+before and after each test.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

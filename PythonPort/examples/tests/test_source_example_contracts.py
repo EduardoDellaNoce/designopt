@@ -1,7 +1,10 @@
 """Check example outputs, real-input validation, and independent stored results.
 
-Use analytic designs, bounded work, controlled catalogue files, and source-buffer mutations to
+Use formula-based designs, bounded work, controlled catalogue files, and source-array
+mutations to
 verify observable behavior.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -80,7 +83,8 @@ def test_physical_and_objective_examples_require_raw_real_designs(
     model: Callable[[object], object],
     width: int,
 ) -> None:
-    """Complex inputs, including zero-imaginary object entries, must be rejected before conversion
+    """Complex inputs, including zero-imaginary object entries, must be rejected before
+    conversion
     can remove their complex type.
     """
     values = np.full((1, width), complex(1.0, imaginary), dtype=object if object_dtype else complex)
@@ -185,7 +189,7 @@ def test_bracketed_cycloid_joins_shallow_and_steep_endpoints(endpoint: tuple[flo
 
 
 def test_example_result_snapshots_are_owned_equal_and_pickle_readonly() -> None:
-    """Mutating source buffers cannot rewrite a saved example result."""
+    """Mutating source arrays cannot rewrite a saved example result."""
     source = np.array([[1.0, 2.0]])
     result = QuadrotorResult(source, np.array([[-1.0, -2.0]]))
     source[:] = 7.0
@@ -222,7 +226,8 @@ def test_one_level_statistics_use_midpoint_but_surface_requires_two_levels() -> 
 
 
 def test_mapping_lesson_returns_analytic_distances() -> None:
-    """Simple teaching fixtures expose hand-computed distances in one response column."""
+    """Simple teaching controlled test inputs expose hand-computed distances in one response
+    column."""
     assert_allclose(mapping_lesson(), [[np.sqrt(3.0)], [0.0], [1.0]], atol=1e-12)
 
 
@@ -261,7 +266,7 @@ def test_constrained_example_returns_phase_outcomes() -> None:
 
 
 def test_starting_recipes_bound_work_and_export_owned_headless_figure(tmp_path: Path) -> None:
-    """The constrained answer is analytic and the separate region check stays in its box."""
+    """The constrained answer is formula-based and the separate region check stays in its box."""
     point = run_point()
     assert_allclose(point.point, [0.5, 0.5], atol=1e-5)
     assert_allclose(point.objective_value, 0.5, atol=1e-5)
@@ -303,7 +308,8 @@ def test_surrogate_lesson_returns_finite_nonnegative_validation_errors() -> None
 
 
 def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> None:
-    """Seeded study outcomes expose each requested variant's workload and estimate."""
+    """Seeded (using a specified random-generator initial value) study outcomes expose each
+    requested variant's workload and estimate."""
     study = batch_lesson()
     runs = {run.case.id: run for run in study.runs}
     assert {"small", "large"} <= runs.keys()
@@ -314,14 +320,16 @@ def test_batch_lesson_returns_finite_evidence_for_different_sample_budgets() -> 
 
 
 def test_box_lesson_returns_nonempty_region_inside_its_domain() -> None:
-    """The stochastic box result stays bounded and has positive width."""
+    """The stochastic (using random samples or choices) box result stays bounded and has
+    positive width."""
     box = box_lesson().candidate_box
     assert np.all(box.lower >= -1.5) and np.all(box.upper <= 1.5)
     assert np.all(box.upper > box.lower)
 
 
 def test_component_lesson_returns_nonempty_regions_inside_their_domains() -> None:
-    """Stochastic component results satisfy physical bounds and viable measures."""
+    """Stochastic (using random samples or choices) component results satisfy physical bounds
+    and viable measures."""
     components = component_lesson().candidate_regions
     for region, lower, upper in zip(components, [-2.0, -1.0], [2.0, 1.0], strict=True):
         assert region.measure > 0.0

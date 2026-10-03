@@ -1,6 +1,7 @@
 """Verify retained release evidence and publish its exact qualified archives.
 
-Check file hashes, contained paths, stage outcomes, and release approvals before allowing an
+Check file hashes, contained paths, stage outcomes, and release approvals before
+allowing an
 upload.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -91,7 +92,8 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _sha256(path: Path) -> str:
-    """Return the file digest from the 256-bit Secure Hash Algorithm (SHA-256).
+    """Return the file digest (a hash calculated from content for integrity comparisons) from
+    the 256-bit Secure Hash Algorithm (SHA-256).
 
     Read bounded blocks so hashing does not load the complete file into memory.
     """
@@ -130,9 +132,11 @@ def _timestamp(value: object, label: str) -> datetime:
 
 
 def _safe_name(value: object, label: str) -> str:
-    """Return a nonempty relative path with Portable Operating System Interface (POSIX) separators.
+    """Return a nonempty relative path with Portable Operating System Interface (POSIX)
+    separators.
 
-    Reject absolute paths, parent-directory traversal, and backslash separators before resolving
+    Reject absolute paths, parent-directory traversal, and backslash separators before
+    resolving
     retained evidence.
     """
 
@@ -151,9 +155,11 @@ def _verify_file_record(
     label: str,
     directory: Path | None = None,
 ) -> tuple[Path, str]:
-    """Validate a retained file and return its contained path and content digest.
+    """Validate a retained file and return its contained path and content digest (a hash
+    calculated from content for integrity comparisons).
 
-    Compare its size and hash with the report record. Reject links that escape the owning
+    Compare its size and hash with the report record. Reject links that escape the
+    owning
     evidence directory.
     """
 
@@ -181,7 +187,8 @@ def _verify_file_record(
 def _verify_stages(report: Mapping[str, Any], root: Path) -> list[Mapping[str, Any]]:
     """Validate required stage outcomes and their retained logs.
 
-    Require the exact qualification stage contract so missing or substituted stages cannot
+    Require the exact qualification stage requirements so missing or substituted stages
+    cannot
     qualify a release.
     """
 
@@ -237,9 +244,13 @@ def _verify_stages(report: Mapping[str, Any], root: Path) -> list[Mapping[str, A
 
 
 def _verify_sbom(path: Path, expected_lock: str) -> None:
-    """Validate the retained software bill of materials (SBOM) and its dependency-lock binding.
+    """Validate the retained software bill of materials (SBOM) and its dependency-link to the
+    dependency-lock contents.
 
     Check CycloneDX structure and dependency records against the release evidence.
+
+    A software bill of materials lists dependencies and their versions. CycloneDX
+    defines the structured format used for that inventory.
     """
 
     payload = _object(json.loads(path.read_text(encoding="utf-8")), "SBOM")
@@ -264,9 +275,16 @@ def _verify_provenance(
     stages: Sequence[Mapping[str, Any]],
     artifact_digests: Mapping[str, str],
 ) -> None:
-    """Validate the unsigned in-toto provenance statement against the retained report.
+    """Validate the unsigned in-toto provenance (a record linking source, inputs, and generated
+    results) statement against the retained report.
 
-    Compare its source, invocation, report, and artifact identities with the qualified release.
+    Compare its source, invocation, report, and artifact (a generated file, such as an
+    archive or report) identities with the qualified release.
+
+    An in-toto statement records generated files and the source and command that
+    produced them.
+    Unsigned means this statement has no cryptographic signature; retained hashes still
+    support its stated integrity comparisons.
     """
 
     payload = _object(json.loads(path.read_text(encoding="utf-8")), "provenance")
@@ -334,8 +352,9 @@ def _verify_provenance(
 def verify_release(report_file: Path) -> VerifiedRelease:
     """Return verified release inputs after checking all retained qualification evidence.
 
-    Reject incomplete reports, unsafe paths, mismatched hashes, or archives outside the declared
-    release contract.
+    Reject incomplete reports, unsafe paths, mismatched hashes, or archives outside the
+    declared
+    release requirements.
     """
 
     report_path = report_file.resolve(strict=True)
@@ -473,7 +492,8 @@ def write_attestation_template(release: VerifiedRelease, destination: Path) -> N
     release : VerifiedRelease
         Verified report and concrete protected input paths.
     destination : pathlib.Path
-        Fresh output path. Reject existing files and paths that overlap protected inputs or
+        Fresh output path. Reject existing files and paths that overlap protected inputs
+        or
         their containing directory hierarchy.
 
     Raises
@@ -485,8 +505,13 @@ def write_attestation_template(release: VerifiedRelease, destination: Path) -> N
 
     Notes
     -----
-    Stage the complete document before linking it to the destination. Exclusive link creation
+    Stage the complete document before linking it to the destination. Exclusive link
+    creation
     prevents an existing or concurrently created destination from being overwritten.
+
+    An attestation records required approval decisions and exact release content hashes.
+    A hard link adds a filesystem name for the same file contents. Creating a fresh link
+    prevents replacing an existing destination.
     """
     if destination.is_symlink():
         raise ValueError("attestation template destination must be a fresh file")
@@ -607,10 +632,13 @@ def verify_attestation(path: Path, release: VerifiedRelease, publish_url: str | 
 
 
 def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) -> tuple[Path, ...]:
-    """Return complete wheel and source-distribution pairs for the selected project names.
+    """Return complete wheel (a built Python installation archive) and source-distribution
+    pairs for the selected project names.
 
-    If the selection is empty, retain the full release. Reject unknown names or missing pairs
-    before uploading. Select from verified archives so project selection preserves the qualified
+    If the selection is empty, retain the full release. Reject unknown names or missing
+    pairs
+    before uploading. Select from verified archives so project selection preserves the
+    qualified
     evidence.
     """
     requested = set(distributions) or {item.name for item in RELEASE_DISTRIBUTIONS}
@@ -623,7 +651,8 @@ def select_artifacts(artifacts: Sequence[Path], distributions: Sequence[str]) ->
 def main(argv: Sequence[str] | None = None) -> int:
     """Verify retained release evidence and optionally publish its exact archives.
 
-    If publication is requested, require independent review and separate publication-owner
+    If publication is requested, require independent review and separate
+    publication-owner
     approval bound to the same release bytes.
     """
 

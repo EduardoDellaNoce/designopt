@@ -1,9 +1,10 @@
 """Solve known point-optimization problems and print selected decisions from seven methods.
 
 Run from PythonPort with ``python examples/simple_examples/inspect_optimization_decisions.py``.
-The bounded quadratic has minimum [0.25, -0.5]. An equality fixes the constrained design at one.
+The bounded quadratic has minimum [0.25, -0.5]. An equality fixes the constrained design
+at one.
 The residual problem fits a line with slope two and intercept one.
-These analytic results let the histories illustrate each method's decisions.
+These formula-based results let the histories illustrate each method's decisions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -44,14 +45,17 @@ def run() -> dict[str, OptimizationResult]:
     """Return seven optimizer results and print selected retained decisions.
 
     Use known bounded, constrained, and least-squares problems to explain the histories.
-    Covariance matrix adaptation evolution strategy (CMA-ES) uses a local seeded generator.
-    Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) retains curvature information through
+    Covariance matrix adaptation evolution strategy (CMA-ES) uses a local seeded (using
+    a specified random-generator initial value) generator.
+    Limited-memory Broyden-Fletcher-Goldfarb-Shanno (L-BFGS) retains curvature
+    information through
     vector pairs.
 
     Returns
     -------
     dict[str, OptimizationResult]
-        Results by method name, with immutable histories for further exploration.
+        Results by method name, with immutable (cannot be changed) histories for further
+        exploration.
         CMA-ES uses a local seeded generator so the example is repeatable.
     """
     box_problem = OptimizationProblem.from_bounds(

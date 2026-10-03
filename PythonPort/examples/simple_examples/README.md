@@ -5,6 +5,7 @@
 
 These examples use mathematical coordinates, functions, or synthetic data.
 They explain methods without requiring a physical-system model.
+Synthetic data are generated observations. Analytical functions provide formula-based reference results.
 The benchmark studies use more advanced methods than the small examples.
 
 ## Small examples
@@ -37,7 +38,7 @@ Finite samples cannot prove that every point in the box meets the requirement.
 | [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Feasible/infeasible sample summaries across a benchmark selection. Read tutorial 05 first. |
 | [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes. Read tutorial 03 first. |
 
-The library's `designopt.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
+The library's `designopt.point.benchmarks.BENCHMARK_REGISTRY` is a stored list that defines objectives, bounds, output limits, and variable partitions.
 The study scripts run selected benchmark configurations with modest work limits.
 They may take longer than the small examples.
 Import `run_compensation_sweep` or `run_surrogate_sweep` to select benchmarks and sample counts.
@@ -47,9 +48,10 @@ The surrogate example compares random Gaussian-process sampling with active lear
 Import `plot_benchmark` from `examples.simple_examples.visualize_benchmark_functions` to create supported one- and two-dimensional figures.
 Save a returned Matplotlib figure with `figure.savefig(path)`.
 To display it, use an interactive session.
-Read the function docstrings for other plotting entry points.
+Read the function docstrings, their help text, for other plotting entry points.
 
 Each compensation repetition creates fresh evaluators, so cached candidates do not pass between repetitions.
 Surrogate comparisons use nested random sample sets and paired initial designs.
 A single seeded curve describes one run.
+A seed initializes the random number generator for repeatable sampling.
 For scientific comparisons, repeat across seeds and report uncertainty.

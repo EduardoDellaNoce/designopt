@@ -18,6 +18,7 @@ Tutorials follow learning objectives.
 The other folders group examples by the problem they describe.
 Trusses and drones are physical applications.
 Spheres, analytical functions, synthetic data, and abstract component-sharing intervals are mathematical examples.
+Analytical functions provide formula-based results. Synthetic data are generated rather than measured from a physical system.
 Some mathematical examples contain advanced studies that take longer to run.
 
 ## Run the first examples
@@ -43,7 +44,7 @@ Each folder guide describes the remaining scripts, required data, and figure opt
 ## Read and modify an example
 
 1. Read the module description to understand its problem and assumptions.
-2. Read the `run()` docstring, or the named study function, for inputs and outputs. The final script block shows its call.
+2. Read the `run()` docstring, or the named study function, for inputs and outputs. A docstring is a function's help text. The final script block shows its call.
 3. Change one input or requirement, then run the example again. NumPy design arrays contain one design per row and one variable per column.
 4. Inspect the returned result for details beyond the printed summary.
 
@@ -65,6 +66,6 @@ and the [documentation home](../docs/index.md).
 ## Source layout and verification
 
 - The former flat scripts now reside in the two problem folders. Include the folder in commands and imports. The ellipse and distance models moved from `engineering_applications.py` to [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
-- [tests](tests/) verifies behavior. Full script checks run without a display in temporary directories through the dedicated examples lane. See [local verification](../README.md#local-verification).
-- Application inputs reside under `application_examples/data`. Drone snapshots reside in its `quadrotor_catalogues` subdirectory. Keep that directory when copying source examples. Read the [provenance and redistribution-rights record](application_examples/data/quadrotor_catalogues/provenance.json). Runtime distributions exclude these source-example inputs.
+- [tests](tests/) verifies behavior. Full script checks run without a display in temporary directories through the dedicated examples lane, a separate check group. See [local verification](../README.md#local-verification).
+- Application inputs reside under `application_examples/data`. Drone snapshots, saved copies of catalogue data, reside in its `quadrotor_catalogues` subdirectory. Keep that directory when copying source examples. Read the [provenance and redistribution-rights record](application_examples/data/quadrotor_catalogues/provenance.json). Runtime distributions exclude these source-example inputs.
 - For long studies, select an output directory explicitly. Importing the library creates no result folders.

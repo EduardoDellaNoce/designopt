@@ -23,9 +23,11 @@ def run() -> BoxOptimizationResult:
     """Return a sampled box-search result for designs inside the unit circle.
 
     Squared distance from the origin must be no greater than one.
-    A seeded Solution Space Optimization (SSO) run grows from the origin inside
+    A seeded (using a specified random-generator initial value) Solution Space
+    Optimization (SSO) run grows from the origin inside
     ``[-1.5, 1.5] ** 2``.
-    Finite sampled labels guide growth and trimming; they do not prove feasibility throughout the
+    Finite sampled labels guide growth and trimming; they do not prove feasibility
+    throughout the
     returned box.
 
     Returns

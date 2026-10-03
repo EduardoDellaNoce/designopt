@@ -1,8 +1,11 @@
 """Solve a constrained point problem or search a design region with explicit work limits.
 
-Check each result with independent analytic or sampled evidence.
+Check each result with independent formula-based or sampled evidence.
 Use MPLBACKEND=Agg to export figures without a display.
 Designs and responses are dimensionless; physical models must preserve consistent units.
+
+Agg is Matplotlib's image-rendering implementation for runs without a display.
+The MPLBACKEND environment setting selects it before plotting imports.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -34,7 +37,11 @@ class CheckedRegion(ImmutableArrayRecord):
     """Store a box-search result and independently sampled acceptance evidence.
 
     validation_samples and validation_acceptable use a separate seed from optimization.
-    Their acceptable fraction is purity. Finite samples cannot certify every point in the region.
+    Their acceptable fraction is purity. Finite samples cannot certify every point in
+    the region.
+
+    A seed sets the initial random-generator state. Separate seeds keep validation
+    sampling independent of optimization.
     """
 
     optimization: BoxOptimizationResult
@@ -46,7 +53,8 @@ class CheckedRegion(ImmutableArrayRecord):
 def _point_problem() -> OptimizationProblem:
     """Create a dimensionless quadratic objective with ``x+y <= 1`` and bounds ``[0,2]^2``.
 
-    Squared distance to [1,1] measures the objective. The constraint places the optimum at
+    Squared distance to [1,1] measures the objective. The constraint places the optimum
+    at
     [0.5,0.5].
     """
     return OptimizationProblem(
@@ -63,11 +71,13 @@ def _point_problem() -> OptimizationProblem:
 def run_point() -> OptimizationResult:
     """Solve the constrained quadratic and reject an unsuccessful or infeasible result.
 
-    Squared distance to [1,1], residual x+y-1 <= 0, and bounds [0,2]^2 give optimum [0.5,0.5] with
+    Squared distance to [1,1], residual x+y-1 <= 0, and bounds [0,2]^2 give optimum
+    [0.5,0.5] with
     objective 0.5.
     Sequential least squares programming (SLSQP) receives at most 40 iterations.
     Separate limits permit at most 200 objective rows and 200 constraint rows.
-    Check termination and the final residual independently before accepting the analytic result.
+    Check termination and the final residual independently before accepting the
+    formula-based result.
     """
     problem = _point_problem()
     result = solve(problem, "scipy-minimize", options={"maxiter": 40, "ftol": 1e-10})
@@ -85,7 +95,8 @@ def run_budget_limited_point() -> OptimizationResult:
     """Return the feasible initial design after a one-row objective budget ends pattern search.
 
     The retained point is [0.25,0.25] with objective 1.125 and status MAX_EVALUATIONS.
-    This feasible incumbent is the best evaluated candidate so far; it does not establish an
+    This feasible incumbent (the best evaluated design so far) is the best evaluated
+    candidate so far; it does not establish an
     optimum.
     Constraint evaluations retain their separate 200-row limit.
     """
@@ -100,12 +111,15 @@ def run_budget_limited_point() -> OptimizationResult:
 def run_region(
     *, iterations: int = 6, validation_samples: int = 500, figure_path: str | Path | None = None
 ) -> CheckedRegion:
-    """Return a seeded box search and validation samples from an independent generator.
+    """Return a seeded (using a specified random-generator initial value) box search and
+    validation samples from an independent generator.
 
-    Squared radius must be no greater than one. Each Solution Space Optimization (SSO) iteration
+    Squared radius must be no greater than one. Each Solution Space Optimization (SSO)
+    iteration
     evaluates 100 designs from a feasible origin.
     The final validation uses a separate seed and does not consume search work.
-    If figure_path is supplied, save a Portable Network Graphics (PNG) figure and clear it after
+    If figure_path is supplied, save a Portable Network Graphics (PNG) figure and clear
+    it after
     use.
     """
     if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 2:

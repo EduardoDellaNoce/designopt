@@ -4,6 +4,8 @@
 
 The engine in `designopt-sso` runs without a display.
 The application validates these typed computation results before applying them to session state.
+Typed records declare the fields and value types expected from the engine.
+Session state holds the current domain's evaluated projections and optimization results.
 
 ::: designopt.sso.xray.XRayProjectionResult
     options:

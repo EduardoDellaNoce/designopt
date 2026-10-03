@@ -1,6 +1,7 @@
 """Analyze a planar triangular truss and report its displacements and stresses.
 
-Use a stiffness solve for the supported three-bar structure. The tube example also evaluates bounded
+Use a stiffness solve for the supported three-bar structure. The tube example also
+evaluates bounded
 radius and wall-fraction designs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
@@ -26,9 +27,10 @@ def run() -> TrussResult:
 
     Use ``1e-4 m²`` bar areas, 210 gigapascals (GPa) Young's modulus, and a 10 kilonewton (kN) apex
     load.
-    Fix the left support. Let the right roller move horizontally while fixing its vertical
+    Fix the left support. Let the right roller move horizontally while fixing its
+    vertical
     displacement.
-    ``NaN`` marks a free degree of freedom in prescribed_displacements.
+    ``NaN (not a number)`` marks a free degree of freedom in prescribed_displacements.
     The assembled bar stiffness equations determine nodal motion and support reactions.
 
     Returns
@@ -54,10 +56,12 @@ def run_tube_designs(*, number_samples: int = 4) -> TrussBarEvaluation:
 
     Draw radii in [0.01,0.02] metres and wall-thickness/radius fractions in [0.05,0.30].
     These ranges give positive area and thickness below radius.
-    Use 210 gigapascals (GPa) Young's modulus, 7800 kg/m³ density, and 250 megapascals (MPa) yield
+    Use 210 gigapascals (GPa) Young's modulus, 7800 kg/m³ density, and 250 megapascals
+    (MPa) yield
     strength.
     Accept stress_to_yield_ratio and buckling_ratio values no greater than one.
-    Numerically unevaluable designs raise ValueError. The bounded parameterization avoids invalid
+    Numerically unevaluable designs raise ValueError. The bounded parameterization
+    avoids invalid
     tube geometry.
     """
     if (

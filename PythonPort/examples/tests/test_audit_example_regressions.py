@@ -1,7 +1,10 @@
 """Check tutorial classifications and rejection of invalid engineering-study inputs.
 
-Use analytic limits, controlled catalogue hulls, and invalid counts to verify public example
+Use formula-based limits, controlled catalogue hulls, and invalid counts to verify
+public example
 behavior.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -155,7 +158,7 @@ def test_component_catalogue_can_be_injected_and_refreshed(tmp_path: Path) -> No
 
 
 def test_system_and_fleet_use_all_injected_component_catalogues(tmp_path: Path) -> None:
-    """Controlled box hulls give analytic signed distances in both model entry points."""
+    """Controlled box hulls give formula-based signed distances in both model entry points."""
 
     two_dimensional_points = np.array([[1.0, 0.0], [3.0, 0.0], [0.0, 1.0], [0.0, 3.0]])
     two_dimensional_normals = np.array([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]])

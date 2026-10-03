@@ -1,6 +1,7 @@
-"""Add downloadable example sources and source snippets to the documentation site.
+"""Add downloadable example sources and short source excerpts to the documentation site.
 
-Read the maintained Python files so downloads and displayed snippets use the same source.
+Read the maintained Python files so downloads and displayed source excerpts use the same
+source.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +24,8 @@ from tooling.workspace import discover_workspace
 def _sources(workspace: Path) -> dict[str, Path]:
     """Return maintained example modules keyed by their relative source paths.
 
-    Discover the development examples project from workspace metadata. Exclude test directories
+    Discover the development examples project from workspace metadata. Exclude test
+    directories
     and Python bytecode caches.
     """
     project = next(
@@ -42,7 +44,8 @@ def _sources(workspace: Path) -> dict[str, Path]:
 def on_files(files: Files, config: MkDocsConfig) -> Files:
     """Add example source downloads to the generated site file collection.
 
-    Generate one site file for each maintained source under the example-sources directory.
+    Generate one site file for each maintained source under the example-sources
+    directory.
     """
     workspace = Path(config.config_file_path or "mkdocs.yml").resolve().parent
     for relative, path in _sources(workspace).items():
@@ -51,9 +54,11 @@ def on_files(files: Files, config: MkDocsConfig) -> Files:
 
 
 def on_page_markdown(markdown: str, page: Page, config: MkDocsConfig, files: Files) -> str:
-    """Replace each example-source directive with a source snippet and a local download link.
+    """Replace each example-source directive with a short source excerpt and a local download
+    link.
 
-    Reject unknown sources or downloads outside the staged directory. Read the staged source to
+    Reject unknown sources or downloads outside the prepared download directory. Read
+    the source prepared for downloading to
     keep both outputs consistent.
     """
     workspace = Path(config.config_file_path or "mkdocs.yml").resolve().parent

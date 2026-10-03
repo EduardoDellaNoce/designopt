@@ -1,7 +1,11 @@
 """Reject skipped tests when strict qualification requires complete execution.
 
-Record skips during collection and execution. Convert an otherwise successful incomplete run
+Record skips during collection and execution. Convert an otherwise successful incomplete
+run
 into a failure.
+
+Collection discovers test modules and test functions before execution. A pytest plugin
+adds behavior through named functions called by pytest.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,7 +32,10 @@ class QualificationSkips:
             self.skipped.append(report.nodeid)
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
-        """Record modules skipped during test collection, before their tests can run."""
+        """Record modules skipped during test collection, before their tests can run.
+
+        Collection discovers test modules and test functions before executing them.
+        """
         if report.skipped:
             self.skipped.append(report.nodeid)
 
@@ -54,6 +61,9 @@ def pytest_configure(config: pytest.Config) -> None:
     """Enable the skip policy for explicit strict runs or qualification environments.
 
     Use one plugin so both entry paths apply the same completeness rule.
+
+    A pytest plugin adds test-run behavior through functions called by pytest. This
+    plugin enforces complete test execution.
     """
     if config.getoption("--fail-on-skips") or os.environ.get("DESIGNOPT_QUALIFICATION") == "1":
         config.pluginmanager.register(QualificationSkips())

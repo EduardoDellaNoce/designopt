@@ -1,7 +1,12 @@
 """Start qualification workers and remove their remaining child processes.
 
-Use Windows job objects or Portable Operating System Interface (POSIX) process groups to own the
+Use Windows job objects or Portable Operating System Interface (POSIX) process groups to
+own the
 complete process lifetime.
+
+A Windows job object groups processes so closing its configured handle terminates the
+entire group.
+A process group groups related processes for signaling on POSIX systems.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +27,11 @@ from typing import Any, Protocol, TextIO, cast
 
 
 class StageProcessOwner(Protocol):
-    """Define how a stage starts, cleans, and terminates its process and child processes."""
+    """Define how a stage starts, cleans, and terminates its process and child processes.
+
+    A Python Protocol specifies required methods without requiring inheritance from a
+    common implementation.
+    """
 
     def start(
         self, command: tuple[str, ...], environment: dict[str, str], log_stream: TextIO, /
@@ -95,10 +104,14 @@ class ProcessScope:
 
     Notes
     -----
-    If child processes remain after the parent succeeds, report the stage as abandoned work. On
-    Windows, a job object terminates its member processes when its handle closes. If the worker
-    cannot join that job, startup fails. On Portable Operating System Interface (POSIX) systems,
-    start a new session and clean its process group. Clean the group even when the group leader
+    If child processes remain after the parent succeeds, report the stage as abandoned
+    work. On
+    Windows, a job object terminates its member processes when its handle closes. If the
+    worker
+    cannot join that job, startup fails. On Portable Operating System Interface (POSIX)
+    systems,
+    start a new session and clean its process group. Clean the group even when the group
+    leader
     has already exited.
     """
 
@@ -148,8 +161,14 @@ class ProcessScope:
     ) -> subprocess.Popen[str]:
         """Start a worker in the owned process group or Windows job.
 
-        On Windows, delay the real command until its bootstrap process joins the job. This
+        On Windows, delay the real command until its bootstrap process joins the job.
+        This
         ordering prevents child processes from starting before ownership is established.
+
+        A bootstrap process performs startup setup before launching the requested
+        command.
+        Attaching it to the job first also contains child processes launched by the
+        command.
         """
         if os.name == "nt":
             self._create_job()
@@ -200,6 +219,9 @@ class ProcessScope:
         """Close the Windows job handle and terminate any remaining member processes.
 
         The configured kill-on-close limit performs the termination.
+
+        A handle is the operating-system reference to the job object. Its configured
+        close behavior ends remaining member processes.
         """
         if self._job is not None:
             self._kernel.CloseHandle(self._job)
@@ -220,7 +242,8 @@ class ProcessScope:
     def finish(self, process: subprocess.Popen[str], /) -> bool:
         """Remove remaining processes and return whether any survived the parent exit.
 
-        Query the Windows job or check the process group before terminating the remaining
+        Query the Windows job or check the process group before terminating the
+        remaining
         members.
         """
         if os.name == "nt":
@@ -244,7 +267,8 @@ class ProcessScope:
     def terminate(self, process: subprocess.Popen[str], /) -> None:
         """Terminate the owned processes, including children whose parent has exited.
 
-        On Windows, close the job handle. Otherwise, request termination, then force termination
+        On Windows, close the job handle. Otherwise, request termination, then force
+        termination
         after a bounded wait. Wait for a running parent process to exit.
         """
         if os.name == "nt":

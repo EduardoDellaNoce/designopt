@@ -1,6 +1,7 @@
 """Check that license diagnostics identify the controlled source that violates policy.
 
-Use controlled source and route records so the tests examine checker behavior independently of
+Use controlled source and route records so the tests examine checker behavior
+independently of
 the live repository.
 
 Copyright 2026 Eduardo Rodrigues Della Noce

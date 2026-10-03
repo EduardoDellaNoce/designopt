@@ -1,6 +1,7 @@
 """Tutorial 01: predict model outputs for multiple design rows in one call.
 
-A bottom-up mapping converts design variables and shared parameters into performance measures.
+A bottom-up mapping converts design variables and shared parameters into performance
+measures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,7 +21,8 @@ def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
     """Return each design's Euclidean distance from the shared target point.
 
     Subtract the target from every row and take the Euclidean vector norm.
-    The output retains one column to satisfy the mapping interface for one performance measure.
+    The output retains one column to satisfy the mapping interface for one performance
+    measure.
 
     Parameters
     ----------
@@ -32,7 +34,8 @@ def euclidean_distance(designs: FloatArray, target: FloatArray) -> FloatArray:
     Returns
     -------
     ndarray of shape (n_samples, 1)
-        One Euclidean distance (L2 norm) per design. The retained singleton column satisfies the
+        One Euclidean distance (L2 norm) per design. The retained singleton column
+        satisfies the
         bottom-up mapping interface for one performance measure.
     """
     return np.linalg.norm(designs - target, axis=1, keepdims=True)
@@ -54,6 +57,9 @@ def run() -> FloatArray:
     -----
     ``parameter_mode="single"`` passes one shared target vector to the
     vectorized mapping function, rather than one parameter row per sample.
+
+    A vectorized function accepts multiple design rows in one call. The singleton column
+    is a column of width one.
     """
     mapping = CallableMapping(
         euclidean_distance,

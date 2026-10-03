@@ -1,7 +1,11 @@
-"""Check independent distribution release preparation and metadata validation.
+"""Check independent distribution (an installable Python project with its own metadata and
+version) release preparation and metadata validation.
 
-Use controlled project files and injected failures to verify candidate isolation, input
+Use controlled project files and caller-supplied failures to verify candidate isolation,
+input
 validation, and rollback.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +30,8 @@ def _write_project(root: Path, name: str, version: str, notes: str = "- Pending 
     root : pathlib.Path
         Empty project directory to populate.
     name : str
-        Distribution name written to ``pyproject.toml``.
+        Distribution (an installable Python project with its own metadata and version) name written
+        to ``pyproject.toml``.
     version : str
         Project version written to ``pyproject.toml``.
     notes : str, optional
@@ -52,7 +57,8 @@ def _write_project(root: Path, name: str, version: str, notes: str = "- Pending 
 
 
 def test_development_release_changes_only_the_selected_distribution(tmp_path: Path) -> None:
-    """Verify that a development version change leaves other project versions and changelog notes
+    """Verify that a development version change leaves other project versions and changelog
+    notes
     untouched.
     """
 
@@ -96,7 +102,8 @@ def test_final_release_cuts_only_the_selected_changelog(tmp_path: Path) -> None:
 
 
 def test_metadata_validation_accepts_independent_versions(tmp_path: Path) -> None:
-    """Verify that the quality gate lets the umbrella and application versions differ."""
+    """Verify that the required quality check lets the umbrella (the metadata-only project that
+    selects component dependencies) and application versions differ."""
 
     _write_project(tmp_path, "designopt", "3.0.0")
     _write_project(tmp_path / "apps" / "designopt-xray", "designopt-xray", "8.1.0rc1")
@@ -296,7 +303,8 @@ def test_real_final_release_requires_clean_source_before_locking(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Verify that dirty final-release preparation fails before candidate generation or writes."""
+    """Verify that dirty (containing uncommitted source changes) final-release preparation
+    fails before candidate generation or writes."""
 
     project = _write_project(tmp_path, "designopt", "1.2.0")
     citation = tmp_path / "CITATION.cff"

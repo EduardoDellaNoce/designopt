@@ -35,8 +35,13 @@ def contained_path(root: Path, candidate: Path, *, require_file: bool = False) -
 
     Notes
     -----
-    Resolve both paths before checking ancestry. This check rejects symbolic links and junctions
+    Resolve both paths before checking ancestry. This check rejects symbolic links and
+    junctions
     whose targets escape the owning directory.
+
+    A symbolic link refers to another filesystem path. A Windows junction redirects a
+    directory to another directory.
+    Resolving those links checks the target location rather than the written path alone.
     """
     owning_root = root.resolve(strict=True)
     resolved = candidate.resolve(strict=True)

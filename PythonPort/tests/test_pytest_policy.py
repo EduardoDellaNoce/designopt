@@ -1,6 +1,9 @@
 """Check strict test completeness using isolated controlled pytest suites.
 
-Compare ordinary runs with explicit strict mode and qualification-environment activation.
+Compare ordinary runs with explicit strict mode and qualification-environment
+activation.
+
+pytest.mark.parametrize runs a test once for each specified input case.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
