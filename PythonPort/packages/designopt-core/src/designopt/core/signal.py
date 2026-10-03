@@ -1,4 +1,8 @@
-"""Signal smoothing and low-pass filters.
+"""Smooth sampled signals and calculate filtered derivatives.
+
+First-order filters use trapezoidal integration. Spencer smoothing combines fixed
+interior weights with polynomial edge filters. These rules reduce short-scale variation
+while preserving the documented initial values and endpoint behavior.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -16,13 +20,17 @@ def low_pass_filter_first_order(
     time_values: object,
     filter_time_constant: float = 0.01,
 ) -> FloatArray:
-    """Smooth a signal using a trapezoidally integrated first-order filter.
+    """Smooth a signal with a first-order low-pass filter and preserve its initial
+    value.
+
+    Implicit trapezoidal integration supports irregular sample times. Increase the
+    effective time constant to at least the largest sample interval.
 
     Parameters
     ----------
     signal_values, time_values : array_like
-        Equal-length finite vectors with at least two samples. Times must be
-        strictly increasing but need not be equally spaced.
+        Equal-length finite vectors with at least two samples. Times must be strictly
+        increasing but need not be equally spaced.
     filter_time_constant : float, default=0.01
         Positive filter time constant in the same units as ``time_values``.
 
@@ -33,9 +41,9 @@ def low_pass_filter_first_order(
 
     Notes
     -----
-    For numerical stability, the effective time constant is at least the
-    largest sample interval. The implicit trapezoidal recurrence solves
-    ``tau * y' + y = signal``, initialized with ``y[0] = signal[0]``.
+    For numerical stability, the effective time constant is at least the largest sample
+    interval. The implicit trapezoidal recurrence solves ``tau * y' + y = signal``,
+    initialized with ``y[0] = signal[0]``.
     """
 
     signal, times = _signal_and_times(signal_values, time_values)
@@ -60,7 +68,10 @@ def derivative_with_low_pass_filter(
     *,
     first_value_approximation_order: int = 3,
 ) -> FloatArray:
-    """Differentiate a signal through a first-order low-pass transfer function.
+    """Calculate a filtered derivative of a sampled signal.
+
+    Estimate the initial derivative from actual sample coordinates, then integrate the
+    first-order derivative-filter equation with trapezoidal updates.
 
     Parameters
     ----------
@@ -79,10 +90,10 @@ def derivative_with_low_pass_filter(
 
     Notes
     -----
-    The initial derivative uses the actual initial interpolation coordinates.
-    Subsequent values solve ``tau * d' + d = function'`` with an implicit
-    trapezoidal recurrence and piecewise-linear function increments. Thus an
-    affine signal has its exact constant derivative even on irregular grids.
+    The initial derivative uses the actual initial interpolation coordinates. Subsequent
+    values solve ``tau * d' + d = function'`` with an implicit trapezoidal recurrence
+    and piecewise-linear function increments. Thus an affine signal has its exact
+    constant derivative even on irregular grids.
     """
 
     signal, times = _signal_and_times(function_values, time_values)
@@ -109,7 +120,11 @@ def derivative_with_low_pass_filter(
 
 
 def spencer_smoothing(signal_values: object) -> FloatArray:
-    """Apply Spencer's 15-point smoother with Savitzky--Golay edges.
+    """Smooth a signal with Spencer's 15-point interior rule and Savitzky--Golay
+    polynomial edge filters.
+
+    Preserve the first and last three samples. The edge filters use quadratic polynomial
+    fits.
 
     Parameters
     ----------
@@ -119,9 +134,9 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
     Returns
     -------
     numpy.ndarray
-        Smoothed signal. The first and last three values are retained, nearby
-        boundary values use a five-point quadratic rule, and points with a full
-        neighborhood use Spencer's 15-point weights.
+        Smoothed signal. The first and last three values are retained, nearby boundary
+        values use a five-point quadratic rule, and points with a full neighborhood use
+        Spencer's 15-point weights.
     """
 
     signal = as_vector(signal_values, name="signal_values")
@@ -152,7 +167,9 @@ def spencer_smoothing(signal_values: object) -> FloatArray:
 
 
 def _signal_and_times(signal_values: object, time_values: object) -> tuple[FloatArray, FloatArray]:
-    """Validate equal-length finite signal and strictly increasing time vectors."""
+    """Require equal-length finite signal and time vectors with strictly increasing
+    times.
+    """
     signal = as_vector(signal_values, name="signal_values")
     times = as_vector(time_values, name="time_values", size=signal.size)
     if signal.size < 2 or np.any(np.diff(times) <= 0.0):

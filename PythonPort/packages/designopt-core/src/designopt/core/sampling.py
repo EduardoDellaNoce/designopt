@@ -1,4 +1,9 @@
-"""Design-space sampling algorithms with explicit random generators.
+"""Generate design samples within a box using an explicit random generator.
+
+Methods include uniform, Latin-hypercube, full-factorial, and hybrid hit-and-run
+sampling. A region predicate can restrict feasible samples. Resource limits bound known
+allocations and candidate work. Each sampling method uses its own geometric construction
+or stochastic transition rule.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,7 +29,10 @@ RegionCriterion = Callable[[FloatArray], object]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RandomBackendOptions:
-    """Options passed to NumPy's uniform random-number backend.
+    """Store the floating-point data type for NumPy uniform random draws.
+
+    The selected type affects both quantization and advancement of the explicit random
+    generator.
 
     Parameters
     ----------
@@ -33,15 +41,14 @@ class RandomBackendOptions:
 
     Notes
     -----
-    NumPy supports single- and double-precision draws. Selecting single
-    precision changes both the generated values and generator advancement,
-    and the draws use that precision before box scaling.
+    NumPy supports single- and double-precision draws. Selecting single precision
+    changes both the generated values and generator advancement before box scaling.
     """
 
     dtype: DTypeLike = np.float64
 
     def __post_init__(self) -> None:
-        """Normalize and validate the random draw dtype."""
+        """Validate and normalize the floating-point data type used for random draws."""
         dtype = np.dtype(self.dtype)
         if dtype not in {np.dtype(np.float32), np.dtype(np.float64)}:
             raise ValueError("random backend dtype must be float32 or float64")
@@ -50,15 +57,18 @@ class RandomBackendOptions:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LatinHypercubeBackendOptions:
-    """Typed SciPy/native controls for Latin-hypercube generation.
+    """Store validated SciPy and quality-criterion controls for Latin-hypercube generation.
+
+    A Latin hypercube places one sample in each marginal stratum before optional
+    optimization or rejection.
 
     Parameters
     ----------
     scramble : bool, default=True
         Whether SciPy scrambles samples within strata.
     strength : {1, 2}, default=1
-        Latin-hypercube strength. Strength two requests an orthogonal-array
-        design and imposes SciPy's restrictions on sample count.
+        Latin-hypercube strength. Strength two requests an orthogonal-array design and
+        imposes SciPy's restrictions on sample count.
     optimization : {"random-cd", "lloyd"}, optional
         Native SciPy post-optimization method.
     criterion : {"none", "maximin", "correlation"}, optional
@@ -68,13 +78,12 @@ class LatinHypercubeBackendOptions:
 
     Notes
     -----
-    ``criterion`` accepts three names. ``maximin`` and
-    ``correlation`` select SciPy's discrepancy-reducing ``random-cd`` native
-    optimization; candidates are then ranked by the requested quality.
-    ``none`` disables post-optimization. Random-CD preserves one point per
-    stratum in each coordinate. Lloyd improves spacing but can lose the Latin
-    stratum property; rejection also removes that guarantee. Defaults use one
-    scrambled design without optimization.
+    ``criterion`` accepts ``none``, ``maximin``, and ``correlation``. The last two select
+    SciPy's discrepancy-reducing ``random-cd`` native optimization; candidates are then
+    ranked by the requested quality. ``none`` disables post-optimization. Random-CD
+    preserves one point per stratum in each coordinate. Lloyd improves spacing but can
+    lose the Latin stratum property; rejection also removes that guarantee. Defaults use
+    one scrambled design without optimization.
     """
 
     scramble: bool = True
@@ -84,7 +93,7 @@ class LatinHypercubeBackendOptions:
     iterations: int = 1
 
     def __post_init__(self) -> None:
-        """Validate native and compatibility Latin-hypercube controls."""
+        """Validate SciPy and quality-criterion Latin-hypercube controls."""
         if not isinstance(self.scramble, bool):
             raise TypeError("scramble must be bool")
         if self.strength not in {1, 2} or isinstance(self.strength, bool):
@@ -102,14 +111,13 @@ class LatinHypercubeBackendOptions:
 
     @property
     def resolved_optimization(self) -> Literal["random-cd", "lloyd"] | None:
-        """Return the SciPy optimization selected by either naming scheme.
+        """Return the SciPy optimization selected through either supported option form.
 
         Returns
         -------
         {"random-cd", "lloyd"} or None
-            Explicit native optimization when supplied; otherwise
-            ``"random-cd"`` for the compatibility criteria ``"maximin"`` and
-            ``"correlation"``, or ``None``.
+            Explicit native optimization when supplied; otherwise ``"random-cd"`` for
+            the compatibility criteria ``"maximin"`` and ``"correlation"``, or ``None``.
 
         Explicit ``optimization`` takes precedence. Otherwise ``maximin`` and
         ``correlation`` map to ``"random-cd"`` and ``none`` maps to ``None``.
@@ -130,7 +138,11 @@ def random_sample(
     backend_options: RandomBackendOptions | Mapping[str, object] | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
-    """Uniformly sample a box, optionally with batched rejection.
+    """Draw uniform samples from a box and optionally reject samples outside the
+    requested region.
+
+    Each candidate uses independent unit coordinates mapped into the box. Iteration and
+    resource limits bound rejection work.
 
     Parameters
     ----------
@@ -141,16 +153,15 @@ def random_sample(
     rng : numpy.random.Generator
         Explicit generator used for all random draws.
     region_criterion : callable, optional
-        Vectorized predicate returning one Boolean per candidate, optionally as
-        the first element of a tuple.
+        Vectorized predicate returning one Boolean per candidate, optionally as the
+        first element of a tuple.
     max_iterations : int, default=1000
         Maximum number of full ``n_sample`` candidate batches.
     backend_options : RandomBackendOptions or mapping, optional
-        Draw precision. Mappings accept native ``dtype`` and
-        ``Like``, which takes the data type of its value.
+        Draw precision. Dictionary-like mappings accept NumPy data type ``dtype`` and
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds sample arrays and total generated candidate rows. Rejection
-        batches stop before exceeding the work cap.
+        Bounds sample arrays and total generated candidate rows. Rejection batches stop
+        before exceeding the work cap.
 
     Returns
     -------
@@ -160,8 +171,8 @@ def random_sample(
     Raises
     ------
     RuntimeError
-        If rejection sampling cannot collect the requested count within the
-        iteration budget.
+        If rejection sampling cannot collect the requested count within the iteration
+        budget.
     """
 
     _validate_box_dimension(design_box)
@@ -210,7 +221,11 @@ def latin_hypercube_sample(
     backend_options: LatinHypercubeBackendOptions | Mapping[str, object] | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
-    """Generate Latin-hypercube batches and retain feasible rows.
+    """Generate Latin-hypercube batches and retain samples accepted by the region
+    predicate.
+
+    The initial design stratifies each marginal coordinate. Optimization and rejection
+    can change the final stratification as documented below.
 
     Parameters
     ----------
@@ -221,8 +236,8 @@ def latin_hypercube_sample(
     rng : numpy.random.Generator
         Explicit generator used to seed each SciPy Latin-hypercube batch.
     region_criterion : callable, optional
-        Vectorized predicate returning one Boolean per candidate, optionally as
-        the first element of a tuple.
+        Vectorized predicate returning one Boolean per candidate, optionally as the
+        first element of a tuple.
     max_iterations : int, default=1000
         Maximum number of complete Latin-hypercube batches.
     scramble : bool, optional
@@ -238,8 +253,8 @@ def latin_hypercube_sample(
     backend_options : LatinHypercubeBackendOptions or mapping, optional
         Typed defaults for native and compatibility controls.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds known arrays and total candidate rows across rejection and
-        ranking iterations. Native SciPy optimization workspace is opaque.
+        Bounds known arrays and total candidate rows across rejection and ranking
+        iterations. The estimates exclude hidden SciPy optimization workspace.
 
     Returns
     -------
@@ -249,13 +264,13 @@ def latin_hypercube_sample(
     Raises
     ------
     RuntimeError
-        If the requested feasible count is not reached within
-        ``max_iterations`` batches.
+        If the requested feasible count is not reached within ``max_iterations``
+        batches.
 
     Notes
     -----
-    SciPy's scrambling, orthogonal-array strength, and post-optimization
-    settings are exposed directly as keyword options.
+    SciPy's scrambling, orthogonal-array strength, and post-optimization settings are
+    exposed directly as keyword options.
     """
 
     _validate_box_dimension(design_box)
@@ -315,7 +330,9 @@ def _best_latin_hypercube(
     rng: np.random.Generator,
     options: LatinHypercubeBackendOptions,
 ) -> FloatArray:
-    """Generate and rank independent Latin designs using the requested criterion."""
+    """Generate independent Latin designs and select the best according to the
+    configured criterion.
+    """
 
     best: FloatArray | None = None
     best_quality = -np.inf
@@ -341,7 +358,7 @@ def _latin_hypercube_quality(
     samples: FloatArray,
     criterion: Literal["none", "maximin", "correlation"] | None,
 ) -> float:
-    """Return a maximized quality score for a normalized Latin design."""
+    """Calculate a Latin-design quality score for which larger values are better."""
 
     if criterion == "maximin" and samples.shape[0] > 1:
         return float(np.min(pdist(samples)))
@@ -361,7 +378,10 @@ def full_factorial_sample(
     condensed: bool = False,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
-    """Generate an equally leveled full-factorial design.
+    """Generate every combination of equally spaced coordinate levels in a box.
+
+    The requested count must be a perfect power of the box dimension. The first
+    coordinate varies fastest.
 
     Parameters
     ----------
@@ -382,8 +402,8 @@ def full_factorial_sample(
 
     Notes
     -----
-    The first design variable changes fastest, as in an ``ij``-indexed grid
-    followed by column-major flattening.
+    The first design variable changes fastest, as in an ``ij``-indexed grid followed by
+    column-major flattening.
     """
 
     _validate_box_dimension(design_box)
@@ -419,7 +439,10 @@ def full_factorial_sample(
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class HitAndRunOptions(ImmutableArrayRecord):
-    """Configuration for hybrid point hit-and-run sampling.
+    """Store controls for hybrid hit-and-run and adaptive ball-walk sampling.
+
+    Burn-in and thinning separate retained samples from initialization and intermediate
+    chain steps.
 
     Parameters
     ----------
@@ -434,11 +457,11 @@ class HitAndRunOptions(ImmutableArrayRecord):
     thinning_steps : int, default=10
         Transitions generated between returned samples.
     thinning_criterion : {"last", "max-distance"}, default="max-distance"
-        Retain the final transition or the thinning candidate farthest from
-        already returned samples.
+        Retain the final transition or the thinning candidate farthest from already
+        returned samples.
     ball_walk_probability : float, default=0.2
-        Probability of choosing an adaptive ball-walk proposal instead of a
-        hit-and-run line proposal.
+        Probability of choosing an adaptive ball-walk proposal instead of a hit-and-run
+        line proposal.
     ball_walk_initial_radius_factor, ball_walk_minimum_radius_factor,
     ball_walk_maximum_radius_factor : float
         Per-dimension radii expressed as fractions of box side lengths.
@@ -453,8 +476,7 @@ class HitAndRunOptions(ImmutableArrayRecord):
         Clip each ball proposal to the box boundary along its displacement.
     line_search_iterations, line_search_first_search, line_search_tolerance
         Controls forwarded to :func:`region_limit_line_search`.
-    thinning_normalize_dimensions, thinning_distance_metric,
-    thinning_distance_options
+    thinning_normalize_dimensions, thinning_distance_metric, thinning_distance_options
         Controls forwarded to :func:`select_max_distance`.
     """
 
@@ -483,7 +505,7 @@ class HitAndRunOptions(ImmutableArrayRecord):
     thinning_distance_options: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        """Validate sampling counts, probabilities, radii, and search controls."""
+        """Validate sampling counts, probabilities, radius bounds, and search controls."""
         if self.initial_point is not None:
             object.__setattr__(
                 self, "initial_point", as_vector(self.initial_point, name="initial_point")
@@ -572,7 +594,11 @@ def point_hit_and_run_sample(
     options: HitAndRunOptions | None = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> FloatArray:
-    """Sample a feasible region with hybrid hit-and-run and adaptive ball walk.
+    """Sample a feasible box region with a hybrid hit-and-run and adaptive ball-walk
+    chain.
+
+    Alternate bounded directional moves with local ball proposals. Acceptance-rate
+    feedback adjusts the ball radius within the configured bounds.
 
     Parameters
     ----------
@@ -602,10 +628,9 @@ def point_hit_and_run_sample(
 
     Notes
     -----
-    The chain mixes random-direction hit-and-run transitions with adaptive
-    anisotropic ball-walk proposals. Burn-in is discarded. Under
-    ``"max-distance"`` thinning, one intermediate state is selected to improve
-    separation from previously returned rows.
+    The chain mixes random-direction hit-and-run transitions with adaptive anisotropic
+    ball-walk proposals. Burn-in is discarded. Under ``"max-distance"`` thinning, one
+    intermediate state is selected to improve separation from previously returned rows.
     """
 
     _validate_box_dimension(design_box)
@@ -652,7 +677,8 @@ def point_hit_and_run_sample(
     if original_criterion is not None:
 
         def unit_criterion(points: FloatArray) -> object:
-            """Evaluate the region predicate after restoring physical box units.
+            """Convert unit coordinates to physical box coordinates, then evaluate the
+            region predicate.
 
             Parameters
             ----------
@@ -757,7 +783,9 @@ def _initial_point(
     rng: np.random.Generator,
     options: HitAndRunOptions,
 ) -> FloatArray:
-    """Find a feasible chain start by preference, random draws, then line scans."""
+    """Find a feasible initial point using the supplied preference, random candidates,
+    then line scans.
+    """
     initial = (
         box.lower / 2.0 + box.upper / 2.0
         if options.initial_point is None
@@ -797,7 +825,9 @@ def _initial_point(
 
 
 def _unit_directions(rng: np.random.Generator, count: int, dimension: int) -> FloatArray:
-    """Draw unit vectors uniformly from directions on a hypersphere."""
+    """Normalize Gaussian vectors to draw uniformly distributed directions on a
+    hypersphere.
+    """
     direction = rng.normal(size=(count, dimension))
     norm = np.linalg.norm(direction, axis=1)
     while np.any(norm == 0.0):
@@ -811,7 +841,9 @@ def _is_feasible(
     box: Box,
     criterion: RegionCriterion | None,
 ) -> BoolArray:
-    """Combine inclusive box membership with an optional region predicate."""
+    """Require inclusive box membership and, when supplied, acceptance by the region
+    predicate.
+    """
     inside = box.classify(candidates)[0]
     if criterion is None:
         return inside
@@ -828,20 +860,20 @@ def _is_feasible(
 
 
 def _validate_count(value: int, *, allow_zero: bool) -> None:
-    """Validate the requested sample count."""
+    """Require a nonnegative integer sample count."""
     if not isinstance(value, int) or isinstance(value, bool) or value < (0 if allow_zero else 1):
         qualifier = "nonnegative" if allow_zero else "positive"
         raise ValueError(f"n_sample must be a {qualifier} integer")
 
 
 def _validate_iterations(value: int) -> None:
-    """Validate a positive rejection-sampling iteration budget."""
+    """Require a positive integer rejection-sampling iteration limit."""
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ValueError("max_iterations must be a positive integer")
 
 
 def _validate_box_dimension(design_box: Box) -> None:
-    """Require a :class:`Box` containing at least one design variable."""
+    """Require a :class:`Box` with at least one design dimension."""
 
     if not isinstance(design_box, Box):
         raise TypeError("design_box must be a Box")
@@ -852,10 +884,10 @@ def _validate_box_dimension(design_box: Box) -> None:
 def _random_backend_options(
     value: RandomBackendOptions | Mapping[str, object] | None,
 ) -> RandomBackendOptions:
-    """Normalize typed, native, and alias uniform-backend options.
+    """Validate typed or mapping options for uniform random draws.
 
-    Mapping keys are case-, underscore-, and hyphen-insensitive. ``Like`` uses
-    the dtype of its value and is mutually exclusive with ``dtype``.
+    Mapping keys are case-, underscore-, and hyphen-insensitive. ``Like`` uses the dtype
+    of its value and is mutually exclusive with ``dtype``.
     """
 
     if value is None:
@@ -883,10 +915,10 @@ def _random_backend_options(
 def _latin_hypercube_backend_options(
     value: LatinHypercubeBackendOptions | Mapping[str, object] | None,
 ) -> LatinHypercubeBackendOptions:
-    """Normalize SciPy controls plus the ``Criterion``/``Smooth`` alias names.
+    """Validate typed or mapping Latin-hypercube controls.
 
-    Mapping keys are case-, underscore-, and hyphen-insensitive. ``Smooth``
-    accepts Boolean values or ``"on"``/``"off"`` and aliases ``scramble``.
+    Mapping keys are case-, underscore-, and hyphen-insensitive. ``Smooth`` accepts
+    Boolean values or ``"on"``/``"off"`` and aliases ``scramble``.
     """
 
     if value is None:

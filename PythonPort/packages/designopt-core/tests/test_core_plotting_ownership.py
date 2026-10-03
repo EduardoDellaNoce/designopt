@@ -1,4 +1,6 @@
-"""Headless plotting contract tests.
+"""Check figure controls and animation exports without interactive display.
+
+Tests use caller-owned figures and restore or close the graphics resources they create.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,10 +28,10 @@ from designopt.core.plotting import (
 
 
 class PlottingTests(unittest.TestCase):
-    """Behavior owned by this package."""
+    """Check public behavior implemented by this package."""
 
     def setUp(self) -> None:
-        """Retain figures owned by the caller or another fixture."""
+        """Record pre-existing figures so test cleanup can preserve them."""
         self.original_figures = set(plt.get_fignums())
 
     def tearDown(self) -> None:
@@ -122,7 +124,7 @@ class PlottingTests(unittest.TestCase):
                 )
 
     def test_rotation_gif_options_frame_validation_and_state_restoration(self) -> None:
-        """The animation facade supports its documented timing, view, and option contracts."""
+        """Check animation timing, view controls, and option validation."""
 
         figure = plt.figure()
         axes = figure.add_subplot(111, projection="3d")
@@ -168,7 +170,9 @@ class PlottingTests(unittest.TestCase):
             )
 
     def test_rotation_video_profile(self) -> None:
-        """Optional slow lane requires FFmpeg and decodes the exported MPEG-4 frame."""
+        """In the optional slow lane, require FFmpeg and decode the exported MPEG-4
+        frame.
+        """
 
         figure = plt.figure()
         axes = figure.add_subplot(111, projection="3d")

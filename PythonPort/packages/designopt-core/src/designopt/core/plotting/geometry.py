@@ -1,4 +1,8 @@
-"""Convex-hull, ellipse, and ellipsoid plotting helpers.
+"""Plot convex hulls, circles, ellipses, ellipsoids, and shaded line intervals.
+
+Return artists attached to the supplied axes. Resolution controls determine the number
+of sampled vertices or surface points. Parametric coordinates and rotation matrices
+preserve the geometry during plotting.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +26,9 @@ from designopt.core.resources import ResourceBudgetPolicy
 
 
 def _indices(value: object, dimension: int) -> IntArray:
-    """Coerce hull indices to a matrix with one vertex per dimension."""
+    """Validate hull indices and convert them to a facet-index matrix of the required
+    width.
+    """
     indices = as_integer_array(value, name="hull_indices", minimum=0)
     if indices.ndim == 1:
         indices = indices[:, None]
@@ -37,7 +43,7 @@ def plot_convex_hull_1d(
     hull_indices: object,
     **line_options: object,
 ) -> Line2D:
-    """Plot a one-dimensional convex hull on a horizontal axis.
+    """Plot the endpoint interval of a one-dimensional convex hull on the supplied axes.
 
     Parameters
     ----------
@@ -53,9 +59,9 @@ def plot_convex_hull_1d(
     matplotlib.lines.Line2D
         Created line artist.
 
-    ``hull_indices`` contains zero-based point indices with one column. Keyword
-    options are forwarded to :meth:`Axes.plot`; markers default to circles.
-    Returns the created :class:`~matplotlib.lines.Line2D`.
+    ``hull_indices`` contains zero-based point indices with one column. Keyword options
+    are forwarded to :meth:`Axes.plot`; markers default to circles. Returns the created
+    :class:`~matplotlib.lines.Line2D`.
     """
 
     samples = as_samples(hull_samples)
@@ -73,7 +79,7 @@ def plot_convex_hull_2d(
     hull_indices: object,
     **collection_options: object,
 ) -> LineCollection:
-    """Plot two-dimensional convex-hull edges.
+    """Plot indexed edges of a two-dimensional convex hull on the supplied axes.
 
     Parameters
     ----------
@@ -89,8 +95,8 @@ def plot_convex_hull_2d(
     matplotlib.collections.LineCollection
         Collection added to ``axes``.
 
-    Each row of ``hull_indices`` selects two zero-based vertices from the
-    sample-major ``hull_samples`` matrix. Collection options are forwarded to
+    Each row of ``hull_indices`` selects two zero-based vertices from the sample-major
+    ``hull_samples`` matrix. Collection options are forwarded to
     :class:`~matplotlib.collections.LineCollection`.
     """
 
@@ -109,7 +115,8 @@ def plot_convex_hull_3d(
     hull_indices: object,
     **collection_options: object,
 ) -> Poly3DCollection:
-    """Plot triangular facets of a three-dimensional convex hull.
+    """Plot indexed triangular facets of a three-dimensional convex hull on the supplied
+    axes.
 
     Parameters
     ----------
@@ -125,8 +132,8 @@ def plot_convex_hull_3d(
     Poly3DCollection
         Collection added to ``axes``.
 
-    Each index row selects three zero-based vertices. The collection defaults
-    to alpha 0.25, is added to ``axes``, and the view limits are autoscaled.
+    Each index row selects three zero-based vertices. The collection defaults to alpha
+    0.25, is added to ``axes``, and the view limits are autoscaled.
     """
 
     samples = as_samples(hull_samples)
@@ -148,7 +155,9 @@ def plot_circle_2d(
     resource_policy: ResourceBudgetPolicy | None = None,
     **patch_options: object,
 ) -> Polygon:
-    """Plot a circle using an exact, caller-controlled number of vertices.
+    """Plot a circle using the requested number of sampled vertices.
+
+    Equal semi-axis lengths specialize the ellipse parameterization to a circle.
 
     Parameters
     ----------
@@ -161,7 +170,7 @@ def plot_circle_2d(
     number_points : int, default=1000
         Polygon vertex count.
     resource_policy : ResourceBudgetPolicy, optional
-        Limits generated vertices and estimated owned NumPy bytes before
+        Limit generated vertices and estimated NumPy bytes allocated here before
         allocation; forwarded to :func:`plot_ellipse_2d`.
     **patch_options : object
         Polygon properties.
@@ -171,8 +180,8 @@ def plot_circle_2d(
     matplotlib.patches.Polygon
         Circle patch added to ``axes``.
 
-    ``center`` contains x/y coordinates, ``radius`` is positive and finite,
-    and ``number_points`` is at least three. Patch options are forwarded to
+    ``center`` contains x/y coordinates, ``radius`` is positive and finite, and
+    ``number_points`` is at least three. Patch options are forwarded to
     :func:`plot_ellipse_2d`.
     """
 
@@ -201,7 +210,11 @@ def plot_ellipse_2d(
     resource_policy: ResourceBudgetPolicy | None = None,
     **patch_options: object,
 ) -> Polygon:
-    """Plot a counterclockwise-rotated ellipse and return its polygon patch.
+    """Plot a counterclockwise-rotated ellipse and return the polygon attached to the
+    supplied axes.
+
+    Rotate parametric semi-axis coordinates around the center. The requested point count
+    includes the repeated closing endpoint.
 
     Parameters
     ----------
@@ -218,10 +231,10 @@ def plot_ellipse_2d(
     number_points : int, default=1000
         Exact generated vertex count, including coincident first/last points.
     resource_policy : ResourceBudgetPolicy, optional
-        Limits vertex count with ``maximum_samples`` and a conservative
-        estimate of owned NumPy arrays with ``maximum_memory_estimate_bytes``.
-        Matplotlib artist and renderer allocations are excluded. Pass an
-        explicitly larger policy for trusted high-resolution work.
+        Limits vertex count with ``maximum_samples`` and a conservative estimate for
+        NumPy arrays allocated here with ``maximum_memory_estimate_bytes``. Matplotlib
+        artist and renderer allocations are excluded. Pass an explicitly larger policy
+        for trusted high-resolution work.
     **patch_options : object
         Polygon properties. Aliases such as ``FaceColor`` map to Matplotlib names.
 
@@ -233,8 +246,8 @@ def plot_ellipse_2d(
     Notes
     -----
     A scalar ``semi_axes`` value creates a circle. ``rotation_angle`` and the
-    ``RotationAngle``/``NumberPoints`` keys are accepted
-    aliases; ``theta`` and ``number_points`` remain the idiomatic names.
+    ``RotationAngle``/``NumberPoints`` keys are accepted aliases;
+    ``theta`` and ``number_points`` remain the idiomatic names.
     """
 
     center_value = as_vector(center, name="center", size=2)
@@ -276,8 +289,8 @@ def plot_ellipse_2d(
     rotation = np.asarray([[cosine, -sine], [sine, cosine]], dtype=np.float64)
     points = local @ rotation.T + center_value
     normalized_options = _matplotlib_artist_options(options)
-    # The first and last generated points are equal, so the outline is already closed.
-    # ``closed=False`` avoids Matplotlib appending an (N+1)th copy.
+    # The generated endpoints coincide.
+    # Use ``closed=False`` to prevent Matplotlib from adding another closing point.
     patch = Polygon(
         points,
         closed=False,
@@ -302,7 +315,10 @@ def plot_ellipsoid_3d(
     resource_policy: ResourceBudgetPolicy | None = None,
     **surface_options: object,
 ) -> object:
-    """Plot a rotated ellipsoid as an exact ``N``-by-``N`` surface.
+    """Plot a rotated ellipsoid using an ``N``-by-``N`` angular grid.
+
+    Scale spherical coordinates by the semi-axes, then apply the rotation and center
+    translation.
 
     Parameters
     ----------
@@ -321,10 +337,10 @@ def plot_ellipsoid_3d(
     resolution : int, optional
         Deprecated compatibility alias for ``number_points``.
     resource_policy : ResourceBudgetPolicy, optional
-        Limits ``number_points ** 2`` grid samples and a conservative estimate
-        of owned NumPy grids before allocation. Matplotlib artist, renderer,
-        and user surface-option allocations are excluded. Explicitly larger
-        policies permit trusted high-resolution work.
+        Limits ``number_points ** 2`` grid samples and a conservative estimate for NumPy
+        grids allocated here before allocation. Matplotlib artist, renderer, and user
+        surface-option allocations are excluded. Explicitly larger policies permit
+        trusted high-resolution work.
     **surface_options : object
         Surface properties forwarded to :meth:`Axes3D.plot_surface`.
 
@@ -335,10 +351,10 @@ def plot_ellipsoid_3d(
 
     Notes
     -----
-    ``rotation_angle`` accepts an x/y/z angle vector. For positional
-    compatibility, a three-value ``alpha`` argument is interpreted the same
-    way when ``beta`` and ``gamma`` retain their defaults. ``resolution`` is
-    retained as a deprecated native alias for ``number_points``.
+    ``rotation_angle`` accepts an x/y/z angle vector. For positional compatibility, a
+    three-value ``alpha`` argument is interpreted the same way when ``beta`` and
+    ``gamma`` retain their defaults. ``resolution`` is retained as a deprecated native
+    alias for ``number_points``.
     """
 
     options = dict(surface_options)
@@ -422,7 +438,9 @@ def plot_sphere_3d(
     resource_policy: ResourceBudgetPolicy | None = None,
     **surface_options: object,
 ) -> object:
-    """Plot a sphere as a Matplotlib 3-D surface.
+    """Plot a sphere as a Matplotlib three-dimensional surface.
+
+    Equal ellipsoid semi-axes produce a spherical angular grid.
 
     Parameters
     ----------
@@ -435,7 +453,7 @@ def plot_sphere_3d(
     number_points, resolution : int, optional
         Surface grid size and compatibility alias.
     resource_policy : ResourceBudgetPolicy, optional
-        Grid-sample and owned-array limits forwarded to
+        Grid-sample limits and known array-allocation limits passed to
         :func:`plot_ellipsoid_3d`.
     **surface_options : object
         Options forwarded to :func:`plot_ellipsoid_3d`.
@@ -445,8 +463,8 @@ def plot_sphere_3d(
     object
         Matplotlib surface artist.
 
-    This convenience wrapper passes three equal semi-axes to
-    :func:`plot_ellipsoid_3d`; resolution and surface options are unchanged.
+    This convenience wrapper passes three equal semi-axes to :func:`plot_ellipsoid_3d`;
+    resolution and surface options are unchanged.
     """
 
     options = cast(dict[str, Any], surface_options)
@@ -462,7 +480,9 @@ def plot_sphere_3d(
 
 
 def _number_points(value: object, *, minimum: int, name: str = "number_points") -> int:
-    """Return a validated integer plotting resolution at least ``minimum``."""
+    """Validate an integer plotting resolution and require it to be at least
+    ``minimum``.
+    """
 
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
         raise ValueError(f"{name} must be an integer")
@@ -473,7 +493,9 @@ def _number_points(value: object, *, minimum: int, name: str = "number_points") 
 
 
 def _matplotlib_artist_options(options: dict[str, object]) -> dict[str, object]:
-    """Translate CamelCase patch and surface property aliases to Matplotlib names."""
+    """Translate supported CamelCase patch and surface option names to Matplotlib
+    properties.
+    """
 
     aliases = {
         "FaceColor": "facecolor",
@@ -490,7 +512,9 @@ def shaded_region_polygon(
     lower: object,
     upper: object,
 ) -> FloatArray:
-    """Build a closed polygon for a line-wise shaded interval.
+    """Build a closed polygon from the lower and upper interval bounds along a line.
+
+    Traverse the lower bound forward and the upper bound backward to form the boundary.
 
     Parameters
     ----------
@@ -500,8 +524,8 @@ def shaded_region_polygon(
     Returns
     -------
     numpy.ndarray
-        ``(2 * n_points, 2)`` vertices: lower curve forward followed by upper
-        curve in reverse.
+        ``(2 * n_points, 2)`` vertices: lower curve forward followed by upper curve in
+        reverse.
     """
 
     x_values = as_vector(x, name="x")
@@ -525,7 +549,9 @@ def plot_line_with_shaded_region(
     line_options: dict[str, Any] | None = None,
     region_options: dict[str, Any] | None = None,
 ) -> tuple[Line2D, PolyCollection]:
-    """Plot a line with upper and lower difference bands.
+    """Plot a line and shade its upper and lower difference bounds.
+
+    The boundary polygon joins forward lower values with reversed upper values.
 
     Parameters
     ----------
@@ -545,9 +571,9 @@ def plot_line_with_shaded_region(
         Shaded-band collection.
 
     ``x``, ``line``, and differences are equal-length finite vectors. When
-    ``lower_difference`` is omitted, the upper difference is used symmetrically.
-    The region defaults to alpha 0.25. Returns the line and filled-region
-    collection after adding both to ``axes``.
+    ``lower_difference`` is omitted, the upper difference is used symmetrically. The
+    region defaults to alpha 0.25. Returns the line and filled-region collection after
+    adding both to ``axes``.
     """
 
     x_values = as_vector(x, name="x")

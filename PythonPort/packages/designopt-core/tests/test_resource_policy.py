@@ -1,4 +1,7 @@
-"""Tests for shared work budgets and file-ingestion adapters.
+"""Check shared resource limits and file-ingestion adapters.
+
+Exact work estimates and small archive fixtures verify rejection before expensive
+parsing or allocation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,7 +22,9 @@ from designopt.core.resources import ResourceBudgetPolicy
 
 
 def test_resource_policy_validates_and_enforces_exact_estimates() -> None:
-    """The immutable vocabulary rejects invalid fields and over-budget work."""
+    """Reject invalid resource-policy fields and work estimates above the configured
+    limits.
+    """
 
     policy = ResourceBudgetPolicy(maximum_memory_estimate_bytes=1_000)
     assert policy.estimate_allocation(5, 10, item_size=4, copies=2) == 400

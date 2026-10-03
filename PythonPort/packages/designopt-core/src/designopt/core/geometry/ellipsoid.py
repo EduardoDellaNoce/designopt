@@ -1,4 +1,8 @@
-"""Ellipse and ellipsoid geometry.
+"""Construct rotated ellipses and ellipsoids and test point membership.
+
+Rotate each centered point into the principal-axis frame. Divide each coordinate by its
+semi-axis length. The sum of squared normalized coordinates is at most one for points
+inside the ellipsoid.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +26,10 @@ from designopt.core.arrays import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Ellipsoid(ImmutableArrayRecord):
-    """An arbitrarily rotated ellipsoid in any finite dimension.
+    """Store an ellipsoid with a center, positive semi-axes, and an orthonormal
+    rotation.
+
+    Principal-axis coordinates determine membership in any finite dimension.
 
     Parameters
     ----------
@@ -31,8 +38,8 @@ class Ellipsoid(ImmutableArrayRecord):
     semi_axes : array_like
         One positive semi-axis length per dimension, in the local frame.
     rotation : array_like
-        Finite orthonormal square matrix mapping local principal axes to the
-        global coordinate frame.
+        Finite orthonormal square matrix mapping local principal axes to the global
+        coordinate frame.
     """
 
     center: FloatArray
@@ -40,7 +47,7 @@ class Ellipsoid(ImmutableArrayRecord):
     rotation: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate and copy the center, semi-axes, and rotation matrix."""
+        """Validate the ellipsoid geometry and store read-only array copies."""
         center = as_vector(self.center, name="center")
         axes = as_vector(self.semi_axes, name="semi_axes", size=center.size)
         rotation = as_float_array(self.rotation, name="rotation")
@@ -57,7 +64,7 @@ class Ellipsoid(ImmutableArrayRecord):
 
     @property
     def dimension(self) -> int:
-        """Return the number of spatial dimensions.
+        """Count the coordinates in the ellipsoid center.
 
         Returns
         -------
@@ -69,20 +76,23 @@ class Ellipsoid(ImmutableArrayRecord):
 
     @property
     def quadratic_form(self) -> FloatArray:
-        """Return the positive-definite normalized-radius matrix ``Q``.
+        """Return the positive-definite matrix ``Q`` for the normalized squared radius.
+
+        If the matrix cannot be represented in floating-point storage, raise
+        ``OverflowError``. Membership uses local coordinates instead.
 
         Returns
         -------
         numpy.ndarray
-            Matrix ``rotation @ diag(1 / semi_axes**2) @ rotation.T`` with
-            shape ``(dimension, dimension)``.
+            Matrix ``rotation @ diag(1 / semi_axes**2) @ rotation.T`` with shape
+            ``(dimension, dimension)``.
 
         Raises
         ------
         OverflowError
-            If axis reciprocals squared or the resulting matrix cannot be
-            represented as a finite positive-radius quadratic form. Radius
-            evaluation remains available independently of this property.
+            If axis reciprocals squared or the resulting matrix cannot be represented as
+            a finite positive-radius quadratic form. Radius evaluation remains available
+            independently of this property.
         """
 
         with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
@@ -93,7 +103,10 @@ class Ellipsoid(ImmutableArrayRecord):
         return result
 
     def normalized_radius_squared(self, samples: object) -> FloatArray:
-        """Return ``(x-c)^T Q (x-c)`` for every sample.
+        """Return the squared normalized radius for each sample.
+
+        Compute in the principal-axis frame to avoid constructing an unrepresentable
+        quadratic-form matrix.
 
         Parameters
         ----------
@@ -103,12 +116,11 @@ class Ellipsoid(ImmutableArrayRecord):
         Returns
         -------
         numpy.ndarray
-            One squared normalized radius per sample. Values below one are
-            inside the ellipsoid, one lies on its boundary, and values above
-            one are outside.
+            One squared normalized radius per sample. Values below one are inside the
+            ellipsoid, one lies on its boundary, and values above one are outside.
 
-        Values below one are inside the ellipsoid, one lies on its boundary,
-        and values above one are outside.
+        Values below one are inside the ellipsoid, one lies on its boundary, and values
+        above one are outside.
         """
 
         points = as_samples(samples)
@@ -121,8 +133,8 @@ class Ellipsoid(ImmutableArrayRecord):
             normalized = local / self.semi_axes
             extreme = np.any(~np.isfinite(local), axis=1)
             if np.any(extreme):
-                # A finite opposite-sign center/query can overflow a physical
-                # difference while retaining a finite dimensionless radius.
+                # For finite opposite-sign center and query coordinates, the physical
+                # difference can overflow while the normalized radius remains finite.
                 affected = points[extreme]
                 scale = np.maximum(np.max(np.abs(affected), axis=1), np.max(np.abs(self.center)))
                 scale[scale == 0.0] = 1.0
@@ -138,7 +150,7 @@ class Ellipsoid(ImmutableArrayRecord):
             return np.asarray(np.sum(normalized * normalized, axis=1), dtype=np.float64)
 
     def classify(self, samples: object, *, tolerance: float = 0.0) -> tuple[BoolArray, FloatArray]:
-        """Return inclusive membership and signed normalized-radius score.
+        """Return inclusive membership and the squared normalized radius minus one.
 
         Parameters
         ----------
@@ -152,8 +164,8 @@ class Ellipsoid(ImmutableArrayRecord):
         inside : numpy.ndarray
             True where ``normalized_radius_squared - 1 <= tolerance``.
         score : numpy.ndarray
-            Signed normalized-radius deficit, negative inside and positive
-            outside, independent of ``tolerance``.
+            Signed normalized-radius deficit, negative inside and positive outside,
+            independent of ``tolerance``.
         """
 
         if tolerance < 0.0 or not np.isfinite(tolerance):
@@ -167,13 +179,15 @@ def ellipse_2d(
     semi_axes: object,
     theta: float = 0.0,
 ) -> Ellipsoid | FloatArray:
-    """Construct or evaluate a two-dimensional ellipse.
+    """Construct an ellipse or evaluate points from a packed parameter vector.
+
+    A planar rotation maps principal-axis coordinates into world coordinates.
 
     Parameters
     ----------
     center : array_like
-        Two-value center for factory use, or sample matrix in compatibility
-        evaluation mode.
+        Two-value center for factory use, or sample matrix in compatibility evaluation
+        mode.
     semi_axes : array_like
         Two positive semi-axis lengths, or compatibility parameter vector
         ``[center_x, center_y, semi_x, semi_y, theta?]``.
@@ -183,13 +197,13 @@ def ellipse_2d(
     Returns
     -------
     Ellipsoid or numpy.ndarray
-        Geometry in factory mode; normalized squared radii in compatibility
-        evaluation mode.
+        Geometry in factory mode; normalized squared radii in compatibility evaluation
+        mode.
 
     Notes
     -----
-    ``ellipse_2d(center, semi_axes, theta)`` is the idiomatic geometry factory.
-    As an alternative call form, ``ellipse_2d(samples, parameters)`` accepts
+    ``ellipse_2d(center, semi_axes, theta)`` is the idiomatic geometry factory. For
+    the packed parameter form, ``ellipse_2d(samples, parameters)`` accepts
     ``parameters=[center_x, center_y, semi_x, semi_y, theta?]`` and returns the
     normalized squared radius for each sample.
     """
@@ -204,7 +218,7 @@ def ellipse_2d(
 
 
 def _ellipse_2d_geometry(center: object, semi_axes: object, theta: float) -> Ellipsoid:
-    """Construct a two-dimensional ellipse after compatibility dispatch."""
+    """Construct the two-dimensional ellipse after selecting the requested call form."""
 
     angle = as_float_array(theta, name="theta", ndim=0)
     if not np.isfinite(angle):
@@ -222,23 +236,27 @@ def ellipsoid_3d(
     beta: float = 0.0,
     gamma: float = 0.0,
 ) -> Ellipsoid | FloatArray:
-    """Construct or evaluate a 3-D ellipsoid using ``Rz @ Ry @ Rx`` rotation.
+    """Construct or evaluate a three-dimensional ellipsoid using rotation
+    ``Rz @ Ry @ Rx``.
+
+    Apply the x, y, and z rotations in that order to map local coordinates into world
+    coordinates.
 
     Parameters
     ----------
     center : array_like
         Three-value center, or sample matrix in compatibility evaluation mode.
     semi_axes : array_like
-        Three positive semi-axes, or parameter vector ``[cx, cy, cz, ax, ay,
-        az, alpha?, beta?, gamma?]``.
+        Three positive semi-axes, or parameter vector
+        ``[cx, cy, cz, ax, ay, az, alpha?, beta?, gamma?]``.
     alpha, beta, gamma : float, default=0.0
         Rotation angles about x, y, and z respectively, in radians.
 
     Returns
     -------
     Ellipsoid or numpy.ndarray
-        Geometry in factory mode; normalized squared radii in compatibility
-        evaluation mode.
+        Geometry in factory mode; normalized squared radii in compatibility evaluation
+        mode.
     """
 
     parameter_array = np.asarray(semi_axes)
@@ -258,7 +276,7 @@ def _ellipsoid_3d_geometry(
     beta: float,
     gamma: float,
 ) -> Ellipsoid:
-    """Construct a three-dimensional rotated ellipsoid after dispatch."""
+    """Construct the rotated ellipsoid after selecting the requested call form."""
 
     angles = as_float_array([alpha, beta, gamma], name="rotation angles")
     if not np.all(np.isfinite(angles)):
@@ -276,23 +294,24 @@ def _ellipsoid_3d_geometry(
 
 
 def circle_2d(center: object, radius: object) -> Ellipsoid | FloatArray:
-    """Construct a circle or evaluate a compatibility parameter vector.
+    """Construct a circle or evaluate points from a parameter vector.
+
+    Equal ellipse semi-axes make the boundary independent of rotation.
 
     Parameters
     ----------
     center, radius : object
-        Center/radius factory arguments or samples/parameter-vector
-        compatibility arguments.
+        Center/radius factory arguments or samples/parameter-vector compatibility
+        arguments.
 
     Returns
     -------
     Ellipsoid or numpy.ndarray
         Circle geometry or normalized squared radii.
 
-    In factory mode, ``center`` has two entries and ``radius`` is a positive
-    scalar. If ``radius`` instead contains ``[center_x, center_y, radius]``,
-    ``center`` is interpreted as a sample matrix and normalized squared radii
-    are returned.
+    In factory mode, ``center`` has two entries and ``radius`` is a positive scalar. If
+    ``radius`` instead contains ``[center_x, center_y, radius]``, ``center`` is
+    interpreted as a sample matrix and normalized squared radii are returned.
     """
 
     parameter_array = np.asarray(radius)
@@ -307,22 +326,24 @@ def circle_2d(center: object, radius: object) -> Ellipsoid | FloatArray:
 
 
 def sphere_3d(center: object, radius: object) -> Ellipsoid | FloatArray:
-    """Construct a sphere or evaluate a compatibility parameter vector.
+    """Construct a sphere or evaluate points from a parameter vector.
+
+    Equal ellipsoid semi-axes make the boundary independent of rotation.
 
     Parameters
     ----------
     center, radius : object
-        Center/radius factory arguments or samples/parameter-vector
-        compatibility arguments.
+        Center/radius factory arguments or samples/parameter-vector compatibility
+        arguments.
 
     Returns
     -------
     Ellipsoid or numpy.ndarray
         Sphere geometry or normalized squared radii.
 
-    A four-entry ``radius`` value means ``[center_x, center_y, center_z,
-    radius]`` and switches to sample-evaluation mode; otherwise an
-    :class:`Ellipsoid` with equal semi-axes is returned.
+    A four-entry ``radius`` value means ``[center_x, center_y, center_z, radius]`` and
+    switches to sample-evaluation mode; otherwise an :class:`Ellipsoid` with equal
+    semi-axes is returned.
     """
 
     parameter_array = np.asarray(radius)

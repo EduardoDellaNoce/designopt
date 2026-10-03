@@ -1,4 +1,10 @@
-"""Original neutral SSO visualization palette.
+"""Select visualization palettes and convert colors to normalized red, green, and blue
+(RGB) channels.
+
+The original Solution Space Optimization (SSO) palette assigns colors to semantic names.
+Other functions select named palettes, decode hexadecimal values, or interpolate ordered
+color maps. Packaged data and fixed name tables preserve the documented color
+values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -47,7 +53,7 @@ SSO_COLORS: Final[dict[str, str]] = {
 
 
 def sso_color(name: str) -> str:
-    """Return an SSO palette color by semantic name.
+    """Return a Solution Space Optimization (SSO) palette color for a semantic name.
 
     Parameters
     ----------
@@ -59,8 +65,8 @@ def sso_color(name: str) -> str:
     str
         Six-digit ``#RRGGBB`` color.
 
-    Valid names are the keys of :data:`SSO_COLORS`; the returned value is a
-    six-digit ``#RRGGBB`` string.
+    Valid names are the keys of :data:`SSO_COLORS`; the returned value is a six-digit
+    ``#RRGGBB`` string.
     """
     try:
         return SSO_COLORS[name]
@@ -406,7 +412,9 @@ def _palette(
     colors: dict[str, tuple[int, int, int]],
     index: int | str | Sequence[int | str] | None,
 ) -> NDArray[np.float64]:
-    """Select named or zero-based palette entries as normalized RGB rows."""
+    """Select named or zero-based palette entries as normalized red, green, and blue
+    (RGB) rows.
+    """
     names = tuple(colors)
     if index is None:
         choices: Sequence[int | str] = names
@@ -431,7 +439,9 @@ def _palette(
 def color_palette_ibm(
     index: int | str | Sequence[int | str] | None = None,
 ) -> NDArray[np.float64]:
-    """Return colors from IBM's color-blind-accessible palette.
+    """Return colors from the IBM palette designed for color-blind accessibility.
+
+    Each row contains normalized red, green, and blue (RGB) channels.
 
     Parameters
     ----------
@@ -443,9 +453,9 @@ def color_palette_ibm(
     numpy.ndarray
         Selected normalized RGB rows.
 
-    ``index`` may be a zero-based integer, case-insensitive color name, a
-    sequence mixing both, or ``None`` for the complete palette. The result has
-    shape ``(n_colors, 3)`` with channels in ``[0, 1]``.
+    ``index`` may be a zero-based integer, case-insensitive color name, a sequence
+    mixing both, or ``None`` for the complete palette. The result has shape
+    ``(n_colors, 3)`` with channels in ``[0, 1]``.
     """
 
     return _palette(_IBM, index)
@@ -454,7 +464,7 @@ def color_palette_ibm(
 def color_palette_okabe_ito(
     index: int | str | Sequence[int | str] | None = None,
 ) -> NDArray[np.float64]:
-    """Return selected Okabe--Ito colors as normalized RGB rows.
+    """Return selected Okabe--Ito colors as normalized red, green, and blue (RGB) rows.
 
     Parameters
     ----------
@@ -475,7 +485,10 @@ def color_palette_okabe_ito(
 def color_palette_tum_lpl(
     index: int | str | Sequence[int | str] | None = None,
 ) -> NDArray[np.float64]:
-    """Return selected TUM LPL institutional colors as normalized RGB rows.
+    """Return institutional colors as normalized red, green, and blue (RGB) rows.
+
+    The palette belongs to the Technical University of Munich (TUM), Laboratory for
+    Product Development and Lightweight Design (LPL).
 
     Parameters
     ----------
@@ -497,7 +510,10 @@ def color_palette_tol(
     index: int | str | Sequence[int | str] | None = None,
     palette_type: str = "bright",
 ) -> NDArray[np.float64]:
-    """Return any Paul Tol discrete or ordered color palette.
+    """Return a Paul Tol discrete palette or resample an ordered palette.
+
+    Each row contains normalized red, green, and blue (RGB) channels. Ordered palettes
+    interpolate authored color anchors.
 
     Parameters
     ----------
@@ -513,9 +529,9 @@ def color_palette_tol(
 
     Notes
     -----
-    Numerical indices are zero-based and wrap cyclically, matching the
-    original palette's repeat behavior after adapting the index base.
-    Named selection is available for the eight qualitative palettes.
+    Use zero-based numeric indices. Indices wrap cyclically to repeat the original
+    palette after adapting its index base. The eight qualitative palettes also support
+    named selection.
 
     References
     ----------
@@ -556,7 +572,8 @@ def color_palette_tol(
 
 
 def is_hex_color(value: object) -> bool:
-    """Return whether a value is an RGB hex string with equal channel widths.
+    """Check whether a value is a hexadecimal red, green, and blue (RGB) string with
+    equal channel widths.
 
     Parameters
     ----------
@@ -568,8 +585,8 @@ def is_hex_color(value: object) -> bool:
     bool
         Whether ``value`` has a supported hexadecimal form.
 
-    A leading ``#`` is optional. Each channel may use any equal positive number
-    of hexadecimal digits, such as ``RGB``, ``RRGGBB``, or 12-bit channels.
+    A leading ``#`` is optional. Each channel may use any equal positive number of
+    hexadecimal digits, such as ``RGB``, ``RRGGBB``, or 12-bit channels.
     """
 
     if not isinstance(value, str):
@@ -579,7 +596,10 @@ def is_hex_color(value: object) -> bool:
 
 
 def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
-    """Convert RGB hex codes to normalized rows.
+    """Convert hexadecimal colors to normalized red, green, and blue (RGB) rows.
+
+    Each channel uses the same number of hexadecimal digits and is divided by that
+    width's maximum value.
 
     Parameters
     ----------
@@ -607,7 +627,11 @@ def convert_hexcode_to_rgb(value: str | Sequence[str]) -> NDArray[np.float64]:
 
 
 def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArray[np.float64]:
-    """Decode packed base-ten integers into normalized RGB channels.
+    """Decode packed decimal integers into normalized red, green, and blue (RGB)
+    channels.
+
+    The least significant channel stores red. Each channel occupies the configured
+    hexadecimal digit width, followed by green and blue.
 
     Parameters
     ----------
@@ -622,8 +646,8 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
         Normalized channels with a final RGB axis.
 
     ``number_digits`` is the positive hexadecimal width of each channel. The
-    least-significant channel is red, followed by green and blue. The output
-    appends a final axis of length three to the input shape.
+    least-significant channel is red, followed by green and blue. The output appends a
+    final axis of length three to the input shape.
     """
 
     if number_digits < 1:
@@ -652,11 +676,11 @@ def convert_base10hexcode_to_rgb(value: object, number_digits: int = 2) -> NDArr
     return normalized
 
 
-#: Hand-written color-name table with fixed channel values. Most entries agree
-#: with the CSS/Matplotlib named colors that :func:`convert_color_name_or_hexcode_to_rgb`
-#: otherwise falls back to, but a handful (``green``, ``brown``, ``salmon``)
-#: diverge visibly, so every table name is pinned here to keep its exact
-#: channel values regardless of Matplotlib's own color table.
+#: Fixed color-name table. Most values agree with Matplotlib
+#: names derived from Cascading Style Sheets (CSS). The conversion function
+#: uses those names as a fallback. The table values for ``green``, ``brown``,
+#: and ``salmon`` differ. Store every table name here to preserve its exact
+#: channel values independently of changes in the Matplotlib table.
 _COLOR_NAME_TABLE: Final[dict[str, tuple[float, float, float]]] = {
     "red": (1.0, 0.0, 0.0),
     "green": (0.0, 1.0, 0.0),
@@ -704,7 +728,10 @@ _COLOR_NAME_TABLE: Final[dict[str, tuple[float, float, float]]] = {
 def convert_color_name_or_hexcode_to_rgb(
     value: str | Sequence[str],
 ) -> NDArray[np.float64]:
-    """Convert color names or hexadecimal codes to RGB rows.
+    """Convert color names or hexadecimal codes to red, green, and blue (RGB) rows.
+
+    Use the fixed name table first, then Matplotlib for other names. Hexadecimal codes
+    bypass name lookup.
 
     Parameters
     ----------
@@ -716,14 +743,12 @@ def convert_color_name_or_hexcode_to_rgb(
     numpy.ndarray
         Normalized array with shape ``(n_colors, 3)``.
 
-    A scalar string returns a ``(1, 3)`` array; a sequence returns one row per
-    entry. Names from the ~40-entry table
-    (:data:`_COLOR_NAME_TABLE`) resolve to its exact RGB values,
-    even where they diverge from Matplotlib's CSS-derived table (e.g.
-    ``'green'``, ``'brown'``, ``'salmon'``). Any other name falls back to
-    Matplotlib's :func:`matplotlib.colors.to_rgb`, which also accepts names
-    outside the table. Invalid
-    names propagate Matplotlib's color-conversion error.
+    For a scalar string, return a ``(1, 3)`` array. For a sequence, return one row per
+    entry. Names in :data:`_COLOR_NAME_TABLE` use the exact table RGB values. Some
+    values differ from Matplotlib's Cascading Style Sheets (CSS) table, including
+    ``'green'``, ``'brown'``, and ``'salmon'``. For other names, call
+    :func:`matplotlib.colors.to_rgb`. This supports additional names outside the fixed
+    table. If a name is invalid, propagate Matplotlib's color-conversion error.
     """
 
     values = (value,) if isinstance(value, str) else value
@@ -747,7 +772,10 @@ def colormap_viridis(
     interpolation_options: InterpolationOptions = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> NDArray[np.float64]:
-    """Sample any map from the viridis family.
+    """Return or resample a color map from the viridis family.
+
+    Use packaged red, green, and blue (RGB) data when available. Interpolation maps
+    requested levels onto the source color sequence.
 
     Parameters
     ----------
@@ -759,9 +787,9 @@ def colormap_viridis(
     interpolation_options : str, sequence, or mapping, optional
         Interpolation method and SciPy options.
     resource_policy : ResourceBudgetPolicy, optional
-        Limits output levels and estimated owned resampling arrays before
-        resolution-driven allocation. Third-party interpolation internals are
-        excluded. Explicitly larger policies permit trusted large requests.
+        Limit output levels and known resampling allocations before creating
+        resolution-dependent arrays. Exclude internal allocations made by third-party
+        interpolation code. For trusted large requests, supply explicitly larger limits.
 
     Returns
     -------
@@ -770,10 +798,10 @@ def colormap_viridis(
 
     Notes
     -----
-    ``None`` returns the first-party base data without interpolation. A text
-    interpolation option or a positional ``(method, extrapolation)`` sequence selects
-    the interpolation method.  Mappings use SciPy's native ``interp1d``
-    keyword names and may additionally contain ``method`` or ``kind``.
+    If ``number_levels`` is ``None``, return packaged base data without interpolation.
+    Select the interpolation method with a text option or a positional option
+    sequence. Option mappings use SciPy ``interp1d`` keyword names and can also contain
+    ``method`` or ``kind``.
     """
 
     normalized_name = map_name.casefold()
@@ -802,7 +830,11 @@ def colormap_cmocean(
     interpolation_options: InterpolationOptions = None,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> NDArray[np.float64]:
-    """Return the original cmocean RGB data, optionally inverted and resampled.
+    """Return cmocean red, green, and blue (RGB) data, with optional inversion and
+    resampling.
+
+    The optional cmocean dependency supplies its public palette data. An inverted
+    request uses the dedicated inverse data.
 
     Parameters
     ----------
@@ -815,10 +847,10 @@ def colormap_cmocean(
     interpolation_options : str, sequence, or mapping, optional
         Resampling method and options.
     resource_policy : ResourceBudgetPolicy, optional
-        Limits output levels and estimated owned resampling arrays before
-        resolution-driven allocation. cmocean base data and third-party
-        interpolation internals are excluded. Explicitly larger policies
-        permit trusted large requests.
+        Limit output levels and known resampling allocations before creating
+        resolution-dependent arrays. Exclude cmocean base data and internal third-party
+        interpolation allocations. For trusted large requests, supply explicitly larger
+        limits.
 
     Returns
     -------
@@ -827,9 +859,9 @@ def colormap_cmocean(
 
     Notes
     -----
-    Both source checkouts and installed distributions use the optional cmocean
-    package public colormap interface. Bundled first-party tables are read from
-    package resources; no parent-directory data search is performed.
+    Source checkouts and installed distributions use the optional cmocean package's
+    public color-map interface. Read packaged color tables through package resources. Do
+    not search parent directories for data.
     """
 
     if not isinstance(invert, bool):
@@ -855,7 +887,9 @@ def colormap_cmocean(
 
 
 def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArray[np.float64]:
-    """Load a 256-level fallback when first-party CSV files are unavailable."""
+    """If packaged comma-separated value (CSV) data is unavailable, load a 256-level
+    Matplotlib fallback.
+    """
 
     colormap: Colormap
     if normalized_name in _EXTRA_VIRIDIS_ANCHORS:
@@ -873,14 +907,17 @@ def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArra
 
 
 def _load_first_party_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
-    """Return a writable copy of packaged palette data, independent of checkout layout."""
+    """Return an independent, writable copy of packaged palette data.
+
+    Package resources avoid dependence on the source checkout location.
+    """
     base = _cached_colormap(folder, filename)
     return None if base is None else base.copy()
 
 
 @lru_cache(maxsize=16)
 def _cached_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
-    """Read and cache a defensive read-only palette through package resources."""
+    """Read palette data from package resources and cache a read-only copy."""
     resource = files("designopt.core.plotting").joinpath("_color_data", folder, filename)
     if not resource.is_file():
         return None
@@ -893,7 +930,9 @@ def _cached_colormap(folder: str, filename: str) -> NDArray[np.float64] | None:
 
 
 def _read_colormap_file(path: Path) -> NDArray[np.float64]:
-    """Read either the CSV viridis data or whitespace cmocean data."""
+    """Read comma-separated value (CSV) viridis data or whitespace-separated cmocean
+    data.
+    """
 
     is_csv = path.suffix.casefold() == ".csv"
     data = np.loadtxt(path, delimiter="," if is_csv else None, skiprows=1 if is_csv else 0)
@@ -903,7 +942,7 @@ def _read_colormap_file(path: Path) -> NDArray[np.float64]:
 
 
 def _positive_level_count(value: object) -> int:
-    """Validate a positive integer output level count without truncation."""
+    """Require a positive integer level count before numeric conversion."""
 
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
         raise ValueError("number_levels must be a positive integer")
@@ -919,7 +958,8 @@ def _resample_colormap(
     interpolation_options: InterpolationOptions,
     resource_policy: ResourceBudgetPolicy | None,
 ) -> NDArray[np.float64]:
-    """Resample RGB rows after checking the owned resolution-driven arrays.
+    """Resample red, green, and blue (RGB) rows after checking known
+    resolution-dependent allocations.
 
     Parameters
     ----------
@@ -930,14 +970,14 @@ def _resample_colormap(
     interpolation_options : str, sequence, mapping, or None
         Interpolation method and native SciPy options.
     resource_policy : ResourceBudgetPolicy or None
-        Output-sample and conservative owned-allocation limits. Interpolator
-        coefficients and other third-party allocations are excluded.
+        Output-sample limits and conservative estimates for arrays allocated here.
+        Exclude interpolator coefficients and other third-party allocations.
 
     Returns
     -------
     numpy.ndarray
-        Finite clipped RGB output with shape ``(number_levels, 3)`` or the
-        source shape. A singleton request selects the first source color.
+        Finite clipped RGB output with shape ``(number_levels, 3)`` or the source shape.
+        A singleton request selects the first source color.
     """
 
     levels = base.shape[0] if number_levels is None else _positive_level_count(number_levels)
@@ -971,11 +1011,11 @@ def _resample_colormap(
 def _parse_interpolation_options(
     value: InterpolationOptions,
 ) -> tuple[InterpolationMethod, dict[str, object]]:
-    """Normalize positional and keyword interpolation controls.
+    """Validate positional interpolation options and keyword controls.
 
-    Text selects a method, a sequence accepts ``(method, extrapolation)``, and
-    a mapping accepts ``method``/``kind`` plus supported ``interp1d`` options.
-    ``spline`` aliases cubic interpolation.
+    A text value selects the method. A sequence accepts ``(method, extrapolation)``. A
+    mapping accepts ``method`` or ``kind`` and supported ``interp1d`` options. The name
+    ``spline`` selects cubic interpolation.
     """
 
     method: str = "linear"

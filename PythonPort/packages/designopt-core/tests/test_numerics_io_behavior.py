@@ -1,4 +1,7 @@
-"""Behavioral tests for differentiation, integration, filtering, and I/O.
+"""Check differentiation, integration, filtering, and input/output (I/O) behavior.
+
+Literal numeric results and controlled filesystem fixtures verify the documented
+contracts and archive recovery.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -57,8 +60,8 @@ def _directory_link(target: Path, link: Path) -> Iterator[None]:
     """Create a real fixture directory link and remove only the link on exit.
 
     Windows junctions exercise the archive's reparse-point boundary without
-    symbolic-link privilege. POSIX uses a native directory symbolic link.
-    Failure to create a required fixture fails the test instead of skipping it.
+    symbolic-link privilege. POSIX uses a native directory symbolic link. Failure to
+    create a required fixture fails the test instead of skipping it.
     """
     if os.name == "nt":
         subprocess.run(
@@ -88,7 +91,9 @@ def _archive_tree(root: Path) -> dict[Path, bytes | None]:
 
 
 class DifferentiationTests(unittest.TestCase):
-    """Exercise arbitrary stencils and sample-first tensor layouts."""
+    """Check arbitrary finite-difference stencils and tensors whose first axis
+    represents samples.
+    """
 
     def test_coefficients_and_polynomial_signal(self) -> None:
         assert_allclose(finite_difference_coefficients([-1, 0, 1], 1), [-0.5, 0.0, 0.5])
@@ -176,7 +181,9 @@ class DifferentiationTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
-    """Exercise Runge--Kutta state, auxiliary output, and held-input paths."""
+    """Check Runge--Kutta states, auxiliary outputs, and inputs held constant within
+    each interval.
+    """
 
     def test_rk4_exponential_and_auxiliary_output(self) -> None:
         def ode(state: np.ndarray, time: float) -> tuple[np.ndarray, np.ndarray]:
@@ -209,7 +216,7 @@ class IntegrationTests(unittest.TestCase):
 
 
 class SignalFilteringTests(unittest.TestCase):
-    """Check every signal-filtering contract, rejections included."""
+    """Check signal filtering behavior, including rejection of invalid inputs."""
 
     def test_spencer_smoothing_preserves_cubic_signal(self) -> None:
         """Spencer's weights and the quadratic edge rule reproduce cubics."""
@@ -266,7 +273,7 @@ class SignalFilteringTests(unittest.TestCase):
 
 
 class SpreadsheetAndArchiveTests(unittest.TestCase):
-    """Exercise the inert literal grammar and scoped run folders."""
+    """Check non-executing literal parsing and scoped run directories."""
 
     def test_safe_literal_grammar(self) -> None:
         assert_allclose(parse_spreadsheet_value("[1 2; 3,4]"), [[1, 2], [3, 4]])
@@ -388,7 +395,9 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertFalse((root / "RESULTS" / "invalid").exists())
 
     def test_archive_files_preserves_paths_and_rejects_link_escape(self) -> None:
-        """Archive copies cannot flatten collisions or follow links outside search roots."""
+        """Archive copies cannot flatten collisions or follow links outside search
+        roots.
+        """
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -424,7 +433,7 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "outside")
 
     def test_archive_files_rolls_back_a_failed_copy_batch(self) -> None:
-        """A mid-copy failure preserves the complete prior archive atomically."""
+        """After a controlled copy failure, preserve all previously archived files."""
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -457,7 +466,9 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
 
     @pytest.mark.slow
     def test_archive_files_recovers_a_process_interrupted_swap(self) -> None:
-        """A bounded interrupted update recovers prior bytes and discards uncommitted data."""
+        """A bounded interrupted update recovers prior bytes and discards uncommitted
+        data.
+        """
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -492,7 +503,9 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
             self.assertEqual(_archive_tree(run), prior_tree | {Path("Files/added.txt"): b"added"})
 
     def test_archive_files_serializes_same_run_updates_and_rejects_existing_links(self) -> None:
-        """Concurrent additions cannot lose updates and prior linked trees fail closed."""
+        """Preserve concurrent additions and reject archive trees that already contain
+        links.
+        """
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -624,7 +637,9 @@ class SpreadsheetAndArchiveTests(unittest.TestCase):
         self.assertEqual(diagnostic_stream.getvalue(), "error value=9")
 
     def test_diary_facade_creates_an_archive_without_capturing_streams(self) -> None:
-        """Disabled diary capture still creates the requested run and archives its payload."""
+        """Disabled diary capture still creates the requested run and archives its
+        payload.
+        """
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

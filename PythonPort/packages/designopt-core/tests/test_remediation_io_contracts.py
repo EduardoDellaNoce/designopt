@@ -1,4 +1,7 @@
-"""Controlled workbook, literal, field extraction, and archive contracts.
+"""Check spreadsheet literals, field extraction, and workbook model data.
+
+Small controlled inputs verify numeric grammar, field policies, and paired design and
+measure rows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

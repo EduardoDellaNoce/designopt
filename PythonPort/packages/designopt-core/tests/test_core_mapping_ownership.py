@@ -1,4 +1,7 @@
-"""Regression tests for mapping and evaluator composition.
+"""Check mapping composition and evaluator output validation.
+
+Controlled callbacks verify default measures, fixed-variable expansion, and
+functional-variable construction.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,10 +25,12 @@ from designopt.core import (
 
 
 class MappingEvaluatorBehaviorTests(unittest.TestCase):
-    """Behavior owned by this package."""
+    """Check public behavior implemented by this package."""
 
     def test_callable_default_and_separate_feasibility_outputs(self) -> None:
-        """Default feasibility repeats by row and a separate function can return details."""
+        """Default feasibility repeats by row and a separate function can return
+        details.
+        """
 
         sample = np.array([[1.0], [2.0]])
         default_mapping = CallableMapping(

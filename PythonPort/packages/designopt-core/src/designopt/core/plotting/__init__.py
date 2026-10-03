@@ -1,4 +1,7 @@
-"""Matplotlib plotting primitives shared across the DesignOpt packages.
+"""Create and format Matplotlib graphics used across DesignOpt packages.
+
+Apply changes to the supplied figure or axes. Local formatting preserves application
+defaults and caller ownership.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

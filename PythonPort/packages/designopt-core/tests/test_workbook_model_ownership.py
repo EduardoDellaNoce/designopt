@@ -1,4 +1,7 @@
-"""Tests for core workbook ingestion, column selection and resource ownership.
+"""Check workbook column selection, numeric conversion, and resource cleanup.
+
+Small one- and two-sheet fixtures verify paired data and validation before workbook
+access.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -51,7 +54,7 @@ def _openpyxl_module(workbook: _FakeWorkbook) -> ModuleType:
 
 
 class WorkbookDataTests(unittest.TestCase):
-    """Exercise one/two-sheet selection and columnwise conversion."""
+    """Check one- and two-sheet model loading and conversion of each selected column."""
 
     def test_one_sheet_uses_zero_based_quantity_columns(self) -> None:
         workbook = _FakeWorkbook(
@@ -110,7 +113,9 @@ class WorkbookDataTests(unittest.TestCase):
         module = ModuleType("openpyxl")
 
         def forbidden_workbook(**options: object) -> object:
-            """Fail if quantity validation reaches the expensive file reader."""
+            """Raise if invalid measure-column selection still reaches the workbook
+            reader.
+            """
             raise AssertionError("invalid quantity selector reached workbook access")
 
         module.__dict__["load_workbook"] = forbidden_workbook

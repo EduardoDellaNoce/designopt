@@ -1,4 +1,9 @@
-"""Finite-difference differentiation for signals and batched functions.
+"""Differentiate sampled signals and batched functions with finite differences.
+
+Return derivatives and, when requested, the evaluations used to calculate them. Stencil
+weights reproduce polynomial derivatives. Step selection balances truncation error with
+floating-point error. Validate perturbations and resource estimates before evaluating
+the callback.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,21 +33,25 @@ FunctionEvaluationAdapter = Callable[[BatchedFunction, FloatArray], object]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DerivativePolicy:
-    """Relative finite-difference controls for bounded point algorithms.
+    """Store positive relative finite-difference steps for point-based numerical
+    algorithms.
+
+    Scale each step by ``max(1, abs(coordinate))`` so perturbations remain meaningful
+    near zero and at large coordinates.
 
     Parameters
     ----------
     gradient_relative_step, jacobian_relative_step : float, optional
-        Positive finite relative steps, defaulting to ``sqrt(float64 epsilon)``.
-        Point differentiation multiplies each by ``max(1, abs(coordinate))``.
+        Positive finite relative steps, defaulting to ``sqrt(float64 epsilon)``. Point
+        differentiation multiplies each by ``max(1, abs(coordinate))``.
     hessian_relative_step : float, optional
         Positive finite relative step, defaulting to ``cbrt(float64 epsilon)``.
 
     Notes
     -----
     This policy carries point-algorithm controls through iterations and final
-    verification. Batched :func:`gradient` and :func:`hessian` retain their
-    separate absolute-step and arbitrary-stencil contracts.
+    verification. Batched :func:`gradient` and :func:`hessian` retain their separate
+    absolute-step and arbitrary-stencil contracts.
 
     Raises
     ------
@@ -55,7 +64,7 @@ class DerivativePolicy:
     hessian_relative_step: float = float(np.cbrt(np.finfo(np.float64).eps))
 
     def __post_init__(self) -> None:
-        """Normalize all three relative steps before a collaborator is used."""
+        """Validate all three relative steps before calling a numerical collaborator."""
 
         for name in ("gradient_relative_step", "jacobian_relative_step", "hessian_relative_step"):
             value = getattr(self, name)
@@ -69,13 +78,14 @@ class DerivativePolicy:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DerivativeResult(ImmutableArrayRecord):
-    """A derivative tensor and the evaluations used to compute it.
+    """Store a derivative tensor and optional records of its evaluation points and
+    values.
 
     Parameters
     ----------
     values : numpy.ndarray
-        Gradient values with shape ``(n_samples, n_outputs, n_dimensions)`` or
-        Hessian values with two trailing dimension axes.
+        Gradient values with shape ``(n_samples, n_outputs, n_dimensions)`` or Hessian
+        values with two trailing dimension axes.
     evaluation_points : numpy.ndarray
         Flattened sample-major stencil points passed to the function.
     function_values : numpy.ndarray
@@ -101,7 +111,10 @@ def finite_difference_coefficients(
     derivative_order: int,
     conditioning_threshold: float = 1e-12,
 ) -> FloatArray:
-    """Compute finite-difference weights for an arbitrary integer stencil.
+    """Calculate derivative weights for an integer-valued finite-difference stencil.
+
+    Solve polynomial moment equations so the weights reproduce derivatives up to the
+    stencil's polynomial degree.
 
     Parameters
     ----------
@@ -115,16 +128,16 @@ def finite_difference_coefficients(
     Returns
     -------
     numpy.ndarray
-        Coefficients in the same order as ``sampled_points``. Divide their
-        weighted sum by ``step**derivative_order``.
+        Coefficients in the same order as ``sampled_points``. Divide their weighted sum
+        by ``step**derivative_order``.
 
     Raises
     ------
     ValueError
         If offsets, derivative order, or threshold are invalid.
     RuntimeWarning
-        Emitted when the stencil Vandermonde matrix has a reciprocal condition
-        number below ``conditioning_threshold``.
+        Emitted when the stencil Vandermonde matrix has a reciprocal condition number
+        below ``conditioning_threshold``.
     """
 
     points = as_vector(sampled_points, name="sampled_points")
@@ -155,26 +168,29 @@ def signal_derivative(
     derivative_order: int = 1,
     n_point: int = 7,
 ) -> FloatArray:
-    """Differentiate a uniformly sampled one-dimensional signal.
+    """Calculate derivatives of a uniformly sampled, one-dimensional signal.
+
+    Use a centered finite-difference stencil inside the signal and shifted stencils near
+    its endpoints.
 
     Parameters
     ----------
     signal_values : array_like
         Finite one-dimensional samples.
     signal_step : float or array_like, default=1.0
-        Positive uniform spacing, or a finite, strictly increasing coordinate
-        vector whose spacing is uniform to floating-point tolerance.
+        Positive uniform spacing, or a finite, strictly increasing coordinate vector
+        whose spacing is uniform to floating-point tolerance.
     derivative_order : int, default=1
         Positive derivative order.
     n_point : int, default=7
-        Odd stencil size, at least three, no larger than the signal, and larger
-        than ``derivative_order``.
+        Odd stencil size, at least three, no larger than the signal, and larger than
+        ``derivative_order``.
 
     Returns
     -------
     numpy.ndarray
-        Derivative estimate at every signal sample. Centered stencils are used
-        in the interior and shifted one-sided stencils at the boundaries.
+        Derivative estimate at every signal sample. Centered stencils are used in the
+        interior and shifted one-sided stencils at the boundaries.
     """
 
     signal = as_vector(signal_values, name="signal_values")
@@ -229,22 +245,26 @@ def gradient(
     resource_policy: ResourceBudgetPolicy | None = None,
     retain_evaluation_trace: bool = True,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
-    """Compute sample-first gradients for a batched scalar/vector function.
+    """Calculate gradients for batched scalar or vector outputs, with the sample axis
+    first.
+
+    Weighted axial perturbations approximate each partial derivative. Validate step
+    representability and known resource use before callback evaluation.
 
     Parameters
     ----------
     function : callable
         Vectorized callable accepting all generated points with shape
-        ``(n_evaluations, n_dimensions)``. Each output must have one row per
-        evaluation; tuple outputs are differentiated independently.
+        ``(n_evaluations, n_dimensions)``. Each output must have one row per evaluation;
+        tuple outputs are differentiated independently.
     design_sample : array_like
         Base points with shape ``(n_samples, n_dimensions)``.
     step_size : array_like, optional
         Positive scalar or one positive value per dimension. If omitted, a
         truncation/roundoff balance is inferred from the stencil.
     use_relative_step_size : bool, default=False
-        Scale each dimensional step by the absolute base value, with the
-        supplied step retained as the minimum near zero.
+        Scale each dimensional step by the absolute base value, with the supplied step
+        retained as the minimum near zero.
     relative_points : array_like, default=(-1, 0, 1)
         Distinct integer stencil offsets.
     evaluation_adapter : callable, optional
@@ -253,24 +273,22 @@ def gradient(
     resource_policy : ResourceBudgetPolicy, optional
         Bounds stencil rows and known array allocations before evaluation.
     retain_evaluation_trace : bool, default=True
-        Retain stencil inputs and outputs. False keeps derivative and step
-        evidence but returns empty trace matrices with known column counts.
+        Retain stencil inputs and outputs. False keeps derivative and step evidence but
+        returns empty trace matrices with known column counts.
 
     Returns
     -------
     DerivativeResult or tuple of DerivativeResult
-        Gradients with shape ``(n_samples, n_outputs, n_dimensions)`` and the
-        flattened evaluation data. Tuple-valued functions produce one result
-        per tuple element.
+        Gradients with shape ``(n_samples, n_outputs, n_dimensions)`` and the flattened
+        evaluation data. Tuple-valued functions produce one result per tuple element.
 
     Notes
     -----
-    The evaluation order is sample-first: an optional base point, then
-    perturbations grouped by dimension. Coefficients numerically equal to zero
-    are omitted from the evaluation set.
-    Steps that collapse, overflow, or differ materially from their requested
-    offsets raise ``ValueError`` before calling the function. Scale coordinates
-    or select representable relative steps when the absolute default is too
+    The evaluation order is sample-first: an optional base point, then perturbations
+    grouped by dimension. Coefficients numerically equal to zero are omitted from the
+    evaluation set. Steps that collapse, overflow, or differ materially from their
+    requested offsets raise ``ValueError`` before calling the function. Scale
+    coordinates or select representable relative steps when the absolute default is too
     small for a large coordinate.
     """
 
@@ -364,48 +382,50 @@ def hessian(
     resource_policy: ResourceBudgetPolicy | None = None,
     retain_evaluation_trace: bool = True,
 ) -> DerivativeResult | tuple[DerivativeResult, ...]:
-    """Compute sample-first Hessians with tensor-product mixed stencils.
+    """Calculate Hessians for batched outputs, with the sample axis first.
+
+    Use second-derivative stencils on the diagonal and tensor-product first-derivative
+    stencils for mixed partial derivatives.
 
     Parameters
     ----------
     function : callable
-        Vectorized callable evaluated for the generated sample-major points.
-        Tuple outputs are differentiated independently.
+        Vectorized callable evaluated for the generated sample-major points. Tuple
+        outputs are differentiated independently.
     design_sample : array_like
         Base points with shape ``(n_samples, n_dimensions)``.
     step_size : array_like, default=1e-4
         Positive scalar or one positive value per dimension.
     use_relative_step_size : bool, default=False
-        Scale each dimensional step by the absolute base value, retaining the
-        supplied step as the minimum near zero.
+        Scale each dimensional step by the absolute base value, retaining the supplied
+        step as the minimum near zero.
     relative_points : array_like, default=(-1, 0, 1)
-        Distinct integer stencil offsets supporting both first- and
-        second-derivative coefficients.
+        Distinct integer stencil offsets supporting both first- and second-derivative
+        coefficients.
     evaluation_adapter : callable, optional
         Called as ``adapter(function, evaluation_points)`` instead of invoking
         ``function`` directly.
     resource_policy : ResourceBudgetPolicy, optional
         Bounds stencil rows and deterministic array allocation before callbacks.
     retain_evaluation_trace : bool, default=True
-        Retain stencil input/output arrays. False returns empty trace matrices
-        while retaining derivatives, steps, and stencil metadata.
+        Retain stencil input/output arrays. False returns empty trace matrices while
+        retaining derivatives, steps, and stencil metadata.
 
     Returns
     -------
     DerivativeResult or tuple of DerivativeResult
-        Symmetric Hessians with shape ``(n_samples, n_outputs, n_dimensions,
-        n_dimensions)``. ``gradient_values`` contains first derivatives from
-        the same axial stencil.
+        Symmetric Hessians with shape
+        ``(n_samples, n_outputs, n_dimensions, n_dimensions)``. ``gradient_values``
+        contains first derivatives from the same axial stencil.
 
     Notes
     -----
-    Mixed partials use the tensor product of non-base perturbation points.
-    Tuple-valued functions produce independent result objects while sharing
-    the same evaluation points.
-    Unrepresentable or materially rounded offsets raise ``ValueError`` before
-    evaluation. Resource estimates include simultaneously retained tuple
-    channels, derivative snapshots and package-owned stencil scratch; callback
-    workspace and opaque NumPy backend workspace are excluded.
+    Mixed partials use the tensor product of non-base perturbation points. Tuple-valued
+    functions produce independent result objects while sharing the same evaluation
+    points. If offsets are unrepresentable or materially rounded, raise ``ValueError``
+    before evaluating the callback. Resource estimates include simultaneously retained
+    tuple channels, derivative snapshots, and temporary stencil arrays allocated here.
+    Exclude callback workspace and hidden NumPy backend workspace.
     """
 
     samples = as_samples(design_sample)
@@ -556,7 +576,10 @@ def gradient_from_function_values(
     active_coefficients: object,
     step_sizes: object,
 ) -> FloatArray:
-    """Assemble sample-first gradients from already evaluated stencil blocks.
+    """Calculate gradients from supplied finite-difference evaluation blocks.
+
+    Apply the supplied stencil weights and step sizes without evaluating the original
+    callback again.
 
     Parameters
     ----------
@@ -565,22 +588,22 @@ def gradient_from_function_values(
     is_base_point_included : bool
         Whether each sample block starts with its unperturbed function value.
     active_coefficients : array_like
-        Finite coefficients ordered with the base coefficient first when
-        included, followed by perturbation coefficients.
+        Finite coefficients ordered with the base coefficient first when included,
+        followed by perturbation coefficients.
     step_sizes : array_like
         Positive matrix of shape ``(n_samples, n_dimensions)``.
 
     Returns
     -------
     numpy.ndarray
-        Gradient array of shape ``(n_samples, n_outputs, n_dimensions)``.
-        Empty batches preserve the output width declared by a two-dimensional
-        ``function_values`` matrix and the dimensions declared by ``step_sizes``.
+        Gradient array of shape ``(n_samples, n_outputs, n_dimensions)``. Empty batches
+        preserve the output width declared by a two-dimensional ``function_values``
+        matrix and the dimensions declared by ``step_sizes``.
 
     Notes
     -----
-    Blocks must use the same ordering returned in :class:`DerivativeResult`:
-    optional base point first, followed by perturbations grouped by dimension.
+    Blocks must use the same ordering returned in :class:`DerivativeResult`: optional
+    base point first, followed by perturbations grouped by dimension.
     """
 
     values = as_float_array(function_values, name="function_values")
@@ -632,18 +655,18 @@ def _step_sizes(
     relative: FloatArray,
     coefficients: FloatArray,
 ) -> FloatArray:
-    """Resolve positive absolute steps for each sample and dimension.
+    """Calculate positive absolute steps for every sample and design dimension.
 
     Parameters
     ----------
     samples : numpy.ndarray
         Base coordinates with shape ``(n_samples, n_dimensions)``.
     step_size : array_like or None
-        Positive scalar or dimension-sized steps; None infers the epsilon
-        exponent from the stencil's leading truncation-error degree.
+        Positive scalar or dimension-sized steps; None infers the epsilon exponent from
+        the stencil's leading truncation-error degree.
     use_relative : bool
-        Scale each step by the coordinate magnitude, retaining its base value
-        as the minimum near zero.
+        Scale each step by the coordinate magnitude, retaining its base value as the
+        minimum near zero.
     relative, coefficients : numpy.ndarray
         Stencil offsets and first-derivative coefficients used for inference.
 
@@ -684,7 +707,7 @@ def _step_sizes(
 
 
 def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
-    """Normalize independent callback channels to finite sample matrices.
+    """Convert independent callback output channels to finite sample-major matrices.
 
     Parameters
     ----------
@@ -702,8 +725,8 @@ def _function_outputs(value: object, n_sample: int) -> tuple[FloatArray, ...]:
     Raises
     ------
     ValueError
-        If the tuple is empty or a channel is nonreal, nonfinite, incorrectly
-        shaped, or has a mismatched row count.
+        If the tuple is empty or a channel is nonreal, nonfinite, incorrectly shaped, or
+        has a mismatched row count.
     """
     values = value if isinstance(value, tuple) else (value,)
     if len(values) == 0:
@@ -725,7 +748,8 @@ def _validate_controls(
     retain_trace: bool,
     policy: ResourceBudgetPolicy | None,
 ) -> None:
-    """Validate derivative options independently of sample or output counts.
+    """Validate derivative options even when the sample batch or output channels are
+    empty.
 
     Parameters
     ----------
@@ -751,13 +775,13 @@ def _validate_controls(
 def _validate_perturbations(
     samples: FloatArray, steps: FloatArray, relative_points: FloatArray
 ) -> None:
-    """Require requested axial offsets to survive floating-point addition.
+    """Reject perturbations that collapse, overflow, or change materially during
+    floating-point addition.
 
     Parameters
     ----------
     samples, steps : numpy.ndarray
-        Base coordinates and positive absolute steps with equal sample-major
-        shape.
+        Base coordinates and positive absolute steps with equal sample-major shape.
     relative_points : numpy.ndarray
         Non-base stencil offsets used in evaluation.
 
@@ -765,13 +789,13 @@ def _validate_perturbations(
     ------
     ValueError
         If any offset overflows, collapses, or has more than ``1e-4`` relative
-        representation error. This threshold bounds a material step error,
-        rather than promising the callback's derivative accuracy.
+        representation error. This threshold limits material step error. It does not
+        guarantee derivative accuracy.
 
     Notes
     -----
-    Checking one axis and offset at a time uses only sample-length scratch.
-    Mixed probes add the same independently validated axial offsets.
+    Checking one axis and offset at a time uses only sample-length scratch. Mixed probes
+    add the same independently validated axial offsets.
     """
 
     for dimension in range(samples.shape[1]):
@@ -804,7 +828,8 @@ def _plan_derivative_results(
     retain_evaluation_trace: bool,
     hessian_result: bool,
 ) -> None:
-    """Admit all response-dependent owned arrays before derivative assembly.
+    """Check known response-dependent allocations against the resource policy before
+    assembling derivatives.
 
     Parameters
     ----------
@@ -830,10 +855,10 @@ def _plan_derivative_results(
 
     Notes
     -----
-    The estimate includes response coercion storage even when NumPy can borrow
-    a callback array, two copies of derivative tensors during snapshotting,
-    retained metadata per tuple channel, and the largest active-stencil scratch.
-    Callback-owned work and opaque backend workspace are excluded.
+    Include response-conversion storage even when NumPy can reuse a callback array.
+    Include two derivative-tensor copies during snapshot creation, retained metadata per
+    tuple channel, and the largest active-stencil temporary array. Exclude callback work
+    and hidden backend workspace.
     """
 
     n_sample, dimension = map(int, samples.shape)

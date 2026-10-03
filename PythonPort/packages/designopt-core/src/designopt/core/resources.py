@@ -1,4 +1,8 @@
-"""Shared resource-budget policy and deterministic work estimates.
+"""Apply explicit resource limits to file processing and numerical work.
+
+Estimate known allocations and work before starting an operation. Reject estimates that
+exceed the selected immutable policy. These estimates bound known arrays and operations.
+They do not include hidden backend allocations or arbitrary callback work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,12 +19,15 @@ from types import MappingProxyType
 
 @dataclass(frozen=True, slots=True)
 class ResourceBudgetPolicy:
-    """Immutable limits shared by file-driven and computational workflows.
+    """Store immutable resource limits for file processing and numerical operations.
 
-    The policy is deliberately a vocabulary rather than global mutable state.
-    Public workflows accept an instance explicitly and may adapt only the
-    fields relevant to their responsibility.  Every field is a strictly
-    positive finite limit; there is no environment-variable bypass.
+    Explicit estimates bound known work before allocation. They do not bound hidden
+    backend or arbitrary user-callback work.
+
+    The policy is deliberately a vocabulary rather than global mutable state. Public
+    workflows accept an instance explicitly and may adapt only the fields relevant to
+    their responsibility.  Every field is a strictly positive finite limit; there is no
+    environment-variable bypass.
 
     Parameters
     ----------
@@ -72,7 +79,7 @@ class ResourceBudgetPolicy:
     maximum_wall_time_seconds: float = 3_600.0
 
     def __post_init__(self) -> None:
-        """Reject Boolean, nonfinite, and nonpositive limits."""
+        """Require finite, positive resource limits and reject Boolean values."""
 
         real_fields = {
             "maximum_archive_compression_ratio",
@@ -91,7 +98,8 @@ class ResourceBudgetPolicy:
                 raise ValueError(f"{item.name} must be a positive integer")
 
     def require_at_most(self, actual: int, limit_name: str, operation: str) -> None:
-        """Reject an exact nonnegative work estimate above a named limit.
+        """Validate a nonnegative work estimate and reject it if it exceeds the named
+        limit.
 
         Parameters
         ----------
@@ -122,7 +130,11 @@ class ResourceBudgetPolicy:
         copies: int = 1,
         operation: str = "allocation",
     ) -> int:
-        """Estimate and enforce bytes for a dense array-like allocation.
+        """Calculate the bytes required by a dense array and enforce the allocation
+        limit.
+
+        Multiply the dimensions, element size, and simultaneous copy count using integer
+        arithmetic.
 
         Parameters
         ----------
@@ -154,7 +166,7 @@ class ResourceBudgetPolicy:
         return estimate
 
     def as_mapping(self) -> Mapping[str, int | float]:
-        """Return a read-only mapping suitable for logs and evidence reports.
+        """Return resource limits as a read-only mapping for logs and evidence reports.
 
         Returns
         -------

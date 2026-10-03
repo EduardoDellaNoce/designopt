@@ -1,4 +1,7 @@
-"""Tests for core evaluation, mappings, geometry, and sampling foundations.
+"""Check requirement evaluation, mapping composition, geometry, and sampling.
+
+Small fixtures and mathematical invariants verify output values, labels, and distance
+selection.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -44,7 +47,7 @@ from designopt.core.sampling import (
 
 
 class EvaluationTests(unittest.TestCase):
-    """Exercise the deficit and requirement-space contracts."""
+    """Check requirement deficits, scores, and requirement-space labels."""
 
     def test_normalization_fallback_sequence(self) -> None:
         measure = np.array([[2.0, 4.0, 2.0], [4.0, 8.0, 2.0]])
@@ -66,8 +69,8 @@ class EvaluationTests(unittest.TestCase):
             weight_upper_limit=[4.0, 5.0],
         )
         assert_allclose(factor, [1.0, 2.0])
-        # The upper-limit weight governs the second row because -0.1 is the
-        # less-satisfied (maximum) of its two negative weighted deficits.
+        # The second row uses the upper-limit weight because -0.1 is its largest
+        # weighted deficit and therefore its less-satisfied limit.
         assert_allclose(deficit, [[2.0, 2.5], [4.0, -0.1]])
 
     def test_empty_measure_batches_preserve_width_and_validate_metadata(self) -> None:
@@ -112,7 +115,7 @@ class EvaluationTests(unittest.TestCase):
 
 
 class MappingTests(unittest.TestCase):
-    """Exercise callable and fixed-variable composition."""
+    """Check callable mappings and restoration of fixed variables."""
 
     def test_callable_multiple_result_contract(self) -> None:
         mapping = CallableMapping(
@@ -132,7 +135,7 @@ class MappingTests(unittest.TestCase):
 
 
 class GeometryTests(unittest.TestCase):
-    """Exercise boxes, hulls, ellipses, and line searches."""
+    """Check boxes, convex hulls, ellipses, and region line searches."""
 
     def test_box_scores_zero_width_dimension(self) -> None:
         box = Box(np.array([0.0, 2.0]), np.array([1.0, 2.0]))
@@ -209,8 +212,8 @@ class GeometryTests(unittest.TestCase):
         assert outside is not None
         self.assertLessEqual(inside[0], 0.4)
         self.assertGreaterEqual(outside[0], 0.4)
-        # Max iterations remains a hard bound when the requested tolerance
-        # cannot be reached within it.
+        # Enforce the iteration limit even if the requested tolerance
+        # cannot be reached within that limit.
         self.assertLessEqual(outside[0] - inside[0], 1e-8)
 
     def test_positive_region_growth_uses_normalized_nearest_distance(self) -> None:
@@ -270,7 +273,7 @@ class GeometryTests(unittest.TestCase):
 
 
 class SamplingTests(unittest.TestCase):
-    """Exercise deterministic generator use and sampling invariants."""
+    """Check explicit random-generator use and geometric sampling invariants."""
 
     def test_full_factorial_first_dimension_changes_fastest(self) -> None:
         sample = full_factorial_sample(Box(np.zeros(2), np.ones(2)), 4)

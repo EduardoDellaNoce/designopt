@@ -1,4 +1,7 @@
-"""Behavioral acceptance for core numerical and mapping remediation.
+"""Check numeric, mapping, sampling, and geometry boundary behavior.
+
+Analytic solutions, explicit limits, and controlled callbacks verify validation before
+work and preservation of meaningful empty outputs.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -53,7 +56,9 @@ from designopt.core.validation import is_valid_component_index
 
 @pytest.mark.parametrize("value", [1 + 2j, 1 + 0j, np.complex128(1 + 2j), np.complex128(1)])
 def test_real_array_validator_rejects_complex_object_entries(value: object) -> None:
-    """Complex storage inside an object array retains the owned parameter diagnostic."""
+    """Reject complex entries in an object array with a diagnostic for the supplied
+    parameter name.
+    """
 
     samples = np.array([[2, value]], dtype=object)
     with pytest.raises(ValueError, match="response"):
@@ -222,7 +227,9 @@ def test_one_point_grid_uses_midpoint_and_preserves_fixed_coordinates() -> None:
 
 @pytest.mark.parametrize("vectorized", [True, False])
 def test_sample_callbacks_reject_complex_values_before_cast(vectorized: bool) -> None:
-    """Real callback contracts reject imaginary data rather than dropping it."""
+    """Reject imaginary callback data before conversion can discard imaginary
+    components.
+    """
 
     with pytest.raises(ValueError, match="function output"):
         evaluate_samples(lambda _: np.array([[1 + 2j]]), [[0]], vectorized=vectorized)
@@ -263,7 +270,7 @@ def test_single_time_ode_returns_initial_state_without_using_callback() -> None:
     """A state-only request is useful even when the derivative is unavailable."""
 
     def unavailable(_: np.ndarray, __: float) -> object:
-        """Represent a derivative that cannot be evaluated at this instant."""
+        """Raise a controlled failure when a derivative evaluation is unavailable."""
         raise RuntimeError("derivative unavailable")
 
     result = integrate_runge_kutta(unavailable, [2], [3, 4])
@@ -288,7 +295,7 @@ def test_ode_auxiliary_presence_is_consistent_after_absent_initial_output() -> N
     """An output appearing later produces a diagnostic rather than disappearing."""
 
     def inconsistent(_: np.ndarray, time: float) -> object:
-        """Introduce an auxiliary channel only after the initial time."""
+        """Return an auxiliary channel after initially returning no channel."""
         return [1] if time == 0 else ([1], [time])
 
     with pytest.raises(ValueError, match="auxiliary"):
@@ -297,7 +304,9 @@ def test_ode_auxiliary_presence_is_consistent_after_absent_initial_output() -> N
 
 @pytest.mark.parametrize("boundary", ["derivative", "input"])
 def test_ode_rejects_complex_numeric_boundaries(boundary: str) -> None:
-    """ODE stage values and held inputs cannot lose imaginary components."""
+    """ordinary differential equation (ODE) stage values and held inputs cannot lose
+    imaginary components.
+    """
 
     with pytest.raises(ValueError, match=r"derivative|external_input"):
         if boundary == "derivative":
@@ -391,7 +400,7 @@ def test_pooled_boundary_metric_is_independent_of_block_size() -> None:
 
 
 def test_public_metric_preparation_has_analytic_pooled_scale_and_covariance() -> None:
-    """The reusable metric seam gives row-at-time consumers fixed literal parameters."""
+    """Return fixed metric parameters for consumers that process one row at a time."""
 
     metric, options = prepare_distance_metric([[0, 0], [0, 2], [1, 0], [1.5, 2]], "seuclidean")
     assert metric == "seuclidean"
@@ -417,7 +426,9 @@ def test_public_metric_preparation_has_analytic_pooled_scale_and_covariance() ->
 def test_distance_preparation_does_not_repair_invalid_supplied_parameters(
     metric: str, options: dict[str, object], token: str
 ) -> None:
-    """Caller-provided scales and inverse covariance retain a strict real contract."""
+    """Require valid real scales and inverse covariance without repairing invalid
+    supplied values.
+    """
 
     with pytest.raises(ValueError, match=token):
         prepare_distance_metric(
@@ -525,18 +536,20 @@ def test_native_random_cd_latin_backend_preserves_strata() -> None:
 
 @pytest.mark.parametrize("scalar", [3.0, np.float64(3.0), np.array(3.0)])
 def test_surrogate_mapping_accepts_equivalent_numeric_scalars(scalar: object) -> None:
-    """A numeric mean method is not mistaken for a prediction data field."""
+    """Keep numeric results as values instead of treating their ``mean`` methods as
+    prediction data.
+    """
 
     result = SurrogateMapping(performance_model=lambda _: scalar).response(np.array([[0]]))
     assert_allclose(result.performance, [[3]], atol=1e-14)
 
 
 def test_surrogate_mapping_unwraps_prediction_data_field() -> None:
-    """Structured predictive collaborators retain their ordinary mean contract."""
+    """Extract the ``mean`` data field from a structured prediction result."""
 
     @dataclass
     class Prediction:
-        """Small native prediction record with a mean data field."""
+        """Store a prediction fixture with a ``mean`` data field."""
 
         mean: np.ndarray
 
@@ -594,10 +607,10 @@ def test_callback_inner_errors_propagate_through_native_output_adapter() -> None
     """Arbitrary user errors survive array/tuple output inspection unchanged."""
 
     class CallbackError(RuntimeError):
-        """Owned failure raised inside a user callback."""
+        """Identify the controlled exception raised inside the callback."""
 
     def failed(_: np.ndarray) -> object:
-        """Fail inside a callback rather than at an outer output boundary."""
+        """Raise the controlled exception inside the callback."""
         raise CallbackError("owned failure")
 
     with pytest.raises(CallbackError):
@@ -625,7 +638,7 @@ def test_gradient_preflights_stencil_work_and_memory() -> None:
     """Differentiation enforces explicit known-work caps before user evaluation."""
 
     def unavailable(_: np.ndarray) -> object:
-        """A callback that must not be needed by an over-budget request."""
+        """Raise if a request rejected by resource limits still evaluates the callback."""
         raise RuntimeError("callback unavailable")
 
     for policy, token in (
@@ -666,7 +679,7 @@ def test_one_point_initialization_scan_uses_ray_midpoint() -> None:
     from designopt.core.sampling import _initial_point
 
     class ControlledGenerator(np.random.Generator):
-        """Injected generator with small deterministic initialization candidates."""
+        """Provide controlled random candidates for sampler initialization."""
 
         def random(self, size: object = None, **_: object) -> np.ndarray:
             """Place the fallback candidate at the lower bound."""

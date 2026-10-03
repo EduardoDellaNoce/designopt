@@ -2,26 +2,27 @@
 
 ## Unreleased
 
-- Add reusable deficit conversion/scoring policies and public recursive value
-  snapshots; immutable array records compare exact values and preserve read-only
-  snapshots through serialization, with explicit opaque metadata ownership.
-- Validate mapping response rows and preserve shaped empty channels, provide a
-  functional-design consumer protocol, and require an explicit output schema for
-  empty per-row callable evaluation. Harden extreme-bound box/deficit arithmetic
-  and reject active RunArchive reentry with complete owned-resource cleanup.
-- Budget owned gradient/Hessian allocations, expose optional derivative traces
-  and DerivativePolicy, preserve shaped empty and zero-dimensional derivatives,
-  and diagnose unrepresentable perturbations and nonfinite distance results.
-  Validate empty hit-and-run configuration before returning and snapshot its
-  options. Move grid evaluation into core.grid with one callback role/options
-  contract while retaining the geometry facade's public grid imports.
-- Add staged file export rollback, bounded geometry and palette resolution,
-  and corrected Paul Tol nightfall and iridescent intermediate colors.
-- Preflight actual workbook XML extents and cached formulas before loading,
-  enforce archive and worksheet limits, and retain missing numeric values while
-  rejecting complex model inputs. Expose reusable archive validation helpers.
-
-- Restore independent distribution with the current implementation and tests.
-
-- Established `designopt.core` as the shared, independently installable foundation package.
-- Published the shared array aliases and coercion helpers as `designopt.core.arrays`.
+- Add reusable deficit-conversion and scoring policies and public recursive value snapshots.
+  Immutable array records compare exact values and remain read-only after serialization and restoration.
+  Opaque metadata retains explicit caller ownership and compares by identity.
+- Require one mapping response row per design and preserve the declared shapes of empty channels.
+  Add an interface for consumers of functional designs.
+  Require declared output dimensions when an empty batch uses per-row callback evaluation.
+  Stabilize box and deficit arithmetic for extreme finite bounds.
+  Reject entry into an already active `RunArchive` and release its logging resources after exit.
+- Limit known gradient and Hessian allocations through resource policies.
+  Expose optional derivative evaluation records and `DerivativePolicy`.
+  Preserve declared shapes for empty batches and designs with zero dimensions.
+  Diagnose unrepresentable perturbations and non-finite distances.
+  Validate hit-and-run settings for empty batches and store independent option snapshots.
+  Move grid evaluation to `core.grid` with an explicit callback role and option mapping.
+  Keep the public grid imports available through the geometry interface.
+- Add transactional file export with rollback after handled failures.
+  Bound geometry and color-palette resolution.
+  Correct intermediate colors in Paul Tol's nightfall and iridescent palettes.
+- Before workbook loading, check actual Extensible Markup Language (XML) cell extents and cached formula results.
+  Enforce archive and worksheet limits. Preserve missing numeric values and reject complex model inputs.
+  Expose reusable archive validators.
+- Restore the independent distribution with the current implementation and tests.
+- Establish `designopt.core` as the shared foundation package that can be installed independently.
+- Publish the shared array aliases and conversion validators through `designopt.core.arrays`.

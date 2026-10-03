@@ -1,4 +1,7 @@
-"""Terminate a controlled archive update after its public destination moves.
+"""Interrupt a controlled archive update after the destination move.
+
+The injected path collaborator terminates the process before cleanup. The recovery test
+can then examine the next archive update.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -14,10 +17,10 @@ from designopt.core.io import archive_files
 
 
 class InterruptingPath(type(Path())):
-    """Inject process death at the move of the caller's completed Files destination."""
+    """Terminate the process after moving the caller's completed ``Files`` destination."""
 
     def replace(self, target: str | Path) -> Path:
-        """Complete the controlled destination move, then exit without cleanup."""
+        """Complete the destination move, then terminate the process before cleanup."""
         moved = super().replace(target)
         if self == Path(sys.argv[1]) / "Files":
             os._exit(73)
@@ -25,7 +28,9 @@ class InterruptingPath(type(Path())):
 
 
 def main() -> None:
-    """Attempt one uncommitted addition using the caller-supplied path collaborator."""
+    """Attempt an archive addition with the supplied path collaborator that interrupts
+    the destination move.
+    """
     archive_files(InterruptingPath(sys.argv[1]), ("uncommitted.txt",), (Path(sys.argv[2]),))
 
 

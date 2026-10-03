@@ -1,4 +1,7 @@
-"""Fresh-process import contracts for public core façades.
+"""Check public core imports in fresh Python processes.
+
+Each isolated process starts without earlier package imports, which exposes dependencies
+on import order.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +29,7 @@ _CORE_FACADES = (
 
 
 def _run_fresh(code: str) -> None:
-    """Run one isolated interpreter and surface its complete import failure."""
+    """Run an isolated Python interpreter and report complete import-failure output."""
 
     completed = subprocess.run(
         [sys.executable, "-c", code],

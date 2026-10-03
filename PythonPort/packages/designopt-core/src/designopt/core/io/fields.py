@@ -1,4 +1,8 @@
-"""Select, rename, and flatten mapping fields without evaluating values.
+"""Select, rename, and flatten mapping fields without executing their values.
+
+Return references to selected values. Apply explicit policies when a field is missing or
+two fields share a destination name. Separating field selection from value evaluation
+prevents callbacks from running during configuration extraction.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,14 +26,17 @@ def extract_fields(
     collision: str = "error",
     defaults: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    """Copy selected fields with explicit missing and collision policies.
+    """Copy selected field references and apply the configured missing-field and
+    collision policies.
 
-    Explicit field selection is case-sensitive. Prefix and nested-field
-    selection are case-insensitive. Nested scalar mappings are flattened one
-    level. ``rename`` applies to explicit selection; prefix removal applies
-    only to prefix selection. Defaults fill missing explicitly selected
-    fields before the missing policy is applied. Values, including callables
-    and nested objects, are copied by reference and never invoked.
+    Selection and renaming change field names without evaluating their values.
+
+    Explicit field selection is case-sensitive. Prefix and nested-field selection are
+    case-insensitive. Nested scalar mappings are flattened one level. ``rename`` applies
+    to explicit selection; prefix removal applies only to prefix selection. Defaults
+    fill missing explicitly selected fields before the missing policy is applied.
+    Values, including callables and nested objects, are copied by reference and never
+    invoked.
 
     Parameters
     ----------
@@ -103,7 +110,7 @@ def extract_fields(
 
 
 def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
-    """Validate a field-name sequence without treating text as a sequence."""
+    """Validate a sequence of field names and reject a single string."""
     if isinstance(values, str) or not isinstance(values, Sequence):
         raise TypeError(f"{name} must be a sequence of field names")
     names = tuple(values)
@@ -113,7 +120,7 @@ def _names(values: Sequence[str], name: str) -> tuple[str, ...]:
 
 
 def _put(output: dict[str, object], name: str, value: object, policy: str) -> None:
-    """Resolve one destination collision using the requested policy."""
+    """Apply the configured policy when a destination field already exists."""
     if name in output:
         if policy == "error":
             raise ValueError(f"field collision for {name!r}")
@@ -123,7 +130,7 @@ def _put(output: dict[str, object], name: str, value: object, policy: str) -> No
 
 
 def _missing(name: str, policy: str) -> None:
-    """Apply the requested missing-field policy."""
+    """Apply the configured policy when a selected source field is absent."""
     if policy == "error":
         raise KeyError(name)
     if policy == "warning":

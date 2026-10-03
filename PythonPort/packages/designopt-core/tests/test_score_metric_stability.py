@@ -1,4 +1,7 @@
-"""Analytic controls for stable requirement scores and count ratios.
+"""Check numeric stability of requirement scores and classification ratios.
+
+Analytic extreme-value results and scaling invariants distinguish intermediate overflow
+from unrepresentable final values.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,7 +24,9 @@ def test_violation_norm_keeps_representable_extreme_magnitudes(scale: float) -> 
 
 
 def test_unrepresentable_violation_score_reports_failure() -> None:
-    """A genuinely unrepresentable norm is distinct from an intermediate overflow."""
+    """Report an unrepresentable final norm separately from avoidable intermediate
+    overflow.
+    """
     with pytest.raises(ValueError, match="nonfinite"):
         deficit_to_label_score([[np.finfo(float).max, np.finfo(float).max]])
 

@@ -1,4 +1,7 @@
-"""Resolution limits before plotting work and trusted policy overrides.
+"""Check plotting and palette resource limits before allocation or capture.
+
+Small explicit budgets reject known excessive work. Larger explicit budgets permit the
+same valid requests.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -92,7 +95,9 @@ def test_plot_memory_limit_and_explicit_override() -> None:
 
 @pytest.mark.parametrize("palette", [colormap_viridis, colormap_cmocean])
 def test_palette_resolution_is_budgeted(palette: Callable[..., NDArray[np.float64]]) -> None:
-    """RGB resampling respects both sample and owned-byte limits."""
+    """Enforce color-sample limits and known byte-allocation limits during red, green,
+    and blue (RGB) resampling.
+    """
     with pytest.raises(OverflowError, match="maximum_samples"):
         palette(number_levels=10, resource_policy=ResourceBudgetPolicy(maximum_samples=9))
     with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
@@ -109,10 +114,10 @@ def test_palette_resolution_is_budgeted(palette: Callable[..., NDArray[np.float6
 
 
 class CaptureForbidden(Artist):
-    """Renderer collaborator proving a budget rejection precedes capture."""
+    """Raise if frame capture occurs after a resource-budget rejection."""
 
     def draw(self, renderer: object) -> None:
-        """Fail loudly if frame capture is attempted with rejected storage."""
+        """Raise if frame capture occurs despite rejected storage requirements."""
         raise AssertionError("capture must not run")
 
 
@@ -142,7 +147,7 @@ def test_gif_storage_limit_rejects_before_capture(tmp_path: Path) -> None:
 
 
 def test_hull_indices_reject_complex_object_values() -> None:
-    """Complex object indices raise the shared owned argument diagnostic."""
+    """Reject complex object indices with the shared argument-validation diagnostic."""
     figure, axes = plt.subplots()
     try:
         with pytest.raises(ValueError, match="hull_indices"):

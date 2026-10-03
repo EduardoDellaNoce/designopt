@@ -1,4 +1,9 @@
-"""Workbook numeric boundaries and bounded XLSX materialization behavior.
+"""Check workbook numeric boundaries and bounded Excel Open XML (XLSX) loading.
+
+XML means Extensible Markup Language.
+
+Small XML fixtures expose misleading dimensions, sparse extents, and missing formula
+caches before broad cell allocation.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,7 +30,7 @@ from designopt.core.io import (
 
 
 def _workbook(tmp_path: Path) -> Path:
-    """Write a tiny two-column numeric worksheet controlled by the test."""
+    """Write a small, two-column worksheet with the test's supplied numeric values."""
     path = tmp_path / "samples.xlsx"
     workbook = openpyxl.Workbook()
     workbook.active.title = "Inputs"
@@ -37,7 +42,9 @@ def _workbook(tmp_path: Path) -> Path:
 
 
 def _rewrite_worksheet(path: Path, transform: Callable[[ET.Element], None]) -> None:
-    """Replace only the fixture's worksheet XML while preserving archive members."""
+    """Replace the fixture's worksheet Extensible Markup Language (XML) while preserving
+    the other archive members.
+    """
     with ZipFile(path) as archive:
         members = [(member, archive.read(member.filename)) for member in archive.infolist()]
     with ZipFile(path, "w") as archive:
@@ -72,11 +79,13 @@ def test_model_data_preserves_nan_and_owns_equal_real_samples() -> None:
 def test_missing_or_understated_dimensions_preserve_numeric_content(
     tmp_path: Path, dimension: str | None
 ) -> None:
-    """Coordinate preflight keeps values outside missing or understated dimension metadata."""
+    """Coordinate preflight keeps values outside missing or understated dimension
+    metadata.
+    """
     path = _workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Alter only the declared fixture dimension."""
+        """Change the fixture's declared worksheet dimensions."""
         node = root.find("{*}dimension")
         assert node is not None
         if dimension is None:
@@ -99,11 +108,13 @@ def test_missing_or_understated_dimensions_preserve_numeric_content(
 def test_coordinate_preflight_rejects_sparse_extents_before_materialization(
     tmp_path: Path, coordinate: str, token: str
 ) -> None:
-    """A tiny sparse XML fixture cannot cause an oversized dense worksheet expansion."""
+    """A tiny sparse Extensible Markup Language (XML) fixture cannot cause an oversized
+    dense worksheet expansion.
+    """
     path = _workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Move one populated cell beyond a controlled budget."""
+        """Move one populated cell outside the test's configured extent limit."""
         cell = root.find(".//{*}c")
         assert cell is not None
         cell.set("r", coordinate)
@@ -118,7 +129,7 @@ def test_preflight_reports_uncached_formula_coordinates(tmp_path: Path) -> None:
     path = _workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Create one cached and one uncached formula in the tiny fixture."""
+        """Insert one formula with a cached result and one without a cached result."""
         cells = root.findall(".//{*}row")[-1].findall("{*}c")
         for cell in cells:
             ET.SubElement(
@@ -136,10 +147,10 @@ def test_streamed_cells_reject_before_broad_row_retention() -> None:
     """A cell cap fails at the first excess rectangular row even without dimensions."""
 
     class Sheet:
-        """Yield a finite prefix followed by a sentinel forbidden read."""
+        """Yield controlled rows, then raise if the reader requests an additional row."""
 
         def iter_rows(self, *, values_only: bool) -> Iterator[tuple[object, ...]]:
-            """Supply two rows then fail if the reader ignores the cell cap."""
+            """Yield two rows, then raise if the reader continues beyond the cell limit."""
             yield (1, 2, 3)
             yield (4, 5, 6)
             raise AssertionError("reader consumed rows past the first excess row")
@@ -173,11 +184,13 @@ def test_styled_read_only_cells_survive_bounded_iterator(tmp_path: Path) -> None
 
 @pytest.mark.parametrize("cached", ["NaN", "Infinity", "invalid"])
 def test_preflight_rejects_unusable_numeric_formula_cache(tmp_path: Path, cached: str) -> None:
-    """Malformed numeric formula caches fail with location before OpenPyXL numeric parsing."""
+    """Malformed numeric formula caches fail with location before OpenPyXL numeric
+    parsing.
+    """
     path = _workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Place an unusable numeric cache in one controlled formula cell."""
+        """Insert an invalid cached numeric result into one formula cell."""
         cell = root.findall(".//{*}row")[-1].findall("{*}c")[0]
         ET.SubElement(
             cell, "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}f"
@@ -192,11 +205,15 @@ def test_preflight_rejects_unusable_numeric_formula_cache(tmp_path: Path, cached
 def test_preflight_reports_formula_locations_without_explicit_cell_references(
     tmp_path: Path,
 ) -> None:
-    """Implicit XLSX cell coordinates retain actionable formula metadata."""
+    """Implicit Excel Open XML workbook (XLSX) cell coordinates retain actionable
+    formula metadata.
+
+    XML means Extensible Markup Language.
+    """
     path = _workbook(tmp_path)
 
     def rewrite(root: ET.Element) -> None:
-        """Remove cell references and create an uncached formula in the fixture."""
+        """Remove explicit cell references and insert a formula without a cached result."""
         cells = root.findall(".//{*}row")[-1].findall("{*}c")
         for cell in cells:
             cell.attrib.pop("r")

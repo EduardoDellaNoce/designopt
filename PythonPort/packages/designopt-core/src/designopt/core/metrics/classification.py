@@ -1,4 +1,8 @@
-"""Binary classification diagnostics without a machine-learning dependency.
+"""Calculate binary classification diagnostics without a machine-learning dependency.
+
+Compare expected and predicted labels to form four confusion-matrix categories. Metrics
+combine their counts into ratios. Scaling the participating counts avoids intermediate
+overflow.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,7 +19,7 @@ from designopt.core.validation import is_binary_label_array as _is_binary_array
 
 
 def _labels(value: object, name: str) -> BoolArray:
-    """Coerce a binary array to Boolean labels without changing its shape."""
+    """Validate binary values and convert them to Boolean labels with the same shape."""
     array = np.asarray(value)
     if not _is_binary_array(array):
         raise ValueError(f"{name} must contain only boolean or binary labels")
@@ -24,10 +28,12 @@ def _labels(value: object, name: str) -> BoolArray:
 
 @dataclass(frozen=True, slots=True)
 class ConfusionMatrix(ImmutableArrayRecord):
-    """Binary classification membership masks and derived counts.
+    """Store the four binary classification masks and calculate their counts.
 
-    Each field is a Boolean array with the original label shape. The masks are
-    mutually exclusive and collectively exhaustive.
+    The masks are mutually exclusive and together cover every label entry.
+
+    Each field is a Boolean array with the original label shape. The masks are mutually
+    exclusive and collectively exhaustive.
     """
 
     true_positive: BoolArray
@@ -37,7 +43,7 @@ class ConfusionMatrix(ImmutableArrayRecord):
 
     @property
     def true_positive_count(self) -> int:
-        """Return the number of expected-positive, predicted-positive entries.
+        """Count entries with both expected and predicted positive labels.
 
         Returns
         -------
@@ -48,7 +54,7 @@ class ConfusionMatrix(ImmutableArrayRecord):
 
     @property
     def true_negative_count(self) -> int:
-        """Return the number of expected-negative, predicted-negative entries.
+        """Count entries with both expected and predicted negative labels.
 
         Returns
         -------
@@ -59,7 +65,7 @@ class ConfusionMatrix(ImmutableArrayRecord):
 
     @property
     def false_positive_count(self) -> int:
-        """Return the number of expected-negative, predicted-positive entries.
+        """Count entries with expected negative and predicted positive labels.
 
         Returns
         -------
@@ -70,7 +76,7 @@ class ConfusionMatrix(ImmutableArrayRecord):
 
     @property
     def false_negative_count(self) -> int:
-        """Return the number of expected-positive, predicted-negative entries.
+        """Count entries with expected positive and predicted negative labels.
 
         Returns
         -------
@@ -81,7 +87,7 @@ class ConfusionMatrix(ImmutableArrayRecord):
 
     @property
     def sample_count(self) -> int:
-        """Return the total number of label entries across all dimensions.
+        """Count all label entries across every array dimension.
 
         Returns
         -------
@@ -93,12 +99,13 @@ class ConfusionMatrix(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True)
 class ClassificationMetrics:
-    """Common binary classification metrics.
+    """Store binary classification ratios and correlation measures.
 
-    Attributes are accuracy, positive precision, recall/sensitivity,
-    specificity, F1 score, balanced accuracy, false-positive rate,
-    false-negative rate, and Matthews correlation coefficient. Any ratio with
-    a zero denominator is represented by NaN.
+    An undefined zero denominator produces NaN instead of a numeric score.
+
+    Attributes are accuracy, positive precision, recall/sensitivity, specificity, F1
+    score, balanced accuracy, false-positive rate, false-negative rate, and Matthews
+    correlation coefficient. Any ratio with a zero denominator is represented by NaN.
     """
 
     accuracy: float
@@ -113,7 +120,8 @@ class ClassificationMetrics:
 
 
 def confusion_matrix(expected: object, predicted: object) -> ConfusionMatrix:
-    """Build membership masks for expected and predicted binary labels.
+    """Compare expected and predicted binary labels and return the four classification
+    masks.
 
     Parameters
     ----------
@@ -125,8 +133,7 @@ def confusion_matrix(expected: object, predicted: object) -> ConfusionMatrix:
     ConfusionMatrix
         Four membership masks with the original shape.
 
-    Both inputs may be Boolean or finite numeric 0/1 arrays and must have equal
-    shapes.
+    Both inputs may be Boolean or finite numeric 0/1 arrays and must have equal shapes.
     """
     truth = _labels(expected, "expected")
     estimate = _labels(predicted, "predicted")
@@ -141,7 +148,7 @@ def confusion_matrix(expected: object, predicted: object) -> ConfusionMatrix:
 
 
 def _ratio(numerator: float, denominator: float) -> float:
-    """Divide two counts, returning NaN for an undefined zero denominator."""
+    """Divide the counts. If the denominator is zero, return NaN."""
     return numerator / denominator if denominator else np.nan
 
 
@@ -150,7 +157,11 @@ def _count_ratio(
     numerator_weights: tuple[float, ...],
     denominator_weights: tuple[float, ...],
 ) -> FloatArray:
-    """Evaluate a count ratio after scaling its participating components."""
+    """Scale participating counts before calculating their ratio.
+
+    A common scale preserves the ratio and prevents intermediate count sums from
+    overflowing.
+    """
     values = np.stack(counts)
     scale = np.max(values, axis=0)
     values = values / np.where(scale > 0.0, scale, 1.0)
@@ -164,7 +175,8 @@ def _count_ratio(
 
 
 def classification_metrics(expected: object, predicted: object) -> ClassificationMetrics:
-    """Compute binary metrics from two equally shaped label arrays.
+    """Calculate binary classification metrics from equally shaped expected and
+    predicted label arrays.
 
     Parameters
     ----------
@@ -176,8 +188,8 @@ def classification_metrics(expected: object, predicted: object) -> Classificatio
     ClassificationMetrics
         Aggregate metrics across every element.
 
-    Returns a :class:`ClassificationMetrics` record. Counts are aggregated over
-    every array element, and undefined metrics are NaN.
+    Returns a :class:`ClassificationMetrics` record. Counts are aggregated over every
+    array element, and undefined metrics are NaN.
     """
     matrix = confusion_matrix(expected, predicted)
     tp = float(matrix.true_positive_count)
@@ -220,13 +232,17 @@ def classification_evaluation_metrics(
     FloatArray | float,
     FloatArray | float,
 ]:
-    """Compute classification metrics from counts or membership arrays.
+    """Calculate nine metrics from four counts or four classification membership
+    arrays.
+
+    Membership arrays reduce along the sample axis. Scale participating counts to
+    preserve representable ratios without intermediate overflow.
 
     Parameters
     ----------
     false_positive, false_negative, true_positive, true_negative : object
-        Either four finite nonnegative scalar counts or four identically shaped
-        binary membership arrays.
+        Either four finite nonnegative scalar counts or four identically shaped binary
+        membership arrays.
 
     Returns
     -------
@@ -236,11 +252,11 @@ def classification_evaluation_metrics(
 
     Notes
     -----
-    Four scalar nonnegative counts produce scalar metrics. Four identically
-    shaped binary arrays are reduced along their first axis, preserving one
-    metric value per remaining test column.
-    Ratios are invariant to a common positive count scale. Only genuinely
-    zero denominators return NaN; finite large counts do not overflow sums.
+    Four scalar nonnegative counts produce scalar metrics. Four identically shaped
+    binary arrays are reduced along their first axis, preserving one metric value per
+    remaining test column. Scaling all counts by the same positive factor leaves these
+    ratios unchanged. Zero denominators return NaN. Scaled sums avoid intermediate
+    overflow for finite large counts.
     """
 
     raw = tuple(

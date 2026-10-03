@@ -1,4 +1,8 @@
-"""Behavioral checks for core value, adapter, scoring, and archive contracts.
+"""Check value snapshots, callback adapters, scoring policies, and archive lifecycle
+behavior.
+
+Input mutations, empty batches, and controlled failures verify independent records and
+explicit resource cleanup.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -45,7 +49,9 @@ def test_box_snapshot_survives_source_mutation_and_pickle() -> None:
 
 
 def test_evaluation_snapshot_retains_explicitly_borrowed_metadata() -> None:
-    """Deficit arrays are owned snapshots while opaque metadata remains borrowed."""
+    """Copy deficit arrays into independent snapshots and preserve caller-owned metadata
+    by identity.
+    """
     deficits = np.array([[-2.0, -np.inf]])
     metadata = {"notes": ["initial"]}
     evaluation = DesignEvaluation(deficits, np.empty((1, 0)), metadata)
@@ -72,7 +78,7 @@ def test_value_record_equality_compares_shape_content_and_opaque_identity() -> N
 
 @dataclass(frozen=True, slots=True, eq=False)
 class NestedEvidence(ImmutableArrayRecord):
-    """Small value fixture with caller-owned nested evidence."""
+    """Store nested mutable values supplied by the test."""
 
     payload: object
 
@@ -115,7 +121,9 @@ def test_mapping_tuple_preserves_known_empty_channel_axes(shape: tuple[int, int]
 
 
 def test_mapping_rejects_wrong_rows_even_when_supplied_channel_has_no_columns() -> None:
-    """Zero output width does not waive the one-response-row-per-design contract."""
+    """Require one response row per design even when the response channel has no
+    columns.
+    """
     mapping = CallableMapping(lambda points: (np.zeros((len(points), 1)), np.empty((2, 0))))
     with pytest.raises(ValueError, match="row"):
         mapping.response(np.zeros((3, 1)))
@@ -133,7 +141,7 @@ def test_fixed_mapping_validates_underlying_response_rows() -> None:
     """Expanding fixed columns does not allow an invalid collaborator batch through."""
 
     class WrongRows:
-        """Controlled collaborator returning only one response row."""
+        """Return one response row to test rejection of a mismatched batch size."""
 
         def response(self, points: FloatArray, /) -> MappingResult:
             """Return a deliberately mismatched row count."""
@@ -146,7 +154,9 @@ def test_fixed_mapping_validates_underlying_response_rows() -> None:
 
 @pytest.mark.parametrize("value", [np.complex128(1 + 2j), np.complex128(1)])
 def test_mapping_real_boundary_rejects_complex_object_results_and_defaults(value: object) -> None:
-    """Complex object storage is rejected before conversion can discard its imaginary part."""
+    """Complex object storage is rejected before conversion can discard its imaginary
+    part.
+    """
     invalid = np.array([[value]], dtype=object)
     with pytest.raises(ValueError, match="performance"):
         CallableMapping(lambda points: invalid).response([[0.0]])
@@ -155,7 +165,9 @@ def test_mapping_real_boundary_rejects_complex_object_results_and_defaults(value
 
 
 def test_continuous_mapping_accepts_explicit_functional_consumer() -> None:
-    """A typed functional consumer receives functions and returns the analytic midpoint."""
+    """Pass interpolation functions to a typed consumer and verify the analytic midpoint
+    response.
+    """
 
     class FunctionalConsumer:
         """Evaluate the sole functional variable at its midpoint."""
@@ -246,7 +258,7 @@ def test_empty_per_row_evaluation_requires_schema_and_never_calls_function() -> 
     """Declared output axes survive empty batches without fabricated callable evidence."""
 
     def unexpected_call(point: FloatArray) -> object:
-        """Fail if the empty batch invokes the collaborator."""
+        """Raise if empty-batch evaluation calls the collaborator."""
         raise AssertionError("empty batch must not invoke function")
 
     with pytest.raises(ValueError, match="output_shape"):
@@ -284,15 +296,17 @@ def test_run_archive_reentry_is_rejected_and_logging_ownership_is_released(tmp_p
 
 
 def test_run_archive_cleanup_failure_releases_file_and_allows_reuse(tmp_path: Path) -> None:
-    """A controlled detach failure still closes archive resources and ends its lifecycle."""
+    """A controlled detach failure still closes archive resources and ends its
+    lifecycle.
+    """
 
     class FailingDetachLogger(logging.Logger):
-        """Detach the handler, then report one controlled collaborator failure."""
+        """Remove the handler, then raise one controlled cleanup failure."""
 
         fail_detach = True
 
         def removeHandler(self, handler: logging.Handler) -> None:  # noqa: N802
-            """Remove a handler and fail once after the removal."""
+            """Remove the handler, then raise once to expose cleanup behavior."""
             super().removeHandler(handler)
             if self.fail_detach:
                 self.fail_detach = False
@@ -304,7 +318,7 @@ def test_run_archive_cleanup_failure_releases_file_and_allows_reuse(tmp_path: Pa
         path = archive.path
         logger.info("first marker")
     assert path is not None
-    # Windows refuses this deletion if the file stream was left open.
+    # On Windows, deletion fails if the file stream remains open.
     (path / "Console Output.txt").unlink()
     with archive:
         logger.info("recovered marker")

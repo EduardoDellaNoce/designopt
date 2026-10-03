@@ -1,4 +1,7 @@
-"""Observable recovery and cleanup of owned output-file transactions.
+"""Check output-file transaction commits, rollback, and cleanup.
+
+Controlled replacement and rendering failures verify that previous destination contents
+survive handled failures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -52,7 +55,7 @@ def test_commit_failure_restores_prior_file_set(tmp_path: Path, first_exists: bo
         first.write_bytes(b"old first")
 
     def reject_second(source: Path, destination: Path) -> None:
-        """Inject a native replacement error for the second destination."""
+        """Raise a filesystem replacement error for the second destination."""
         if destination == second:
             raise OSError("fixture_commit_failure")
         source.replace(destination)
@@ -104,7 +107,9 @@ def test_recovery_failure_retains_prior_bytes_and_original_error(tmp_path: Path)
     second.write_bytes(b"old second")
 
     def block_recovery(source: Path, destination: Path) -> None:
-        """Create a filesystem obstacle when the later commit fails."""
+        """Block restoration with a controlled filesystem obstacle after a later commit
+        fails.
+        """
         if destination == second:
             first.unlink()
             first.mkdir()

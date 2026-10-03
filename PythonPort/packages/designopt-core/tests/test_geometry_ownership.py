@@ -1,4 +1,7 @@
-"""Compatibility tests for geometry and engineering plotting entry points.
+"""Check geometric queries and plotting through the public entry points.
+
+Literal boundary points and rendered anchors verify geometry without reading private
+Matplotlib storage.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -62,8 +65,8 @@ from designopt.core.plotting import (
 def _assert_rendered_points(axes: object, artist: object, points: object) -> None:
     """Check known world-space anchors in the public, drawn 3-D polygon paths.
 
-    Projection through the owning axes makes an incorrect third coordinate
-    observable without depending on Matplotlib's private 3-D storage.
+    Projection through the owning axes makes an incorrect third coordinate observable
+    without depending on Matplotlib's private 3-D storage.
     """
     FigureCanvasAgg(axes.figure).draw()
     vertices = np.vstack([path.vertices for path in artist.get_paths()])
@@ -74,10 +77,10 @@ def _assert_rendered_points(axes: object, artist: object, points: object) -> Non
 
 
 class GeometryCompatibilityTests(unittest.TestCase):
-    """Verify tuple facades and the construct-or-evaluate overloads of the geometry factories."""
+    """Check tuple-returning entry points and geometric response calls."""
 
     def test_convex_hull_facades_preserve_membership_semantics(self) -> None:
-        """Facet and LP compatibility paths agree for a square."""
+        """Check that facet and linear-programming (LP) membership agree for a square."""
 
         points = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
         query = np.array([[0.5, 0.5], [2.0, 0.5]])
@@ -127,7 +130,9 @@ class GeometryCompatibilityTests(unittest.TestCase):
         np.testing.assert_allclose(circle_response, [0.0, 1.0])
 
     def test_rotated_ellipsoid_preserves_independent_world_boundaries(self) -> None:
-        """A right-angle rotation swaps the unequal world axes and preserves its boundary."""
+        """A right-angle rotation swaps the unequal world axes and preserves its
+        boundary.
+        """
 
         geometry = ellipsoid_3d([1.0, 2.0, 3.0], [2.0, 3.0, 4.0], 0, 0, np.pi / 2)
         self.assertIsInstance(geometry, Ellipsoid)
@@ -143,7 +148,9 @@ class GeometryCompatibilityTests(unittest.TestCase):
         )
 
     def test_ellipsoid_response_accepts_omitted_zero_rotation_angles(self) -> None:
-        """All supported abbreviated parameter forms retain the same axis-aligned surface."""
+        """All supported abbreviated parameter forms retain the same axis-aligned
+        surface.
+        """
         points = np.array([[1.0, 2.0, 3.0], [3.0, 2.0, 3.0]])
         for parameters in (
             [1.0, 2.0, 3.0, 2.0, 3.0, 4.0],
@@ -158,7 +165,9 @@ class GeometryCompatibilityTests(unittest.TestCase):
         )
 
     def test_ellipsoid_validation_rejects_invalid_geometry_and_query(self) -> None:
-        """Invalid semi-axes, rotations, query widths and classification tolerances fail."""
+        """Invalid semi-axes, rotations, query widths and classification tolerances
+        fail.
+        """
         geometry = Ellipsoid(np.array([1, 2, 3]), np.ones(3), np.eye(3))
         with self.assertRaisesRegex(ValueError, "positive"):
             ellipse_2d([0.0, 0.0], [1.0, 0.0])
@@ -307,7 +316,9 @@ class GeometryCompatibilityTests(unittest.TestCase):
             plot_ellipsoid_3d(axes_3d, np.zeros(3), np.ones(3), resolution=3)
 
     def test_region_distance_selection_and_paths_have_literal_rankings(self) -> None:
-        """Cross-label boundaries and greedy farthest/nearest choices retain geometric meaning."""
+        """Cross-label boundaries and greedy farthest/nearest choices retain geometric
+        meaning.
+        """
 
         samples = np.array([[0.0], [1.0], [3.0], [4.0]])
         labels = np.array([False, False, True, True])
@@ -384,7 +395,9 @@ class GeometryCompatibilityTests(unittest.TestCase):
         np.testing.assert_allclose(figure.get_size_inches(), np.array([10, 5]) / 2.54)
 
     def test_color_palettes_and_converters(self) -> None:
-        """Named palettes, hexadecimal widths, and colormaps return normalized RGB."""
+        """Named palettes, hexadecimal widths, and colormaps return normalized red,
+        green, and blue (RGB).
+        """
 
         np.testing.assert_allclose(color_palette_ibm("blue"), np.array([[100, 143, 255]]) / 255)
         np.testing.assert_allclose(

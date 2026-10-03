@@ -1,4 +1,8 @@
-"""Axis-aligned design-box geometry.
+"""Construct finite, axis-aligned boxes and classify design points.
+
+Each dimension has an inclusive lower and upper bound. Equal bounds fix that dimension.
+Normalized violations compare distances with side lengths. Scaled arithmetic supports
+finite bounds whose full difference overflows.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,25 +25,27 @@ from designopt.core.arrays import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Box(ImmutableArrayRecord):
-    """A finite axis-aligned box with inclusive boundaries.
+    """Store a finite, axis-aligned box with inclusive lower and upper bounds.
+
+    Each pair of bounds defines one dimension. Equal bounds create a fixed dimension.
 
     Parameters
     ----------
     lower, upper : array_like
-        Equal-length finite bound vectors. Degenerate dimensions are allowed,
-        but every lower bound must be less than or equal to its upper bound.
+        Equal-length finite bound vectors. Degenerate dimensions are allowed, but every
+        lower bound must be less than or equal to its upper bound.
 
     Notes
     -----
-    Bounds are copied into read-only ``float64`` arrays, including after
-    pickle restoration. Equality compares exact bound shape and values.
+    Bounds are copied into read-only ``float64`` arrays, including after pickle
+    restoration. Equality compares exact bound shape and values.
     """
 
     lower: FloatArray
     upper: FloatArray
 
     def __post_init__(self) -> None:
-        """Validate, copy, and freeze the bound vectors."""
+        """Validate bound vectors and store independent, read-only copies."""
         lower = as_vector(self.lower, name="lower")
         upper = as_vector(self.upper, name="upper", size=lower.size)
         if np.any(lower > upper):
@@ -50,7 +56,7 @@ class Box(ImmutableArrayRecord):
 
     @property
     def dimension(self) -> int:
-        """Return the number of box dimensions.
+        """Count the entries in the bound vectors.
 
         Returns
         -------
@@ -62,15 +68,18 @@ class Box(ImmutableArrayRecord):
 
     @property
     def lengths(self) -> FloatArray:
-        """Return the nonnegative side-length vector ``upper - lower``.
+        """Return nonnegative side lengths calculated as ``upper - lower``.
+
+        A finite pair of opposite-sign bounds can produce an infinite side length
+        through floating-point overflow.
 
         Returns
         -------
         numpy.ndarray
-            One side length per dimension. The returned array is newly
-            allocated and writable. An opposite-sign finite interval wider
-            than float64 can represent has an infinite side length; use
-            :meth:`interpolate` and :meth:`unit_coordinates` for scaled work.
+            One side length per dimension. The returned array is newly allocated and
+            writable. An opposite-sign finite interval wider than float64 can represent
+            has an infinite side length; use :meth:`interpolate` and
+            :meth:`unit_coordinates` for scaled work.
         """
 
         with np.errstate(over="ignore"):
@@ -78,18 +87,22 @@ class Box(ImmutableArrayRecord):
 
     @property
     def measure(self) -> float:
-        """Return the box hypervolume, or zero for a degenerate dimension.
+        """Return the box hypervolume, or zero if any dimension is fixed.
+
+        Sum logarithms of side lengths to avoid overflow or underflow during
+        intermediate products.
 
         Returns
         -------
         float
-            Product of all side lengths, zero when any dimension is fixed,
-            or infinity when the nondegenerate volume exceeds float64 range.
+            Product of all side lengths, zero when any dimension is fixed, or infinity
+            when the nondegenerate volume exceeds float64 range.
         """
 
         if np.any(self.lower == self.upper):
             return 0.0
-        # Log lengths remain representable when opposite-sign width does not.
+        # Logarithmic lengths remain representable when an opposite-sign width
+        # overflows.
         with np.errstate(over="ignore", under="ignore", divide="ignore"):
             lengths = self.lengths
             product = float(np.prod(lengths))
@@ -103,7 +116,8 @@ class Box(ImmutableArrayRecord):
             return float(np.exp(np.sum(log_lengths)))
 
     def classify(self, samples: object) -> tuple[BoolArray, FloatArray]:
-        """Return inclusive membership and maximum normalized violation score.
+        """Return inclusive membership and each point's largest normalized coordinate
+        violation.
 
         Parameters
         ----------
@@ -124,7 +138,9 @@ class Box(ImmutableArrayRecord):
         return points_in_box(samples, self)
 
     def interpolate(self, unit_samples: object) -> FloatArray:
-        """Map unit coordinates to finite bounds using convex interpolation.
+        """Map unit coordinates to points between the finite bounds.
+
+        A convex combination avoids explicitly forming a side length that can overflow.
 
         Parameters
         ----------
@@ -155,19 +171,22 @@ class Box(ImmutableArrayRecord):
         return np.asarray(result, dtype=np.float64)
 
     def unit_coordinates(self, samples: object) -> FloatArray:
-        """Map real coordinates to normalized box coordinates.
+        """Map physical coordinates to normalized box coordinates.
+
+        Scaled differences avoid overflowing wide intervals. A matching fixed coordinate
+        maps to zero; a mismatching coordinate maps to infinity.
 
         Parameters
         ----------
         samples : array_like
-            Finite sample-major coordinates with the box width. Points outside
-            the box may be transformed for validation by a caller.
+            Finite sample-major coordinates with the box width. Points outside the box
+            may be transformed for validation by a caller.
 
         Returns
         -------
         numpy.ndarray
-            Dimensionless coordinates. Fixed dimensions are zero only when the
-            sample equals the fixed bound, and infinite otherwise.
+            Dimensionless coordinates. Fixed dimensions are zero only when the sample
+            equals the fixed bound, and infinite otherwise.
 
         Half-scaled differences avoid overflow for opposite-sign finite bounds.
         """
@@ -187,7 +206,8 @@ class Box(ImmutableArrayRecord):
         return np.asarray(result, dtype=np.float64)
 
     def grown(self, design_space: Box, growth_rate: float) -> Box:
-        """Grow on both sides by a fraction of the containing design space.
+        """Expand both sides by fractions of the containing design-space widths, then
+        clip the bounds.
 
         Parameters
         ----------
@@ -205,20 +225,22 @@ class Box(ImmutableArrayRecord):
         return grow_box(self, design_space, growth_rate)
 
     def as_array(self) -> FloatArray:
-        """Return a writable ``(2, n_dimensions)`` lower/upper matrix.
+        """Return a writable matrix with the lower bounds first and upper bounds second.
 
         Returns
         -------
         numpy.ndarray
-            Newly allocated matrix whose first row is ``lower`` and second row
-            is ``upper``.
+            Newly allocated matrix whose first row is ``lower`` and second row is
+            ``upper``.
         """
 
         return np.vstack((self.lower, self.upper))
 
 
 def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
-    """Classify sample-major points against an inclusive box.
+    """Return inclusive box membership and signed violation scores for input points.
+
+    The largest normalized coordinate violation determines each score.
 
     Parameters
     ----------
@@ -232,9 +254,9 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
     inside : numpy.ndarray
         Boolean membership vector.
     score : numpy.ndarray
-        Maximum signed bound violation per sample, normalized by side length.
-        Scores are non-positive inside and positive outside. Degenerate side
-        lengths use a scale of one.
+        Maximum signed bound violation per sample, normalized by side length. Scores are
+        non-positive inside and positive outside. Degenerate side lengths use a scale of
+        one.
     """
 
     points = as_samples(samples)
@@ -254,7 +276,10 @@ def points_in_box(samples: object, box: Box) -> tuple[BoolArray, FloatArray]:
 
 
 def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, Box]:
-    """Find strict and relaxed boxes around included samples.
+    """Return strict and relaxed bounding boxes for included samples.
+
+    The strict box uses included extrema. The relaxed box uses excluded face distances
+    when available.
 
     Parameters
     ----------
@@ -268,9 +293,8 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
     strict : Box
         Coordinate-wise extrema of included samples.
     relaxed : Box
-        Each strict face extended to the nearest excluded point whose other
-        coordinates project inside the strict box; data extrema are used when
-        no such point exists.
+        Each strict face extended to the nearest excluded point whose other coordinates
+        project inside the strict box; data extrema are used when no such point exists.
     """
 
     points = as_samples(samples)
@@ -314,7 +338,10 @@ def bounding_boxes(samples: object, labels: object | None = None) -> tuple[Box, 
 
 
 def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
-    """Grow a box relative to a containing design space, then clip it.
+    """Expand a box by fractions of the containing design-space widths.
+
+    Clip the expanded bounds to the containing box so the result stays within the design
+    space.
 
     Parameters
     ----------
@@ -328,8 +355,8 @@ def grow_box(box: Box, design_space: Box, growth_rate: float) -> Box:
     Box
         Grown bounds clipped to ``design_space``.
 
-    ``growth_rate`` is a nonnegative fraction of the design-space side length
-    applied independently to both faces in every dimension.
+    ``growth_rate`` is a nonnegative fraction of the design-space side length applied
+    independently to both faces in every dimension.
     """
 
     if box.dimension != design_space.dimension:

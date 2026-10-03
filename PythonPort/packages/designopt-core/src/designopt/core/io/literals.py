@@ -1,4 +1,8 @@
-"""Safe parsing of spreadsheet literals.
+"""Parse a restricted set of spreadsheet literals without executing code.
+
+Supported text describes numbers, strings, numeric matrices, and cell arrays. Other text
+remains unchanged. Text length, nesting depth, and parsed element counts limit parsing
+work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,7 +32,11 @@ def parse_spreadsheet_value(
     maximum_elements: int = 100_000,
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> SpreadsheetValue | object:
-    """Parse a safe subset of spreadsheet value literals.
+    """Parse numbers, strings, numeric matrices, and cell arrays from bracketed
+    spreadsheet text.
+
+    A restricted grammar treats input as data. It never evaluates expressions or
+    executes code.
 
     Parameters
     ----------
@@ -41,32 +49,30 @@ def parse_spreadsheet_value(
     maximum_elements : int, default=100_000
         Maximum scalar elements produced or accepted from one cell.
     resource_policy : ResourceBudgetPolicy | None, optional
-        Shared policy whose string, literal-depth, and literal-element limits
-        further tighten the explicit parser limits.
+        Shared policy whose string, literal-depth, and literal-element limits further
+        tighten the explicit parser limits.
 
     Returns
     -------
     object
-        Existing numeric/Boolean/array values unchanged; parsed Booleans,
-        floating-point scalars, quoted text, numeric matrices, or nested cell
-        arrays; unrecognized plain text unchanged.
+        Existing numeric/Boolean/array values unchanged; parsed Booleans, floating-point
+        scalars, quoted text, numeric matrices, or nested cell arrays; unrecognized
+        plain text unchanged.
 
     Raises
     ------
     TypeError
         If the input is neither a supported scalar/text value nor an array.
     ValueError
-        If a bracketed literal is malformed, ragged, or contains unsupported
-        elements.
+        If a bracketed literal is malformed, ragged, or contains unsupported elements.
 
     Notes
     -----
-    The parser never calls ``eval``. Numeric matrices use whitespace or commas
-    between columns and semicolons between rows. Cell arrays use commas and
-    semicolons at top-level nesting depth.
-    ``maximum_elements`` counts scalar values, not container nodes or live
-    bytes. Empty nested containers therefore consume text/depth limits but no
-    scalar-element allowance; these limits are not a peak-memory guarantee.
+    The parser never calls ``eval``. Numeric matrices use whitespace or commas between
+    columns and semicolons between rows. Cell arrays use commas and semicolons at
+    top-level nesting depth. ``maximum_elements`` counts scalar values, not container
+    nodes or live bytes. Empty nested containers therefore consume text/depth limits but
+    no scalar-element allowance; these limits are not a peak-memory guarantee.
     """
 
     if resource_policy is not None:
@@ -107,7 +113,7 @@ def _parse_spreadsheet_value(
     maximum_elements: int,
     state: list[int],
 ) -> SpreadsheetValue | object:
-    """Parse one value while sharing depth and element accounting."""
+    """Parse one value using the shared nesting-depth and element-count budgets."""
     if depth > maximum_nesting_depth:
         raise ValueError(
             f"spreadsheet literal exceeds maximum nesting depth {maximum_nesting_depth}"
@@ -163,14 +169,16 @@ def _parse_spreadsheet_value(
 
 
 def _consume_elements(state: list[int], count: int, maximum_elements: int) -> None:
-    """Add parsed elements to the shared budget and reject overflow."""
+    """Count parsed elements and reject a total above the shared limit."""
     state[0] += count
     if state[0] > maximum_elements:
         raise ValueError(f"spreadsheet literal contains more than {maximum_elements:,} elements")
 
 
 def _numeric_scalar(text: str) -> float | None:
-    """Parse a decimal, exponent, infinity, or NaN token, else return ``None``."""
+    """Parse a decimal, exponent, infinity, or NaN token. Return ``None`` for an
+    unsupported token.
+    """
     if not (_NUMBER_PATTERN.fullmatch(text) or _SPECIAL_PATTERN.fullmatch(text)):
         return None
     return float(re.sub("[dD]", "e", text))
@@ -181,7 +189,7 @@ def _numeric_array(
     state: list[int],
     maximum_elements: int,
 ) -> NDArray[np.float64]:
-    """Parse the contents of a rectangular bracketed numeric matrix."""
+    """Parse numeric matrix contents and require equal row lengths."""
     if not contents.strip():
         return np.empty((0, 0), dtype=np.float64)
     rows: list[list[float]] = []
@@ -217,7 +225,7 @@ def _cell_array(
     maximum_elements: int,
     state: list[int],
 ) -> list[list[object]]:
-    """Recursively parse a rectangular brace-delimited cell-array body."""
+    """Parse cell-array contents recursively and require equal row lengths."""
     if not contents.strip():
         return []
     rows: list[list[object]] = []
@@ -247,7 +255,7 @@ def _cell_array(
 
 
 def _split_top_level(text: str, separator: str) -> list[str]:
-    """Split outside quoted strings and nested square or curly delimiters."""
+    """Split text only outside quoted strings and nested square or curly brackets."""
     parts: list[str] = []
     start = 0
     quote: str | None = None
@@ -285,7 +293,9 @@ def _split_top_level(text: str, separator: str) -> list[str]:
 
 
 def _is_quoted(text: str) -> bool:
-    """Return whether text is fully quoted with doubled-quote escaping."""
+    """Check whether quotes enclose all text, with doubled quotes representing literal
+    quote characters.
+    """
     if len(text) < 2 or text[0] not in {"'", '"'} or text[-1] != text[0]:
         return False
     quote = text[0]

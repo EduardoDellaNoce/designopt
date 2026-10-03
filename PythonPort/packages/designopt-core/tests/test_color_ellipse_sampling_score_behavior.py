@@ -1,4 +1,8 @@
-"""Focused tests for colors, ellipse plots, samplers, and scoring.
+"""Check colors, ellipse plots, sampling controls, and requirement
+scores.
+
+Literal palette rows, geometric anchors, and controlled collaborators provide
+independent expected results.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -97,7 +101,7 @@ def test_inverted_cmocean_uses_dedicated_512_level_scale() -> None:
 
 @dataclass
 class _SurfaceAxes:
-    """Minimal surface target retaining the arrays passed to plot_surface."""
+    """Record coordinate arrays passed to ``plot_surface``."""
 
     values: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
     options: dict[str, object] = field(default_factory=dict)
@@ -190,7 +194,7 @@ def test_ellipsoid_plotting_produces_n_by_n_surfaces_and_rotation_aliases() -> N
     )
     assert rotated_axes.values is not None
     x, y, z = rotated_axes.values
-    # This 3-4-5 planar rotation has the independent inverse axes below.
+    # Use a 3-4-5 planar rotation with the independently calculated inverse axes below.
     radius_squared = ((0.6 * x + 0.8 * y) / 2) ** 2 + ((-0.8 * x + 0.6 * y) / 3) ** 2
     radius_squared += (z / 4) ** 2
     assert_allclose(radius_squared, 1.0, rtol=1e-12, atol=1e-12)
@@ -270,20 +274,25 @@ def test_latin_hypercube_iterations_rank_independent_maximin_designs(
     candidates = iter(())
 
     class ControlledLatinHypercube:
-        """External sampler fixture providing two literal valid Latin designs."""
+        """Provide two independently specified valid Latin-hypercube designs through an
+        external sampler fixture.
+        """
 
         def __init__(self, **_: object) -> None:
-            """Accept external sampler configuration without observing its RNG."""
+            """Accept sampler configuration without using its random number generator
+            (RNG).
+            """
 
         def random(self, n: int) -> np.ndarray:
-            """Return supplied designs, then keep supplying the better candidate."""
+            """Return the supplied designs in order, then repeat the better candidate."""
             if n != 4:
                 raise ValueError("controlled Latin fixture requires four samples")
             return next(candidates, separated).copy()
 
     controlled_box = Box(np.zeros(2), np.ones(2))
-    # The public API has no sampler option. Limit this external collaborator
-    # substitution to the literal ranking oracle and restore it before native QA.
+    # The public sampling interface provides no sampler injection option.
+    # Substitute the controlled collaborator for this ranking check, then restore the
+    # original sampler.
     with monkeypatch.context() as fixture_patch:
         fixture_patch.setattr(qmc, "LatinHypercube", ControlledLatinHypercube)
         candidates = iter((clustered, separated))

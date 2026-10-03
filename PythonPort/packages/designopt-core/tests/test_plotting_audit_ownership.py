@@ -1,4 +1,7 @@
-"""Behavioral regressions for core figure export, formatting and palette ownership.
+"""Check figure exports, local formatting, and packaged palette data.
+
+Controlled options and failures verify observable files, figure properties, and
+independent returned color arrays.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,7 +26,9 @@ from designopt.core.plotting.colors import colormap_viridis
 
 
 def test_unsupported_monochrome_export_raises_before_writing(tmp_path: Path) -> None:
-    """An unsupported monochrome request cannot silently produce colored EPS."""
+    """An unsupported monochrome request cannot silently produce colored Encapsulated
+    PostScript (EPS).
+    """
     figure = Figure()
     figure.subplots().plot([0, 1], color="red")
     with pytest.raises(ValueError, match="eps-b&w"):

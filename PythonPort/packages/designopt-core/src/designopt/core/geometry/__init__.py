@@ -1,4 +1,8 @@
-"""Geometry and spatial-query primitives.
+"""Construct geometric regions and classify points against their boundaries.
+
+Boxes use coordinate limits. Convex hulls use facets or barycentric coordinates.
+Ellipsoids use normalized principal-axis distances. Region operations load when
+requested to avoid circular imports between geometry and region modules.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

@@ -1,4 +1,7 @@
-"""Behavioral contracts of the foundational core functions.
+"""Check the contracts of core behaviors.
+
+Controlled mapping, sampling, and integration inputs verify output shapes, numeric
+domains, and callback failures.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,7 +32,7 @@ from designopt.core.validation import (
 
 
 class MappingBoundaryBehaviorTests(unittest.TestCase):
-    """Cover mapping construction and output-validation contracts."""
+    """Check mapping construction and callback output validation."""
 
     def test_callable_configuration_fails_at_construction(self) -> None:
         """Invalid callbacks and call modes are rejected before evaluation."""
@@ -47,7 +50,9 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
             )
 
     def test_callable_errors_are_not_retried_or_reinterpreted(self) -> None:
-        """A genuine user-function error is propagated after exactly one call."""
+        """Propagate an error raised inside the user function without retrying the
+        callback.
+        """
 
         calls = 0
 
@@ -62,7 +67,9 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
         self.assertEqual(calls, 1)
 
     def test_callable_rejects_complex_and_nonfinite_boundaries(self) -> None:
-        """Complex values are not silently cast and nonfinite values stay invalid."""
+        """Reject complex values before conversion and reject non-finite callback
+        values.
+        """
 
         with self.assertRaisesRegex(ValueError, "real values"):
             CallableMapping(lambda sample: sample.astype(complex) + 1j).response(np.array([[1.0]]))
@@ -75,7 +82,9 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
             ).response(np.array([[1.0]]))
 
     def test_fixed_mapping_rejects_lossy_integer_coercions(self) -> None:
-        """Fractional, logical, and noninteger dimensions cannot become indices."""
+        """Reject fractional and Boolean values before they can become dimension
+        indices.
+        """
 
         base = CallableMapping(lambda sample: sample)
         for invalid_indices in ([0.5], [True], [np.inf], [1.0 + 1.0j]):
@@ -93,10 +102,14 @@ class MappingBoundaryBehaviorTests(unittest.TestCase):
 
 
 class CompatibilityPredicateBehaviorTests(unittest.TestCase):
-    """Ensure compatibility predicates remain total functions on bad input."""
+    """Check that validation predicates return a result for malformed inputs without
+    raising conversion errors.
+    """
 
     def test_ragged_and_wrong_type_inputs_return_false(self) -> None:
-        """Malformed containers return diagnostics instead of NumPy conversion errors."""
+        """Return validation failure for malformed containers without propagating NumPy
+        conversion errors.
+        """
 
         self.assertFalse(is_binary_label_array([[0], [0, 1]]))
         valid, message = is_valid_component_index([[0], [0, 1]], 2)
@@ -108,10 +121,12 @@ class CompatibilityPredicateBehaviorTests(unittest.TestCase):
 
 
 class SamplingBehaviorTests(unittest.TestCase):
-    """Cover sampler validation, empty results, and option-ordering contracts."""
+    """Check sampler validation, empty output shapes, and option-domain relationships."""
 
     def test_empty_sampling_is_defined_and_does_not_advance_rng(self) -> None:
-        """Zero samples return a shaped array without consuming generator state."""
+        """Return the declared empty sample shape without advancing the random
+        generator.
+        """
 
         box = Box(np.zeros(2), np.ones(2))
         for sampler in (random_sample, latin_hypercube_sample, point_hit_and_run_sample):
@@ -123,7 +138,9 @@ class SamplingBehaviorTests(unittest.TestCase):
                 assert_allclose(actual_rng.random(5), expected_rng.random(5))
 
     def test_all_samplers_reject_dimensionless_boxes_and_boolean_counts(self) -> None:
-        """A valid generic zero-dimensional Box is not a valid sampling domain."""
+        """Reject a zero-dimensional box as a sampling domain, although generic box
+        construction permits it.
+        """
 
         empty_box = Box(np.empty(0), np.empty(0))
         normal_box = Box(np.zeros(1), np.ones(1))
@@ -139,7 +156,7 @@ class SamplingBehaviorTests(unittest.TestCase):
             full_factorial_sample(normal_box, True)
 
     def test_hit_and_run_option_ordering_and_types_are_validated(self) -> None:
-        """Radius and acceptance controls obey the documented strict domains."""
+        """Validate radius and acceptance controls against their documented bounds."""
 
         invalid_options: tuple[dict[str, object], ...] = (
             {"ball_walk_minimum_radius_factor": 0.2, "ball_walk_initial_radius_factor": 0.1},
@@ -156,7 +173,7 @@ class SamplingBehaviorTests(unittest.TestCase):
                 HitAndRunOptions(**option)  # type: ignore[arg-type]
 
     def test_sampling_callbacks_validate_boolean_cardinality(self) -> None:
-        """Every stochastic sampler rejects nonboolean or wrongly sized masks."""
+        """Require a Boolean feasibility mask with one entry per candidate sample."""
 
         box = Box(np.zeros(1), np.ones(1))
         callbacks = (
@@ -206,10 +223,12 @@ class SamplingBehaviorTests(unittest.TestCase):
 
 
 class RungeKuttaBehaviorTests(unittest.TestCase):
-    """Cover the Runge-Kutta tableau and output contracts."""
+    """Check the Runge--Kutta coefficients and output behavior."""
 
     def test_every_documented_tableau_integrates_a_constant_derivative(self) -> None:
-        """All public methods advance every state."""
+        """Verify that each public integration method advances every state for a
+        constant derivative.
+        """
 
         for method in RungeKuttaMethod:
             with self.subTest(method=method):
@@ -226,7 +245,9 @@ class RungeKuttaBehaviorTests(unittest.TestCase):
                 )
 
     def test_derivative_and_auxiliary_outputs_are_validated_at_every_time(self) -> None:
-        """Wrong derivative width and inconsistent auxiliary outputs fail clearly."""
+        """Reject wrong derivative widths and inconsistent auxiliary outputs at stored
+        times.
+        """
 
         with self.assertRaisesRegex(ValueError, "derivative"):
             integrate_runge_kutta(

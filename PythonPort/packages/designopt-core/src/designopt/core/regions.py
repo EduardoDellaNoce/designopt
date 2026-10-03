@@ -1,4 +1,8 @@
-"""Distance selection, label boundaries, and region line searches.
+"""Select samples by distance, estimate label boundaries, and search along bounded rays.
+
+Use fixed metric parameters from one reference population so block size does not change
+distance comparisons. Nearest opposite-class samples approximate boundaries. Line
+searches bracket changes in a region predicate.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,11 +31,12 @@ RegionCriterion = Callable[[FloatArray], object]
 
 
 class DistanceMetricError(ValueError):
-    """A metric produced an undefined or unrepresentable distance.
+    """Report a distance that is undefined or cannot be represented in floating-point
+    storage.
 
-    The operation cannot rank points from NaN or infinite backend distances.
-    Select a defined metric/domain, disable origin-changing normalization for
-    an origin-sensitive metric, or rescale coordinates before retrying.
+    The operation cannot rank points from NaN or infinite backend distances. Select a
+    defined metric/domain, disable origin-changing normalization for an origin-sensitive
+    metric, or rescale coordinates before retrying.
     """
 
 
@@ -44,7 +49,10 @@ def closest_points_with_different_labels(
     maximum_pairwise_distances: int | None = 1_000_000,
     degenerate_distance_policy: str = "error",
 ) -> BoolArray:
-    """Mark samples nearest to at least one opposite-labeled sample.
+    """Select samples that are nearest to at least one sample with the opposite label.
+
+    Fixed metric parameters keep nearest-neighbor comparisons consistent across
+    processing blocks.
 
     Parameters
     ----------
@@ -57,18 +65,17 @@ def closest_points_with_different_labels(
     distance_options : mapping, optional
         Additional metric-specific keyword arguments.
     maximum_pairwise_distances : int | None, default=1000000
-        Maximum distances materialized in one block. ``None`` explicitly
-        requests the historical dense matrix.
+        Maximum distances materialized in one block. ``None`` explicitly requests the
+        historical dense matrix.
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit policy for singular pooled scale or covariance. Pseudoinverse
-        is supported for Mahalanobis only; Euclidean replaces the metric.
+        Explicit policy for singular pooled scale or covariance. Pseudoinverse is
+        supported for Mahalanobis only; Euclidean replaces the metric.
 
     Returns
     -------
     numpy.ndarray
-        Boolean selection mask. For every point in each class, its nearest
-        point in the opposite class is marked. A single-class input returns an
-        all-false mask.
+        Boolean selection mask. For every point in each class, its nearest point in the
+        opposite class is marked. A single-class input returns an all-false mask.
     """
 
     points = as_samples(samples)
@@ -146,7 +153,11 @@ def boundary_samples(
     maximum_pairwise_distances: int | None = 1_000_000,
     degenerate_distance_policy: str = "error",
 ) -> BoolArray:
-    """Estimate a class boundary by combining several distance metrics.
+    """Estimate a class boundary by selecting nearest opposite-class samples under
+    several metrics.
+
+    Return the union of those selections to include different geometric notions of
+    proximity.
 
     Parameters
     ----------
@@ -157,8 +168,8 @@ def boundary_samples(
     metrics : sequence of str
         Distance metrics combined into the estimate.
     maximum_pairwise_distances : int | None, default=1000000
-        Maximum distances materialized in one metric block. ``None``
-        explicitly requests the historical dense matrices.
+        Maximum distances materialized in one metric block. ``None`` explicitly requests
+        the historical dense matrices.
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
         Explicit singular-metric policy forwarded to each boundary selection.
 
@@ -168,9 +179,9 @@ def boundary_samples(
         Boolean boundary-selection mask.
 
     Returns a Boolean mask equal to the union of
-    :func:`closest_points_with_different_labels` selections for ``metrics``.
-    The defaults combine Euclidean, standardized Euclidean, city-block,
-    Chebyshev, and Mahalanobis distance.
+    :func:`closest_points_with_different_labels` selections for ``metrics``. The
+    defaults combine Euclidean, standardized Euclidean, city-block, Chebyshev, and
+    Mahalanobis distance.
     """
 
     points = as_samples(samples)
@@ -193,7 +204,7 @@ def _distances(
     metric: str,
     options: Mapping[str, object] | None = None,
 ) -> FloatArray:
-    """Compute finite distances using fixed, prevalidated metric parameters.
+    """Calculate finite distances using validated, fixed metric parameters.
 
     Parameters
     ----------
@@ -207,8 +218,8 @@ def _distances(
     Returns
     -------
     numpy.ndarray
-        Finite nonnegative matrix with one row per first point and one column
-        per second point. Legitimate zero distances are retained.
+        Finite nonnegative matrix with one row per first point and one column per second
+        point. Legitimate zero distances are retained.
 
     Raises
     ------
@@ -238,27 +249,30 @@ def prepare_distance_metric(
     degenerate_distance_policy: str = "error",
     resource_policy: ResourceBudgetPolicy | None = None,
 ) -> tuple[str, dict[str, object]]:
-    """Prepare a distance metric using one fixed pooled population.
+    """Prepare distance parameters from one pooled reference population.
+
+    Estimate variances or covariance once so later blocks use the same metric. Diagnose
+    singular estimates unless an explicit fallback is selected.
 
     Parameters
     ----------
     samples : array_like
-        Finite sample-major coordinates of all rows participating in the
-        operation. Apply any coordinate normalization before preparing this
-        metric, then use the same coordinates and returned parameters for
-        every distance block or traversal step.
+        Finite sample-major coordinates of all rows participating in the operation.
+        Apply any coordinate normalization before preparing this metric, then use the
+        same coordinates and returned parameters for every distance block or traversal
+        step.
     metric : str
         SciPy distance metric name.
     distance_options : mapping, optional
-        Authoritative metric options. Standardized Euclidean accepts a finite
-        positive variance vector V; Mahalanobis accepts a finite symmetric
-        positive-definite inverse covariance VI.
+        Authoritative metric options. Standardized Euclidean accepts a finite positive
+        variance vector V; Mahalanobis accepts a finite symmetric positive-definite
+        inverse covariance VI.
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
-        Explicit response to singular estimated scale/covariance. Pseudoinverse
-        applies to Mahalanobis and permits a supplied semidefinite VI.
+        Explicit response to singular estimated scale/covariance. Pseudoinverse applies
+        to Mahalanobis and permits a supplied semidefinite VI.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds population rows and known variance/covariance arrays. Native
-        estimation and distance backend workspace is opaque.
+        Bounds population rows and known variance/covariance arrays. Native estimation
+        and distance-backend workspace is excluded from the estimate.
 
     Returns
     -------
@@ -268,8 +282,8 @@ def prepare_distance_metric(
         Fixed options suitable for scipy.spatial.distance.cdist.
 
     User-supplied ``V`` and ``VI`` values remain authoritative. Otherwise the
-    standardized variance or covariance inverse is derived exactly once
-    from all reference and query rows participating in a selection operation.
+    standardized variance or covariance inverse is derived exactly once from all
+    reference and query rows participating in a selection operation.
     """
 
     if not isinstance(metric, str) or not metric:
@@ -359,30 +373,33 @@ def select_max_distance(
     resource_policy: ResourceBudgetPolicy | None = None,
     degenerate_distance_policy: str = "error",
 ) -> IntArray:
-    """Greedily select query rows farthest from references and prior selections.
+    """Select query rows by repeatedly maximizing their nearest distance to references
+    and previously selected rows.
+
+    Each selection expands the reference set. Fixed metric parameters preserve the
+    distance scale throughout the selection.
 
     Parameters
     ----------
     reference, query : array_like
-        Sample-major point matrices with equal column counts. ``reference`` may
-        have zero rows.
+        Sample-major point matrices with equal column counts. ``reference`` may have
+        zero rows.
     n_select : int, optional
         Number of query rows to select; defaults to all rows.
     normalize_dimensions : bool, default=True
-        Translate and scale pooled points before measuring distances. This
-        changes origin-sensitive metrics such as cosine and can create a zero
-        vector for which cosine is undefined; disable normalization when the
-        original origin is meaningful.
+        Translate and scale pooled points before measuring distances. This changes
+        origin-sensitive metrics such as cosine and can create a zero vector for which
+        cosine is undefined; disable normalization when the original origin is
+        meaningful.
     metric, distance_options : optional
-        SciPy distance name and keyword arguments. When standardized Euclidean
-        or Mahalanobis parameters are omitted, they are computed once from the
-        pooled reference rows and all query rows, then held fixed throughout
-        greedy selection.
+        SciPy distance name and keyword arguments. When standardized Euclidean or
+        Mahalanobis parameters are omitted, they are computed once from the pooled
+        reference rows and all query rows, then held fixed throughout greedy selection.
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
         Explicit fallback for a singular pooled metric estimate.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds known coordinate/output arrays and planned distance comparisons.
-        Opaque SciPy metric workspace is outside deterministic estimates.
+        Bounds known coordinate/output arrays and planned distance comparisons. The
+        estimates exclude hidden SciPy metric workspace.
 
     Returns
     -------
@@ -477,7 +494,10 @@ def sort_min_distance(
     resource_policy: ResourceBudgetPolicy | None = None,
     degenerate_distance_policy: str = "error",
 ) -> tuple[IntArray, FloatArray]:
-    """Find a greedy nearest-neighbor path with a small worst segment.
+    """Construct greedy nearest-neighbor paths and select the path with the smallest
+    maximum segment.
+
+    Try the configured starting rows. Each path visits every sample once.
 
     Parameters
     ----------
@@ -487,16 +507,16 @@ def sort_min_distance(
         Number of leading rows to try as starting points. Values are clipped to
         ``[1, n_samples]``; all rows are tried by default.
     normalize_dimensions : bool, default=True
-        Translate and scale columns before distance calculation. This changes
-        cosine geometry and can create a zero vector; disable it when the
-        original origin is meaningful.
+        Translate and scale columns before distance calculation. This changes cosine
+        geometry and can create a zero vector; disable it when the original origin is
+        meaningful.
     metric, distance_options : optional
         SciPy distance name and keyword arguments.
     degenerate_distance_policy : {"error", "euclidean", "pseudoinverse"}, default="error"
         Explicit fallback for a singular pooled metric estimate.
     resource_policy : ResourceBudgetPolicy, optional
-        Bounds coordinate/path arrays, the dense distance matrix, and planned
-        traversal comparisons. Native SciPy workspace is not estimated.
+        Bounds coordinate/path arrays, the dense distance matrix, and planned traversal
+        comparisons. Native SciPy workspace is not estimated.
 
     Returns
     -------
@@ -514,17 +534,16 @@ def sort_min_distance(
 
     Notes
     -----
-    The default tries every input row. Reduce ``n_initial_points`` to bound
-    traversal work at a possible cost in path quality. The effective count is
-    clipped to the available rows, which are tried in their given order.
+    The default tries every input row. Reduce ``n_initial_points`` to bound traversal
+    work at a possible cost in path quality. The effective count is clipped to the
+    available rows, which are tried in their given order.
 
     Examples
     --------
     Try at most four starts for a complete path through a larger collection:
 
     >>> order, distances = sort_min_distance([[0], [3], [1], [2]], n_initial_points=4)
-    >>> set(order) == {0, 1, 2, 3}
-    True
+    >>> set(order) == {0, 1, 2, 3} True
     """
 
     points = as_samples(query)
@@ -596,13 +615,17 @@ def region_limit_line_search(
     first_search: str = "bracketing",
     tolerance: float | None = None,
 ) -> tuple[FloatArray, FloatArray | None]:
-    """Find the last same-state and first changed-state steps along bounded rays.
+    """Search bounded rays for the last unchanged predicate state and first changed
+    state.
+
+    Initial bracketing and binary refinement reduce the boundary interval to the
+    requested tolerance or iteration limit.
 
     Parameters
     ----------
     region_criterion : callable or None
-        Vectorized predicate returning one Boolean per sample, optionally as the
-        first element of a tuple. ``None`` searches only for the box boundary.
+        Vectorized predicate returning one Boolean per sample, optionally as the first
+        element of a tuple. ``None`` searches only for the box boundary.
     initial_points, directions : array_like
         Equally shaped matrices. Each row defines ``initial + step * direction``.
     design_space : Box
@@ -617,11 +640,11 @@ def region_limit_line_search(
     Returns
     -------
     inside_step : numpy.ndarray
-        Last step retaining the initial predicate state, or the box-boundary
-        step if no state change was found.
+        Last step retaining the initial predicate state, or the box-boundary step if no
+        state change was found.
     outside_step : numpy.ndarray or None
-        First step with a changed state. Rows without a change are NaN. ``None``
-        is returned when ``region_criterion`` is absent.
+        First step with a changed state. Rows without a change are NaN. ``None`` is
+        returned when ``region_criterion`` is absent.
     """
 
     initial = as_samples(initial_points)
@@ -711,7 +734,10 @@ def grow_positive_label_region(
     resource_policy: ResourceBudgetPolicy | None = None,
     degenerate_distance_policy: str = "error",
 ) -> tuple[FloatArray, BoolArray]:
-    """Grow and shrink labeled samples radially around the positive centroid.
+    """Move labeled samples radially relative to the positive-sample centroid.
+
+    Use normalized box coordinates for displacements and nearest-sample labeling so
+    coordinate units do not change the result.
 
     Parameters
     ----------
@@ -736,8 +762,7 @@ def grow_positive_label_region(
     expanded_samples : numpy.ndarray
         Unique original, outward-grown, and inward-shrunk points.
     expanded_labels : numpy.ndarray
-        Labels based on normalized distance to the nearest original positive
-        sample.
+        Labels based on normalized distance to the nearest original positive sample.
     """
 
     points = as_samples(samples)
@@ -805,10 +830,12 @@ def _nearest_distances(
     *,
     reserved_bytes: int = 0,
 ) -> FloatArray:
-    """Compute exact nearest distances in blocks with a fixed metric population.
+    """Calculate nearest distances in bounded blocks using the same fixed metric
+    parameters.
 
-    The policy bounds each pairwise block, not opaque metric callback storage.
-    Running minima retain one value per query and preserve dense tie behavior.
+    The policy bounds each pairwise block. It excludes hidden storage allocated by
+    metric callbacks. Running minima retain one value per query and preserve dense tie
+    behavior.
     """
     policy.estimate_allocation(int(query.shape[0]), operation="nearest-distance minima")
     available_bytes = policy.maximum_memory_estimate_bytes - reserved_bytes
@@ -831,7 +858,7 @@ def _nearest_distances(
 
 
 def _labels(value: object, size: int) -> BoolArray:
-    """Validate one Boolean label per sample."""
+    """Require one Boolean label for each sample."""
     labels = np.asarray(value)
     if labels.dtype != np.bool_ or labels.ndim != 1 or labels.size != size:
         raise ValueError("labels must be a boolean vector with one entry per sample")
@@ -839,7 +866,7 @@ def _labels(value: object, size: int) -> BoolArray:
 
 
 def _criterion_state(criterion: RegionCriterion, samples: FloatArray) -> BoolArray:
-    """Extract and validate a region predicate's primary Boolean state."""
+    """Extract the primary region-predicate output and require Boolean state values."""
     value = criterion(samples)
     if isinstance(value, tuple):
         value = value[0]

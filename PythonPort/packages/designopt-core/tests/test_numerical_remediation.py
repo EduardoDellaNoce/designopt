@@ -1,4 +1,7 @@
-"""Controlled numerical fixtures for derivative, distance and sampling contracts.
+"""Check differentiation, distance, and sampling with controlled numeric fixtures.
+
+Analytic derivatives and explicit resource limits distinguish valid computations from
+unrepresentable steps or excessive known work.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,10 +39,10 @@ from designopt.core.sampling import HitAndRunOptions, point_hit_and_run_sample
 def test_derivative_memory_budget_includes_response_width(
     differentiate: object, retain_trace: bool
 ) -> None:
-    """A wide callback cannot allocate derivatives beyond a small owned budget."""
+    """Reject derivative arrays whose response width exceeds the supplied memory budget."""
 
     def quadratic(points: np.ndarray) -> np.ndarray:
-        """Return a hundred channels with the same analytic quadratic."""
+        """Return one hundred output channels with the same analytic quadratic value."""
         return np.repeat(np.sum(points**2, axis=1)[:, None], 100, axis=1)
 
     with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
@@ -70,7 +73,7 @@ def test_hessian_trace_can_be_omitted_to_fit_owned_memory_budget() -> None:
     policy = ResourceBudgetPolicy(maximum_memory_estimate_bytes=650)
 
     def function(rows: np.ndarray) -> np.ndarray:
-        """Return the controlled quadratic's scalar output."""
+        """Return the scalar value of the controlled quadratic function."""
         return np.sum(rows**2, axis=1)
 
     with pytest.raises(OverflowError, match="maximum_memory_estimate_bytes"):
@@ -86,7 +89,7 @@ def test_unrepresentable_derivative_steps_fail_before_callback(differentiate: ob
     """A collapsed requested offset cannot silently yield a zero derivative."""
 
     def unavailable(_: np.ndarray) -> object:
-        """Represent a collaborator that must remain unused after invalid planning."""
+        """Raise if rejected derivative planning still calls the collaborator."""
         pytest.fail("callback called with an unrepresentable stencil")
 
     with pytest.raises(ValueError, match="step_size"):
@@ -140,7 +143,9 @@ def test_empty_batch_still_validates_steps_and_trace_switch(differentiate: objec
 
 
 def test_empty_derivative_reuse_validates_coefficients_and_preserves_axes() -> None:
-    """Precomputed empty matrices obey the ordinary coefficient/step contract."""
+    """Validate coefficients and steps for precomputed empty matrices and preserve the
+    declared output dimensions.
+    """
 
     result = gradient_from_function_values(np.empty((0, 3)), False, [-0.5, 0.5], np.empty((0, 2)))
     assert result.shape == (0, 3, 2)
@@ -300,7 +305,9 @@ def test_grid_roles_preserve_scalar_channels_and_options(role: str) -> None:
     marker = object()
 
     def callback(rows: np.ndarray, *, scale: float) -> object:
-        """Produce role-specific evidence with literal endpoint values."""
+        """Return literal endpoint values in the output form for the selected callback
+        role.
+        """
         primary = scale * rows[:, 0]
         if role == "objective":
             return primary, marker

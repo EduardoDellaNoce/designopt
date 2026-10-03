@@ -1,4 +1,6 @@
-"""Tests for binary classification metrics.
+"""Check binary classification masks and count-based metrics.
+
+Literal counts and label arrays verify category membership and sample-axis reductions.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0

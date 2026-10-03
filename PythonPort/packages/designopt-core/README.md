@@ -1,59 +1,65 @@
 # designopt-core
 
-Independently installable and versioned `core` component of DesignOpt.
-Use the existing `designopt.core` Python imports.
+`designopt-core` provides shared DesignOpt algorithms and data interfaces.
+Install and version this component independently. Import it through `designopt.core`.
 
-After publication, install with `python -m pip install designopt-core`. From the source
-workspace, use `uv sync --package designopt-core`. To install the complete family,
-including X-Ray and optional workbook and palette support, use `designopt`.
+After publication, install it with `python -m pip install designopt-core`.
+From the source workspace, use `uv sync --package designopt-core`.
+To install the complete family, use `designopt`.
+That distribution includes X-Ray and optional workbook and color-palette support.
+See the [workspace documentation](../../README.md) for development and release procedures.
 
-See the [workspace documentation](../../README.md) for development and release workflows.
+Core arrays use sample-major shapes: each row represents one sample.
+`designopt.core.arrays.as_integer_array` checks original values before integer conversion.
+This prevents fractional truncation and integer overflow from changing indices.
+Real-valued array validators and callback adapters reject complex data before floating-point conversion can discard imaginary components.
 
-Core arrays use sample-major shapes. `designopt.core.arrays.as_integer_array`
-checks raw integer values before conversion, and real-valued array/callback
-boundaries reject complex data before a floating-point cast.
+`Box.interpolate` and `Box.unit_coordinates` support finite opposite-sign bounds whose full width exceeds floating-point range.
+They use scaled differences and convex interpolation to avoid an overflowing intermediate width.
+Ellipsoid membership uses local principal-axis coordinates divided by the corresponding semi-axis lengths.
+It does not require the explicit quadratic-form matrix.
+If the requested `quadratic_form` cannot be represented, that property raises `OverflowError`.
+Convex-hull facet construction requires points that span the full ambient dimension.
+Linear-programming (LP) membership also supports segments, planes, and single-point hulls.
+The LP method tests whether nonnegative weights that sum to one can express each query as a convex combination.
 
-`Box.interpolate` and `Box.unit_coordinates` support finite opposite-sign bounds
-whose full width exceeds floating-point range. Ellipsoid membership uses local
-principal-axis coordinates and stays independent of the explicit quadratic form;
-requesting an unrepresentable `quadratic_form` raises `OverflowError`. Convex-hull
-facet construction requires full ambient span, while LP membership also supports
-segments, planes, and single-point hulls.
+Distance selection, boundary extraction, and path traversal estimate missing variances or covariance once from the pooled operation population.
+Reusing those parameters keeps distance comparisons consistent across rows, blocks, and selection steps.
+By default, a singular estimate raises `ValueError`.
+To use Euclidean distance after a singular estimate, select `degenerate_distance_policy="euclidean"` explicitly.
+The `"pseudoinverse"` policy also permits Mahalanobis distance with a singular covariance matrix.
+Supplied variance and inverse-covariance arrays must pass validation. The functions do not repair invalid parameters.
+`designopt.core.regions.prepare_distance_metric` exposes the same pooled parameters to consumers that process one row or block at a time.
 
-Distance selection, boundary extraction, and traversal estimate omitted scales
-or covariance once from the pooled operation population. Singular estimates raise
-`ValueError` by default. Select `degenerate_distance_policy="euclidean"` explicitly
-to substitute Euclidean distance; Python also supports the explicit
-`"pseudoinverse"` Mahalanobis policy. Supplied variance and inverse-covariance
-arrays are validated rather than silently repaired. Known coordinate, output,
-stencil, grid, and sampler allocations/work are bounded by `ResourceBudgetPolicy`;
-opaque NumPy/SciPy and user-callback workspace is outside these estimates.
-`designopt.core.regions.prepare_distance_metric` provides the same pooled metric
-parameters to consumers that compute distances one row or block at a time.
+`ResourceBudgetPolicy` bounds known coordinate, output, stencil, grid, and sampler allocations and work estimates.
+The estimates exclude hidden NumPy and SciPy workspace and arbitrary user-callback workspace.
+An explicit policy therefore limits known work without promising a bound on every allocation inside a dependency.
 
-Single-point design grids and initialization scans use their interval midpoint.
-Fixed functional interpolation constraints replace coincident free nodes and
-transform bounds, initial values, and component indices accordingly. Repeated
-consistent fixed constraints collapse; conflicting fixed values are rejected.
-An entirely fixed functional variable exposes zero free values and still produces
-a callable interpolant.
+Single-point design grids and initialization scans use the interval midpoint.
+Fixed interpolation constraints replace free nodes at the same locations.
+Bounds, initial values, and component indices then describe the remaining free values.
+Repeated fixed constraints with equal values merge. Conflicting values at the same location are rejected.
+A fully fixed functional variable exposes zero free values and still produces a callable interpolation function.
+This keeps the function available while removing independent values that cannot change.
 
-`integrate_runge_kutta` returns a single-time initial-state query without calling
-the derivative. `evaluate_auxiliary_outputs=True` explicitly requests validated
-auxiliary data at that time. The default `None` collects consistent available
-auxiliary channels for multi-time trajectories; `False` returns states alone.
-Spencer smoothing preserves the first and last three values at its minimum
-supported length of nine.
+For a single-time state query, `integrate_runge_kutta` returns the initial state without calling the derivative.
+To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
+For multiple times, the default `None` collects available auxiliary channels and requires consistent channel presence and shape.
+The value `False` returns states alone.
+Integration uses the supplied time intervals and an explicit Runge–Kutta coefficient table, without adaptive error control.
+Spencer smoothing preserves the first and last three values, including at the minimum supported length of nine.
+Its interior weights and polynomial edge filters smooth the remaining signal.
 
-Latin-hypercube criteria use native SciPy optimization and candidate ranking.
-Random-CD preserves coordinate strata, while Lloyd optimization and rejection can
-lose the global Latin property. Each sampler owns an explicit NumPy generator;
-the algorithms and random values are native Python behavior.
+Latin-hypercube sampling uses SciPy optimization and candidate ranking.
+Each coordinate initially places one sample in each marginal interval, called a stratum.
+Randomized coordinate descent (`random-cd`) preserves those strata.
+Lloyd optimization and feasibility rejection can remove the final design's Latin property.
+Samplers receive explicit NumPy random generators. Their algorithms and random values follow the native Python implementations.
 
-Requirement scores treat negative-infinity deficits as inactive. Geometric
-weights are normalized over active requirements per row, and every built-in
-good scorer returns `-1` for all-inactive or zero-requirement rows. Common
-positive geometric-weight scaling leaves scores unchanged. Violation norms
-retain absolute weights and use stable reductions, preserving representable
-extreme magnitudes. Classification count ratios likewise scale their relevant
-components and return `NaN` only when their denominator is zero.
+Requirement scoring treats negative-infinity deficits as inactive requirements.
+Geometric weights are normalized over active requirements in each row.
+Every built-in good scorer returns `-1` when all requirements are inactive or the row has no requirements.
+Scaling all geometric weights by the same positive factor leaves the score unchanged because their relative weights stay equal.
+Violation norms use absolute weights and stable reductions to preserve representable extreme magnitudes.
+Classification ratios scale only the counts that participate in the ratio.
+These count ratios return `NaN` when their denominator is zero.

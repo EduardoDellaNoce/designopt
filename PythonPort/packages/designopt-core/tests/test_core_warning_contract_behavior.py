@@ -1,4 +1,7 @@
-"""Behavior tests for core warning and rejection diagnostics.
+"""Check the warning diagnostics of core numerical and graphics functions.
+
+Controlled stencils, solver results, and graphics inputs distinguish warning, result,
+and rejection paths.
 
 Copyright 2026 Eduardo Rodrigues Della Noce
 SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,7 +21,7 @@ from designopt.core.plotting import activate_graphics_object
 
 
 class FiniteDifferenceConditioningWarningTests(unittest.TestCase):
-    """Check the ill-conditioned stencil diagnostics of ``finite_differences``."""
+    """Check the conditioning diagnostics of finite-difference coefficients."""
 
     def test_ill_conditioned_stencil_warns(self) -> None:
         """A threshold of one and a wide stencil both report conditioning."""
@@ -51,7 +54,7 @@ class FiniteDifferenceConditioningWarningTests(unittest.TestCase):
 
 
 class ConvexHullSolverDiagnosticTests(unittest.TestCase):
-    """Check the linear-programming exit-classification diagnostics."""
+    """Check how linear-programming solver outcomes become membership classifications."""
 
     def test_determinate_exits_are_scored(self) -> None:
         """Feasible and infeasible classifications report ``-1``/``1``."""
@@ -66,7 +69,7 @@ class ConvexHullSolverDiagnosticTests(unittest.TestCase):
 
 
 class GraphicsObjectActivationTests(unittest.TestCase):
-    """Check the unsupported-graphics-object diagnostic of figure activation."""
+    """Check rejection of unsupported graphics objects."""
 
     def test_unsupported_graphics_object_is_rejected(self) -> None:
         """An unsupported graphics object raises ``TypeError``."""
